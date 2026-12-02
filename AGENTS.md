@@ -6,7 +6,13 @@ Read [docs/north-star.md](docs/north-star.md) before changing anything; its prin
 
 ## State of the repository
 
-The repository holds documentation only. There is no Go module, development shell, build or test command yet. When you add one, record the command here in the same change.
+The repository holds documentation, a Go module with no packages yet, and the development shell. Run every check with:
+
+```
+nix develop path:. -c scripts/check
+```
+
+CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
 ## Product boundaries
 
@@ -22,7 +28,7 @@ The repository holds documentation only. There is no Go module, development shel
 ## Engineering
 
 - Write Go. Keep shell to small glue.
-- Get tools through Nix (`nix develop -c <command>` once a flake exists), never through `go install`, `pip` or `npm -g`.
+- Get tools through the flake's development shell, never through `go install`, `pip` or `npm -g`. Add a tool by adding it to `flake.nix`.
 - Give every decision one owner. Before adding code that parses, renders, derives, resolves, retries, times out or names a fixed identity, search for the code that already owns it and call or extend that.
 - Every reconcile step is safe to repeat. A side effect outside process memory (a GitHub write, a push, a file another process reads) states in a comment how a repeat is detected.
 - Controllers never block on a model, a runner or CI. They record what they wait for and requeue.

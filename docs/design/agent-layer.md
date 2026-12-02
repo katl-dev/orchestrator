@@ -8,7 +8,7 @@ The agent layer runs one attempt on one harness and reports what happened in har
 
 The runner must be able to start a bounded unit of agent work with an explicitly chosen harness, model and effort, obtain a result that satisfies the role's schema, observe usage while it runs, stop it at a limit and, where the harness allows, continue an earlier session. Controllers and the scheduler choose a role and never name a harness.
 
-Three constraints come from the rest of the system. The runner supervises attempts as systemd units that outlive it and writes their output to files ([runner.md](runner.md#supervision)), so the agent layer cannot own the process or hold state in memory. The runner builds the sandbox, so it must learn from the agent layer which paths and network destinations a harness needs. Harness sign-ins are subscriptions held on the runner, so the layer must drive the vendor's own harness and cannot substitute a direct API call for it.
+Three constraints come from the rest of the system. The runner supervises attempts as systemd units that outlive it and writes their output to files ([runner.md](runner.md)), so the agent layer cannot own the process or hold state in memory. The runner builds the sandbox, so it must learn from the agent layer which paths and network destinations a harness needs. Harness sign-ins are subscriptions held on the runner, so the layer must drive the vendor's own harness and cannot substitute a direct API call for it.
 
 ## Alternatives
 

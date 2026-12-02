@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs every check CI runs. Run it inside the development shell:
+#   nix develop path:. -c scripts/check
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+nixfmt --check flake.nix
+
+unformatted=$(gofumpt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'gofumpt would reformat:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+
+# The Go commands fail on a module with no packages, which is the state of the
+# repository until its first package lands.
+if [ -n "$(go list ./... 2>/dev/null)" ]; then
+  go vet ./...
+  golangci-lint run ./...
+  go test -race ./...
+else
+  echo "no Go packages yet; skipping vet, lint and tests"
+fi
+
+lychee --offline --include-fragments --no-progress README.md AGENTS.md docs
