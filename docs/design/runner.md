@@ -91,12 +91,38 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 **Sandbox.** Inside the unit, the agent runs under `bwrap` (or `unshare` namespaces), so the boundary is enforced by the kernel, not by instructions or hooks:
 
 - Read-write: the work item's worktree, its `reports/`, the role folder and the agent's session directory.
-- Read-only: the system, toolchains, the mirror and shared build caches.
+- Read-only: the environment the commit declares (see Hermetic environment), the mirror and shared build caches. The host system is not visible.
 - Not visible: the runner's state and credentials, other work items, `trusted/main` write access, the rest of the home directory.
 - Network: only the destinations the adapter declares for its harness. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane.
 - Journeys: the runner boots VMs outside the sandbox and gives the agent only a user shell into them, so the agent never needs `/dev/kvm` or root.
 
 Harness hooks may still block banned commands as a convenience where a harness has them; the sandbox is what makes the agent boundary hold even when an agent ignores its instructions, and it is the only enforcement the design relies on.
+
+## Hermetic environment
+
+Status of this section: the requirement is decided; the mechanism is proposed.
+
+**Requirement.** A build or check gives the same result on every runner. The environment an attempt runs in is a function of the commit it works on and of nothing on the machine, so a check that passes on one runner and fails on another is a defect in the runner, never a fact about the change.
+
+**What makes results differ, and what fixes each.**
+
+| Source of difference | Fixed by |
+| --- | --- |
+| Tools and their versions | The environment comes from the target repository at the work item's commit, never from the host. The sandbox exposes that environment's closure and no host `PATH`, `/usr` or home directory |
+| Environment variables | The process starts from an empty environment plus the declared one. Locale and time zone are set to fixed values |
+| Paths | The worktree, reports and caches are mounted at the same fixed paths inside every sandbox, so no output or prompt carries a runner's home directory |
+| Network | Checks have none; dependencies are fetched in Prepare and pinned by the repository's lock files |
+| Caches | A cache is keyed by the environment's identity, so a cache can make a build faster but cannot change its result |
+| User and host identity | A fixed user, home and hostname inside the sandbox |
+| The harness itself | Configuration pins a version per harness. A runner whose installed version differs does not advertise that harness |
+
+**Mechanism.** The target repository declares its environment as a Nix flake development shell, which both `katl-dev/katl` and this repository already have. In Prepare the runner evaluates the shell at the work item's commit, builds it through the Nix daemon and records the environment's store path. The agent sandbox and the check sandbox mount the store read-only and start from that environment. Nix is delegated to because it already gives a content-addressed identity for a toolchain and builds it in its own sandbox; the alternative of a container image pinned by digest would add a registry and a second definition of the toolchain next to the flake.
+
+A change to the flake or its lock in a PR produces a different environment for that work item, which is how toolchain updates are tested. Evaluating a flake from a PR is evaluating untrusted code; Nix evaluates it without network or write access and builds it sandboxed, and the result is used only inside the work item's sandboxes.
+
+**Identity.** The environment's store path is its identity. It is recorded on every Attempt and in every check report, together with the commit, so two results can be compared only when both match. The runner then needs little itself: Nix, systemd, bubblewrap, the harness sign-ins and, for VM work, KVM.
+
+**What stays outside.** The kernel, the CPU and KVM belong to the machine, so VM tests and journeys are hermetic in their user space only. The runner reports its kernel and architecture, they are recorded with each result, and a difference that follows them is attributed to the machine. The number of cores and the load affect timing, which tests must not depend on.
 
 ## Credentials and isolation
 

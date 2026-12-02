@@ -21,6 +21,7 @@ CI runs the same command. `path:.` is required because the repository uses Git's
 - A capability one harness lacks gets a defined fallback in the agent layer or runner, never a branch in a controller.
 - Agents hold no authority: they return a structured result, and the runner and control plane carry out side effects. Do not add a path by which an agent process reaches GitHub or the control plane.
 - Enforce boundaries with the sandbox, not with instructions or harness hooks.
+- An attempt's environment comes from the commit it works on, never from the runner's machine. Do not read a tool, a path or a variable from the host inside an attempt.
 - The orchestrator calls the target repository's tools (`katl-queue`, gates, journeys, release tooling) and does not replace them. What it calls is configuration, not code in this repository.
 - One maintainer and one target repository. Do not add multi-tenant structure.
 - The control plane's Kubernetes manifests live in the maintainer's cluster repository. This repository publishes an image.

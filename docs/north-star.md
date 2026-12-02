@@ -37,6 +37,7 @@ These hold across every design. A design that needs to break one changes this do
 5. **State lives where it can already be recovered.** GitHub is the record for work, runners are the record for what is running, and the orchestrator's own store holds only what neither can rebuild.
 6. **When no rule matches, ask.** An unclassified event becomes a Decision with a default and a deadline, or an Approval when it needs the maintainer's authority.
 7. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
+8. **An attempt's environment is a function of the commit, not of the machine.** Builds and checks give the same result on every runner, so a difference between runners is a defect in the runner.
 
 ## Shape
 
@@ -71,7 +72,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | --- | --- | --- |
 | Agent layer | [design/agent-layer.md](design/agent-layer.md) | Harness interface, profiles, attempt spec, events, limits, capability fallbacks |
 | Control plane | [design/control-plane.md](design/control-plane.md) | Resources, where state lives, storage, controllers, lanes, failure handling |
-| Runner | [design/runner.md](design/runner.md) | Registration, slots, leases, supervision, sandbox, disk layout, credentials |
+| Runner | [design/runner.md](design/runner.md) | Registration, slots, leases, supervision, sandbox, hermetic environment, disk layout, credentials |
 | Delivery | [design/delivery.md](design/delivery.md) | Delivery job, inner loop, agent boundary, where mechanical work goes |
 | Roles | [design/roles.md](design/roles.md) | Role templates, briefs, results, Decisions |
 | Journeys | [design/journeys.md](design/journeys.md) | User-journey validation in VMs |
