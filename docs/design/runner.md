@@ -1,0 +1,159 @@
+# Runner
+
+Status: draft · Part of [katl-orchestrator](../north-star.md)
+
+A runner is a node-level control loop on each local machine, like a kubelet: the orchestrator decides what should run, and the runner makes it so locally. It pulls work by lease, like a CI runner, so the orchestrator never needs to reach into a laptop.
+
+**Registration.** On start the runner calls the orchestrator with its name, labels and slots, then heartbeats. Example labels: `kvm`, `vmtest`, `mkosi`, `disk-large`, and one label per harness the runner is signed in to, such as `codex` and `claude`. Slots replace `implementation_jobs = 7` per host.
+
+**Slots and priority.** A runner advertises capacity by resource, like a kubelet's allocatable, never a team size. Each task kind requests resources; giving each role its own slots would leave review slots idle while implementation queues.
+
+| Task kind | Requests | Worktree | Batchable |
+| --- | --- | --- | --- |
+| Implement, fix round, debug | `agent`, plus `build` while the runner runs checks | The work item's, read and write | No |
+| Mechanical step | `agent` | The work item's | Steps of one plan as one job |
+| Review, re-check | `agent` | Shared read-only worktree per PR head | A stack's segments in one review |
+| Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
+| Decision | `ask` | None | Yes, by kind |
+| Groom, triage | `ask` | None | Already batched |
+
+- `agent` is a harness session doing work; `build` is CPU-heavy Go and `mkosi` work; `vm` is KVM; `ask` is a short model call with no worktree, in its own larger pool so decisions never wait behind implementation.
+- A slot is held only while an attempt runs. Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
+- No preemption: a running attempt always finishes, and the round, compaction and spend limits keep attempts short. When a slot frees, the next task is a P0 if one is ready, otherwise the next ready task from the plan. A P0 waits only until the next slot frees.
+- An account or model with its own allowance is a quota held by the Budget controller, not a slot type.
+- Running attempts at any moment = the smallest of free slots, ready work and what the budget allows.
+
+**Leases.** The runner asks for work matching its labels and free slots. The orchestrator grants an Attempt with a lease that the runner renews with each heartbeat. If renewals stop, the lease expires and the Runner controller reschedules the Attempt.
+
+**Local loop.** The runner reconciles its leases against the agent processes it runs, every few seconds and on every process event:
+
+- Lease held, no process: start the attempt, or resume its session.
+- Process running, lease lost: stop it and push what it has.
+- Process ended: classify the exit (done, failed, compaction limit, spend limit, timeout) and report it. The orchestrator decides what runs next.
+- Usage over the attempt's spend cap, read from the output stream: stop the process with reason spend limit.
+
+**Attempts are finite.** Each attempt is one bounded agent loop with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it.
+
+- The runner enforces every limit by stopping the unit: the spend cap from priced usage, the runtime limit, and a compaction limit where the harness reports compactions ([agent-layer.md](agent-layer.md#limits)).
+- The hand-back is built without an extra model call, from the round reports and, where the harness exposes it, the last compaction summary.
+- The orchestrator dispatches the next attempt per the WorkItem rules: fresh with that hand-back, a stronger model, or a debugger.
+
+This way spend goes on the work itself. What remains as overhead is each attempt's startup, files re-read by a fresh attempt, and attempts that fail; [budget.md](budget.md) measures that share.
+
+**Running an attempt.**
+
+1. Create or reuse the worktree for the WorkItem, using `scripts/worktree-clean` rules.
+2. Launch the worker through the adapter for the Attempt's profile: the adapter turns the role, brief and folders into a command, and the runner executes it in the sandbox ([agent-layer.md](agent-layer.md#interface)).
+3. Stream events, logs and usage to the orchestrator; keep the session ID and transcript locally.
+4. Push to the branch early and often, so the PR always holds enough to continue elsewhere.
+5. Return the structured result and release the slot.
+
+**Session affinity.** A harness that can resume keeps its session on the machine that ran it, so a fix round can resume only there. The scheduler prefers the runner that holds the session. If it is lost or busy past a short wait, the orchestrator starts a fresh attempt from the PR and the last result.
+
+**Recovery.** Losing a runner loses its session, warm cache and uncommitted changes, whatever the orchestrator stores. The runner keeps that loss to one round:
+
+- It pushes after each passing round, not only at the end, so a replacement starts from the branch.
+- After each round it sends the orchestrator the small files a replacement needs: the latest failure report, the last compaction summary and the hypotheses ruled out. They are a few KB each and live in the orchestrator's history.
+- A lease that stops renewing gets a grace period by priority before reassignment: a few minutes for a P0, 30 to 60 minutes for plan work, set per lane. A laptop that sleeps and wakes inside the grace period resumes its own session.
+- The scheduler avoids placing P0s on runners labelled `laptop`.
+- After an orchestrator restart, runners report their running units and keep working; nothing restarts.
+
+**Cache affinity.** A harness's prompt cache can be tied to the machine and working folder. Each runner starts all attempts of a role on a harness from one fixed folder and works in the worktree by absolute path. The scheduler places same-role attempts on the same runner within a few minutes when it can. This is a preference, never a reason to wait.
+
+**Disk layout.** Worktrees belong to work items, not to slots or agents, and every worker starts from a fixed folder for its role.
+
+```
+~/.local/share/katl-runner/          # KATL_RUNNER_ROOT
+├── mirror/katl.git                  # bare mirror; every worktree comes from it
+├── trusted/main/                    # read-only worktree at origin/main; trusted scripts run here
+├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
+├── work/wi-<n>/                     # one per work item
+│   ├── src/                         # git worktree on the branch
+│   ├── job.json                     # current lease and job spec
+│   ├── reports/                     # check results, failure reports, bundles
+│   └── context-pack.json            # files, dependencies, commands for the worker
+├── review/<pr>-<sha>/               # shared read-only worktree per PR head
+└── state/runner.db                  # leases, attempts, session index, worktree index
+~/.cache/katl-runner/                # go-build, gomod, mkosi, vmtest images; safe to delete
+```
+
+- Workers launch in `roles/<harness>/<role>/` with the worktree made available as an extra directory, so the launch folder and instructions match across attempts and the startup prefix is shared. Sessions collect per role, and a resume starts from the same folder.
+- The runner owns the lifecycle: fetches the mirror, creates or rebuilds worktrees from the pushed branch, locks one active attempt per work item, cleans up on merge or disk pressure, and runs `vmtest-clean` from `trusted/main`. Workers never create or delete worktrees.
+- When the role instructions change on main, the runner has each adapter regenerate its role folders: one prefix rewrite per role, instead of every agent reading AGENTS.md and the 23 KB README.
+
+**Supervision.** Each attempt runs as its own transient systemd unit, started with `systemd-run --user` and named `katl-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
+
+- On start, the runner lists `katl-attempt-*` units and adopts them, then renews their leases before they expire.
+- Output goes to files in the work item's `reports/` (the harness's raw stream and logs), not to a pipe, so the restarted runner picks up where it left off.
+- Units carry resource limits (`CPUQuota`, `MemoryMax`, `TasksMax`) and a runtime limit, so one attempt cannot starve the machine or the other slots.
+- Lingering is enabled for the runner's user, so units survive logout.
+
+**Sandbox.** Inside the unit, the agent runs under `bwrap` (or `unshare` namespaces), so the boundary is enforced by the kernel, not by instructions or hooks:
+
+- Read-write: the work item's worktree, its `reports/`, the role folder and the agent's session directory.
+- Read-only: the system, toolchains, the mirror and shared build caches.
+- Not visible: the runner's state and credentials, other work items, `trusted/main` write access, the rest of the home directory.
+- Network: only the destinations the adapter declares for its harness. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane.
+- Journeys: the runner boots VMs outside the sandbox and gives the agent only a user shell into them, so the agent never needs `/dev/kvm` or root.
+
+Harness hooks may still block banned commands as a convenience where a harness has them; the sandbox is what makes the agent boundary hold even when an agent ignores its instructions, and it is the only enforcement the design relies on.
+
+## Credentials and isolation
+
+- Harness sign-ins stay on the runners. The orchestrator never holds them and never sees prompts beyond the brief it wrote.
+- GitHub: a GitHub App for the orchestrator (issues, PRs, labels, webhooks); runners push with a narrower token scoped to branches.
+- Release tags and publication stay with the Release action and Approvals, as today. No worker can publish.
+- Secret scanning push protection is never bypassed; a worker that hits it stops and reports.
+
+**Isolation.** Workers keep today's rules: no `sudo`, `scripts/hermetic` for tests, clean-up only through the trusted scripts. The runner enforces the boundary with a bwrap sandbox per attempt.
+
+## Open questions
+
+- How long should a fix round wait for the runner that holds the session before starting fresh?
+- Are runners ever pods? The design assumes local machines, and the home cluster has no sandboxed runtime ([deployment.md](deployment.md)).
+
+## Review findings
+
+Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
+
+### 1. A runner whose lease has expired can still write to the branch
+
+A sleeping laptop loses its lease, the attempt is rescheduled elsewhere, and the laptop wakes and follows "lease lost: stop it and push what it has". Two runners then push to one branch, and the orchestrator cannot stop it because pushes go from the runner to GitHub directly.
+
+**Proposed.** Runners never push to the PR branch. Each lease carries a generation that increases per WorkItem, and a runner pushes only to its own attempt ref, named by WorkItem and generation. The control plane moves the PR branch to an attempt's commit through the GitHub API, and only for the current generation. The fence is then enforced in the one place that knows which lease is current, a late runner's push lands on a ref nobody reads and serves as the salvage copy, and CI runs when the PR branch moves and not on every intermediate push. The cost is attempt refs to delete when the WorkItem closes.
+
+### 2. GitHub has no token scoped to branches
+
+Fine-grained tokens and App installation tokens are scoped to repositories and permissions, and the credentials section relies on "a narrower token scoped to branches".
+
+**Proposed.** The orchestrator mints a short-lived installation token for each lease, limited to the target repository and to writing contents, and hands it over with the lease; the runner holds no standing GitHub credential. Repository rulesets, with the App outside their bypass lists, keep it off the default and release branches. With proposal 1, a runner's token is only ever used on attempt refs. It could still write another WorkItem's branch if the runner itself misbehaved; the agent cannot, because the token never enters the sandbox. A second App for runners, confined by ruleset to attempt refs, closes that if it is wanted.
+
+### 3. The Check step runs agent-written code outside the agent's sandbox
+
+The runner runs the checks on code the agent just wrote, with the runner's own access to credentials, state and the network.
+
+**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. `katl-check` inside the agent's sandbox is a client of a socket the runner binds into it; the runner takes the `build` slot, runs the target repository's check command in the check sandbox and returns the capped report. Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
+
+### 4. bubblewrap cannot restrict the network to one destination
+
+A network namespace is all or nothing, so "only the model API" needs a mechanism the design does not mention, and builds need their downloads done before the network is cut.
+
+**Proposed.** The agent sandbox has no network of its own. The runner runs a forward proxy that allows only the hosts the adapter declares, reachable from the sandbox through a socket, and the harness is pointed at it by the usual proxy variables. It filters on the requested host and does not intercept TLS. Dependency downloads happen in the Prepare step, outside the sandbox, through the target repository's prepare command.
+
+### 5. The model credential is inside the sandbox
+
+A harness signed in with a subscription reads its credential from disk, so the agent can read it too, while the design says agents hold no credentials.
+
+**Proposed.** Accept it as a stated exception and bound it. Principle 3 is about authority over the repository and the control plane, and the north star should say so and name the model credential as the exception. The adapter declares the credential path, the sandbox exposes only that path, and the proxy from proposal 4 leaves the model API as the only place it could be sent. Where a harness accepts a key supplied per request, the proxy adds it and nothing is mounted. Each adapter's issue must also establish how its harness refreshes a sign-in when several sandboxes share it.
+
+### 6. An attempt holds its `agent` slot while the runner checks
+
+During Check the model is idle but the slot is taken, and the attempt then also needs a `build` slot.
+
+**Proposed.** Keep it, and state the rule that makes it safe. A delivery job holds its `agent` slot from start to finish, because giving it up between rounds would make a fix round queue behind other work while its session's cache goes cold. Slots are always acquired in one order (`agent`, then `build`, then `vm`) and a holder of a later one never waits for an earlier one, so there is no deadlock. The cost is an idle `agent` slot during a check, which the measures should report as check wait per job.
+
+### 7. The journey command allowlist is enforced by a harness hook
+
+That is an instruction-level control on one harness.
+
+**Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The restriction and the recording then share one chokepoint that no harness can bypass.

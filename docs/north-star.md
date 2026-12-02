@@ -1,0 +1,101 @@
+# katl-orchestrator: north star
+
+Status: draft · Owner: @Chris
+
+This document says what katl-orchestrator is for and which properties every part of it must keep. It does not describe mechanisms: each major part has its own design under [design/](design/), and those may change without this document changing.
+
+## Why
+
+The katl agent team is a tree of long-lived agents that run a control loop as model turns: they wait, route, relay and retry by spending tokens. The measurements in [background/2026-11-29-agent-team.md](background/2026-11-29-agent-team.md) attribute a large share of the spend to that topology and not to the work, and show that model and effort policy drifts when agents are trusted to apply it to their children.
+
+katl-orchestrator moves the control loop into code. Controllers wait, route, retry and apply policy; a model is called only for a job that needs judgment, as one bounded attempt with an explicit configuration and a structured result.
+
+## Goals
+
+- Waiting, routing, retries and policy are code. A model turn is spent only on implementing, reviewing, debugging, planning or a decision no rule covers.
+- Every model call has an explicit harness, model, effort, brief and structured result, so policy holds by construction.
+- The agent layer is harness and model agnostic. A role is bound to a profile such as `claude/opus/medium` or `codex/sol/high` in configuration, and nothing outside the agent layer knows which harness ran an attempt.
+- Dollars per merged PR and spend against each account's limits are measured, not estimated.
+- Work survives a laptop sleeping or a pod restarting.
+- The maintainer approves, sets scope and breaks ties through a client, and is never a relay.
+
+## Non-goals
+
+- Replacing `katl-queue`, gates, journeys or the release tooling. The orchestrator calls them.
+- Encoding every edge case. Anything the orchestrator cannot classify goes to a decision call or to the maintainer.
+- Multi-tenant use. One maintainer and one target repository, with one account per harness.
+- Building an agent harness. The orchestrator drives existing harnesses and never implements its own tool loop.
+
+## Principles
+
+These hold across every design. A design that needs to break one changes this document first.
+
+1. **Waiting is free.** A controller that waits for CI, the queue, a runner or the maintainer requeues itself. No model sits idle, and no model relays a message to another.
+2. **Attempts are finite.** An attempt is one bounded agent run with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it. What happens next is the orchestrator's decision.
+3. **Agents hold no authority.** An agent works inside its worktree and returns a structured result. The runner and the control plane carry out every side effect from that result, so a confused agent cannot push, label, merge or publish. A harness may need its own model sign-in readable to run at all; that is the one credential an agent may be able to reach. The boundary is enforced by a sandbox, not by instructions or harness hooks.
+4. **The harness is an implementation detail.** Controllers, scheduling, budgets and briefs are written against roles and profiles. Harness-specific behaviour (launch flags, session files, hooks, cache behaviour) lives behind the agent layer's interface, and a feature one harness lacks degrades to a defined fallback, never to a special case in a controller.
+5. **State lives where it can already be recovered.** GitHub is the record for work, runners are the record for what is running, and the orchestrator's own store holds only what neither can rebuild.
+6. **When no rule matches, ask.** An unclassified event becomes a Decision with a default and a deadline, or an Approval when it needs the maintainer's authority.
+7. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
+
+## Shape
+
+The control plane runs in the maintainer's Kubernetes cluster and keeps the controllers and the small amount of state that is neither in GitHub nor on the runners. Runners on local machines dial out, take leases and run attempts through the agent layer. The maintainer talks to the API through a CLI or an MCP server.
+
+```mermaid
+flowchart LR
+  subgraph cluster[Kubernetes cluster]
+    cp[Control plane<br/>controllers, API, store]
+  end
+  gh[(GitHub<br/>issues, PRs, labels)]
+  subgraph machine[Local machine]
+    runner[Runner<br/>leases, worktrees, sandbox]
+    agent[Agent layer<br/>harness adapters]
+    h1[Claude Code]
+    h2[Codex]
+    runner --> agent --> h1 & h2
+  end
+  client[Maintainer<br/>CLI, MCP]
+  gh -- webhooks --> cp
+  cp -- API --> gh
+  runner -- "register, lease, report" --> cp
+  runner -- push --> gh
+  client --> cp
+```
+
+Only runners call models. The control plane never holds a model credential, and a harness never holds a GitHub credential.
+
+## Designs
+
+| Part | Design | Covers |
+| --- | --- | --- |
+| Agent layer | [design/agent-layer.md](design/agent-layer.md) | Harness interface, profiles, attempt spec, events, limits, capability fallbacks |
+| Control plane | [design/control-plane.md](design/control-plane.md) | Resources, where state lives, storage, controllers, lanes, failure handling |
+| Runner | [design/runner.md](design/runner.md) | Registration, slots, leases, supervision, sandbox, disk layout, credentials |
+| Delivery | [design/delivery.md](design/delivery.md) | Delivery job, inner loop, agent boundary, where mechanical work goes |
+| Roles | [design/roles.md](design/roles.md) | Role templates, briefs, results, Decisions |
+| Journeys | [design/journeys.md](design/journeys.md) | User-journey validation in VMs |
+| Budget | [design/budget.md](design/budget.md) | Usage, pacing, caps, caching rules, measures |
+| Human interface | [design/human-interface.md](design/human-interface.md) | API, CLI, MCP server, Approvals, notifications |
+| Deployment | [design/deployment.md](design/deployment.md) | Running the control plane in the home cluster |
+| Migration | [design/migration.md](design/migration.md) | Mapping from today's team, phases and exit tests |
+
+## Decisions
+
+| Decision | Status |
+| --- | --- |
+| The project is named katl-orchestrator and lives in `katl-dev/orchestrator`, separate from `katl-dev/katl` | Decided |
+| Written in Go | Decided |
+| The control plane runs in the maintainer's home cluster (`home-ops`) | Decided |
+| The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
+| No CRDs: the orchestrator keeps its own store, with GitHub and runners as sources of truth | Decided; CRDs for rebuildable state can be added later for `kubectl` |
+| Runners stay on local machines and are not pods | Assumed; not confirmed |
+
+## Risks
+
+- **Rules can't cover the odd cases the LLM leads handled.** Mitigation: Decision as the fallback for anything unclassified, and a weekly review of Decisions to promote common ones to rules.
+- **It's a system to maintain.** Mitigation: the first migration phase alone pays off; each later phase stands on its own and can be the last.
+- **Session affinity ties fix rounds to laptops.** Mitigation: push early, keep the PR complete, fall back to a fresh attempt.
+- **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated lane compares dollars per PR and merge rate, not just spend.
+- **A subscription's terms may not cover an unattended fleet of headless sessions.** This is unresolved for every harness account and gates the runner phase. A harness-agnostic agent layer limits the damage, because a role can move to another harness or to API billing by changing its profile.
+- **The interface is shaped by the first harness.** Mitigation: two real adapters and a fake one from the start, sharing one conformance suite.

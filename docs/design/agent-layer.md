@@ -1,0 +1,156 @@
+# Agent layer
+
+Status: proposal · Part of [katl-orchestrator](../north-star.md)
+
+The agent layer runs one attempt on one harness and reports what happened in harness-neutral terms. It is the only code that knows a harness's command line, files, output format or hooks. Without it, harness assumptions spread into the runner, the roles, the limits and the budget.
+
+## Requirement
+
+The runner must be able to start a bounded unit of agent work with an explicitly chosen harness, model and effort, obtain a result that satisfies the role's schema, observe usage while it runs, stop it at a limit and, where the harness allows, continue an earlier session. Controllers and the scheduler choose a role and never name a harness.
+
+Three constraints come from the rest of the system. The runner supervises attempts as systemd units that outlive it and writes their output to files ([runner.md](runner.md#supervision)), so the agent layer cannot own the process or hold state in memory. The runner builds the sandbox, so it must learn from the agent layer which paths and network destinations a harness needs. Harness sign-ins are subscriptions held on the runner, so the layer must drive the vendor's own harness and cannot substitute a direct API call for it.
+
+## Alternatives
+
+| Family | Verdict |
+| --- | --- |
+| Call provider APIs and run our own tool loop | Rejected. It rebuilds a harness, which is a non-goal, and cannot use subscription sign-ins. |
+| One launcher script per harness with a shared command-line contract (`codex-role` and a `claude-role` twin) | Rejected as the end state. The contract would live in shell in another repository, each script would parse and classify on its own, and the runner still could not read usage or sessions uniformly. |
+| A standard agent protocol (Agent Client Protocol) spoken by every harness through its adapter | Not chosen yet. It would delegate the interface to a standard, but whether it carries effort, usage, resume and structured results in headless use is unverified. It can later be one implementation of the interface below. |
+| A Go interface in the runner with one in-tree adapter per harness | Proposed. |
+
+## Terms
+
+- **Harness**: an agent runtime that runs a tool loop against a model, such as Claude Code or Codex.
+- **Profile**: how an attempt runs, written `harness/model/effort`, for example `claude/opus/medium` or `codex/sol/high`. The model part is an alias that configuration maps to a concrete model ID; the effort part is the harness's own vocabulary.
+- **Role**: what an attempt is for (implementer, reviewer, debugger). A role template fixes the instructions, result schema, access mode and limits, and names an ordered list of profiles ([roles.md](roles.md)).
+- **Adapter**: the implementation of the interface for one harness.
+
+## Interface
+
+An adapter is a pair of pure translations around a process the runner owns: from a spec to a launch, and from the harness's output stream to events.
+
+```go
+package agent
+
+// Profile selects how an attempt runs. Its text form is "harness/model/effort".
+type Profile struct {
+	Harness string
+	Model   string // alias, resolved to a model ID by configuration
+	Effort  string // one of the harness's Capabilities.Efforts
+}
+
+// Spec is everything an attempt needs. It carries no harness-specific field.
+type Spec struct {
+	Profile      Profile
+	Instructions string          // role instructions, identical across attempts of a role
+	Brief        string          // per-job text, placed last
+	LaunchDir    string          // fixed folder for this harness and role
+	Dirs         []Dir           // worktree and report folders, each read-only or read-write
+	Access       Access          // ReadOnly or Write
+	ResultSchema json.RawMessage // JSON Schema the result must satisfy
+	Resume       *Session        // earlier session to continue, if the harness can
+}
+
+type Harness interface {
+	Capabilities() Capabilities
+
+	// Prepare writes the harness's own files under spec.LaunchDir and returns
+	// the process to run. It starts nothing.
+	Prepare(Spec) (Launch, error)
+
+	// Decode translates the harness's output stream into events. The runner may
+	// restart and call it again from the start of the same stream, so decoding
+	// the same bytes must yield the same events.
+	Decode(stream io.Reader, emit func(Event) error) error
+}
+
+// Launch is what the runner executes inside the sandbox.
+type Launch struct {
+	Argv   []string
+	Env    []string
+	Stdin  []byte
+	Needs  SandboxNeeds // credential paths and network destinations the harness requires
+}
+```
+
+`Prepare` and `Decode` hold no process and no memory between calls, which is what lets a restarted runner adopt a running attempt by re-reading its stream file. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place.
+
+### Events
+
+| Event | Carries | Used for |
+| --- | --- | --- |
+| Session | Opaque session reference | Resume and session affinity |
+| Usage | Model ID, input, output, cache-read and cache-write tokens, cumulative | Spend caps, budget, dollars per PR |
+| Compaction | Count, summary where the harness exposes it | Compaction limit, hand-back |
+| Result | JSON document | The attempt's structured result |
+| End | Reason: done, failed, limit, timeout | Exit classification |
+
+Events carry tokens, not money. The orchestrator prices usage from one table keyed by model ID, so a harness's own cost estimate is never trusted and two harnesses running the same model are priced alike. A Usage event that names a model other than the profile's is recorded as a policy violation, which is how drift from harness-internal subagents becomes visible.
+
+### Capabilities and fallbacks
+
+A harness declares what it supports, and the runner applies one defined fallback for each missing capability. No controller branches on the harness.
+
+| Capability | When present | Fallback when absent |
+| --- | --- | --- |
+| Resume | A fix round continues the session on the runner that holds it | A fresh attempt with the hand-back and the last report |
+| Compaction events | The compaction limit stops the attempt; the last summary is the hand-back | No compaction limit; spend, round and runtime limits apply, and the hand-back is built from the reports |
+| Native structured result | The harness enforces the schema | The adapter states the schema in the prompt; the runner validates and allows one repair turn |
+| Streaming usage | The spend cap stops a running attempt | The cap is checked between rounds, with the runtime limit as the bound inside a round |
+| Read-only access | The harness refuses writes | The sandbox mounts the worktree read-only, which it does in either case |
+| Subagent control | Harness-internal subagents are disabled or pinned to the profile | Usage by another model is flagged from the events |
+
+Which capabilities each harness has is not recorded here, because it has not been verified against the current Claude Code and Codex command lines. Each adapter's issue establishes it.
+
+### Limits
+
+A compaction counter, such as one in a Claude Code `PreCompact` hook, is an effective stop for runaway attempts on a harness that has it. It is available as a capability, but it cannot be the limit the design depends on. The limits every attempt has are those the runner can enforce on any harness: a spend cap from priced usage, a runtime limit on the unit, and a round limit in the delivery loop. Stopping an attempt is always the runner stopping the unit, never the harness agreeing to stop.
+
+### Configuration
+
+Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
+
+```toml
+[models]
+"claude/opus" = "<model id>"
+"codex/sol"   = "<model id>"
+
+[roles.reviewer-risky]
+profiles = ["claude/fable/medium"]
+
+[roles.debugger]
+profiles = ["claude/sonnet/high", "claude/opus/medium"]   # escalation order
+```
+
+A role's profile list replaces the tiers in `policy.toml` and the per-role Codex defaults, and its order expresses escalation. A rule that two roles must not share a model family, such as an implementer and its reviewer, is a check on this file.
+
+### Instructions
+
+Role instructions are written once, harness-neutral, in the target repository, as `dev/agents/roles/*.md` are today. The adapter decides how its harness receives them: an instruction file in the launch folder, a prompt prefix or a flag. Commands an agent may call (`katl-check`, `katl-context`) are plain executables on `PATH`, which every harness can run and which add nothing to the request prefix.
+
+### Harness notes
+
+Behaviour specific to one harness is recorded here, with its adapter, and nowhere else.
+
+- Workers launch from one fixed folder per role with the worktree added as an extra directory, so the working folder, memory path and instruction file match across attempts and the startup prefix is shared. `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` is set.
+- Headless sessions are treated as main conversations and, on a subscription within plan usage, get the one-hour cache by default, so a fix round resumed within the hour reads its old cache.
+- Transcripts stay on the machine that ran them, so resume works only there. Copying a transcript to another runner is unverified and out of the first version.
+- A `PreCompact` hook can count compactions and stop the session; the last compaction summary in the transcript serves as the hand-back.
+
+The Codex adapter starts from `scripts/codex-role` in `katl-dev/katl`, which already selects model and effort explicitly, runs the job in a transient systemd unit with a cleared environment, and sets the sandbox by role.
+
+## Standalone use
+
+The agent layer is usable without the control plane: a command takes a profile, a role, a brief and a directory, runs one attempt and prints the result and usage as JSON. This is the first deliverable, because today's agents can call it in place of `scripts/codex-role`, which gives usage per attempt before any controller exists ([migration.md](migration.md)).
+
+## Testing
+
+One conformance suite runs against every adapter using recorded output streams, and asserts the event sequence, the usage totals and the end reason. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
+
+## Open questions
+
+- Does the Agent Client Protocol carry effort, usage, resume and structured results well enough to replace the per-harness adapters?
+- Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
+- Can runners read plan usage reliably from each harness, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
+- Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account.
