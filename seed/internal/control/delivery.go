@@ -634,6 +634,15 @@ func (s *Seed) writeHandback(n int, res roundsResult) {
 
 func branchName(n int) string { return fmt.Sprintf("seed/issue-%d", n) }
 
+// branchIssue is the inverse of branchName.
+func branchIssue(branch string) (int, bool) {
+	var n int
+	if _, err := fmt.Sscanf(branch, "seed/issue-%d", &n); err != nil || branchName(n) != branch {
+		return 0, false
+	}
+	return n, true
+}
+
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) > n {
