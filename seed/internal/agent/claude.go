@@ -1,0 +1,123 @@
+package agent
+
+import (
+	"encoding/json"
+	"io"
+	"path"
+	"sort"
+)
+
+// Claude drives Claude Code in print mode with a JSON event stream.
+//
+// Each attempt sees a configuration directory owned by the seed, not the
+// user's, so the user's hooks, plugins, MCP servers and instructions never
+// reach an attempt. Sessions accumulate there, which is what makes resume
+// work. The sign-in is the user's credentials file, mounted into it.
+type Claude struct {
+	Bin         string // absolute path under /nix/store
+	ConfigDir   string // host directory owned by the seed
+	Credentials string // host path of the user's .credentials.json
+}
+
+func (c *Claude) Name() string { return "claude" }
+
+func (c *Claude) Capabilities() Capabilities {
+	return Capabilities{Efforts: []string{"low", "medium", "high", "xhigh", "max"}, Resume: true}
+}
+
+func (c *Claude) Prepare(s Spec) (Launch, error) {
+	configDir := path.Join(HomeDir, ".claude")
+	argv := []string{
+		c.Bin, "-p",
+		"--output-format", "stream-json", "--verbose",
+		"--model", s.ModelID,
+		"--effort", s.Profile.Effort,
+		"--json-schema", string(s.ResultSchema),
+		// The sandbox is the boundary; permission prompts would only stall a
+		// headless attempt.
+		"--permission-mode", "bypassPermissions",
+		"--strict-mcp-config",
+		"--append-system-prompt", s.Instructions,
+	}
+	if s.Resume != "" {
+		argv = append(argv, "--resume", s.Resume)
+	}
+	return Launch{
+		Argv: argv,
+		Env: []string{
+			"CLAUDE_CONFIG_DIR=" + configDir,
+			"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
+			"DISABLE_AUTOUPDATER=1",
+		},
+		Stdin: []byte(s.Brief),
+		Needs: Needs{
+			Mounts: []Mount{
+				{Host: c.ConfigDir, Sandbox: configDir, Write: true},
+				{Host: c.Credentials, Sandbox: path.Join(configDir, ".credentials.json"), Write: true},
+			},
+			Network: true,
+		},
+	}, nil
+}
+
+type claudeLine struct {
+	Type             string          `json:"type"`
+	Subtype          string          `json:"subtype"`
+	SessionID        string          `json:"session_id"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	StructuredOutput json.RawMessage `json:"structured_output"`
+	ModelUsage       map[string]struct {
+		InputTokens              int64 `json:"inputTokens"`
+		OutputTokens             int64 `json:"outputTokens"`
+		CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
+		CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
+	} `json:"modelUsage"`
+}
+
+func (c *Claude) Decode(stream io.Reader, emit func(Event) error) error {
+	return decodeLines(stream, func(raw []byte) error {
+		var l claudeLine
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return nil
+		}
+		switch {
+		case l.Type == "system" && l.Subtype == "init":
+			return emit(Event{Kind: EventSession, Session: l.SessionID})
+		case l.Type == "system" && l.Subtype == "compact_boundary":
+			return emit(Event{Kind: EventCompaction})
+		case l.Type == "result":
+			return c.decodeResult(l, emit)
+		}
+		return nil
+	})
+}
+
+// decodeResult handles the final line. modelUsage is cumulative over the
+// session, including earlier runs of a resumed one.
+func (c *Claude) decodeResult(l claudeLine, emit func(Event) error) error {
+	models := make([]string, 0, len(l.ModelUsage))
+	for m := range l.ModelUsage {
+		models = append(models, m)
+	}
+	sort.Strings(models)
+	for _, m := range models {
+		u := l.ModelUsage[m]
+		if err := emit(Event{Kind: EventUsage, Usage: Usage{
+			Model: m, Input: u.InputTokens, Output: u.OutputTokens,
+			CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens,
+		}}); err != nil {
+			return err
+		}
+	}
+	if !l.IsError && len(l.StructuredOutput) > 0 && string(l.StructuredOutput) != "null" {
+		if err := emit(Event{Kind: EventResult, Result: l.StructuredOutput}); err != nil {
+			return err
+		}
+	}
+	end := Event{Kind: EventEnd, Failed: l.IsError}
+	if l.IsError {
+		end.Message = l.Subtype + ": " + l.Result
+	}
+	return emit(end)
+}

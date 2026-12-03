@@ -1,0 +1,169 @@
+// Package agent runs one attempt on one harness and reports what happened in
+// harness-neutral terms. It is the only seed package that knows a harness's
+// command line, files or output format.
+//
+// It is a small version of the agent layer in docs/design/agent-layer.md and
+// deliberately not that package: the seed must not fix an interface whose
+// design is still a proposal.
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// Fixed paths inside every sandbox. Prompts, sessions and outputs therefore
+// never carry a host path, so attempts on any machine share a cache prefix.
+const (
+	WorkDir   = "/work"   // the work item's worktree
+	LaunchDir = "/launch" // files an adapter writes for one attempt, read-only
+	HomeDir   = "/home/agent"
+)
+
+// Profile selects how an attempt runs. Its text form is "harness/model/effort",
+// where model is an alias that configuration maps to a model ID.
+type Profile struct {
+	Harness string
+	Model   string
+	Effort  string
+}
+
+func ParseProfile(s string) (Profile, error) {
+	parts := strings.Split(s, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return Profile{}, fmt.Errorf("profile %q: want harness/model/effort", s)
+	}
+	return Profile{Harness: parts[0], Model: parts[1], Effort: parts[2]}, nil
+}
+
+func (p Profile) String() string { return p.Harness + "/" + p.Model + "/" + p.Effort }
+
+// ModelAlias is the key of the model table: "harness/model".
+func (p Profile) ModelAlias() string { return p.Harness + "/" + p.Model }
+
+// Spec is everything an attempt needs. It carries no harness-specific field.
+type Spec struct {
+	Profile      Profile
+	ModelID      string // resolved from the profile's alias by configuration
+	Instructions string // role instructions, identical across attempts of a role
+	Brief        string // per-job text, placed last
+	ResultSchema json.RawMessage
+	Resume       string // session to continue; empty starts a new one
+	// LaunchHostDir is an empty host directory the adapter may write into. The
+	// sandbox mounts it read-only at LaunchDir.
+	LaunchHostDir string
+}
+
+type Harness interface {
+	Name() string
+	Capabilities() Capabilities
+	// Prepare writes the harness's own files under spec.LaunchHostDir and
+	// returns the process to run in the sandbox. It starts nothing.
+	Prepare(Spec) (Launch, error)
+	// Decode translates the harness's output stream into events. Decoding the
+	// same bytes always yields the same events.
+	Decode(stream io.Reader, emit func(Event) error) error
+}
+
+type Capabilities struct {
+	Efforts []string
+	Resume  bool
+}
+
+// Launch is what the runner executes inside the sandbox, with WorkDir as the
+// working directory.
+type Launch struct {
+	Argv  []string
+	Env   []string
+	Stdin []byte
+	Needs Needs
+}
+
+// Needs makes a harness's sandbox requirements data, so that the set of host
+// paths an agent can reach is declared here and nowhere else.
+type Needs struct {
+	Mounts  []Mount
+	Network bool
+}
+
+type Mount struct {
+	Host, Sandbox string
+	Write         bool
+}
+
+type EventKind int
+
+const (
+	EventSession EventKind = iota
+	EventUsage
+	EventCompaction
+	EventResult
+	EventEnd
+)
+
+type Event struct {
+	Kind    EventKind
+	Session string          // EventSession
+	Usage   Usage           // EventUsage
+	Result  json.RawMessage // EventResult
+	Failed  bool            // EventEnd: the harness reported an error
+	Message string          // EventEnd: the harness's error text
+}
+
+// Usage is cumulative for the whole session, including earlier runs of a
+// resumed session, for one model. Model is empty when the harness does not name
+// it, which means the profile's model.
+type Usage struct {
+	Model      string `json:"model,omitempty"`
+	Input      int64  `json:"input"` // excludes cache reads and writes
+	Output     int64  `json:"output"`
+	CacheRead  int64  `json:"cache_read"`
+	CacheWrite int64  `json:"cache_write"`
+}
+
+func (u Usage) Sub(v Usage) Usage {
+	return Usage{
+		Model:      u.Model,
+		Input:      max(u.Input-v.Input, 0),
+		Output:     max(u.Output-v.Output, 0),
+		CacheRead:  max(u.CacheRead-v.CacheRead, 0),
+		CacheWrite: max(u.CacheWrite-v.CacheWrite, 0),
+	}
+}
+
+// Price is dollars per million tokens of each kind.
+type Price struct {
+	Input      float64 `toml:"input"`
+	Output     float64 `toml:"output"`
+	CacheRead  float64 `toml:"cache_read"`
+	CacheWrite float64 `toml:"cache_write"`
+}
+
+func (p Price) Cost(u Usage) float64 {
+	return (float64(u.Input)*p.Input + float64(u.Output)*p.Output +
+		float64(u.CacheRead)*p.CacheRead + float64(u.CacheWrite)*p.CacheWrite) / 1e6
+}
+
+// decodeLines calls fn for each non-empty line of a JSON Lines stream. A line
+// that is not JSON is skipped: harnesses interleave diagnostics.
+func decodeLines(stream io.Reader, fn func(line []byte) error) error {
+	r := bufio.NewReader(stream)
+	for {
+		line, err := r.ReadBytes('\n')
+		line = bytes.TrimSpace(line)
+		if len(line) > 0 && json.Valid(line) {
+			if ferr := fn(line); ferr != nil {
+				return ferr
+			}
+		}
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("read stream: %w", err)
+		}
+	}
+}
