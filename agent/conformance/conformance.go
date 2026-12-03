@@ -17,10 +17,13 @@ import (
 // stream. It replays the stream on the same adapter to detect state left by the
 // first decode. Use independently derived cumulative counts in want to catch
 // incorrect totals even when the reported counts never decrease.
-func Check(t *testing.T, harness agent.Harness, stream []byte, want []agent.Event) {
+func Check(t *testing.T, harness agent.Harness, resume *agent.Session, stream []byte, want []agent.Event) {
 	t.Helper()
 
-	if err := check(harness.Decode, stream, want); err != nil {
+	decode := func(stream io.Reader, emit func(agent.Event) error) error {
+		return harness.Decode(resume, stream, emit)
+	}
+	if err := check(decode, stream, want); err != nil {
 		t.Error(err)
 	}
 }

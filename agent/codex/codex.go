@@ -1,0 +1,232 @@
+// Package codex adapts the Codex CLI to the agent harness contract.
+package codex
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/agent"
+)
+
+// Harness prepares and decodes non-interactive Codex attempts.
+type Harness struct {
+	executable string
+	home       string
+}
+
+var _ agent.Harness = (*Harness)(nil)
+
+// New takes the sandbox-visible paths to the CLI and its runner-managed home.
+func New(executable, home string) *Harness {
+	return &Harness{executable: executable, home: home}
+}
+
+func (*Harness) Capabilities() agent.Capabilities {
+	return agent.Capabilities{
+		Efforts:                []string{"low", "medium", "high", "xhigh", "max", "ultra"},
+		Resume:                 true,
+		NativeStructuredResult: true,
+		ReadOnlyAccess:         true,
+		SubagentControl:        true,
+	}
+}
+
+func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if !filepath.IsAbs(h.executable) || !filepath.IsAbs(h.home) || !filepath.IsAbs(spec.LaunchDir) {
+		return agent.Launch{}, errors.New("executable, home and launch directory must be absolute paths for Codex")
+	}
+	if strings.TrimSpace(spec.ModelID) == "" {
+		return agent.Launch{}, errors.New("resolved model ID is required for Codex")
+	}
+	if !slices.Contains(h.Capabilities().Efforts, spec.Profile.Effort) {
+		return agent.Launch{}, fmt.Errorf("unsupported Codex effort %q", spec.Profile.Effort)
+	}
+	if !json.Valid(spec.ResultSchema) {
+		return agent.Launch{}, errors.New("valid JSON result schema is required for Codex")
+	}
+
+	schema := filepath.Join(spec.LaunchDir, "result-schema.json")
+	argv := []string{
+		h.executable, "exec",
+		"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+		"--cd", spec.LaunchDir,
+		"--model=" + spec.ModelID,
+		"--output-schema", schema,
+		"-c", "model_reasoning_effort=" + spec.Profile.Effort,
+		"-c", "approval_policy=never",
+		"-c", "allow_login_shell=false",
+		"-c", "cli_auth_credentials_store=file",
+		"-c", "forced_login_method=chatgpt",
+		"-c", "features.multi_agent=false",
+		"-c", "features.multi_agent_v2=false",
+		"-c", "features.goals=false",
+		"-c", "features.hooks=false",
+	}
+	switch spec.Access {
+	case agent.ReadOnly:
+		argv = append(argv, "--sandbox", "read-only")
+	case agent.Write:
+		argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]")
+		for _, dir := range spec.Dirs {
+			if dir.Access == agent.Write {
+				argv = append(argv, "--add-dir", dir.Path)
+			}
+		}
+	default:
+		return agent.Launch{}, fmt.Errorf("unsupported Codex access %q", spec.Access)
+	}
+
+	prompt := spec.Instructions + "\n\n" + spec.Brief
+	if spec.Resume != nil {
+		previous, err := parseResume(*spec.Resume)
+		if err != nil {
+			return agent.Launch{}, err
+		}
+		argv = append(argv, "resume", "--", string(previous.ThreadID))
+		prompt = spec.Brief
+	}
+	argv = append(argv, "-")
+
+	if err := writeSchema(schema, spec.ResultSchema); err != nil {
+		return agent.Launch{}, fmt.Errorf("write Codex result schema: %w", err)
+	}
+	return agent.Launch{
+		Argv:  argv,
+		Env:   []string{"CODEX_HOME=" + h.home},
+		Stdin: []byte(prompt),
+		Needs: agent.SandboxNeeds{
+			CredentialPaths:     []string{filepath.Join(h.home, "auth.json")},
+			NetworkDestinations: []string{"chatgpt.com", "auth.openai.com"},
+		},
+	}, nil
+}
+
+func writeSchema(path string, schema json.RawMessage) error {
+	// A role shares one schema across attempts. Replace it atomically so a
+	// concurrent or repeated preparation cannot expose a partial schema.
+	file, err := os.CreateTemp(filepath.Dir(path), ".result-schema-*")
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(schema)
+	err = errors.Join(writeErr, file.Close())
+	if err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(file.Name()))
+	}
+	return nil
+}
+
+type record struct {
+	Type     string        `json:"type"`
+	ThreadID agent.Session `json:"thread_id"`
+	Item     struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"item"`
+	Usage *tokenUsage `json:"usage"`
+}
+
+type tokenUsage struct {
+	Input      int64 `json:"input_tokens"`
+	Output     int64 `json:"output_tokens"`
+	CacheRead  int64 `json:"cached_input_tokens"`
+	CacheWrite int64 `json:"cache_write_input_tokens"`
+}
+
+type resumeState struct {
+	ThreadID agent.Session `json:"thread_id"`
+	Usage    *tokenUsage   `json:"usage"`
+}
+
+func parseResume(resume agent.Session) (resumeState, error) {
+	var state resumeState
+	if err := json.Unmarshal([]byte(resume), &state); err != nil {
+		return resumeState{}, fmt.Errorf("decode Codex resume reference: %w", err)
+	}
+	if state.ThreadID == "" || state.Usage == nil {
+		return resumeState{}, errors.New("thread ID and usage baseline are required to resume Codex")
+	}
+	return state, nil
+}
+
+func (*Harness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
+	var previous resumeState
+	var baseline tokenUsage
+	if resume != nil {
+		var err error
+		previous, err = parseResume(*resume)
+		if err != nil {
+			return err
+		}
+		baseline = *previous.Usage
+	}
+
+	decoder := json.NewDecoder(stream)
+	var threadID agent.Session
+	var result json.RawMessage
+	for {
+		var line record
+		if err := decoder.Decode(&line); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("decode Codex event: %w", err)
+		}
+
+		switch line.Type {
+		case "thread.started":
+			threadID = line.ThreadID
+			if resume != nil && threadID != previous.ThreadID {
+				return fmt.Errorf("resumed Codex thread %q, expected %q", threadID, previous.ThreadID)
+			}
+			if err := emit(agent.Event{Kind: agent.EventSession, Session: threadID}); err != nil {
+				return err
+			}
+		case "item.completed":
+			if line.Item.Type == "agent_message" {
+				result = json.RawMessage(line.Item.Text)
+			}
+		case "turn.completed":
+			if line.Usage == nil || threadID == "" {
+				return errors.New("completed Codex turn is missing usage or thread ID")
+			}
+
+			// Subtract the preceding thread totals before pricing cached input separately.
+			input := line.Usage.Input - baseline.Input
+			usage := agent.Usage{
+				Output:     line.Usage.Output - baseline.Output,
+				CacheRead:  line.Usage.CacheRead - baseline.CacheRead,
+				CacheWrite: line.Usage.CacheWrite - baseline.CacheWrite,
+			}
+			if input < 0 || usage.Output < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 {
+				return errors.New("thread usage is below the Codex resume baseline")
+			}
+			usage.Input = max(input-usage.CacheRead-usage.CacheWrite, 0)
+			if err := emit(agent.Event{Kind: agent.EventUsage, Usage: usage}); err != nil {
+				return err
+			}
+			if !json.Valid(result) {
+				return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndFailed})
+			}
+			if err := emit(agent.Event{Kind: agent.EventResult, Result: result}); err != nil {
+				return err
+			}
+			state, err := json.Marshal(resumeState{ThreadID: threadID, Usage: line.Usage})
+			if err != nil {
+				return fmt.Errorf("encode Codex resume reference: %w", err)
+			}
+			next := agent.Session(state)
+			return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndDone, Resume: &next})
+		case "turn.failed":
+			return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndFailed})
+		}
+	}
+}

@@ -9,13 +9,14 @@ import (
 // Spec is everything an adapter needs to prepare an attempt.
 type Spec struct {
 	Profile      Profile
+	ModelID      string // concrete model ID resolved from the profile by configuration
 	Instructions string // role instructions shared by all attempts for the role
 	Brief        string // per-job text, placed last
 	LaunchDir    string // fixed folder for the harness and role
 	Dirs         []Dir  // worktree and report folders
 	Access       Access
 	ResultSchema json.RawMessage
-	Resume       *Session // nil starts a fresh session
+	Resume       *Session // reference from the previous End event, nil starts a fresh session
 }
 
 // Access is the mode requested for an attempt or a directory.
@@ -45,9 +46,9 @@ type Harness interface {
 	// and contents. The runner starts the process.
 	Prepare(Spec) (Launch, error)
 
-	// Decode emits the events in the output stream. The same bytes must yield
-	// the same events when a restarted runner reads the stream from the start.
-	Decode(stream io.Reader, emit func(Event) error) error
+	// Decode emits the events in the output stream. Replaying the same bytes
+	// with the attempt's original Spec.Resume must yield the same events.
+	Decode(resume *Session, stream io.Reader, emit func(Event) error) error
 }
 
 // Capabilities describes the supported effort values and optional features.
@@ -64,7 +65,7 @@ type Capabilities struct {
 // Launch describes what the runner executes inside the sandbox.
 type Launch struct {
 	Argv  []string
-	Env   []string
+	Env   []string // harness variables added to the runner's clean attempt environment
 	Stdin []byte
 	Needs SandboxNeeds
 }
@@ -96,11 +97,12 @@ type Event struct {
 	Compaction Compaction
 	Result     json.RawMessage
 	End        EndReason
+	Resume     *Session // optional continuation reference on End
 }
 
-// Usage records cumulative token counts for one model.
+// Usage records cumulative token counts for one model within this attempt.
 type Usage struct {
-	ModelID    string
+	ModelID    string // empty when the stream does not identify the model
 	Input      int64
 	Output     int64
 	CacheRead  int64

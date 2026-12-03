@@ -66,7 +66,7 @@ func TestFakeHarness(t *testing.T) {
 				t.Fatalf("fake harness replayed %q, want %q", stream, script)
 			}
 
-			conformance.Check(t, harness, stream, test.want)
+			conformance.Check(t, harness, nil, stream, test.want)
 		})
 	}
 }

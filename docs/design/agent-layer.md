@@ -43,13 +43,14 @@ type Profile struct {
 // Spec is everything an attempt needs. It carries no harness-specific field.
 type Spec struct {
 	Profile      Profile
+	ModelID      string          // concrete model ID resolved from the profile by configuration
 	Instructions string          // role instructions, identical across attempts of a role
 	Brief        string          // per-job text, placed last
 	LaunchDir    string          // fixed folder for this harness and role
 	Dirs         []Dir           // worktree and report folders, each read-only or read-write
 	Access       Access          // ReadOnly or Write
 	ResultSchema json.RawMessage // JSON Schema the result must satisfy
-	Resume       *Session        // earlier session to continue, if the harness can
+	Resume       *Session        // reference from the previous End event, nil starts a fresh session
 }
 
 type Harness interface {
@@ -59,34 +60,35 @@ type Harness interface {
 	// the process to run. It starts nothing.
 	Prepare(Spec) (Launch, error)
 
-	// Decode translates the harness's output stream into events. The runner may
-	// restart and call it again from the start of the same stream, so decoding
-	// the same bytes must yield the same events.
-	Decode(stream io.Reader, emit func(Event) error) error
+	// Decode translates the harness's output stream into events. Replaying the
+	// same bytes with the attempt's original Spec.Resume yields the same events.
+	Decode(resume *Session, stream io.Reader, emit func(Event) error) error
 }
 
 // Launch is what the runner executes inside the sandbox.
 type Launch struct {
 	Argv   []string
-	Env    []string
+	Env    []string // harness variables added to the runner's clean attempt environment
 	Stdin  []byte
 	Needs  SandboxNeeds // credential paths and network destinations the harness requires
 }
 ```
 
-`Prepare` and `Decode` hold no process and no memory between calls, which is what lets a restarted runner adopt a running attempt by re-reading its stream file. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place.
+`Prepare` and `Decode` hold no process and no memory between calls. The runner persists the attempt's original `Spec.Resume` with its stream so it can replay both after a restart. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place.
 
 ### Events
 
 | Event | Carries | Used for |
 | --- | --- | --- |
-| Session | Opaque session reference | Resume and session affinity |
-| Usage | Model ID, input, output, cache-read and cache-write tokens, cumulative | Spend caps, budget, dollars per PR |
+| Session | Opaque session identity | Session affinity |
+| Usage | Model ID, input, output, cache-read and cache-write tokens, cumulative within this attempt | Spend caps, budget, dollars per PR |
 | Compaction | Count, summary where the harness exposes it | Compaction limit, hand-back |
 | Result | JSON document | The attempt's structured result |
-| End | Reason: done, failed, limit, timeout | Exit classification |
+| End | Reason: done, failed, limit, timeout, with an optional opaque resume reference | Exit classification and continuation |
 
-Events carry tokens, not money. The orchestrator prices usage from one table keyed by model ID, so a harness's own cost estimate is never trusted and two harnesses running the same model are priced alike. A Usage event that names a model other than the profile's is recorded as a policy violation, which is how drift from harness-internal subagents becomes visible.
+The runner passes the `End` event's resume reference unchanged as `Spec.Resume` when continuing a session. If the preceding attempt yields no resume reference, the runner uses the fresh-attempt fallback. Each adapter accounts for any session-wide counters before emitting attempt usage.
+
+Events carry tokens, not money. The orchestrator prices usage from one table keyed by model ID, so a harness's own cost estimate is never trusted and two harnesses running the same model are priced alike. A Usage event that names a model other than the profile's is recorded as a policy violation, which is how drift from harness-internal subagents becomes visible. When the stream omits the model ID, the adapter leaves it empty and the runner attributes usage to the attempt's configured model.
 
 ### Capabilities and fallbacks
 
@@ -94,14 +96,14 @@ A harness declares what it supports, and the runner applies one defined fallback
 
 | Capability | When present | Fallback when absent |
 | --- | --- | --- |
-| Resume | A fix round continues the session on the runner that holds it | A fresh attempt with the hand-back and the last report |
+| Resume | A fix round with a resume reference continues the session on the runner that holds it | A fresh attempt with the hand-back and the last report |
 | Compaction events | The compaction limit stops the attempt; the last summary is the hand-back | No compaction limit; spend, round and runtime limits apply, and the hand-back is built from the reports |
 | Native structured result | The harness enforces the schema | The adapter states the schema in the prompt; the runner validates and allows one repair turn |
 | Streaming usage | The spend cap stops a running attempt | The cap is checked between rounds, with the runtime limit as the bound inside a round |
 | Read-only access | The harness refuses writes | The sandbox mounts the worktree read-only, which it does in either case |
 | Subagent control | Harness-internal subagents are disabled or pinned to the profile | Usage by another model is flagged from the events |
 
-Which capabilities each harness has is not recorded here, because it has not been verified against the current Claude Code and Codex command lines. Each adapter's issue establishes it.
+The [harness notes](#harness-notes) record the capabilities verified for each adapter.
 
 ### Limits
 
@@ -146,7 +148,22 @@ Behaviour specific to one harness is recorded here, with its adapter, and nowher
 - Transcripts stay on the machine that ran them, so resume works only there. Copying a transcript to another runner is unverified and out of the first version.
 - A `PreCompact` hook can count compactions and stop the session; the last compaction summary in the transcript serves as the hand-back.
 
-The Codex adapter starts from `scripts/codex-role` in `katl-dev/katl`, which already selects model and effort explicitly, runs the job in a transient systemd unit with a cleared environment, and sets the sandbox by role.
+#### Codex
+
+The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
+
+| Capability | Codex adapter |
+| --- | --- |
+| Resume | Yes. The adapter retains the thread ID and final usage totals in the resume reference after a successful attempt. `codex exec resume` uses that thread ID with the current schema and new brief. The runner retains the local session state. |
+| Compaction events | No. The CLI has compaction hooks, but `exec --json` does not expose compactions in its event stream. The adapter uses the report-based fallback. |
+| Native structured result | Yes. `--output-schema` applies to the final response. The adapter reads the final agent message on `turn.completed`. |
+| Streaming usage | No. The adapter subtracts the resume reference's baseline from the thread totals in `turn.completed` and emits usage for the attempt. The runtime limit applies during the turn. |
+| Read-only access | Yes. The adapter selects `read-only` for read-only roles and `workspace-write` with writable extra directories for write roles. |
+| Subagent control | Yes. The adapter disables `features.multi_agent` and `features.multi_agent_v2`. |
+
+The CLI documentation describes JSONL mode, schema-constrained output, and resume. The Codex CLI 0.172.0 event processor establishes which notifications reach JSONL and how it reports token totals. [Non-interactive mode](https://developers.openai.com/codex/noninteractive) · [JSONL event processor](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs) · [Feature flags](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/features/src/lib.rs)
+
+The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It declares `chatgpt.com` for model requests and `auth.openai.com` for OAuth refresh. The runner supplies a dedicated writable Codex home for the credential, its lock, and runner-local session state. Codex refreshes credentials in place and uses a sibling lock to coordinate commits. Sharing rotated credentials across separately staged copies is a runner design question. [Codex authentication](https://developers.openai.com/codex/auth) · [Model endpoint](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/model-provider-info/src/lib.rs) · [OAuth refresh](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/manager.rs) · [Credential storage lock](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/storage_commit.rs)
 
 ## Standalone use
 
