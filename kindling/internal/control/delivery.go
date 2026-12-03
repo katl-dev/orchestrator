@@ -714,7 +714,11 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	if a := o.ledger.author(head); a != nil {
 		authorFamily = s.family(a.Profile)
 	}
-	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, authorFamily, s.family)
+	previous := ""
+	if o.review != nil {
+		previous = o.review.Profile
+	}
+	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, authorFamily, previous, s.family)
 	started := time.Now()
 
 	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
@@ -824,7 +828,14 @@ func (s *Kindling) designJob(ctx context.Context, o observed) error {
 // is written first and a lost comment costs a repeated review.
 func (s *Kindling) planReviewJob(ctx context.Context, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
-	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, s.family(o.plan.Profile), s.family)
+	// The reviewer whose findings the plan answers judges it, when it may.
+	previous := ""
+	if o.plan.Review != nil {
+		previous = o.plan.Review.Profile
+	} else if o.review != nil {
+		previous = o.review.Profile
+	}
+	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, s.family(o.plan.Profile), previous, s.family)
 	started := time.Now()
 	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
 	if err != nil {

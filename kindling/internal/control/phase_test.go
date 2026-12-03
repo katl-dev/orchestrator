@@ -349,14 +349,30 @@ func TestChooseReviewer(t *testing.T) {
 	family := func(p string) string { return families[p] }
 	profiles := []string{"codex/sol/medium", "claude/opus/medium"}
 
-	if got := chooseReviewer(profiles, "anthropic", family); got != "codex/sol/medium" {
+	if got := chooseReviewer(profiles, "anthropic", "", family); got != "codex/sol/medium" {
 		t.Errorf("anthropic author reviewed by %s", got)
 	}
-	if got := chooseReviewer(profiles, "openai", family); got != "claude/opus/medium" {
+	if got := chooseReviewer(profiles, "openai", "", family); got != "claude/opus/medium" {
 		t.Errorf("openai author reviewed by %s", got)
 	}
-	if got := chooseReviewer(profiles, "", family); got != "codex/sol/medium" {
+	if got := chooseReviewer(profiles, "", "", family); got != "codex/sol/medium" {
 		t.Errorf("unknown author reviewed by %s", got)
+	}
+
+	// The previous reviewer stays even when it is not the first eligible
+	// profile, so a PR keeps one reviewer across rounds.
+	families["claude/sonnet/medium"] = "anthropic"
+	wide := []string{"claude/opus/medium", "claude/sonnet/medium", "codex/sol/medium"}
+	if got := chooseReviewer(wide, "openai", "claude/sonnet/medium", family); got != "claude/sonnet/medium" {
+		t.Errorf("previous reviewer replaced by %s", got)
+	}
+	// An author now in the previous reviewer's family forces a change.
+	if got := chooseReviewer(wide, "anthropic", "claude/sonnet/medium", family); got != "codex/sol/medium" {
+		t.Errorf("same-family previous reviewer kept: %s", got)
+	}
+	// A previous reviewer no longer configured is not used.
+	if got := chooseReviewer(profiles, "openai", "claude/sonnet/medium", family); got != "claude/opus/medium" {
+		t.Errorf("unconfigured previous reviewer kept: %s", got)
 	}
 }
 
