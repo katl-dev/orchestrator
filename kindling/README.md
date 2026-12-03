@@ -5,8 +5,8 @@ GitHub issues, and it is developing katl-orchestrator. It applies the
 [north star](../docs/north-star.md)'s principles in one local process, with
 none of the control plane, runners or store:
 
-- The control loop is code. Models are called only to implement an issue and to
-  review the result.
+- The control loop is code. Models are called only to implement an issue,
+  review the result and, when review rounds do not converge, plan the fix.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
 - Agents hold no authority. An attempt runs under bubblewrap and sees only its
@@ -15,8 +15,9 @@ none of the control plane, runners or store:
 - An attempt's environment comes from the commit's own development shell
   (`nix print-dev-env`), never from the host.
 - State lives on GitHub. Each issue's phase is derived from the issue, its
-  pull request, CI and two comments kindling rewrites in place: a ledger of
-  attempts on the issue and the latest review on the pull request. A restart
+  pull request, CI and comments kindling rewrites in place: a ledger of
+  attempts and the latest plan on the issue, and the latest review on the pull
+  request. A restart
   loses nothing but the attempts in flight.
 
 Nothing outside `kindling/` imports it, and it fixes no interface for the real
@@ -70,9 +71,10 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | CI running | Wait |
 | Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
 | Review asks for changes | Implement a fix, with the findings in the brief |
+| Reviews have asked for changes `limits.review_rounds` times since the last plan, or the reviewer returns `design` | The architect reads the change and the latest review and posts a plan on the issue. A reviewer from the other model family reviews the plan, and a rejected plan is revised, up to `limits.designs` architect attempts. The implementer then fixes the head following the agreed plan, and later reviews hold the change to it |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
-| Attempt limit, an agent's question or repeated harness failures | Label `kindling/stuck` and record why in the ledger |
+| Attempt or design limit, an agent's question or repeated harness failures | Label `kindling/stuck` and record why in the ledger |
 
 `kindling/stuck` holds the issue until you remove the label, which grants a fresh
 attempt allowance. To answer an implementer's question, comment on

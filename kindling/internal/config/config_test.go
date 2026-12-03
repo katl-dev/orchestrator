@@ -19,7 +19,7 @@ func TestExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" {
+	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RoleArchitect] == "" {
 		t.Error("role instructions not read")
 	}
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {

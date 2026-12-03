@@ -14,12 +14,13 @@ import (
 )
 
 // Kindling keeps what it must remember in comments it authors, one per kind,
-// rewritten in place: a ledger of attempts on the issue and the latest review
-// on the pull request. A restart rebuilds everything from them. A marker is
+// rewritten in place: a ledger of attempts and the latest plan on the issue, and
+// the latest review on the pull request. A restart rebuilds everything from them. A marker is
 // trusted only in a comment kindling's own gh user wrote.
 const (
 	kindLedger = "ledger"
 	kindReview = "review"
+	kindPlan   = "plan"
 )
 
 func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
@@ -67,11 +68,13 @@ const (
 	outcomeNoChanges    = "no_changes"    // implementer: reported done but changed nothing
 	outcomeChecksFailed = "checks_failed" // implementer: round limit reached with failing checks
 	outcomeNoProgress   = "no_progress"   // implementer: the same failure twice in a row
-	outcomeBlocked      = "blocked"       // implementer: asked the maintainer a question
+	outcomeBlocked      = "blocked"       // implementer or architect: asked the maintainer a question
 	outcomeFailed       = "failed"        // the harness failed or gave no valid result
 	outcomeTimeout      = "timeout"       // the runtime limit stopped it
 	outcomeApprove      = "approve"       // reviewer
 	outcomeChanges      = "changes"       // reviewer
+	outcomeDesign       = "design"        // reviewer: the fix needs a decision; an architect plans it
+	outcomePlanned      = "planned"       // architect: wrote a plan
 	outcomeStuck        = "stuck"         // not an attempt; see above
 	outcomeRebased      = "rebased"       // not an attempt: kindling rebased From onto the base without conflicts
 )
@@ -84,6 +87,7 @@ type Attempt struct {
 	Outcome string    `json:"outcome"`
 	Detail  string    `json:"detail,omitempty"` // question, failure or stuck reason
 	Rounds  int       `json:"rounds,omitempty"`
+	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed the plan, not a head
 	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
 	From    string    `json:"from,omitempty"` // rebased: the head before the rebase
 	EnvID   string    `json:"env,omitempty"`
@@ -135,14 +139,41 @@ func (l Ledger) trailingHarnessFailures() int {
 	return n
 }
 
-func (l Ledger) currentImplementerAttempts() int {
+// currentAttempts counts the attempts in role since the issue was last stuck.
+func (l Ledger) currentAttempts(role string) int {
 	n := 0
 	for _, a := range l.current() {
-		if a.Role == config.RoleImplementer {
+		if a.Role == role {
 			n++
 		}
 	}
 	return n
+}
+
+// rejectionsSinceDesign returns the verdicts of the reviews of heads that
+// rejected them since the last architect attempt, or since the issue was last
+// stuck, oldest first.
+func (l Ledger) rejectionsSinceDesign() []string {
+	var verdicts []string
+	for _, a := range l.current() {
+		switch {
+		case a.Role == config.RoleArchitect:
+			verdicts = nil
+		case a.Role == config.RoleReviewer && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
+			verdicts = append(verdicts, a.Outcome)
+		}
+	}
+	return verdicts
+}
+
+// lastPlanned returns the architect attempt that wrote the latest plan.
+func (l Ledger) lastPlanned() *Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if a := &l.Attempts[i]; a.Role == config.RoleArchitect && a.Outcome == outcomePlanned {
+			return a
+		}
+	}
+	return nil
 }
 
 // lastImplementer returns the latest implementer attempt since the issue was
@@ -205,12 +236,16 @@ func renderLedger(l Ledger) (string, error) {
 	b.WriteString("**Kindling ledger.** One line per attempt; kindling rewrites this comment.\n\n")
 	b.WriteString("| Started | Role | Profile | Outcome | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- |\n")
 	for _, a := range l.Attempts {
+		role := a.Role
+		if a.Plan {
+			role += " (plan)"
+		}
 		outcome := a.Outcome
 		if a.Detail != "" {
 			outcome += ": " + oneLine(a.Detail, 120)
 		}
 		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %d | $%.2f |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), a.Role, a.Profile, neutralise(outcome), a.Rounds, a.Cost)
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(outcome), a.Rounds, a.Cost)
 	}
 	fmt.Fprintf(&b, "\nTotal: $%.2f\n\n%s\n", l.totalSpend(), marker)
 	return b.String(), nil
@@ -239,9 +274,7 @@ func renderReview(r Review) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling review** of %s by `%s`: **%s**\n\n%s\n", shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
-	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "\n- **%s** `%s:%d`: %s", f.Severity, f.Path, f.Line, neutralise(oneLine(f.Body, 2000)))
-	}
+	writeFindings(&b, r.Findings)
 	fmt.Fprintf(&b, "\n\n%s\n", marker)
 	return b.String(), nil
 }
@@ -272,4 +305,44 @@ func shortSHA(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+func writeFindings(b *strings.Builder, findings []Finding) {
+	for _, f := range findings {
+		fmt.Fprintf(b, "\n- **%s**", f.Severity)
+		if f.Path != "" {
+			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
+		}
+		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
+	}
+}
+
+// Plan is the architect's latest plan for an issue and the review of it.
+// Started identifies the architect attempt that wrote it.
+type Plan struct {
+	Started time.Time `json:"started"`
+	Profile string    `json:"profile"`
+	Text    string    `json:"text"`
+	Review  *Review   `json:"review,omitempty"` // nil until the plan is reviewed
+}
+
+// agreed reports whether the plan's reviewer accepted it.
+func (p *Plan) agreed() bool {
+	return p != nil && p.Review != nil && p.Review.Verdict == outcomeApprove
+}
+
+func renderPlan(p Plan) (string, error) {
+	marker, err := encodeMarker(kindPlan, p)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Kindling plan** by `%s`. Kindling rewrites this comment.\n\n%s\n", p.Profile, neutralise(p.Text))
+	if r := p.Review; r != nil {
+		fmt.Fprintf(&b, "\n**Plan review** by `%s`: **%s**\n\n%s\n", r.Profile, r.Verdict, neutralise(r.Summary))
+		writeFindings(&b, r.Findings)
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "\n%s\n", marker)
+	return b.String(), nil
 }

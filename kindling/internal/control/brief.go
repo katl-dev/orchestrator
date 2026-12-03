@@ -59,6 +59,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			writeReview(&b, fix.review)
 		}
 	}
+	writeAgreedPlan(&b, o.plan)
 	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
 		if li := o.ledger.lastImplementer(); li != nil && li.Outcome != outcomeDone {
 			fmt.Fprintf(&b, "\n## Hand-back from the previous attempt\n\n%s\n", handback)
@@ -122,6 +123,7 @@ Review pull request #%d, which implements this issue. /work holds its head
 (%s), read-only, and it has passed the repository's checks. The change against
 the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
+	writeAgreedPlan(&b, o.plan)
 	if o.review == nil {
 		b.WriteString("\nThis is the first review of the pull request: report every blocking finding.\n")
 		return b.String(), nil
@@ -137,7 +139,57 @@ the default branch is in /launch/diff.patch.
 func writeReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
 	for _, f := range r.Findings {
-		fmt.Fprintf(b, "\n- %s `%s:%d`: %s", f.Severity, f.Path, f.Line, f.Body)
+		fmt.Fprintf(b, "\n- %s", f.Severity)
+		if f.Path != "" {
+			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
+		}
+		fmt.Fprintf(b, ": %s", f.Body)
 	}
 	b.WriteString("\n")
+}
+
+// writeAgreedPlan adds the plan the change is held to, once its reviewer has
+// accepted it.
+func writeAgreedPlan(b *strings.Builder, p *Plan) {
+	if p.agreed() {
+		fmt.Fprintf(b, "\n## Agreed plan\n\nAn architect wrote this plan and a reviewer accepted it.\n\n%s\n", strings.TrimSpace(p.Text))
+	}
+}
+
+// designBrief asks the architect to plan the fix of a rejected head. A revision
+// carries the earlier plan and its review.
+func (s *Kindling) designBrief(ctx context.Context, o observed) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	rejections := len(o.ledger.rejectionsSinceDesign())
+	fmt.Fprintf(&b, "\n# Task\n\nPull request #%d implements this issue. /work holds its head (%s), read-only, and /launch/diff.patch its change against the default branch. %d reviews in a row have rejected it. Plan how to fix it.\n", o.pr.Number, o.pr.Head.SHA, rejections)
+	if o.review != nil {
+		fmt.Fprintf(&b, "\n## Latest review, of %s: %s\n", shortSHA(o.review.Head), o.review.Verdict)
+		writeReview(&b, o.review)
+	}
+	if o.plan != nil && o.plan.Review != nil && !o.plan.agreed() {
+		fmt.Fprintf(&b, "\n## Your earlier plan\n\nThe reviewer did not accept it. Revise it to settle the review below.\n\n%s\n\n## Review of the earlier plan\n", strings.TrimSpace(o.plan.Text))
+		writeReview(&b, o.plan.Review)
+	}
+	return b.String(), nil
+}
+
+func (s *Kindling) planReviewBrief(ctx context.Context, o observed) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, "\n# Task\n\nReview an architect's plan, not a change. Pull request #%d implements this issue; /work holds its head (%s), read-only, and /launch/diff.patch its change. Review rounds on it did not converge, so the architect planned the fix below. Judge whether an implementer following the plan would settle the review's blocking findings and resolve the issue within the repository's rules.\n", o.pr.Number, o.pr.Head.SHA)
+	if o.review != nil {
+		fmt.Fprintf(&b, "\n## Latest review, of %s\n", shortSHA(o.review.Head))
+		writeReview(&b, o.review)
+	}
+	fmt.Fprintf(&b, "\n## The plan\n\n%s\n", strings.TrimSpace(o.plan.Text))
+	return b.String(), nil
 }
