@@ -36,7 +36,7 @@ The role instructions are read from that checkout when the seed starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
 change to `seed/` takes effect only when you rebuild it.
 
-It needs `gh` signed in as the maintainer, `git`, `nix` and `bwrap` on `PATH`,
+It needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
 and each configured harness installed from Nix and signed in. It logs to
 stdout. While it runs:
 
@@ -71,7 +71,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
-| Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks |
+| Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
 | Attempt limit, an agent's question or repeated harness failures | Label `seed/stuck` and record why in the ledger |
 
 `seed/stuck` holds the issue until you remove the label, which grants a fresh

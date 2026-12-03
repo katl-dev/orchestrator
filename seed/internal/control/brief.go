@@ -44,7 +44,7 @@ func (s *Seed) implementBrief(ctx context.Context, o observed, fix *fixInput) (s
 	if fix == nil {
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
 	} else {
-		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else.\n", o.pr.Number)
+		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
 		if o.ledger.rebasedTo(fix.head) {
 			b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
 		}

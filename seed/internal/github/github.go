@@ -232,13 +232,30 @@ func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {
 	return cmp.BehindBy > 0, nil
 }
 
-// Merge squash-merges a pull request only while its head is still head, so a
-// push after the decision to merge makes it fail instead of merging untested
-// code. A repeat after a lost response fails because the pull request is
-// already merged, which the next observation shows.
-func (c *Client) Merge(ctx context.Context, n int, head string) error {
-	_, err := c.api(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.Repo, n), map[string]any{"sha": head, "merge_method": "squash"})
+// Merge squash-merges a pull request with the given commit title and message,
+// only while its head is still head, so a push after the decision to merge
+// makes it fail instead of merging untested code. A repeat after a lost
+// response fails because the pull request is already merged, which the next
+// observation shows.
+func (c *Client) Merge(ctx context.Context, n int, head, title, message string) error {
+	_, err := c.api(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.Repo, n), map[string]any{
+		"sha": head, "merge_method": "squash", "commit_title": title, "commit_message": message,
+	})
 	return err
+}
+
+// CommitMessage returns a commit's full message.
+func (c *Client) CommitMessage(ctx context.Context, sha string) (string, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/commits/%s", c.Repo, sha), nil)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	return r.Commit.Message, json.Unmarshal(out, &r)
 }
 
 // CreatePR opens a pull request. GitHub allows one open pull request per head

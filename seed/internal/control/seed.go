@@ -222,7 +222,12 @@ func (s *Seed) reconcile(ctx context.Context, n int) error {
 				return err
 			}
 		}
-		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA); err != nil {
+		msg, err := s.gh.CommitMessage(ctx, o.pr.Head.SHA)
+		if err != nil {
+			return err
+		}
+		title, body := squashMessage(msg, n, o.pr.Number)
+		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body); err != nil {
 			return err
 		}
 		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
