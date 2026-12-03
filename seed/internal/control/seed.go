@@ -1,0 +1,473 @@
+// Package control is the seed's control loop: it observes each selected issue
+// on GitHub, derives one next step, takes it and requeues. Models are called
+// only inside the implement and review jobs.
+package control
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/katl-dev/orchestrator/seed/internal/agent"
+	"github.com/katl-dev/orchestrator/seed/internal/config"
+	"github.com/katl-dev/orchestrator/seed/internal/github"
+)
+
+type Seed struct {
+	cfg       *config.Config
+	gh        *github.Client
+	ws        *workspace
+	harnesses map[string]agent.Harness
+	log       *slog.Logger
+
+	self          string   // the gh user the seed acts as
+	authors       []string // whose text may reach a model
+	defaultBranch string
+
+	queue *queue
+	slots chan struct{}
+
+	mu      sync.Mutex
+	running map[int]*job       // runtime state: jobs in flight, lost on restart
+	status  map[int]IssueState // the last decision per issue, for the API
+	waiting map[int]bool       // issues that found no free slot
+}
+
+type job struct {
+	Kind    string    `json:"kind"`
+	Started time.Time `json:"started"`
+}
+
+// IssueState is what the API reports for one issue.
+type IssueState struct {
+	Number  int       `json:"number"`
+	Title   string    `json:"title"`
+	Action  string    `json:"action"`
+	Reason  string    `json:"reason"`
+	Spend   float64   `json:"spend"`
+	Job     *job      `json:"job,omitempty"`
+	Updated time.Time `json:"updated"`
+}
+
+func New(cfg *config.Config, harnesses map[string]agent.Harness, log *slog.Logger) *Seed {
+	return &Seed{
+		cfg:       cfg,
+		gh:        &github.Client{Repo: cfg.Repo},
+		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
+		harnesses: harnesses,
+		log:       log,
+		queue:     newQueue(),
+		slots:     make(chan struct{}, cfg.Slots),
+		running:   map[int]*job{},
+		status:    map[int]IssueState{},
+		waiting:   map[int]bool{},
+	}
+}
+
+// SocketPath returns where the seed for stateDir serves its API. A Unix socket
+// path is limited to about 100 bytes, which a state directory can exceed, so
+// the socket lives in the runtime directory under a name derived from the
+// state directory, and the state directory is the fallback.
+func SocketPath(stateDir string) string {
+	runtime := os.Getenv("XDG_RUNTIME_DIR")
+	if runtime == "" {
+		return filepath.Join(stateDir, "seed.sock")
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(stateDir)))
+	return filepath.Join(runtime, "katl-seed-"+hex.EncodeToString(sum[:])[:12]+".sock")
+}
+
+// Run reconciles until ctx is cancelled. One seed per state directory: the
+// lock file holds a flock for the process's lifetime, so a second seed fails
+// to start instead of doubling every side effect.
+func (s *Seed) Run(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(s.cfg.StateDir, "seed.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }() // releases the flock
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another seed holds %s: %w", lock.Name(), err)
+	}
+
+	if s.self, err = s.gh.Self(ctx); err != nil {
+		return err
+	}
+	s.authors = s.cfg.Issues.Authors
+	if len(s.authors) == 0 {
+		s.authors = []string{s.self}
+	}
+	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
+		return err
+	}
+	if err := s.ws.sync(ctx); err != nil {
+		return err
+	}
+	s.log.Info("seed started", "repo", s.cfg.Repo, "as", s.self, "labels", s.cfg.Issues.Labels, "slots", s.cfg.Slots)
+
+	srv, err := s.serve()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srv.Close() }()
+
+	go s.resyncLoop(ctx)
+	for {
+		n, ok := s.queue.get(ctx)
+		if !ok {
+			s.log.Info("seed stopping; jobs in flight are abandoned and restart from GitHub next time")
+			return nil
+		}
+		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
+			s.log.Error("reconcile", "issue", n, "err", err)
+		}
+	}
+}
+
+func (s *Seed) resyncLoop(ctx context.Context) {
+	t := time.NewTicker(s.cfg.PollInterval.Duration)
+	defer t.Stop()
+	for {
+		s.resync(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// resync queues every selected issue. The queue deduplicates, so a resync
+// during a burst of job completions adds no work.
+func (s *Seed) resync(ctx context.Context) {
+	issues, err := s.gh.OpenIssues(ctx, s.cfg.Issues.Labels)
+	if err != nil {
+		s.log.Error("list issues", "err", err)
+		return
+	}
+	for _, i := range issues {
+		if !slices.Contains(s.authors, i.User.Login) {
+			continue
+		}
+		s.queue.add(i.Number)
+	}
+}
+
+// reconcile takes at most one step for an issue. It never waits on a job: a
+// job runs in its own goroutine and requeues the issue when it ends.
+func (s *Seed) reconcile(ctx context.Context, n int) error {
+	s.mu.Lock()
+	if j := s.running[n]; j != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	o, err := s.observe(ctx, n)
+	if err != nil {
+		return err
+	}
+	act := derive(o, s.cfg.Limits)
+	s.setStatus(o, act, nil)
+	s.log.Info("reconcile", "issue", n, "action", act.kind.String(), "reason", act.reason)
+
+	switch act.kind {
+	case actNone, actWait:
+		return nil
+	case actHold:
+		return s.ensureStuckRecorded(ctx, n, "labelled "+labelStuck)
+	case actStuck:
+		// The label goes first: once it is set, every later reconcile holds the
+		// issue, and actHold completes the ledger if this one stops here.
+		if err := s.gh.AddLabel(ctx, n, labelStuck); err != nil {
+			return err
+		}
+		return s.ensureStuckRecorded(ctx, n, act.reason)
+	case actMarkReady:
+		return s.gh.MarkReady(ctx, o.pr.Number)
+	case actOpenPR:
+		return s.ensurePR(ctx, o.issue, "")
+	case actImplement:
+		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+	case actReview:
+		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
+	}
+	return fmt.Errorf("unhandled action %v", act.kind)
+}
+
+// start runs a job if a slot is free. Otherwise the issue waits for the next
+// slot to free, which requeues every waiting issue.
+func (s *Seed) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+	n := o.issue.Number
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		s.mu.Lock()
+		s.waiting[n] = true
+		s.mu.Unlock()
+		s.log.Info("no free slot", "issue", n, "job", kind)
+		return nil
+	}
+	j := &job{Kind: kind, Started: time.Now()}
+	s.mu.Lock()
+	s.running[n] = j
+	s.mu.Unlock()
+	s.setStatus(o, act, j)
+
+	go func() {
+		err := run(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
+		}
+		<-s.slots
+		s.mu.Lock()
+		delete(s.running, n)
+		waiting := s.waiting
+		s.waiting = map[int]bool{}
+		s.mu.Unlock()
+		if err == nil {
+			s.queue.add(n)
+		}
+		// A failed job leaves its issue to the next resync, so a persistent
+		// failure such as a broken flake retries once per poll interval
+		// instead of in a loop.
+		for w := range waiting {
+			s.queue.add(w)
+		}
+	}()
+	return nil
+}
+
+// observe reads everything derive needs from GitHub.
+func (s *Seed) observe(ctx context.Context, n int) (observed, error) {
+	var o observed
+	var err error
+	if o.issue, err = s.gh.Issue(ctx, n); err != nil {
+		return o, err
+	}
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return o, err
+	}
+	if _, err := findMarker(comments, s.self, kindLedger, &o.ledger); err != nil {
+		return o, err
+	}
+	if o.branchHead, err = s.ws.remoteHead(ctx, branchName(n)); err != nil {
+		return o, err
+	}
+	pr, err := s.gh.PRForBranch(ctx, branchName(n))
+	if err != nil {
+		return o, err
+	}
+	if pr == nil || (pr.State != "open" && !pr.Merged) {
+		return o, nil
+	}
+	o.pr = pr
+	if pr.Merged {
+		return o, nil
+	}
+
+	prComments, err := s.gh.Comments(ctx, pr.Number)
+	if err != nil {
+		return o, err
+	}
+	var r Review
+	if found, err := findMarker(prComments, s.self, kindReview, &r); err != nil {
+		return o, err
+	} else if found {
+		o.review = &r
+	}
+	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
+	if err != nil {
+		return o, err
+	}
+	o.ci, o.ciFailed = summariseCI(runs)
+	return o, nil
+}
+
+// summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
+// job counts as neither passing nor failing.
+func summariseCI(runs []github.Job) (ciState, []github.Job) {
+	if len(runs) == 0 {
+		return ciNone, nil
+	}
+	var failed []github.Job
+	pending := false
+	for _, r := range runs {
+		switch {
+		case r.Status != "completed":
+			pending = true
+		case r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "action_required":
+			failed = append(failed, r)
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return ciFailure, failed
+	case pending:
+		return ciPending, nil
+	}
+	return ciSuccess, nil
+}
+
+// appendAttempt adds one line to the issue's ledger. The ledger is read again
+// first, so it never overwrites an entry written since the job observed it.
+func (s *Seed) appendAttempt(ctx context.Context, n int, a Attempt) error {
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return err
+	}
+	var l Ledger
+	if _, err := findMarker(comments, s.self, kindLedger, &l); err != nil {
+		return err
+	}
+	l.Attempts = append(l.Attempts, a)
+	body, err := renderLedger(l)
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindLedger), body)
+}
+
+// ensureStuckRecorded writes a stuck entry unless the ledger already ends with
+// one, so repeating it is a no-op.
+func (s *Seed) ensureStuckRecorded(ctx context.Context, n int, reason string) error {
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return err
+	}
+	var l Ledger
+	if _, err := findMarker(comments, s.self, kindLedger, &l); err != nil {
+		return err
+	}
+	if last := l.last(); last != nil && last.Outcome == outcomeStuck {
+		return nil
+	}
+	s.log.Warn("issue stuck; it needs the maintainer", "issue", n, "reason", reason)
+	return s.appendAttempt(ctx, n, Attempt{Role: "seed", Outcome: outcomeStuck, Detail: reason, Started: time.Now()})
+}
+
+func (s *Seed) setStatus(o observed, act action, j *job) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status[o.issue.Number] = IssueState{
+		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
+		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(),
+	}
+}
+
+// Status is the API's view of the seed.
+type Status struct {
+	Repo      string       `json:"repo"`
+	Slots     int          `json:"slots"`
+	SlotsUsed int          `json:"slots_used"`
+	Issues    []IssueState `json:"issues"`
+}
+
+func (s *Seed) snapshot() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: len(s.running)}
+	for _, is := range s.status {
+		if j := s.running[is.Number]; j != nil {
+			is.Job = j
+		} else {
+			is.Job = nil
+		}
+		st.Issues = append(st.Issues, is)
+	}
+	sort.Slice(st.Issues, func(i, j int) bool { return st.Issues[i].Number < st.Issues[j].Number })
+	return st
+}
+
+// serve answers the API on a Unix socket that only the seed's user can reach.
+func (s *Seed) serve() (*http.Server, error) {
+	path := SocketPath(s.cfg.StateDir)
+	// The flock in Run proves no other seed owns this socket.
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.snapshot())
+	})
+	mux.HandleFunc("POST /resync", func(w http.ResponseWriter, r *http.Request) {
+		go s.resync(context.WithoutCancel(r.Context()))
+		w.WriteHeader(http.StatusAccepted)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("api", "err", err)
+		}
+	}()
+	return srv, nil
+}
+
+// queue is a set of issue numbers in arrival order: adding a queued issue again
+// does nothing.
+type queue struct {
+	mu    sync.Mutex
+	items []int
+	set   map[int]bool
+	ready chan struct{}
+}
+
+func newQueue() *queue { return &queue{set: map[int]bool{}, ready: make(chan struct{}, 1)} }
+
+func (q *queue) add(n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.set[n] {
+		return
+	}
+	q.set[n] = true
+	q.items = append(q.items, n)
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+func (q *queue) get(ctx context.Context) (int, bool) {
+	for {
+		q.mu.Lock()
+		if len(q.items) > 0 {
+			n := q.items[0]
+			q.items = q.items[1:]
+			delete(q.set, n)
+			q.mu.Unlock()
+			return n, true
+		}
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-q.ready:
+		}
+	}
+}

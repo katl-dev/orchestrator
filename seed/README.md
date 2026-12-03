@@ -1,0 +1,85 @@
+# seed
+
+The seed is a disposable, single-process orchestrator that develops
+katl-orchestrator until katl-orchestrator can develop itself. It applies the
+[north star](../docs/north-star.md)'s principles in one local process, with
+none of the control plane, runners or store:
+
+- The control loop is code. Models are called only to implement an issue and to
+  review the result.
+- Every model call is one bounded attempt with an explicit `harness/model/effort`
+  profile, a brief and a result checked against a JSON Schema.
+- Agents hold no authority. An attempt runs under bubblewrap and sees only its
+  worktree, its harness's sign-in and `/nix/store`. The seed itself commits,
+  pushes, opens pull requests and posts findings.
+- An attempt's environment comes from the commit's own development shell
+  (`nix print-dev-env`), never from the host.
+- State lives on GitHub. Each issue's phase is derived from the issue, its
+  pull request, CI and two comments the seed rewrites in place: a ledger of
+  attempts on the issue and the latest review on the pull request. A restart
+  loses nothing but the attempts in flight.
+
+Nothing outside `seed/` imports it, and it fixes no interface for the real
+packages. Delete it once the runner and the WorkItem controller can take over.
+
+## Running it
+
+From a checkout of this repository:
+
+```
+nix develop path:. -c go build -o ~/.local/bin/katl-seed ./seed
+cp seed/seed.example.toml seed/seed.toml   # ignored by version control; edit it
+katl-seed run -config seed/seed.toml
+```
+
+The role instructions are read from that checkout when the seed starts, never
+from the commit an attempt works on. The built binary is what runs, so a merged
+change to `seed/` takes effect only when you rebuild it.
+
+It needs `gh` signed in as the maintainer, `git`, `nix` and `bwrap` on `PATH`,
+and each configured harness installed from Nix and signed in. It logs to
+stdout. While it runs:
+
+```
+katl-seed status -config seed/seed.toml   # what each issue is waiting for
+katl-seed resync -config seed/seed.toml   # look at GitHub now
+```
+
+Label an issue `seed/ready` (or whatever `issues.labels` says) to hand it to
+the seed. Remove the label to take it back.
+
+## What it does with an issue
+
+On each pass, the seed works out the issue's next step from GitHub, takes at
+most one step and moves on. Waiting on CI or on you costs nothing.
+
+| What GitHub shows | Next step |
+| --- | --- |
+| No pull request on `seed/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the check command, with up to `limits.rounds` fix rounds that resume the same session |
+| Checks pass | The seed commits with the agent's message, pushes the branch and opens a draft pull request |
+| CI failing on the head | Implement a fix, with the failing job's log in the brief |
+| CI running | Wait |
+| Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's |
+| Review asks for changes | Implement a fix, with the findings in the brief |
+| Approved and green | Mark the pull request ready; you merge it |
+| Spend cap, attempt limit, an agent's question or repeated harness failures | Label `seed/stuck` and record why in the ledger |
+
+`seed/stuck` holds the issue until you remove the label, which grants a fresh
+attempt and spend allowance. To answer an implementer's question, comment on
+the issue and remove the label: comments from allowed authors go into every
+brief.
+
+## Known gaps
+
+These are the review findings in [runner.md](../docs/design/runner.md) that the
+seed does not close:
+
+- An attempt has the whole network when it has any, because a filtering proxy is
+  out of scope. Checks run with no network.
+- The model sign-in is readable inside the attempt. For Codex the whole
+  `CODEX_HOME` is mounted, including its global `AGENTS.md`.
+- Attempts are child processes, so stopping the seed abandons them. The next run
+  starts them again from GitHub, which costs the abandoned attempt's tokens.
+- Prices for Codex models in the example configuration are placeholders.
+- A branch that conflicts with the default branch is not rebased; resolve it
+  yourself.

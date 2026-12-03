@@ -37,3 +37,6 @@ go.work.sum
 .direnv/
 result
 result-*
+
+# The seed's local configuration
+seed/seed.toml
