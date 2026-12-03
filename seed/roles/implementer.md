@@ -50,7 +50,12 @@ End with the structured result:
 - `summary`: two to five sentences for the pull request: what changed and why.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
   number and no prefix.
-- `commit_body`: the commit body as prose paragraphs explaining why. No
-  trailers; the orchestrator adds the issue reference.
+- `commit_body`: the commit body as prose paragraphs explaining why, without
+  hard line breaks; the orchestrator wraps it. No trailers; the orchestrator
+  adds the issue reference.
+
+The commit message is the one the change merges with. In a fix or a conflict
+resolution, the summary and commit message replace the earlier ones, so they
+describe the pull request's whole change, not the fix.
 - `question`: when blocked, the one question and the options you see; otherwise
   empty.

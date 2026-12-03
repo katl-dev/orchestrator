@@ -507,7 +507,10 @@ func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
 		return s.appendAttempt(ctx, n, rec)
 	}
 
-	msg := strings.TrimSpace(res.result.CommitSubject) + "\n\n" + strings.TrimSpace(res.result.CommitBody) + fmt.Sprintf("\n\nRefs #%d\n", n)
+	msg, err := commitMessage(ctx, res.result.CommitSubject, res.result.CommitBody, n)
+	if err != nil {
+		return fail(err)
+	}
 	head, err := s.ws.commit(ctx, d.work, msg)
 	if err != nil {
 		return fail(err)
