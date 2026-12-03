@@ -287,6 +287,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "design", func(ctx context.Context) error { return s.designJob(ctx, o) })
 	case actReviewPlan:
 		return s.start(ctx, o, act, "review-plan", func(ctx context.Context) error { return s.planReviewJob(ctx, o) })
+	case actRecheck:
+		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheckJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
 }

@@ -533,3 +533,42 @@ func TestAuthorFollowsFixedRebases(t *testing.T) {
 		t.Error("rebasedTo should hold for the fixed rebase and not for the implementer's head")
 	}
 }
+
+// A head a mechanical rebase made from a reviewed head is rechecked cheaply;
+// anything else, or a head the rechecker would not vouch for, is reviewed.
+func TestDeriveRecheck(t *testing.T) {
+	wrote := impl(outcomeDone, "h1", 1)
+	resolved := Attempt{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"}
+	fixed := Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "h2", Head: "h3"}
+	recheck := func(outcome, head string) Attempt {
+		return Attempt{Role: config.RoleRechecker, Outcome: outcome, Head: head}
+	}
+	at := func(head string, ledger ...Attempt) observed {
+		return observed{
+			issue: openIssue(), pr: openPR(head, false), ci: ciSuccess,
+			review: &Review{Head: "h1", Verdict: outcomeApprove}, ledger: Ledger{Attempts: ledger},
+		}
+	}
+	tests := []struct {
+		name string
+		o    observed
+		want actionKind
+	}{
+		{"a resolved rebase of the reviewed head is rechecked", at("h2", wrote, resolved), actRecheck},
+		{"a fix on top of a resolved rebase is rechecked", at("h3", wrote, resolved, fixed), actRecheck},
+		{"a head the rechecker found stale is reviewed", at("h2", wrote, resolved, recheck(outcomeStale, "h2")), actReview},
+		{"a head whose recheck failed to run is reviewed", at("h2", wrote, resolved, recheck(outcomeFailed, "h2")), actReview},
+		{"a stale verdict on another head does not count", at("h3", wrote, resolved, recheck(outcomeStale, "h2"), fixed), actRecheck},
+		// The implementer's head is a new change, whatever it was based on.
+		{"an implementer's head is reviewed", at("h2", wrote, impl(outcomeDone, "h2", 1)), actReview},
+		// A failed resolution pushed nothing and names no head.
+		{"a head no rebase produced is reviewed", at("h2", wrote, Attempt{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"}), actReview},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := derive(tt.o, testLimits); got.kind != tt.want {
+				t.Errorf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
+			}
+		})
+	}
+}

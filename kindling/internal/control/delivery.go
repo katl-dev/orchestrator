@@ -67,7 +67,22 @@ var (
     "question": {"type": "string"}
   }
 }`)
+
+	recheckerSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["holds", "stale"]},
+    "summary": {"type": "string"}
+  }
+}`)
 )
+
+type recheckerResult struct {
+	Verdict string `json:"verdict"`
+	Summary string `json:"summary"`
+}
 
 type architectResult struct {
 	Status   string `json:"status"`
@@ -129,6 +144,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleArchitect:   architectSchema,
 		config.RoleResolver:    implementerSchema,
 		config.RoleFixer:       implementerSchema,
+		config.RoleRechecker:   recheckerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -853,6 +869,67 @@ func (s *Kindling) planReviewJob(ctx context.Context, o observed) error {
 		return err
 	}
 	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindPlan), body)
+}
+
+// recheckJob asks a cheap model whether the review of a head still holds for
+// the head a mechanical rebase made from it, by comparing the change as
+// reviewed with the change now. A review that holds is carried over;
+// otherwise the ledger records why and the head gets a full review. The ledger
+// is written first, so a lost comment costs a repeated recheck.
+func (s *Kindling) recheckJob(ctx context.Context, o observed) error {
+	n, head, reviewed := o.issue.Number, o.pr.Head.SHA, o.review.Head
+	profile := escalate(o.ledger, config.RoleRechecker, s.cfg.Roles[config.RoleRechecker].Profiles)
+	started := time.Now()
+	work, env, current, err := s.readOnlyCheckout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started}
+	before, err := s.ws.git(ctx, work, nil, "diff", "origin/"+s.defaultBranch+"..."+reviewed)
+	if err != nil {
+		// Without the reviewed change there is nothing to compare: review in full.
+		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
+		return s.appendAttempt(ctx, n, rec)
+	}
+	changes, err := s.ws.interdiff(ctx, work, "origin/"+s.defaultBranch, reviewed, head)
+	if err != nil {
+		return err
+	}
+	brief, err := s.recheckBrief(ctx, o)
+	if err != nil {
+		return err
+	}
+	files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
+	run, err := s.runAgent(ctx, n, config.RoleRechecker, profile, env, work, brief, "", nil, files)
+	if err != nil {
+		return err
+	}
+
+	rec.Session, rec.Outcome, rec.Detail = run.session, run.outcome, run.detail
+	rec.Cost, rec.SessionUsage, rec.OtherModels = run.cost, run.usage, run.other
+	var result recheckerResult
+	if run.outcome == "" {
+		if err := json.Unmarshal(run.result, &result); err != nil {
+			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		} else {
+			rec.Outcome, rec.Detail = result.Verdict, result.Summary
+		}
+	}
+	if err := s.appendAttempt(ctx, n, rec); err != nil {
+		return err
+	}
+	if rec.Outcome != outcomeHolds {
+		return nil
+	}
+	r := *o.review
+	r.Head = head
+	r.Summary = fmt.Sprintf("Carried over from %s: `%s` found that kindling's rebase onto the base kept the change. %s\n\n%s",
+		shortSHA(reviewed), profile, result.Summary, r.Summary)
+	body, err := renderReview(r)
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads

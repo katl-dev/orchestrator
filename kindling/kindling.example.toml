@@ -108,3 +108,9 @@ instructions = "roles/fixer.md"
 # If it fails, the rebase is pushed as it is and the implementer fixes what CI
 # reports.
 profiles = ["claude/sonnet/medium", "codex/sol/low"]
+
+[roles.rechecker]
+instructions = "roles/rechecker.md"
+# Decides whether a review still holds after the resolver or the fixer changed
+# how the PR applies. A head it is unsure of gets a full review.
+profiles = ["claude/sonnet/low", "codex/luna/low"]

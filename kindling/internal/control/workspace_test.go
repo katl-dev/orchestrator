@@ -253,3 +253,39 @@ func TestAmendAndDiscard(t *testing.T) {
 		t.Errorf("discard moved HEAD to %s", got)
 	}
 }
+
+// A rebase that moved the base but kept the change has an empty interdiff,
+// and one that changed a line of the change shows exactly that line.
+func TestInterdiff(t *testing.T) {
+	r := newGitRepo(t)
+	pr := r.commit("kindling/issue-1", map[string]string{"a.txt": "one\ntwo\nthree changed\n"}, "pr")
+	r.commit("main", map[string]string{"a.txt": "zero\none\ntwo\nthree\n", "b.txt": "b moved\n"}, "main moves")
+	r.fetch()
+	ctx := context.Background()
+	work, err := r.ws.checkout(ctx, 1, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clean, err := r.ws.rebase(ctx, work, "origin/main"); err != nil || !clean {
+		t.Fatalf("rebase: clean=%v err=%v", clean, err)
+	}
+	// The base gained a line next to the change, so the full patches differ
+	// in context, line numbers and blob hashes, not in the change.
+	if got, err := r.ws.interdiff(ctx, work, "origin/main", pr, "HEAD"); err != nil || got != "" {
+		t.Errorf("same change on a new base: interdiff = %q, %v; want empty", got, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("zero\none\ntwo\nthree changed again\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ws.amend(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.ws.interdiff(ctx, work, "origin/main", pr, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "-+three changed\n") || !strings.Contains(got, "++three changed again\n") {
+		t.Errorf("interdiff should show the changed line of the change:\n%s", got)
+	}
+}
