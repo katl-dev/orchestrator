@@ -58,6 +58,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
 | No pull request on `seed/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the check command, with up to `limits.rounds` fix rounds that resume the same session |
 | Checks pass | The seed commits with the agent's message, pushes the branch and opens a draft pull request |
+| The PR conflicts with the default branch | Rebase it. A clean rebase is pushed by the seed and keeps the review. Otherwise the implementer resolves the conflict markers in the PR's change replayed onto the default branch, and the result is reviewed again |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief |
 | CI running | Wait |
 | Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's |
@@ -82,5 +83,6 @@ seed does not close:
 - Attempts are child processes, so stopping the seed abandons them. The next run
   starts them again from GitHub, which costs the abandoned attempt's tokens.
 - Prices for Codex models in the example configuration are placeholders.
-- A branch that conflicts with the default branch is not rebased; resolve it
-  yourself.
+- A PR is rebased only when GitHub reports a conflict. A change that merges
+  cleanly but breaks with what has landed since its CI ran is caught by CI on
+  the default branch, not by the seed.

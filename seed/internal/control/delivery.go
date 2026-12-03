@@ -328,10 +328,9 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 	}
 }
 
-// implementJob runs one implementer attempt and, if the checks pass, pushes its
-// commit and opens or updates the pull request.
+// implementJob implements the issue, or fixes what CI or the review reported on
+// the PR head.
 func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
-	n := o.issue.Number
 	profile, resume := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
 	if act.fix != nil {
@@ -339,54 +338,151 @@ func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
 	} else {
 		resume = "" // fresh work has nothing to continue
 	}
-	started := time.Now()
-
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	work, err := s.ws.checkout(ctx, n, base)
+	work, err := s.ws.checkout(ctx, o.issue.Number, base)
 	if err != nil {
 		return err
-	}
-	env, err := sandbox.LoadEnv(ctx, work)
-	if err != nil {
-		return err
-	}
-	if len(s.cfg.Commands.Prepare) > 0 {
-		ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return s.appendAttempt(ctx, n, Attempt{
-				Role: config.RoleImplementer, Profile: profile, Outcome: outcomeFailed,
-				Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
-			})
-		}
 	}
 	brief, err := s.implementBrief(ctx, o, act.fix)
 	if err != nil {
 		return err
 	}
+	return s.deliver(ctx, o, delivery{work: work, expected: expected, profile: profile, resume: resume, brief: brief})
+}
 
-	baseline := o.ledger.sessionBaseline(resume)
-	p, _ := s.cfg.Profile(profile)
+// rebaseJob brings a conflicting PR onto its base. A clean rebase is the
+// seed's own step and keeps the review, because the change is the same. A
+// conflict goes to the implementer, whose result is a new change to review.
+func (s *Seed) rebaseJob(ctx context.Context, o observed) error {
+	n, head, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
+	if err := s.ws.sync(ctx); err != nil {
+		return err
+	}
+	work, err := s.ws.checkout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	clean, err := s.ws.rebase(ctx, work, base)
+	if err != nil {
+		return err
+	}
+	if clean {
+		return s.finishCleanRebase(ctx, o, work)
+	}
+
+	patch, err := s.ws.diff(ctx, work, base)
+	if err != nil {
+		return err
+	}
+	if work, err = s.ws.checkout(ctx, n, base); err != nil {
+		return err
+	}
+	conflicted, err := s.ws.replay(ctx, work, head)
+	if err != nil {
+		return err
+	}
+	brief, err := s.conflictBrief(ctx, o, conflicted)
+	if err != nil {
+		return err
+	}
+	profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
+	return s.deliver(ctx, o, delivery{
+		work: work, expected: head, profile: profile, brief: brief,
+		conflicted: conflicted, files: map[string]string{"pr.patch": patch},
+	})
+}
+
+// finishCleanRebase pushes a rebase that needed no resolution. The ledger
+// records it before the review moves, so a crash in between leaves a head
+// whose author is still known and whose review is simply redone.
+func (s *Seed) finishCleanRebase(ctx context.Context, o observed, work string) error {
+	n, from := o.issue.Number, o.pr.Head.SHA
+	head, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if err := s.ws.push(ctx, work, branchName(n), from); err != nil {
+		return err
+	}
+	if err := s.appendAttempt(ctx, n, Attempt{Role: "seed", Outcome: outcomeRebased, Head: head, From: from, Started: time.Now()}); err != nil {
+		return err
+	}
+	s.log.Info("rebased without conflicts", "issue", n, "from", shortSHA(from), "to", shortSHA(head))
+	if o.review == nil || o.review.Head != from {
+		return nil
+	}
+	r := *o.review
+	r.Head = head
+	r.Summary = fmt.Sprintf("Carried over from %s, which the seed rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
+	body, err := renderReview(r)
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
+}
+
+// delivery is one implementer attempt on a prepared worktree.
+type delivery struct {
+	work     string // the worktree, already at the attempt's starting point
+	expected string // the branch's commit the push must replace; "" when it must not exist
+	profile  string
+	resume   string
+	brief    string
+	// conflicted lists files that held conflict markers when the attempt
+	// started; a marker left in one fails the checks.
+	conflicted []string
+	files      map[string]string // extra files for the launch folder
+}
+
+// deliver runs the implementer with check-and-fix rounds and, if the checks
+// pass, commits, pushes and opens or updates the pull request.
+func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
+	n := o.issue.Number
+	started := time.Now()
+	env, err := sandbox.LoadEnv(ctx, d.work)
+	if err != nil {
+		return err
+	}
+	if len(s.cfg.Commands.Prepare) > 0 {
+		ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, d.work, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return s.appendAttempt(ctx, n, Attempt{
+				Role: config.RoleImplementer, Profile: d.profile, Outcome: outcomeFailed,
+				Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
+			})
+		}
+	}
+
+	baseline := o.ledger.sessionBaseline(d.resume)
+	p, _ := s.cfg.Profile(d.profile)
 	res, err := rounds{
 		max: s.cfg.Limits.Rounds,
 		attempt: func(brief, resume string) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, config.RoleImplementer, profile, env, work, brief, resume, baseline, nil)
+			run, err := s.runAgent(ctx, n, config.RoleImplementer, d.profile, env, d.work, brief, resume, baseline, d.files)
 			baseline = run.usage
 			return run, err
 		},
 		check: func() (bool, string, error) {
-			return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, work, false)
+			markers, err := conflictMarkers(d.work, d.conflicted)
+			if err != nil {
+				return false, "", err
+			}
+			if len(markers) > 0 {
+				return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
+			}
+			return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, d.work, false)
 		},
 		overSpend: func(spent float64) bool { return o.ledger.currentSpend()+spent >= s.cfg.Limits.IssueSpend },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
-	}.run(brief, resume)
+	}.run(d.brief, d.resume)
 
 	rec := Attempt{
-		Role: config.RoleImplementer, Profile: profile, Session: res.run.session,
+		Role: config.RoleImplementer, Profile: d.profile, Session: res.run.session,
 		Outcome: res.outcome, Detail: res.detail, Rounds: res.rounds, EnvID: env.ID,
 		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other,
 	}
@@ -408,7 +504,7 @@ func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
 	}
 
 	msg := strings.TrimSpace(res.result.CommitSubject) + "\n\n" + strings.TrimSpace(res.result.CommitBody) + fmt.Sprintf("\n\nRefs #%d\n", n)
-	head, err := s.ws.commit(ctx, work, msg)
+	head, err := s.ws.commit(ctx, d.work, msg)
 	if err != nil {
 		return fail(err)
 	}
@@ -416,7 +512,7 @@ func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
 		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		return s.appendAttempt(ctx, n, rec)
 	}
-	if err := s.ws.push(ctx, work, branchName(n), expected); err != nil {
+	if err := s.ws.push(ctx, d.work, branchName(n), d.expected); err != nil {
 		return fail(err)
 	}
 	// The ledger names the pushed head before the pull request exists, so a

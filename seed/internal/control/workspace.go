@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -110,6 +111,55 @@ func (w *workspace) push(ctx context.Context, dir, branch, expected string) erro
 	ref := "refs/heads/" + branch
 	_, err := w.git(ctx, dir, nil, "push", "origin", "HEAD:"+ref, "--force-with-lease="+ref+":"+expected)
 	return err
+}
+
+// rebase replays dir's commits onto onto. It reports false, with dir back at
+// its starting commit, when a commit does not apply cleanly.
+func (w *workspace) rebase(ctx context.Context, dir, onto string) (bool, error) {
+	if _, err := w.git(ctx, dir, nil, "rebase", onto); err != nil {
+		if _, aerr := w.git(ctx, dir, nil, "rebase", "--abort"); aerr != nil {
+			return false, fmt.Errorf("%w; abort: %w", err, aerr)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// replay applies the whole change of commit, from its merge base with dir's
+// HEAD, onto dir's worktree without committing, and returns the files left
+// with conflict markers. One combined change gives the resolver one set of
+// conflicts, where a rebase would stop once per commit.
+func (w *workspace) replay(ctx context.Context, dir, commit string) ([]string, error) {
+	_, mergeErr := w.git(ctx, dir, nil, "merge", "--squash", commit)
+	out, err := w.git(ctx, dir, nil, "diff", "--name-only", "--diff-filter=U")
+	if err != nil {
+		return nil, err
+	}
+	conflicted := strings.Fields(out)
+	if mergeErr != nil && len(conflicted) == 0 {
+		return nil, mergeErr
+	}
+	return conflicted, nil
+}
+
+// conflictMarkers returns "file:line" for each line in files, relative to dir,
+// that is still a conflict marker.
+func conflictMarkers(dir string, files []string) ([]string, error) {
+	var found []string
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(dir, f))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // resolved by deleting the file
+		} else if err != nil {
+			return nil, err
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "<<<<<<< ") || strings.HasPrefix(line, ">>>>>>> ") || line == "=======" || line == "<<<<<<<" || line == ">>>>>>>" {
+				found = append(found, fmt.Sprintf("%s:%d", f, i+1))
+			}
+		}
+	}
+	return found, nil
 }
 
 // remoteHead returns the commit branch points at on GitHub, or "" when the

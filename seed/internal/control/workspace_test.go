@@ -1,0 +1,172 @@
+package control
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// gitRepo is a local stand-in for GitHub: an origin repository, and a seed
+// workspace whose mirror was cloned from it.
+type gitRepo struct {
+	t      *testing.T
+	origin string
+	ws     *workspace
+}
+
+func newGitRepo(t *testing.T) *gitRepo {
+	t.Helper()
+	// The tests see no user or system git configuration, as on CI.
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+	} {
+		t.Setenv(k, v)
+	}
+	root := t.TempDir()
+	r := &gitRepo{t: t, origin: filepath.Join(root, "origin"), ws: &workspace{root: filepath.Join(root, "state")}}
+	r.run("", "init", "-q", "-b", "main", r.origin)
+	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\n", "b.txt": "b\n"}, "base")
+	r.run("", "clone", "-q", "--bare", r.origin, r.ws.mirror())
+	r.run(r.ws.mirror(), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	return r
+}
+
+func (r *gitRepo) run(dir string, args ...string) string {
+	r.t.Helper()
+	if dir != "" {
+		args = append([]string{"-C", dir}, args...)
+	}
+	cmd := exec.Command("git", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit writes files on branch in origin and returns the new commit.
+func (r *gitRepo) commit(branch string, files map[string]string, msg string) string {
+	r.t.Helper()
+	if branch != "main" {
+		if r.run(r.origin, "branch", "--list", branch) == "" {
+			r.run(r.origin, "branch", branch, "main")
+		}
+		r.run(r.origin, "checkout", "-q", branch)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(r.origin, name), []byte(content), 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	r.run(r.origin, "add", "-A")
+	r.run(r.origin, "commit", "-q", "-m", msg)
+	sha := r.run(r.origin, "rev-parse", "HEAD")
+	if branch != "main" {
+		r.run(r.origin, "checkout", "-q", "main")
+	}
+	return sha
+}
+
+func (r *gitRepo) fetch() { r.run(r.ws.mirror(), "fetch", "-q", "origin") }
+
+func TestRebaseClean(t *testing.T) {
+	r := newGitRepo(t)
+	pr := r.commit("seed/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
+	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\nfour\n"}, "main moves")
+	r.fetch()
+	ctx := context.Background()
+
+	work, err := r.ws.checkout(ctx, 1, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, err := r.ws.rebase(ctx, work, "origin/main")
+	if err != nil || !clean {
+		t.Fatalf("clean=%v err=%v", clean, err)
+	}
+	// The rebased head holds both changes, on top of the new main.
+	if got := r.run(work, "show", "HEAD:b.txt") + "|" + r.run(work, "show", "HEAD:a.txt"); got != "b changed|one\ntwo\nthree\nfour" {
+		t.Errorf("rebased content = %q", got)
+	}
+	if parent, main := r.run(work, "rev-parse", "HEAD^"), r.run(work, "rev-parse", "origin/main"); parent != main {
+		t.Errorf("rebased onto %s, want %s", parent, main)
+	}
+}
+
+func TestConflictIsReplayedForResolution(t *testing.T) {
+	r := newGitRepo(t)
+	pr := r.commit("seed/issue-1", map[string]string{"a.txt": "one\nTWO from the PR\nthree\n", "c.txt": "new file\n"}, "pr")
+	r.commit("main", map[string]string{"a.txt": "one\nTWO from main\nthree\n"}, "main moves")
+	r.fetch()
+	ctx := context.Background()
+
+	work, err := r.ws.checkout(ctx, 1, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, err := r.ws.rebase(ctx, work, "origin/main")
+	if err != nil || clean {
+		t.Fatalf("clean=%v err=%v, want a conflict", clean, err)
+	}
+	// A failed rebase must leave the worktree where it started, not mid-rebase.
+	if head := r.run(work, "rev-parse", "HEAD"); head != pr {
+		t.Errorf("after the failed rebase HEAD = %s, want %s", head, pr)
+	}
+
+	if work, err = r.ws.checkout(ctx, 1, "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	conflicted, err := r.ws.replay(ctx, work, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(conflicted, []string{"a.txt"}) {
+		t.Errorf("conflicted = %v, want [a.txt]", conflicted)
+	}
+	// The PR's non-conflicting change is applied alongside the conflict.
+	if b, err := os.ReadFile(filepath.Join(work, "c.txt")); err != nil || string(b) != "new file\n" {
+		t.Errorf("c.txt = %q, %v", b, err)
+	}
+	markers, err := conflictMarkers(work, conflicted)
+	if err != nil || len(markers) != 3 {
+		t.Errorf("markers = %v, %v; want the three marker lines of one conflict", markers, err)
+	}
+
+	// Once resolved, the change commits as one commit on top of main.
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("one\nTWO from both\nthree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if markers, _ := conflictMarkers(work, conflicted); len(markers) != 0 {
+		t.Errorf("markers after resolution: %v", markers)
+	}
+	head, err := r.ws.commit(ctx, work, "resolved")
+	if err != nil || head == "" {
+		t.Fatalf("commit: %q, %v", head, err)
+	}
+	if parent, main := r.run(work, "rev-parse", "HEAD^"), r.run(work, "rev-parse", "origin/main"); parent != main {
+		t.Errorf("resolution's parent = %s, want main %s", parent, main)
+	}
+	if files := r.run(work, "show", "--name-only", "--format=", "HEAD"); files != "a.txt\nc.txt" {
+		t.Errorf("resolution changes %q, want a.txt and c.txt", files)
+	}
+}
+
+func TestConflictMarkers(t *testing.T) {
+	dir := t.TempDir()
+	content := "keep\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> abc\nlooks like ======= but is not\n"
+	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := conflictMarkers(dir, []string{"f.go", "deleted.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"f.go:2", "f.go:4", "f.go:6"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

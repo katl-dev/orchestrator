@@ -33,6 +33,7 @@ type observed struct {
 	pr         *github.PR
 	branchHead string // the seed branch's commit, or empty when it does not exist
 	blockedBy  []int  // open issues GitHub records as blocking this one; read only while there is no PR
+	conflict   bool   // the open PR conflicts with its base
 	ledger     Ledger
 	review     *Review // the latest review, of whichever head
 	ci         ciState
@@ -50,10 +51,11 @@ const (
 	actOpenPR                      // the branch holds a finished attempt but no PR
 	actReview                      // run the reviewer on the PR head
 	actMarkReady                   // approved and green: take the PR out of draft
+	actRebase                      // the PR conflicts with its base: rebase it, resolving conflicts if needed
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "mark-ready"}[k]
+	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "mark-ready", "rebase"}[k]
 }
 
 type action struct {
@@ -104,6 +106,13 @@ func derive(o observed, limits config.Limits) action {
 	head := o.pr.Head.SHA
 	reviewed := o.review != nil && o.review.Head == head
 	switch {
+	case o.conflict:
+		// Neither CI nor a review of this head says anything about the change
+		// once it no longer applies to the base.
+		if n := o.ledger.currentImplementerAttempts(); n >= limits.Attempts {
+			return action{kind: actStuck, reason: fmt.Sprintf("PR #%d conflicts with its base after %d implementer attempts", o.pr.Number, n)}
+		}
+		return action{kind: actRebase, reason: fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number)}
 	case o.ci == ciFailure:
 		fix := &fixInput{head: head, ci: o.ciFailed}
 		if reviewed && o.review.Verdict == outcomeChanges {

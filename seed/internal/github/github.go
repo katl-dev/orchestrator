@@ -55,6 +55,16 @@ type PR struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	MergedAt *string `json:"merged_at"`
+	// Set only by PR, which reads one pull request: GitHub computes
+	// mergeability on demand and leaves it null until it has.
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeable_state"` // dirty when it conflicts with its base
+}
+
+// Conflicts reports whether GitHub found a conflict with the base. Unknown
+// mergeability counts as no conflict.
+func (p *PR) Conflicts() bool {
+	return p.Mergeable != nil && !*p.Mergeable && p.MergeableState == "dirty"
 }
 
 type Comment struct {
@@ -185,6 +195,20 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 		}
 	}
 	return found, nil
+}
+
+// PR reads one pull request, including its mergeability.
+func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/pulls/%d", c.Repo, n), nil)
+	if err != nil {
+		return nil, err
+	}
+	var p PR
+	if err := json.Unmarshal(out, &p); err != nil {
+		return nil, err
+	}
+	p.Merged = p.MergedAt != nil
+	return &p, nil
 }
 
 // BlockedBy lists the issues GitHub records as blocking issue n.

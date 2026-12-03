@@ -166,6 +166,23 @@ func TestDerive(t *testing.T) {
 			want: actReview,
 		},
 		{
+			name: "a conflict outranks CI and an approval",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), conflict: true, ci: ciFailure,
+				review: &Review{Head: "h1", Verdict: outcomeApprove},
+			},
+			want: actRebase,
+		},
+		{
+			name: "a conflict at the attempt limit goes to the maintainer",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", true), conflict: true,
+				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1)}},
+			},
+			want:   actStuck,
+			reason: "conflicts",
+		},
+		{
 			// Reviewer failures count against no other limit.
 			name: "a harness that keeps failing makes the issue stuck",
 			o: observed{
@@ -245,6 +262,24 @@ func TestChooseImplementer(t *testing.T) {
 	_, r := chooseImplementer(Ledger{Attempts: []Attempt{withSession(impl(outcomeDone, "h1", 1), "s1")}}, profiles, func(string) bool { return false })
 	if r != "" {
 		t.Errorf("resumed %q on a harness without resume", r)
+	}
+}
+
+// A clean rebase changes the head, not the change, so the reviewer must still
+// differ from the family that wrote it.
+func TestAuthorFollowsCleanRebases(t *testing.T) {
+	codexWrote := Attempt{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"}
+	l := Ledger{Attempts: []Attempt{
+		codexWrote,
+		{Role: config.RoleReviewer, Profile: "claude/opus/medium", Outcome: outcomeApprove, Head: "h1"},
+		{Role: "seed", Outcome: outcomeRebased, From: "h1", Head: "h2"},
+		{Role: "seed", Outcome: outcomeRebased, From: "h2", Head: "h3"},
+	}}
+	if a := l.author("h3"); a == nil || a.Profile != "codex/sol/medium" {
+		t.Errorf("author(h3) = %+v, want the codex attempt", a)
+	}
+	if a := l.author("unknown"); a != nil {
+		t.Errorf("author(unknown) = %+v", a)
 	}
 }
 

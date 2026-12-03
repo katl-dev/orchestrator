@@ -207,6 +207,8 @@ func (s *Seed) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
 		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
+	case actRebase:
+		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
@@ -292,6 +294,12 @@ func (s *Seed) observe(ctx context.Context, n int) (observed, error) {
 		return o, nil
 	}
 
+	// The list endpoint omits mergeability; reading the PR alone has it.
+	if full, err := s.gh.PR(ctx, pr.Number); err != nil {
+		return o, err
+	} else {
+		o.conflict = full.Conflicts()
+	}
 	prComments, err := s.gh.Comments(ctx, pr.Number)
 	if err != nil {
 		return o, err

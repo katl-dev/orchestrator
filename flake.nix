@@ -16,6 +16,7 @@
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
+            git
             go
             gofumpt
             golangci-lint

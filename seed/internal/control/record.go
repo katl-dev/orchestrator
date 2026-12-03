@@ -74,6 +74,7 @@ const (
 	outcomeApprove      = "approve"       // reviewer
 	outcomeChanges      = "changes"       // reviewer
 	outcomeStuck        = "stuck"         // not an attempt; see above
+	outcomeRebased      = "rebased"       // not an attempt: the seed rebased From onto the base without conflicts
 )
 
 // Attempt is one ledger line.
@@ -85,6 +86,7 @@ type Attempt struct {
 	Detail  string    `json:"detail,omitempty"` // question, failure or stuck reason
 	Rounds  int       `json:"rounds,omitempty"`
 	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
+	From    string    `json:"from,omitempty"` // rebased: the head before the rebase
 	EnvID   string    `json:"env,omitempty"`
 	Cost    float64   `json:"cost"`
 	Started time.Time `json:"started"`
@@ -165,11 +167,19 @@ func (l Ledger) lastImplementer() *Attempt {
 }
 
 // author returns the attempt that pushed head, or nil.
+// A clean rebase changes the head but not the change, so the author of a
+// rebased head is the author of the head it was rebased from.
 func (l Ledger) author(head string) *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
-		if a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head == head {
+		if a.Head != head {
+			continue
+		}
+		switch {
+		case a.Role == config.RoleImplementer && a.Outcome == outcomeDone:
 			return a
+		case a.Outcome == outcomeRebased && a.From != head:
+			return l.author(a.From)
 		}
 	}
 	return nil
