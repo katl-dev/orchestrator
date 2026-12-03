@@ -261,7 +261,6 @@ type rounds struct {
 	max       int
 	attempt   func(brief, resume string) (agentRun, error)
 	check     func() (bool, string, error)
-	overSpend func(spent float64) bool
 	canResume bool
 }
 
@@ -313,9 +312,6 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 			return res, nil
 		case res.rounds >= r.max:
 			res.outcome, res.detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.rounds)
-			return res, nil
-		case r.overSpend(res.cost):
-			res.outcome, res.detail = outcomeSpendLimit, fmt.Sprintf("$%.2f spent in this attempt", res.cost)
 			return res, nil
 		}
 		prevReport = report
@@ -486,7 +482,6 @@ func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
 			}
 			return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, d.work, false)
 		},
-		overSpend: func(spent float64) bool { return o.ledger.currentSpend()+spent >= s.cfg.Limits.IssueSpend },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
 	}.run(d.brief, d.resume)
 

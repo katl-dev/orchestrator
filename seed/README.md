@@ -45,6 +45,12 @@ katl-seed status -config seed/seed.toml   # what each issue is waiting for
 katl-seed resync -config seed/seed.toml   # look at GitHub now
 ```
 
+Spend is reported, never enforced. Each attempt's cost, priced from the
+harness's token usage and the configured model prices, is in the `attempt
+ended` log line and the issue's ledger comment, and `status` totals it per
+issue and across the issues the seed has seen since it started. The limits
+that stop work are the attempt, round and runtime limits.
+
 The seed works on every open issue that carries all of `issues.labels` and
 none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
 links set the order. Label an issue `seed/skip` to keep the seed off it.
@@ -66,10 +72,10 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks |
-| Spend cap, attempt limit, an agent's question or repeated harness failures | Label `seed/stuck` and record why in the ledger |
+| Attempt limit, an agent's question or repeated harness failures | Label `seed/stuck` and record why in the ledger |
 
 `seed/stuck` holds the issue until you remove the label, which grants a fresh
-attempt and spend allowance. To answer an implementer's question, comment on
+attempt allowance. To answer an implementer's question, comment on
 the issue and remove the label: comments from allowed authors go into every
 brief.
 

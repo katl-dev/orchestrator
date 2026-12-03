@@ -125,13 +125,16 @@ func status(configPath string) error {
 	fmt.Printf("%s: %d of %d slots in use\n\n", st.Repo, st.SlotsUsed, st.Slots)
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ISSUE\tACTION\tJOB\tSPEND\tREASON")
+	var total float64
 	for _, is := range st.Issues {
+		total += is.Spend
 		j := "-"
 		if is.Job != nil {
 			j = fmt.Sprintf("%s for %s", is.Job.Kind, time.Since(is.Job.Started).Round(time.Second))
 		}
 		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, is.Action, j, is.Spend, is.Reason)
 	}
+	_, _ = fmt.Fprintf(w, "\t\ttotal\t$%.2f\t\n", total)
 	return w.Flush()
 }
 

@@ -22,7 +22,6 @@ authors = []
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # implementer attempts per issue before it is stuck
 attempt_timeout = "45m"  # one harness run, and one command run
-issue_spend = 20.0       # dollars per issue before it is stuck
 
 [commands]
 # Run in the repository's development shell at the work item's commit.
@@ -69,7 +68,7 @@ family = "anthropic"
 price = { input = 8, output = 40, cache_read = 0.20, cache_write = 16 }
 
 # PLACEHOLDER PRICES: the seed has no published source for these. Set them
-# before relying on issue_spend for roles that run on Codex.
+# before relying on the reported spend of roles that run on Codex.
 [models."codex/luna"]
 id = "gpt-6-luna"
 family = "openai"

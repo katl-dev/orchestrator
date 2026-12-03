@@ -70,7 +70,6 @@ const (
 	outcomeBlocked      = "blocked"       // implementer: asked the maintainer a question
 	outcomeFailed       = "failed"        // the harness failed or gave no valid result
 	outcomeTimeout      = "timeout"       // the runtime limit stopped it
-	outcomeSpendLimit   = "spend_limit"   // the issue's spend cap stopped it
 	outcomeApprove      = "approve"       // reviewer
 	outcomeChanges      = "changes"       // reviewer
 	outcomeStuck        = "stuck"         // not an attempt; see above
@@ -115,14 +114,6 @@ func (l Ledger) last() *Attempt {
 		return nil
 	}
 	return &l.Attempts[len(l.Attempts)-1]
-}
-
-func (l Ledger) currentSpend() float64 {
-	var s float64
-	for _, a := range l.current() {
-		s += a.Cost
-	}
-	return s
 }
 
 func (l Ledger) totalSpend() float64 {
