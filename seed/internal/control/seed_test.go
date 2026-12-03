@@ -1,6 +1,9 @@
 package control
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/seed/internal/config"
@@ -52,5 +55,38 @@ func TestBranchIssue(t *testing.T) {
 		if n != want || ok != (want != 0) {
 			t.Errorf("%s: got %d, %v", branch, n, ok)
 		}
+	}
+}
+
+func TestLogsOnlyChanges(t *testing.T) {
+	var out bytes.Buffer
+	s := &Seed{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	ci := action{kind: actWait, reason: "CI running on abc"}
+	o := observed{issue: openIssue()}
+
+	if !s.setStatus(o, ci, nil) || s.setStatus(o, ci, nil) {
+		t.Error("setStatus must report the first decision as a change and a repeat as none")
+	}
+	if !s.setStatus(o, action{kind: actReview, reason: "head abc not reviewed"}, nil) {
+		t.Error("a new step is not reported as a change")
+	}
+
+	s.setStatus(o, ci, nil)
+	s.logIfIdle()
+	s.logIfIdle()
+	if got := strings.Count(out.String(), "idle"); got != 1 {
+		t.Fatalf("idle logged %d times for one unchanged state:\n%s", got, &out)
+	}
+	if !strings.Contains(out.String(), "#7 wait: CI running on abc") {
+		t.Errorf("idle log does not say what the issue waits on:\n%s", &out)
+	}
+
+	// Work in between means the next idle state is news, even if it matches.
+	s.running[7] = &job{}
+	s.logIfIdle()
+	delete(s.running, 7)
+	s.logIfIdle()
+	if got := strings.Count(out.String(), "idle"); got != 2 {
+		t.Errorf("idle logged %d times; want once more after a job ran:\n%s", got, &out)
 	}
 }
