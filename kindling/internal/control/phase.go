@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -236,10 +237,15 @@ func chooseImplementer(l Ledger, profiles []string, canResume func(profile strin
 	return profile, resume
 }
 
-// chooseReviewer picks the first reviewer profile whose model family differs
-// from the family that wrote the head. Configuration guarantees the list holds
-// two families. An unknown author gets the first profile.
-func chooseReviewer(profiles []string, authorFamily string, family func(profile string) string) string {
+// chooseReviewer keeps the PR's previous reviewer while its family still
+// differs from the family that wrote what is reviewed, because a new reviewer
+// starts over and raises what the previous one accepted. Otherwise it picks the
+// first reviewer profile whose family differs. Configuration guarantees the list
+// holds two families. An unknown author gets the first profile.
+func chooseReviewer(profiles []string, authorFamily, previous string, family func(profile string) string) string {
+	if slices.Contains(profiles, previous) && family(previous) != authorFamily {
+		return previous
+	}
 	for _, p := range profiles {
 		if authorFamily == "" || family(p) != authorFamily {
 			return p

@@ -87,7 +87,8 @@ profiles = ["codex/sol/medium", "claude/opus/high"] # escalation order
 
 [roles.reviewer]
 instructions = "roles/reviewer.md"
-# The first profile whose family differs from the author's reviews the change.
+# A PR keeps its reviewer while the reviewer's family differs from the
+# author's; otherwise the first profile whose family differs reviews it.
 profiles = ["codex/sol/medium", "claude/opus/medium"]
 
 [roles.architect]
