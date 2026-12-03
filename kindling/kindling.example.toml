@@ -101,3 +101,10 @@ instructions = "roles/resolver.md"
 # Rebase conflicts are mechanical, so a cheap model resolves them. One that
 # needs judgment goes to the implementer.
 profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.fixer]
+instructions = "roles/fixer.md"
+# One fix, a tier below the implementer, for a rebase that fails the checks.
+# If it fails, the rebase is pushed as it is and the implementer fixes what CI
+# reports.
+profiles = ["claude/sonnet/medium", "codex/sol/low"]

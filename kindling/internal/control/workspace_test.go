@@ -203,3 +203,53 @@ func TestChangesSince(t *testing.T) {
 		t.Errorf("unknown commit: ok=%v err=%v, want no diff", ok, err)
 	}
 }
+
+// A fix after a rebase joins the PR's last commit, whose message the merge
+// takes, and a failed fix leaves nothing behind.
+func TestAmendAndDiscard(t *testing.T) {
+	r := newGitRepo(t)
+	pr := r.commit("kindling/issue-1", map[string]string{"b.txt": "b changed\n"}, "Change b\n\nWhy b changes.")
+	r.fetch()
+	ctx := context.Background()
+	work, err := r.ws.checkout(ctx, 1, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if head, err := r.ws.amend(ctx, work); err != nil || head != pr {
+		t.Errorf("amend with nothing to fold in = %s, %v; want the unchanged head %s", head, err, pr)
+	}
+
+	if err := os.WriteFile(filepath.Join(work, "new.txt"), []byte("fix\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	head, err := r.ws.amend(ctx, work)
+	if err != nil || head == pr {
+		t.Fatalf("amend = %s, %v; want a new head", head, err)
+	}
+	if parent, base := r.run(work, "rev-parse", "HEAD^"), r.run(work, "rev-parse", pr+"^"); parent != base {
+		t.Errorf("amended head's parent = %s, want the PR's parent %s", parent, base)
+	}
+	if msg := r.run(work, "log", "-1", "--format=%B"); msg != "Change b\n\nWhy b changes." {
+		t.Errorf("message = %q", msg)
+	}
+	if files := r.run(work, "show", "--name-only", "--format=", "HEAD"); files != "b.txt\nnew.txt" {
+		t.Errorf("amended head changes %q", files)
+	}
+
+	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "stray.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ws.discard(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	if status := r.run(work, "status", "--porcelain"); status != "" {
+		t.Errorf("after discard: %q", status)
+	}
+	if got := r.run(work, "rev-parse", "HEAD"); got != head {
+		t.Errorf("discard moved HEAD to %s", got)
+	}
+}

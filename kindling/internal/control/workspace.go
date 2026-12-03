@@ -188,3 +188,27 @@ func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string,
 	diff, err := w.git(ctx, dir, nil, "diff", prev, "HEAD")
 	return diff, err == nil, err
 }
+
+// amend folds every uncommitted change in dir into its HEAD commit, keeping
+// the message, and returns the resulting HEAD.
+func (w *workspace) amend(ctx context.Context, dir string) (string, error) {
+	if _, err := w.git(ctx, dir, nil, "add", "-A"); err != nil {
+		return "", err
+	}
+	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err != nil {
+		if _, err := w.git(ctx, dir, nil, "commit", "-q", "--amend", "--no-edit"); err != nil {
+			return "", err
+		}
+	}
+	return w.git(ctx, dir, nil, "rev-parse", "HEAD")
+}
+
+// discard returns dir to its HEAD commit, dropping uncommitted changes and
+// untracked files.
+func (w *workspace) discard(ctx context.Context, dir string) error {
+	if _, err := w.git(ctx, dir, nil, "reset", "-q", "--hard"); err != nil {
+		return err
+	}
+	_, err := w.git(ctx, dir, nil, "clean", "-q", "-fd")
+	return err
+}

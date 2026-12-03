@@ -192,3 +192,26 @@ func (s *Kindling) planReviewBrief(ctx context.Context, o observed) (string, err
 	fmt.Fprintf(&b, "\n## The plan\n\n%s\n", strings.TrimSpace(o.plan.Text))
 	return b.String(), nil
 }
+
+// rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
+func (s *Kindling) rebaseFixBrief(ctx context.Context, o observed, clean bool, report string) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	how := "Its conflicts were resolved mechanically."
+	if clean {
+		how = "It applied without conflicts."
+	}
+	return text + fmt.Sprintf(`
+# Task
+
+Kindling rebased pull request #%d, which implements this issue, onto the
+default branch. %s /work holds the result, and it fails the checks:
+
+%s
+
+Make the smallest change that makes the checks pass while keeping both what
+the default branch changed and what the pull request does.
+`, o.pr.Number, how, report), nil
+}

@@ -200,20 +200,27 @@ func (l Ledger) lastImplementer() *Attempt {
 	return nil
 }
 
-// author returns the attempt that pushed head, or nil.
-// rebasedTo reports whether kindling produced head by rebasing a pull request.
+// rewrote reports whether the attempt pushed Head as a rebase of From: by
+// kindling, or by the resolver or fixer, which change how the PR applies but
+// not what it does. The implementer's own resolution of a conflict is a new
+// change and records no From.
+func (a Attempt) rewrote() bool {
+	return a.From != "" && a.Head != "" && (a.Outcome == outcomeRebased || a.Outcome == outcomeDone)
+}
+
+// rebasedTo reports whether head is a pull request rebased onto its base.
 func (l Ledger) rebasedTo(head string) bool {
 	for _, a := range l.Attempts {
-		if a.Outcome == outcomeRebased && a.Head == head {
+		if a.rewrote() && a.Head == head {
 			return true
 		}
 	}
 	return false
 }
 
-// A clean or mechanically resolved rebase changes the head but not the change,
-// so the author of a rebased head is the author of the head it was rebased
-// from.
+// author returns the implementer attempt that wrote head, or nil. A rebase
+// changes the head but not the change, so the author of a rebased head is the
+// author of the head it was rebased from.
 func (l Ledger) author(head string) *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
@@ -223,7 +230,7 @@ func (l Ledger) author(head string) *Attempt {
 		switch {
 		case a.Role == config.RoleImplementer && a.Outcome == outcomeDone:
 			return a
-		case (a.Outcome == outcomeRebased || a.Role == config.RoleResolver && a.Outcome == outcomeDone) && a.From != head:
+		case a.rewrote() && a.From != head:
 			return l.author(a.From)
 		}
 	}
