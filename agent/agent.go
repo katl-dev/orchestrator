@@ -1,0 +1,124 @@
+// Package agent defines the contract between harness adapters and the runner.
+package agent
+
+import (
+	"encoding/json"
+	"io"
+)
+
+// Spec is everything an adapter needs to prepare an attempt.
+type Spec struct {
+	Profile      Profile
+	Instructions string // role instructions shared by all attempts for the role
+	Brief        string // per-job text, placed last
+	LaunchDir    string // fixed folder for the harness and role
+	Dirs         []Dir  // worktree and report folders
+	Access       Access
+	ResultSchema json.RawMessage
+	Resume       *Session // nil starts a fresh session
+}
+
+// Access is the mode requested for an attempt or a directory.
+type Access string
+
+const (
+	ReadOnly Access = "read-only"
+	Write    Access = "write"
+)
+
+// Dir is a directory to expose in the sandbox with the requested access.
+type Dir struct {
+	Path   string
+	Access Access
+}
+
+// Session is an opaque session reference issued by a harness.
+type Session string
+
+// Harness translates attempt specifications and output streams. The runner
+// owns the process, and the adapter keeps no state from one call to the next.
+type Harness interface {
+	Capabilities() Capabilities
+
+	// Prepare writes the harness's files under spec.LaunchDir and returns the
+	// launch description. Repeating it for the same spec uses the same paths
+	// and contents. The runner starts the process.
+	Prepare(Spec) (Launch, error)
+
+	// Decode emits the events in the output stream. The same bytes must yield
+	// the same events when a restarted runner reads the stream from the start.
+	Decode(stream io.Reader, emit func(Event) error) error
+}
+
+// Capabilities describes the supported effort values and optional features.
+type Capabilities struct {
+	Efforts                []string
+	Resume                 bool
+	CompactionEvents       bool
+	NativeStructuredResult bool
+	StreamingUsage         bool
+	ReadOnlyAccess         bool
+	SubagentControl        bool
+}
+
+// Launch describes what the runner executes inside the sandbox.
+type Launch struct {
+	Argv  []string
+	Env   []string
+	Stdin []byte
+	Needs SandboxNeeds
+}
+
+// SandboxNeeds declares the model credential paths and network destinations
+// that the runner needs to expose to the harness.
+type SandboxNeeds struct {
+	CredentialPaths     []string
+	NetworkDestinations []string
+}
+
+// EventKind identifies the payload an Event carries.
+type EventKind string
+
+const (
+	EventSession    EventKind = "session"
+	EventUsage      EventKind = "usage"
+	EventCompaction EventKind = "compaction"
+	EventResult     EventKind = "result"
+	EventEnd        EventKind = "end"
+)
+
+// Event is a harness-neutral observation from an attempt's output stream.
+// Kind determines which payload field to read.
+type Event struct {
+	Kind       EventKind
+	Session    Session
+	Usage      Usage
+	Compaction Compaction
+	Result     json.RawMessage
+	End        EndReason
+}
+
+// Usage records cumulative token counts for one model.
+type Usage struct {
+	ModelID    string
+	Input      int64
+	Output     int64
+	CacheRead  int64
+	CacheWrite int64
+}
+
+// Compaction reports the count and any summary the harness exposes.
+type Compaction struct {
+	Count   int
+	Summary string
+}
+
+// EndReason classifies how an attempt ended.
+type EndReason string
+
+const (
+	EndDone    EndReason = "done"
+	EndFailed  EndReason = "failed"
+	EndLimit   EndReason = "limit"
+	EndTimeout EndReason = "timeout"
+)
