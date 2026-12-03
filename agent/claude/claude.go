@@ -13,14 +13,15 @@ import (
 
 // Harness runs Claude Code with a runner-managed configuration directory.
 type Harness struct {
-	configDir string
+	executable string
+	configDir  string
 }
 
 var _ agent.Harness = (*Harness)(nil)
 
-// New takes the absolute sandbox path to the persistent configuration directory.
-func New(configDir string) *Harness {
-	return &Harness{configDir: configDir}
+// New takes the absolute sandbox paths to the CLI and its persistent configuration directory.
+func New(executable, configDir string) *Harness {
+	return &Harness{executable: executable, configDir: configDir}
 }
 
 func (*Harness) Capabilities() agent.Capabilities {
@@ -34,6 +35,9 @@ func (*Harness) Capabilities() agent.Capabilities {
 }
 
 func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if !filepath.IsAbs(h.executable) {
+		return agent.Launch{}, fmt.Errorf("executable for Claude Code must be an absolute sandbox path")
+	}
 	if !filepath.IsAbs(h.configDir) {
 		return agent.Launch{}, fmt.Errorf("configuration directory for Claude Code must be an absolute sandbox path")
 	}
@@ -54,7 +58,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	// Both modes need Bash to invoke repository commands. The runner's
 	// mounts enforce filesystem access, and the tool list excludes delegation.
 	argv := []string{
-		"claude", "--print", "--output-format", "stream-json", "--verbose",
+		h.executable, "--print", "--output-format", "stream-json", "--verbose",
 		"--model", spec.ModelID, "--effort", spec.Profile.Effort,
 		"--json-schema", string(spec.ResultSchema),
 		"--append-system-prompt", spec.Instructions,

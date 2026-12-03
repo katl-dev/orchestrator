@@ -13,6 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/agent/conformance"
 )
 
+const executable = "/harness/bin/claude"
+
 func TestRecordedStreams(t *testing.T) {
 	// The run and resume fixtures retain the fields relevant to decoding
 	// from the same recorded headless session.
@@ -54,7 +56,7 @@ func TestRecordedStreams(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			conformance.Check(t, claude.New("/state/claude"), test.resume, stream, test.want)
+			conformance.Check(t, claude.New(executable, "/state/claude"), test.resume, stream, test.want)
 		})
 	}
 }
@@ -66,7 +68,7 @@ func TestDecodeRejectsSessionTotalsWithoutAttemptUsage(t *testing.T) {
 {"type":"result","subtype":"success","structured_output":{"answer":"again"},"modelUsage":{"m":{"inputTokens":6,"outputTokens":508}}}
 `)
 	var events []agent.Event
-	err := claude.New("/state/claude").Decode(nil, stream, func(event agent.Event) error {
+	err := claude.New(executable, "/state/claude").Decode(nil, stream, func(event agent.Event) error {
 		events = append(events, event)
 		return nil
 	})
@@ -85,7 +87,7 @@ func TestCompactionAndLimit(t *testing.T) {
 {"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":1200}}
 {"type":"result","subtype":"error_max_budget_usd","is_error":true,"model_usage_since_last_result":{"m":{"inputTokens":12,"outputTokens":8}}}
 `)
-	conformance.Check(t, claude.New("/state/claude"), nil, stream, []agent.Event{
+	conformance.Check(t, claude.New(executable, "/state/claude"), nil, stream, []agent.Event{
 		{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 1}},
 		{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 2}},
 		{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Input: 12, Output: 8}},
@@ -95,7 +97,7 @@ func TestCompactionAndLimit(t *testing.T) {
 
 func TestPrepareReadOnlyResume(t *testing.T) {
 	session := agent.Session("11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3")
-	harness := claude.New("/state/claude")
+	harness := claude.New(executable, "/state/claude")
 	launch, err := harness.Prepare(agent.Spec{
 		Profile:      agent.Profile{Harness: "claude", Model: "review", Effort: "medium"},
 		ModelID:      "claude-haiku-5-5",
@@ -110,6 +112,9 @@ func TestPrepareReadOnlyResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if len(launch.Argv) == 0 || launch.Argv[0] != executable {
+		t.Fatalf("launch argv = %q, want executable %q", launch.Argv, executable)
+	}
 	for _, option := range [][2]string{
 		{"--model", "claude-haiku-5-5"},
 		{"--effort", "medium"},
@@ -135,7 +140,7 @@ func TestPrepareReadOnlyResume(t *testing.T) {
 }
 
 func TestPrepareTools(t *testing.T) {
-	harness := claude.New("/state/claude")
+	harness := claude.New(executable, "/state/claude")
 	for _, access := range []agent.Access{agent.ReadOnly, agent.Write} {
 		t.Run(string(access), func(t *testing.T) {
 			launch, err := harness.Prepare(agent.Spec{
