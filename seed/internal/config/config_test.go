@@ -38,9 +38,9 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
-		{"unknown effort", `"claude/sonnet/medium", "claude/opus/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
-		{"unknown model alias", `"claude/sonnet/medium", "claude/opus/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
-		{"unknown harness", `"claude/sonnet/medium", "claude/opus/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
+		{"unknown effort", `"codex/sol/medium", "claude/opus/high"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
+		{"unknown model alias", `"codex/sol/medium", "claude/opus/high"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
+		{"unknown harness", `"codex/sol/medium", "claude/opus/high"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
 		{"one reviewer family", `["codex/sol/medium", "claude/opus/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, "two model families"},
 	}
 	for _, tt := range tests {
