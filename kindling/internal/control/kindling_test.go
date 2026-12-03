@@ -116,3 +116,28 @@ func TestFinishesUnselectedIssues(t *testing.T) {
 		t.Errorf("status lists %d issues; a finished issue must stay for its spend", len(st.Issues))
 	}
 }
+
+// When every issue waits on a blocker, the log must say so rather than read
+// like any other idle state.
+func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
+	var out bytes.Buffer
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s.logIfIdle()
+	if !strings.Contains(out.String(), "no open issue is selected") {
+		t.Errorf("with no issues:\n%s", &out)
+	}
+
+	for _, n := range []int{3, 4} {
+		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}})
+	}
+	s.logIfIdle()
+	if !strings.Contains(out.String(), "every selected issue is blocked") || !strings.Contains(out.String(), "blocked=2") {
+		t.Errorf("with only blocked issues:\n%s", &out)
+	}
+
+	s.setStatus(observed{issue: openIssue()}, action{kind: actWait, reason: "CI running on abc"}, nil)
+	s.logIfIdle()
+	if !strings.Contains(out.String(), "nothing to progress until GitHub changes") {
+		t.Errorf("with an unblocked issue waiting:\n%s", &out)
+	}
+}
