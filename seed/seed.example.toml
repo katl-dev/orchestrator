@@ -82,7 +82,7 @@ price = { input = 2, output = 15, cache_read = 0.2, cache_write = 0 }
 
 [roles.implementer]
 instructions = "roles/implementer.md"
-profiles = ["claude/sonnet/medium", "claude/opus/medium"] # escalation order
+profiles = ["codex/sol/medium", "claude/opus/high"] # escalation order
 
 [roles.reviewer]
 instructions = "roles/reviewer.md"
