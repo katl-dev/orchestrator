@@ -166,6 +166,9 @@ func (b Box) environ() []string {
 		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb",
 		"GOTOOLCHAIN": "local", "GOTELEMETRY": "off",
 		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
+		// The shell's own value names a build directory on the host, but
+		// Nix's compiler wrappers fail without one, so cgo needs it set.
+		"NIX_BUILD_TOP": "/tmp",
 	}
 	for k, v := range fixed {
 		vars[k] = v
