@@ -1,0 +1,90 @@
+// Package claude adapts the Claude Code CLI to the agent harness contract.
+package claude
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/agent"
+)
+
+// Harness runs Claude Code with a runner-managed configuration directory.
+type Harness struct {
+	configDir string
+}
+
+var _ agent.Harness = (*Harness)(nil)
+
+// New takes the absolute sandbox path to the persistent configuration directory.
+func New(configDir string) *Harness {
+	return &Harness{configDir: configDir}
+}
+
+func (*Harness) Capabilities() agent.Capabilities {
+	return agent.Capabilities{
+		Efforts:                []string{"low", "medium", "high", "xhigh", "max"},
+		Resume:                 true,
+		CompactionEvents:       true,
+		NativeStructuredResult: true,
+		SubagentControl:        true,
+	}
+}
+
+func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if !filepath.IsAbs(h.configDir) {
+		return agent.Launch{}, fmt.Errorf("configuration directory for Claude Code must be an absolute sandbox path")
+	}
+	if strings.TrimSpace(spec.ModelID) == "" {
+		return agent.Launch{}, fmt.Errorf("resolved model ID is required for Claude Code")
+	}
+	if !slices.Contains(h.Capabilities().Efforts, spec.Profile.Effort) {
+		return agent.Launch{}, fmt.Errorf("unsupported Claude Code effort %q", spec.Profile.Effort)
+	}
+	if !json.Valid(spec.ResultSchema) {
+		return agent.Launch{}, fmt.Errorf("valid JSON result schema is required for Claude Code")
+	}
+
+	if spec.Access != agent.ReadOnly && spec.Access != agent.Write {
+		return agent.Launch{}, fmt.Errorf("unsupported Claude Code access %q", spec.Access)
+	}
+
+	// Both modes need Bash to invoke repository commands. The runner's
+	// mounts enforce filesystem access, and the tool list excludes delegation.
+	argv := []string{
+		"claude", "--print", "--output-format", "stream-json", "--verbose",
+		"--model", spec.ModelID, "--effort", spec.Profile.Effort,
+		"--json-schema", string(spec.ResultSchema),
+		"--append-system-prompt", spec.Instructions,
+		"--exclude-dynamic-system-prompt-sections",
+		"--permission-mode", "bypassPermissions",
+		"--tools", "Glob,Grep,Read,Bash,Edit,Write",
+		"--setting-sources", "", "--strict-mcp-config", "--no-chrome",
+	}
+	if spec.Resume != nil {
+		if *spec.Resume == "" {
+			return agent.Launch{}, fmt.Errorf("session ID is required to resume Claude Code")
+		}
+		argv = append(argv, "--resume", string(*spec.Resume))
+	}
+	for _, dir := range spec.Dirs {
+		argv = append(argv, "--add-dir", dir.Path)
+	}
+
+	return agent.Launch{
+		Argv: argv,
+		Env: []string{
+			"CLAUDE_CONFIG_DIR=" + h.configDir,
+			"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
+			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+			"ENABLE_CLAUDEAI_MCP_SERVERS=false",
+		},
+		Stdin: []byte(spec.Brief),
+		Needs: agent.SandboxNeeds{
+			CredentialPaths:     []string{filepath.Join(h.configDir, ".credentials.json")},
+			NetworkDestinations: []string{"api.anthropic.com", "platform.claude.com"},
+		},
+	}, nil
+}
