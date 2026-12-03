@@ -172,6 +172,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("list pull requests", "err", err)
 		return
 	}
+	selected := map[int]bool{}
 	withPR := map[int]bool{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
@@ -179,14 +180,16 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 	for _, i := range issues {
+		selected[i.Number] = s.selects(i)
 		switch {
-		case !s.selects(i):
+		case !selected[i.Number]:
 		case idleUntilUnblocked(i, withPR[i.Number]):
 			s.setBlocked(i)
 		default:
 			s.queue.add(i.Number)
 		}
 	}
+	s.finishUnselected(selected)
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
@@ -195,6 +198,21 @@ func (s *Kindling) resync(ctx context.Context) {
 // pull request is always reconciled; derive still checks the blockers itself.
 func idleUntilUnblocked(i github.Issue, hasPR bool) bool {
 	return i.Dependencies.BlockedBy > 0 && !hasPR
+}
+
+// finishUnselected marks every issue kindling no longer works on as finished,
+// such as one its merge closed, which is never reconciled again, so that the
+// idle log stops reporting its last step. Its status stays, so its spend still
+// counts. An issue with a job in flight keeps its step until the job ends.
+func (s *Kindling) finishUnselected(selected map[int]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n, st := range s.status {
+		if !selected[n] && s.running[n] == nil && st.Action != actNone.String() {
+			st.Action, st.Reason, st.Updated = actNone.String(), "no longer open and selected", time.Now()
+			s.status[n] = st
+		}
+	}
 }
 
 func (s *Kindling) setBlocked(i github.Issue) {
