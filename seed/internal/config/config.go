@@ -35,6 +35,9 @@ type Config struct {
 type Issues struct {
 	// Labels an issue must all carry to be worked on.
 	Labels []string `toml:"labels"`
+	// Labels that keep an issue from being worked on, even when it carries
+	// every label in Labels.
+	Exclude []string `toml:"exclude"`
 	// Authors whose issues and comments may reach a model. Empty means only
 	// the gh user the seed runs as.
 	Authors []string `toml:"authors"`
@@ -52,6 +55,11 @@ type Limits struct {
 type Commands struct {
 	Prepare []string `toml:"prepare"` // with network, before the agent starts
 	Check   []string `toml:"check"`   // without network
+	// Fix commands rewrite the worktree mechanically, such as a formatter.
+	// They run without network before every check, so what they can repair
+	// never costs a model round; a fix command that fails is left for the
+	// check to report.
+	Fix [][]string `toml:"fix"`
 }
 
 // Harness says where one harness is installed and signed in. What auth names

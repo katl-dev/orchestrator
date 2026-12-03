@@ -45,8 +45,9 @@ katl-seed status -config seed/seed.toml   # what each issue is waiting for
 katl-seed resync -config seed/seed.toml   # look at GitHub now
 ```
 
-Label an issue `seed/ready` (or whatever `issues.labels` says) to hand it to
-the seed. Remove the label to take it back.
+The seed works on every open issue that carries all of `issues.labels` and
+none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
+links set the order. Label an issue `seed/skip` to keep the seed off it.
 
 ## What it does with an issue
 
@@ -56,7 +57,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | What GitHub shows | Next step |
 | --- | --- |
 | No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
-| No pull request on `seed/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the check command, with up to `limits.rounds` fix rounds that resume the same session |
+| No pull request on `seed/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; the seed formats and checks |
 | Checks pass | The seed commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it. A clean rebase is pushed by the seed and keeps the review. Otherwise the implementer resolves the conflict markers in the PR's change replayed onto the default branch, and the result is reviewed again |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief |

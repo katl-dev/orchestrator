@@ -25,6 +25,9 @@ func TestExampleLoads(t *testing.T) {
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
 	}
+	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
+		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
 }
 
 func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
