@@ -8,23 +8,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// The seed keeps what it must remember in comments it authors, one per kind,
+// Kindling keeps what it must remember in comments it authors, one per kind,
 // rewritten in place: a ledger of attempts on the issue and the latest review
 // on the pull request. A restart rebuilds everything from them. A marker is
-// trusted only in a comment the seed's own gh user wrote.
+// trusted only in a comment kindling's own gh user wrote.
 const (
 	kindLedger = "ledger"
 	kindReview = "review"
 )
 
-func markerPrefix(kind string) string { return "<!-- seed:" + kind + " " }
+func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
 
-var markerRE = regexp.MustCompile(`<!-- seed:([a-z]+) ([A-Za-z0-9+/=]+) -->`)
+var markerRE = regexp.MustCompile(`<!-- kindling:([a-z]+) ([A-Za-z0-9+/=]+) -->`)
 
 // encodeMarker hides data in an HTML comment. Base64 keeps "--" and anything
 // else a model wrote from ending the comment early.
@@ -60,7 +60,7 @@ func findMarker(comments []github.Comment, author, kind string, v any) (bool, er
 }
 
 // Outcomes of an attempt. A stuck entry is not an attempt: it records that the
-// seed handed the issue to the maintainer, and limits count only what follows
+// kindling handed the issue to the maintainer, and limits count only what follows
 // the last one, so removing the stuck label grants a fresh allowance.
 const (
 	outcomeDone         = "done"          // implementer: checks passed and the change was pushed
@@ -73,7 +73,7 @@ const (
 	outcomeApprove      = "approve"       // reviewer
 	outcomeChanges      = "changes"       // reviewer
 	outcomeStuck        = "stuck"         // not an attempt; see above
-	outcomeRebased      = "rebased"       // not an attempt: the seed rebased From onto the base without conflicts
+	outcomeRebased      = "rebased"       // not an attempt: kindling rebased From onto the base without conflicts
 )
 
 // Attempt is one ledger line.
@@ -158,7 +158,7 @@ func (l Ledger) lastImplementer() *Attempt {
 }
 
 // author returns the attempt that pushed head, or nil.
-// rebasedTo reports whether the seed produced head by rebasing a pull request.
+// rebasedTo reports whether kindling produced head by rebasing a pull request.
 func (l Ledger) rebasedTo(head string) bool {
 	for _, a := range l.Attempts {
 		if a.Outcome == outcomeRebased && a.Head == head {
@@ -202,7 +202,7 @@ func renderLedger(l Ledger) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString("**Seed ledger.** One line per attempt; the seed rewrites this comment.\n\n")
+	b.WriteString("**Kindling ledger.** One line per attempt; kindling rewrites this comment.\n\n")
 	b.WriteString("| Started | Role | Profile | Outcome | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- |\n")
 	for _, a := range l.Attempts {
 		outcome := a.Outcome
@@ -238,7 +238,7 @@ func renderReview(r Review) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Seed review** of %s by `%s`: **%s**\n\n%s\n", shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
+	fmt.Fprintf(&b, "**Kindling review** of %s by `%s`: **%s**\n\n%s\n", shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
 	for _, f := range r.Findings {
 		fmt.Fprintf(&b, "\n- **%s** `%s:%d`: %s", f.Severity, f.Path, f.Line, neutralise(oneLine(f.Body, 2000)))
 	}
@@ -252,7 +252,7 @@ var (
 )
 
 // neutralise makes model-written text inert before it is posted: it cannot
-// notify anyone, close an issue or imitate a seed marker.
+// notify anyone, close an issue or imitate a kindling marker.
 func neutralise(s string) string {
 	s = strings.ReplaceAll(s, "<!--", "&lt;!--")
 	s = mentionRE.ReplaceAllString(s, "@\u200b$1")

@@ -38,5 +38,5 @@ go.work.sum
 result
 result-*
 
-# The seed's local configuration
-seed/seed.toml
+# Kindling's local configuration
+kindling/kindling.toml

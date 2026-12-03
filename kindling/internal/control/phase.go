@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-const labelStuck = "seed/stuck"
+const labelStuck = "kindling/stuck"
 
 // maxHarnessFailures stops an issue whose attempts keep failing to run at all,
 // such as a reviewer whose harness is signed out, which no other limit counts.
@@ -23,7 +23,7 @@ const (
 	ciFailure
 )
 
-// observed is everything the seed knows about one issue, all of it read from
+// observed is everything kindling knows about one issue, all of it read from
 // GitHub on each reconcile.
 type observed struct {
 	issue github.Issue
@@ -31,7 +31,7 @@ type observed struct {
 	// pull request closed without merging is ignored, so the next attempt
 	// opens a new one.
 	pr         *github.PR
-	branchHead string // the seed branch's commit, or empty when it does not exist
+	branchHead string // kindling branch's commit, or empty when it does not exist
 	blockedBy  []int  // open issues GitHub records as blocking this one; read only while there is no PR
 	conflict   bool   // the open PR conflicts with its base
 	behind     bool   // the open PR's head lacks commits the default branch has
@@ -73,7 +73,7 @@ type fixInput struct {
 }
 
 // derive decides the next step for an issue from what GitHub holds. It is the
-// only place the seed's phases are defined, and it reads no state of its own,
+// only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func derive(o observed, limits config.Limits) action {
 	switch {

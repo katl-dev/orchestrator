@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
-	"github.com/katl-dev/orchestrator/seed/internal/sandbox"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // Result schemas. Every property is required and no other is allowed, which is
@@ -86,7 +86,7 @@ type agentRun struct {
 // runAgent runs one harness process in a sandbox and waits for it. baseline is
 // the session's cumulative usage before this run, so a resumed run is priced
 // for its own tokens only.
-func (s *Seed) runAgent(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
+func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
 	brief, resume string, baseline []agent.Usage, files map[string]string,
 ) (agentRun, error) {
 	p, model := s.cfg.Profile(profile)
@@ -187,7 +187,7 @@ func (s *Seed) runAgent(ctx context.Context, n int, role, profile string, env sa
 
 // price prices usage beyond baseline. A model other than the profile's is a
 // policy violation, recorded and priced at its own rate when configured.
-func (s *Seed) price(usage, baseline []agent.Usage, profileModel string) (float64, []string) {
+func (s *Kindling) price(usage, baseline []agent.Usage, profileModel string) (float64, []string) {
 	var cost float64
 	var other []string
 	for _, u := range usage {
@@ -211,7 +211,7 @@ func (s *Seed) price(usage, baseline []agent.Usage, profileModel string) (float6
 
 // box returns the sandbox shared by every command on a work item: the commit's
 // environment, the worktree and the Go caches.
-func (s *Seed) box(env sandbox.Env, work string, write, network bool) sandbox.Box {
+func (s *Kindling) box(env sandbox.Env, work string, write, network bool) sandbox.Box {
 	cache := filepath.Join(s.cfg.StateDir, "cache")
 	return sandbox.Box{
 		Env: env, Work: work, WorkWrite: write, Network: network,
@@ -227,7 +227,7 @@ func (s *Seed) box(env sandbox.Env, work string, write, network bool) sandbox.Bo
 
 // runCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
-func (s *Seed) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Limits.AttemptTimeout.Duration)
 	defer cancel()
 	cmd, err := s.box(env, work, true, network).Command(ctx, argv)
@@ -256,7 +256,7 @@ func (s *Seed) runCommand(ctx context.Context, n int, name string, argv []string
 }
 
 // rounds is the inner loop of one implementer attempt: the agent works, the
-// seed runs the checks, and a failure goes back to the same session.
+// kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
 	max       int
 	attempt   func(brief, resume string) (agentRun, error)
@@ -326,7 +326,7 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 
 // implementJob implements the issue, or fixes what CI or the review reported on
 // the PR head.
-func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
+func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
 	if act.fix != nil {
@@ -349,9 +349,9 @@ func (s *Seed) implementJob(ctx context.Context, o observed, act action) error {
 }
 
 // rebaseJob brings a conflicting PR onto its base. A clean rebase is the
-// seed's own step and keeps the review, because the change is the same. A
+// kindling's own step and keeps the review, because the change is the same. A
 // conflict goes to the implementer, whose result is a new change to review.
-func (s *Seed) rebaseJob(ctx context.Context, o observed) error {
+func (s *Kindling) rebaseJob(ctx context.Context, o observed) error {
 	n, head, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
 	if err := s.ws.sync(ctx); err != nil {
 		return err
@@ -393,7 +393,7 @@ func (s *Seed) rebaseJob(ctx context.Context, o observed) error {
 // finishCleanRebase pushes a rebase that needed no resolution. The ledger
 // records it before the review moves, so a crash in between leaves a head
 // whose author is still known and whose review is simply redone.
-func (s *Seed) finishCleanRebase(ctx context.Context, o observed, work string) error {
+func (s *Kindling) finishCleanRebase(ctx context.Context, o observed, work string) error {
 	n, from := o.issue.Number, o.pr.Head.SHA
 	head, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
 	if err != nil {
@@ -402,7 +402,7 @@ func (s *Seed) finishCleanRebase(ctx context.Context, o observed, work string) e
 	if err := s.ws.push(ctx, work, branchName(n), from); err != nil {
 		return err
 	}
-	if err := s.appendAttempt(ctx, n, Attempt{Role: "seed", Outcome: outcomeRebased, Head: head, From: from, Started: time.Now()}); err != nil {
+	if err := s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeRebased, Head: head, From: from, Started: time.Now()}); err != nil {
 		return err
 	}
 	s.log.Info("rebased without conflicts", "issue", n, "from", shortSHA(from), "to", shortSHA(head))
@@ -411,7 +411,7 @@ func (s *Seed) finishCleanRebase(ctx context.Context, o observed, work string) e
 	}
 	r := *o.review
 	r.Head = head
-	r.Summary = fmt.Sprintf("Carried over from %s, which the seed rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
+	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
 	body, err := renderReview(r)
 	if err != nil {
 		return err
@@ -434,7 +434,7 @@ type delivery struct {
 
 // deliver runs the implementer with check-and-fix rounds and, if the checks
 // pass, commits, pushes and opens or updates the pull request.
-func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
+func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
 	env, err := sandbox.LoadEnv(ctx, d.work)
@@ -491,7 +491,7 @@ func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
 		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other,
 	}
 	// Once a model has run, every way out records the attempt, so its spend
-	// counts and the attempt limit holds even when the seed's own step fails.
+	// counts and the attempt limit holds even when kindling's own step fails.
 	fail := func(err error) error {
 		if ctx.Err() != nil {
 			return err // shutting down; the next run starts over from GitHub
@@ -532,7 +532,7 @@ func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
-func (s *Seed) reviewJob(ctx context.Context, o observed) error {
+func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	authorFamily := ""
 	if a := o.ledger.author(head); a != nil {
@@ -598,9 +598,9 @@ func (s *Seed) reviewJob(ctx context.Context, o observed) error {
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it.
-func (s *Seed) ensurePR(ctx context.Context, issue github.Issue, summary string) error {
+func (s *Kindling) ensurePR(ctx context.Context, issue github.Issue, summary string) error {
 	title := issue.Title
-	body := fmt.Sprintf("Closes #%d.\n\n%s\n\n_Opened by the seed. The ledger of attempts is on the issue._\n", issue.Number, neutralise(summary))
+	body := fmt.Sprintf("Closes #%d.\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", issue.Number, neutralise(summary))
 	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
 	if err != nil {
 		return err
@@ -612,14 +612,14 @@ func (s *Seed) ensurePR(ctx context.Context, issue github.Issue, summary string)
 	return err
 }
 
-func (s *Seed) canResume(profile string) bool {
+func (s *Kindling) canResume(profile string) bool {
 	p, _ := s.cfg.Profile(profile)
 	return s.harnesses[p.Harness].Capabilities().Resume
 }
 
 // writeHandback keeps what a failed attempt learned for the next one. It lives
 // on this machine only: losing it costs the next attempt context, not work.
-func (s *Seed) writeHandback(n int, res roundsResult) {
+func (s *Kindling) writeHandback(n int, res roundsResult) {
 	text := fmt.Sprintf("The previous attempt ended %s after %d rounds: %s\n", res.outcome, res.rounds, res.detail)
 	if res.result.Summary != "" {
 		text += "\nIts summary: " + res.result.Summary + "\n"
@@ -632,12 +632,12 @@ func (s *Seed) writeHandback(n int, res roundsResult) {
 	}
 }
 
-func branchName(n int) string { return fmt.Sprintf("seed/issue-%d", n) }
+func branchName(n int) string { return fmt.Sprintf("kindling/issue-%d", n) }
 
 // branchIssue is the inverse of branchName.
 func branchIssue(branch string) (int, bool) {
 	var n int
-	if _, err := fmt.Sscanf(branch, "seed/issue-%d", &n); err != nil || branchName(n) != branch {
+	if _, err := fmt.Sscanf(branch, "kindling/issue-%d", &n); err != nil || branchName(n) != branch {
 		return 0, false
 	}
 	return n, true

@@ -1,4 +1,4 @@
-// Package config loads and validates the seed's configuration file.
+// Package config loads and validates kindling's configuration file.
 package config
 
 import (
@@ -11,7 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
 type Config struct {
@@ -39,7 +39,7 @@ type Issues struct {
 	// every label in Labels.
 	Exclude []string `toml:"exclude"`
 	// Authors whose issues and comments may reach a model. Empty means only
-	// the gh user the seed runs as.
+	// the gh user kindling runs as.
 	Authors []string `toml:"authors"`
 }
 
@@ -79,7 +79,7 @@ type RoleSpec struct {
 	Profiles     []string `toml:"profiles"`     // in escalation order
 }
 
-// The roles the seed runs. The reviewer must be able to differ in model family
+// The roles kindling runs. The reviewer must be able to differ in model family
 // from whoever wrote the change.
 const (
 	RoleImplementer = "implementer"
@@ -95,13 +95,13 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 // Load reads and validates the file. caps holds the capabilities of each
-// harness the seed has an adapter for.
+// harness kindling has an adapter for.
 func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
 		Limits:       Limits{Rounds: 3, Attempts: 4, AttemptTimeout: Duration{45 * time.Minute}},
-		StateDir:     "~/.local/share/katl-seed",
+		StateDir:     "~/.local/share/kindling",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)

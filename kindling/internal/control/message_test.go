@@ -48,7 +48,7 @@ func TestSquashMessage(t *testing.T) {
 			message: "Closes #6",
 		},
 		{
-			// Only the seed's trailer for this issue is replaced.
+			// Only kindling's trailer for this issue is replaced.
 			name:    "a reference to another issue stays",
 			head:    "Fix it\n\nSee #5.\n\nRefs #6",
 			title:   "Fix it (#52)",

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
 var caps = map[string]agent.Capabilities{
@@ -15,7 +15,7 @@ var caps = map[string]agent.Capabilities{
 }
 
 func TestExampleLoads(t *testing.T) {
-	c, err := Load("../../seed.example.toml", caps)
+	c, err := Load("../../kindling.example.toml", caps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestExampleLoads(t *testing.T) {
 }
 
 func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
-	example, err := os.ReadFile("../../seed.example.toml")
+	example, err := os.ReadFile("../../kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 			if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(dir, "seed.toml")
+			path := filepath.Join(dir, "kindling.toml")
 			if err := os.WriteFile(path, []byte(strings.Replace(string(example), tt.old, tt.new, 1)), 0o644); err != nil {
 				t.Fatal(err)
 			}

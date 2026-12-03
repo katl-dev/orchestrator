@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// gitRepo is a local stand-in for GitHub: an origin repository, and a seed
+// gitRepo is a local stand-in for GitHub: an origin repository, and a kindling
 // workspace whose mirror was cloned from it.
 type gitRepo struct {
 	t      *testing.T
@@ -76,7 +76,7 @@ func (r *gitRepo) fetch() { r.run(r.ws.mirror(), "fetch", "-q", "origin") }
 
 func TestRebaseClean(t *testing.T) {
 	r := newGitRepo(t)
-	pr := r.commit("seed/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
+	pr := r.commit("kindling/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
 	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\nfour\n"}, "main moves")
 	r.fetch()
 	ctx := context.Background()
@@ -100,7 +100,7 @@ func TestRebaseClean(t *testing.T) {
 
 func TestConflictIsReplayedForResolution(t *testing.T) {
 	r := newGitRepo(t)
-	pr := r.commit("seed/issue-1", map[string]string{"a.txt": "one\nTWO from the PR\nthree\n", "c.txt": "new file\n"}, "pr")
+	pr := r.commit("kindling/issue-1", map[string]string{"a.txt": "one\nTWO from the PR\nthree\n", "c.txt": "new file\n"}, "pr")
 	r.commit("main", map[string]string{"a.txt": "one\nTWO from main\nthree\n"}, "main moves")
 	r.fetch()
 	ctx := context.Background()

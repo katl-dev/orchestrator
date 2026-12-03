@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
 // Env is a development shell's exported variables. ID identifies it: two
@@ -109,7 +109,7 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
 
 	args := []string{
 		"--unshare-all", "--die-with-parent", "--new-session",
-		"--hostname", "seed",
+		"--hostname", "kindling",
 		"--ro-bind", "/nix/store", "/nix/store",
 		"--proc", "/proc", "--dev", "/dev",
 		"--tmpfs", "/tmp", "--tmpfs", "/home", "--dir", agent.HomeDir,

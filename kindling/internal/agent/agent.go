@@ -1,9 +1,9 @@
 // Package agent runs one attempt on one harness and reports what happened in
-// harness-neutral terms. It is the only seed package that knows a harness's
+// harness-neutral terms. It is the only kindling package that knows a harness's
 // command line, files or output format.
 //
 // It is a small version of the agent layer in docs/design/agent-layer.md and
-// deliberately not that package: the seed must not fix an interface whose
+// deliberately not that package: kindling must not fix an interface whose
 // design is still a proposal.
 package agent
 
