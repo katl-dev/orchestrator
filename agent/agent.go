@@ -9,6 +9,7 @@ import (
 // Spec is everything an adapter needs to prepare an attempt.
 type Spec struct {
 	Profile      Profile
+	ModelID      string // concrete model ID resolved from the profile by configuration
 	Instructions string // role instructions shared by all attempts for the role
 	Brief        string // per-job text, placed last
 	LaunchDir    string // fixed folder for the harness and role
@@ -64,7 +65,7 @@ type Capabilities struct {
 // Launch describes what the runner executes inside the sandbox.
 type Launch struct {
 	Argv  []string
-	Env   []string
+	Env   []string // harness variables added to the runner's clean attempt environment
 	Stdin []byte
 	Needs SandboxNeeds
 }
@@ -100,7 +101,7 @@ type Event struct {
 
 // Usage records cumulative token counts for one model.
 type Usage struct {
-	ModelID    string
+	ModelID    string // empty when the stream does not identify the model
 	Input      int64
 	Output     int64
 	CacheRead  int64

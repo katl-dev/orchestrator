@@ -43,6 +43,7 @@ type Profile struct {
 // Spec is everything an attempt needs. It carries no harness-specific field.
 type Spec struct {
 	Profile      Profile
+	ModelID      string          // concrete model ID resolved from the profile by configuration
 	Instructions string          // role instructions, identical across attempts of a role
 	Brief        string          // per-job text, placed last
 	LaunchDir    string          // fixed folder for this harness and role
@@ -68,7 +69,7 @@ type Harness interface {
 // Launch is what the runner executes inside the sandbox.
 type Launch struct {
 	Argv   []string
-	Env    []string
+	Env    []string // harness variables added to the runner's clean attempt environment
 	Stdin  []byte
 	Needs  SandboxNeeds // credential paths and network destinations the harness requires
 }
@@ -86,7 +87,7 @@ type Launch struct {
 | Result | JSON document | The attempt's structured result |
 | End | Reason: done, failed, limit, timeout | Exit classification |
 
-Events carry tokens, not money. The orchestrator prices usage from one table keyed by model ID, so a harness's own cost estimate is never trusted and two harnesses running the same model are priced alike. A Usage event that names a model other than the profile's is recorded as a policy violation, which is how drift from harness-internal subagents becomes visible.
+Events carry tokens, not money. The orchestrator prices usage from one table keyed by model ID, so a harness's own cost estimate is never trusted and two harnesses running the same model are priced alike. A Usage event that names a model other than the profile's is recorded as a policy violation, which is how drift from harness-internal subagents becomes visible. When the stream omits the model ID, the adapter leaves it empty and the runner attributes usage to the attempt's configured model.
 
 ### Capabilities and fallbacks
 
@@ -101,7 +102,7 @@ A harness declares what it supports, and the runner applies one defined fallback
 | Read-only access | The harness refuses writes | The sandbox mounts the worktree read-only, which it does in either case |
 | Subagent control | Harness-internal subagents are disabled or pinned to the profile | Usage by another model is flagged from the events |
 
-Which capabilities each harness has is not recorded here, because it has not been verified against the current Claude Code and Codex command lines. Each adapter's issue establishes it.
+The [harness notes](#harness-notes) record the capabilities verified for each adapter.
 
 ### Limits
 
@@ -146,7 +147,22 @@ Behaviour specific to one harness is recorded here, with its adapter, and nowher
 - Transcripts stay on the machine that ran them, so resume works only there. Copying a transcript to another runner is unverified and out of the first version.
 - A `PreCompact` hook can count compactions and stop the session; the last compaction summary in the transcript serves as the hand-back.
 
-The Codex adapter starts from `scripts/codex-role` in `katl-dev/katl`, which already selects model and effort explicitly, runs the job in a transient systemd unit with a cleared environment, and sets the sandbox by role.
+#### Codex
+
+The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
+
+| Capability | Codex adapter |
+| --- | --- |
+| Resume | Yes. `codex exec resume` takes the thread ID from `thread.started`. The runner retains the local session state, and each run supplies its schema and the new brief. |
+| Compaction events | No. The CLI has compaction hooks, but `exec --json` does not expose compactions in its event stream. The adapter uses the report-based fallback. |
+| Native structured result | Yes. `--output-schema` applies to the final response. The adapter reads the final agent message on `turn.completed`. |
+| Streaming usage | No. `turn.completed` carries cumulative thread totals, including prior usage on resume. The runner can price the difference from the previous total and uses the runtime limit during the turn. |
+| Read-only access | Yes. The adapter selects `read-only` for read-only roles and `workspace-write` with writable extra directories for write roles. |
+| Subagent control | Yes. The adapter disables `features.multi_agent` and `features.multi_agent_v2`. |
+
+The CLI documentation describes JSONL mode, schema-constrained output, and resume. The Codex CLI 0.172.0 event processor establishes which notifications reach JSONL and how it reports token totals. [Non-interactive mode](https://developers.openai.com/codex/noninteractive) · [JSONL event processor](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs) · [Feature flags](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/features/src/lib.rs)
+
+The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It declares `chatgpt.com` for model requests and `auth.openai.com` for OAuth refresh. The runner supplies a dedicated writable Codex home for the credential, its lock, and runner-local session state. Codex refreshes credentials in place and uses a sibling lock to coordinate commits. Sharing rotated credentials across separately staged copies is a runner design question. [Codex authentication](https://developers.openai.com/codex/auth) · [Model endpoint](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/model-provider-info/src/lib.rs) · [OAuth refresh](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/manager.rs) · [Credential storage lock](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/storage_commit.rs)
 
 ## Standalone use
 
