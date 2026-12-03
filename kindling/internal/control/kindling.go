@@ -173,6 +173,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		return
 	}
 	selected := map[int]bool{}
+	queued := false
 	withPR := map[int]bool{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
@@ -187,9 +188,15 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.setBlocked(i)
 		default:
 			s.queue.add(i.Number)
+			queued = true
 		}
 	}
 	s.finishUnselected(selected)
+	// The main loop checks for idleness only after reconciling, so a resync
+	// that queues nothing, as when every issue is blocked, checks here.
+	if !queued && s.queue.len() == 0 {
+		s.logIfIdle()
+	}
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
@@ -529,7 +536,14 @@ func (s *Kindling) logIfIdle() {
 		return
 	}
 	s.idle = summary
-	s.log.Info("idle: nothing to progress until GitHub changes", "blocked", blocked, "waiting", strings.Join(waiting, "; "))
+	msg := "idle: nothing to progress until GitHub changes"
+	switch {
+	case len(waiting) == 0 && blocked == 0:
+		msg = "idle: no open issue is selected"
+	case len(waiting) == 0:
+		msg = "idle: every selected issue is blocked"
+	}
+	s.log.Info(msg, "blocked", blocked, "waiting", strings.Join(waiting, "; "))
 }
 
 // Status is the API's view of kindling.
