@@ -90,3 +90,29 @@ func TestLogsOnlyChanges(t *testing.T) {
 		t.Errorf("idle logged %d times; want once more after a job ran:\n%s", got, &out)
 	}
 }
+
+// An issue that left the selection, such as one closed by its merge, is never
+// reconciled again, so the idle log must not keep reporting its last step.
+func TestFinishesUnselectedIssues(t *testing.T) {
+	var out bytes.Buffer
+	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	merge := action{kind: actMerge, reason: "approved, green and up to date"}
+	for _, n := range []int{7, 8, 9} {
+		s.setStatus(observed{issue: github.Issue{Number: n, State: "open"}}, merge, nil)
+	}
+	s.running[8] = &job{}
+
+	s.finishUnselected(map[int]bool{9: true})
+	delete(s.running, 8)
+	s.logIfIdle()
+
+	if strings.Contains(out.String(), "#7") {
+		t.Errorf("idle log still reports the closed issue:\n%s", &out)
+	}
+	if !strings.Contains(out.String(), "#8") || !strings.Contains(out.String(), "#9") {
+		t.Errorf("idle log lost an issue with a job in flight or a selected one:\n%s", &out)
+	}
+	if st := s.snapshot(); len(st.Issues) != 3 {
+		t.Errorf("status lists %d issues; a finished issue must stay for its spend", len(st.Issues))
+	}
+}
