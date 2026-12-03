@@ -37,6 +37,7 @@ type observed struct {
 	behind     bool   // the open PR's head lacks commits the default branch has
 	ledger     Ledger
 	review     *Review // the latest review, of whichever head
+	plan       *Plan   // the architect's latest plan, or nil
 	ci         ciState
 	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
 }
@@ -44,19 +45,21 @@ type observed struct {
 type actionKind int
 
 const (
-	actNone      actionKind = iota // finished: nothing more to do
-	actWait                        // waiting on CI or the maintainer; resync looks again
-	actHold                        // the maintainer holds the issue with the stuck label
-	actStuck                       // hand the issue to the maintainer
-	actImplement                   // run the implementer, fresh or to fix the PR head
-	actOpenPR                      // the branch holds a finished attempt but no PR
-	actReview                      // run the reviewer on the PR head
-	actRebase                      // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
-	actMerge                       // approved, green and up to date: merge it
+	actNone       actionKind = iota // finished: nothing more to do
+	actWait                         // waiting on CI or the maintainer; resync looks again
+	actHold                         // the maintainer holds the issue with the stuck label
+	actStuck                        // hand the issue to the maintainer
+	actImplement                    // run the implementer, fresh or to fix the PR head
+	actOpenPR                       // the branch holds a finished attempt but no PR
+	actReview                       // run the reviewer on the PR head
+	actRebase                       // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
+	actMerge                        // approved, green and up to date: merge it
+	actDesign                       // run the architect to plan the fix of a rejected head
+	actReviewPlan                   // run the reviewer on the architect's plan
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "rebase", "merge"}[k]
+	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan"}[k]
 }
 
 type action struct {
@@ -84,8 +87,8 @@ func derive(o observed, limits config.Limits) action {
 	case o.issue.HasLabel(labelStuck):
 		return action{kind: actHold, reason: "labelled " + labelStuck + "; remove the label to continue"}
 	}
-	if last := o.ledger.last(); last != nil && last.Role == config.RoleImplementer && last.Outcome == outcomeBlocked {
-		return action{kind: actStuck, reason: "the implementer asks: " + last.Detail}
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeBlocked {
+		return action{kind: actStuck, reason: "the " + last.Role + " asks: " + last.Detail}
 	}
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
 		return action{kind: actStuck, reason: fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)}
@@ -110,7 +113,7 @@ func derive(o observed, limits config.Limits) action {
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
 	case o.ci == ciFailure:
 		fix := &fixInput{head: head, ci: o.ciFailed}
-		if reviewed && o.review.Verdict == outcomeChanges {
+		if reviewed && o.review.Verdict != outcomeApprove {
 			fix.review = o.review
 		}
 		return implement(o, limits, fix, "CI failed on "+shortSHA(head))
@@ -118,8 +121,8 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
 	case !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
-	case o.review.Verdict == outcomeChanges:
-		return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
+	case o.review.Verdict != outcomeApprove:
+		return fixReview(o, limits, head)
 	case o.ci != ciSuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
@@ -133,10 +136,45 @@ func derive(o observed, limits config.Limits) action {
 	return action{kind: actMerge, reason: "approved, green and up to date"}
 }
 
+// fixReview decides how a head the review rejected is fixed. The implementer
+// fixes it unless review rounds have not converged or the reviewer asks for a
+// design; then an architect plans the fix first, and the plan is reviewed
+// before anyone implements it.
+func fixReview(o observed, limits config.Limits, head string) action {
+	verdicts := o.ledger.rejectionsSinceDesign()
+	switch {
+	case len(verdicts) > 0 && verdicts[len(verdicts)-1] == outcomeDesign:
+		return design(o, limits, "the review asks for a design")
+	case len(verdicts) >= limits.ReviewRounds:
+		return design(o, limits, fmt.Sprintf("%d reviews asked for changes", len(verdicts)))
+	}
+	// The plan comment is written after its ledger entry, so a plan older than
+	// the last one the ledger records was lost in between.
+	if planned := o.ledger.lastPlanned(); planned != nil && (o.plan == nil || !o.plan.Started.Equal(planned.Started)) {
+		return design(o, limits, "the last plan was not recorded")
+	}
+	if o.plan != nil {
+		switch {
+		case o.plan.Review == nil:
+			return action{kind: actReviewPlan, reason: "plan not reviewed"}
+		case o.plan.Review.Verdict != outcomeApprove:
+			return design(o, limits, "the plan review asked for changes")
+		}
+	}
+	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
+}
+
+func design(o observed, limits config.Limits, reason string) action {
+	if n := o.ledger.currentAttempts(config.RoleArchitect); n >= limits.Designs {
+		return action{kind: actStuck, reason: fmt.Sprintf("%s after %d architect attempts", reason, n)}
+	}
+	return action{kind: actDesign, reason: reason}
+}
+
 // rebase may end in a conflict the implementer resolves, so it counts against
 // the implementer's attempts.
 func rebase(o observed, limits config.Limits, reason string) action {
-	if n := o.ledger.currentImplementerAttempts(); n >= limits.Attempts {
+	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
 		return action{kind: actStuck, reason: fmt.Sprintf("%s after %d implementer attempts", reason, n)}
 	}
 	return action{kind: actRebase, reason: reason}
@@ -151,7 +189,7 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.currentImplementerAttempts(); n >= limits.Attempts {
+	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
 		last := o.ledger.lastImplementer()
 		return action{kind: actStuck, reason: fmt.Sprintf("%d implementer attempts; the last ended %s", n, last.Outcome)}
 	}
@@ -196,4 +234,21 @@ func chooseReviewer(profiles []string, authorFamily string, family func(profile 
 		}
 	}
 	return profiles[0]
+}
+
+// escalate picks a role's profile: one step along its list for each attempt
+// of the role in a row, since the issue was last stuck, that gave no result.
+func escalate(l Ledger, role string, profiles []string) string {
+	cur := l.current()
+	failures := 0
+	for i := len(cur) - 1; i >= 0; i-- {
+		if cur[i].Role != role {
+			continue
+		}
+		if cur[i].Outcome != outcomeFailed && cur[i].Outcome != outcomeTimeout {
+			break
+		}
+		failures++
+	}
+	return profiles[min(failures, len(profiles)-1)]
 }

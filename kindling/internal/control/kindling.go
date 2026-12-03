@@ -1,6 +1,6 @@
 // Package control is kindling's control loop: it observes each selected issue
 // on GitHub, derives one next step, takes it and requeues. Models are called
-// only inside the implement and review jobs.
+// only inside jobs.
 package control
 
 import (
@@ -283,6 +283,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
 	case actRebase:
 		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o) })
+	case actDesign:
+		return s.start(ctx, o, act, "design", func(ctx context.Context) error { return s.designJob(ctx, o) })
+	case actReviewPlan:
+		return s.start(ctx, o, act, "review-plan", func(ctx context.Context) error { return s.planReviewJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
@@ -346,6 +350,12 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	}
 	if _, err := findMarker(comments, s.self, kindLedger, &o.ledger); err != nil {
 		return o, err
+	}
+	var plan Plan
+	if found, err := findMarker(comments, s.self, kindPlan, &plan); err != nil {
+		return o, err
+	} else if found {
+		o.plan = &plan
 	}
 	if o.branchHead, err = s.ws.remoteHead(ctx, branchName(n)); err != nil {
 		return o, err

@@ -46,11 +46,34 @@ When the brief includes an earlier review, this is a later round:
   a finding with "Missed earlier:".
 - Do not reopen a choice the earlier review accepted.
 
+## When the change needs a design
+
+Return `design` instead of `changes` when the blocking findings cannot be fixed
+without a decision the issue and the designs do not make: two designs that
+contradict each other, an approach that cannot meet a rule, or a fix that needs
+a mechanism no design names. Kindling then asks an architect for a plan before
+anyone changes the code again. State the open decision in the summary.
+
+When the brief includes an agreed plan, judge the change against it. The plan's
+decisions are settled: report where the change departs from the plan, and
+return `design` only when following the plan is itself the defect.
+
+## Reviewing a plan
+
+When the brief asks you to review an architect's plan rather than a change,
+judge whether an implementer following it would resolve the issue and every
+blocking finding it addresses while keeping the repository's rules, and
+whether it is concrete enough to follow without a further design decision. Use
+the same verdicts except `design`. A finding on a plan names no file, so give
+`path` as an empty string and `line` as 0. The plan is what the next change
+will be held to, so raise every objection now.
+
 ## Result
 
-- `verdict`: `approve` when nothing blocks merging, otherwise `changes`.
+- `verdict`: `approve` when nothing blocks merging, `changes` when the
+  implementer can fix the blocking findings, `design` as above.
 - `summary`: two to four sentences on the change and your verdict.
 - `findings`: each with the file `path` relative to the repository root, the
   `line` in the new version, `severity` (`blocking` or `nit`) and a `body` that
-  states the defect and the failure it causes. A `changes` verdict needs at
-  least one blocking finding. An approval may carry nits.
+  states the defect and the failure it causes. A `changes` or `design` verdict
+  needs at least one blocking finding. An approval may carry nits.

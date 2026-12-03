@@ -3,12 +3,13 @@ package control
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-var testLimits = config.Limits{Rounds: 3, Attempts: 3}
+var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3, Designs: 2}
 
 func openIssue(labels ...string) github.Issue {
 	i := github.Issue{Number: 7, State: "open"}
@@ -26,6 +27,38 @@ func openPR(head string, draft bool) *github.PR {
 
 func impl(outcome, head string, cost float64) Attempt {
 	return Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcome, Head: head, Cost: cost}
+}
+
+func reviewed(verdict string) Attempt {
+	return Attempt{Role: config.RoleReviewer, Profile: "codex/sol/medium", Outcome: verdict, Head: "h1"}
+}
+
+func reviewedPlan(verdict string) Attempt {
+	a := reviewed(verdict)
+	a.Plan = true
+	return a
+}
+
+var planStarted = time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
+
+func planned() Attempt {
+	return Attempt{Role: config.RoleArchitect, Profile: "claude/opus/high", Outcome: outcomePlanned, Started: planStarted}
+}
+
+// rejected is a green PR head whose review is the ledger's latest review of
+// a head.
+func rejected(plan *Plan, ledger ...Attempt) observed {
+	var verdict string
+	for _, a := range ledger {
+		if a.Role == config.RoleReviewer && !a.Plan {
+			verdict = a.Outcome
+		}
+	}
+	return observed{
+		issue: openIssue(), pr: openPR("h1", true), ci: ciSuccess,
+		review: &Review{Head: "h1", Verdict: verdict},
+		ledger: Ledger{Attempts: ledger}, plan: plan,
+	}
 }
 
 func TestDerive(t *testing.T) {
@@ -334,6 +367,97 @@ func TestSummariseCI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, _ := summariseCI(tt.runs); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Review rounds that do not converge go to an architect, whose plan is
+// reviewed before anyone implements it, and the design loop is bounded too.
+func TestDeriveDesign(t *testing.T) {
+	impl1 := impl(outcomeDone, "h1", 1)
+	agreed := &Plan{Started: planStarted, Review: &Review{Verdict: outcomeApprove}}
+	unreviewed := &Plan{Started: planStarted}
+	refused := &Plan{Started: planStarted, Review: &Review{Verdict: outcomeChanges}}
+	tests := []struct {
+		name   string
+		o      observed
+		want   actionKind
+		reason string
+	}{
+		{
+			name: "rejections below the limit are fixed by the implementer",
+			o:    rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
+			want: actImplement,
+		},
+		{
+			name:   "the third rejection in a row goes to the architect",
+			o:      rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
+			want:   actDesign,
+			reason: "3 reviews",
+		},
+		{
+			// Approvals in between do not reset the count: a rebase or CI fix
+			// after an approval is not progress on the review.
+			name: "an approval between rejections still counts toward the limit",
+			o: rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeApprove),
+				impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
+			want: actDesign,
+		},
+		{
+			name:   "a reviewer asking for a design gets one at once",
+			o:      rejected(nil, impl1, reviewed(outcomeDesign)),
+			want:   actDesign,
+			reason: "asks for a design",
+		},
+		{
+			name: "a new plan is reviewed before it is implemented",
+			o:    rejected(unreviewed, impl1, reviewed(outcomeDesign), planned()),
+			want: actReviewPlan,
+		},
+		{
+			// Neither the design verdict nor the rejections before the plan
+			// may send the issue back to the architect.
+			name: "an agreed plan is implemented",
+			o: rejected(agreed, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeDesign),
+				planned(), reviewedPlan(outcomeApprove)),
+			want: actImplement,
+		},
+		{
+			name: "a rejected plan is revised",
+			o:    rejected(refused, impl1, reviewed(outcomeDesign), planned(), reviewedPlan(outcomeChanges)),
+			want: actDesign,
+		},
+		{
+			name: "the design limit sends the issue to the maintainer",
+			o: rejected(refused, impl1, reviewed(outcomeDesign), planned(), reviewedPlan(outcomeChanges),
+				planned(), reviewedPlan(outcomeChanges)),
+			want:   actStuck,
+			reason: "2 architect attempts",
+		},
+		{
+			name:   "an architect's question goes to the maintainer",
+			o:      rejected(nil, impl1, reviewed(outcomeDesign), Attempt{Role: config.RoleArchitect, Outcome: outcomeBlocked, Detail: "A or B?"}),
+			want:   actStuck,
+			reason: "architect asks: A or B?",
+		},
+		{
+			// The ledger records a plan the issue's plan comment does not
+			// hold: the comment write was lost and the plan must be redone,
+			// not an older plan implemented.
+			name: "a plan lost after its ledger entry is designed again",
+			o:    rejected(&Plan{Started: planStarted.Add(-time.Hour), Review: &Review{Verdict: outcomeApprove}}, impl1, reviewed(outcomeDesign), planned()),
+			want: actDesign,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := derive(tt.o, testLimits)
+			if got.kind != tt.want {
+				t.Fatalf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
+			}
+			if !strings.Contains(got.reason, tt.reason) {
+				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
 		})
 	}

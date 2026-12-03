@@ -21,6 +21,8 @@ authors = []
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # implementer attempts per issue before it is stuck
+review_rounds = 3        # reviews asking for changes before an architect plans the fix
+designs = 2              # architect attempts per issue before it is stuck
 attempt_timeout = "45m"  # one harness run, and one command run
 
 [commands]
@@ -87,3 +89,9 @@ profiles = ["codex/sol/medium", "claude/opus/high"] # escalation order
 instructions = "roles/reviewer.md"
 # The first profile whose family differs from the author's reviews the change.
 profiles = ["codex/sol/medium", "claude/opus/medium"]
+
+[roles.architect]
+instructions = "roles/architect.md"
+# One step above the implementer: it plans the fix a review keeps rejecting,
+# and its plan is reviewed by the other family before anyone implements it.
+profiles = ["claude/opus/high", "codex/sol/high"]

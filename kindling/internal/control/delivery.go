@@ -38,7 +38,7 @@ var (
   "additionalProperties": false,
   "required": ["verdict", "summary", "findings"],
   "properties": {
-    "verdict": {"type": "string", "enum": ["approve", "changes"]},
+    "verdict": {"type": "string", "enum": ["approve", "changes", "design"]},
     "summary": {"type": "string"},
     "findings": {
       "type": "array",
@@ -56,7 +56,24 @@ var (
     }
   }
 }`)
+
+	architectSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "plan", "question"],
+  "properties": {
+    "status": {"type": "string", "enum": ["plan", "blocked"]},
+    "plan": {"type": "string"},
+    "question": {"type": "string"}
+  }
+}`)
 )
+
+type architectResult struct {
+	Status   string `json:"status"`
+	Plan     string `json:"plan"`
+	Question string `json:"question"`
+}
 
 type implementerResult struct {
 	Status        string `json:"status"`
@@ -106,10 +123,11 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		}
 	}
 
-	schema := implementerSchema
-	if role == config.RoleReviewer {
-		schema = reviewerSchema
-	}
+	schema := map[string]json.RawMessage{
+		config.RoleImplementer: implementerSchema,
+		config.RoleReviewer:    reviewerSchema,
+		config.RoleArchitect:   architectSchema,
+	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
 		Instructions: s.cfg.Instructions[role], Brief: brief,
@@ -536,27 +554,12 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	authorFamily := ""
 	if a := o.ledger.author(head); a != nil {
-		_, m := s.cfg.Profile(a.Profile)
-		authorFamily = m.Family
+		authorFamily = s.family(a.Profile)
 	}
-	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, authorFamily, func(p string) string {
-		_, m := s.cfg.Profile(p)
-		return m.Family
-	})
+	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, authorFamily, s.family)
 	started := time.Now()
 
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, n, head)
-	if err != nil {
-		return err
-	}
-	diff, err := s.ws.diff(ctx, work, "origin/"+s.defaultBranch)
-	if err != nil {
-		return err
-	}
-	env, err := sandbox.LoadEnv(ctx, work)
+	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
 	if err != nil {
 		return err
 	}
@@ -592,7 +595,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 			rec.Outcome = result.Verdict
 		}
 	}
-	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges {
+	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {
 		return s.appendAttempt(ctx, n, rec)
 	}
 	// The ledger is written first: a crash before the review comment costs a
@@ -605,6 +608,131 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 		return err
 	}
 	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
+}
+
+// designJob asks the architect to plan the fix of the PR head. The ledger is
+// written before the plan comment, so a crash between them costs a repeated
+// design, never an unrecorded spend; derive detects the lost plan by the start
+// time of the attempt that wrote it.
+func (s *Kindling) designJob(ctx context.Context, o observed) error {
+	n, head := o.issue.Number, o.pr.Head.SHA
+	profile := escalate(o.ledger, config.RoleArchitect, s.cfg.Roles[config.RoleArchitect].Profiles)
+	started := time.Now()
+	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	brief, err := s.designBrief(ctx, o)
+	if err != nil {
+		return err
+	}
+	run, err := s.runAgent(ctx, n, config.RoleArchitect, profile, env, work, brief, "", nil, map[string]string{"diff.patch": diff})
+	if err != nil {
+		return err
+	}
+
+	rec := Attempt{
+		Role: config.RoleArchitect, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
+		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+	}
+	var result architectResult
+	if run.outcome == "" {
+		switch err := json.Unmarshal(run.result, &result); {
+		case err != nil:
+			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		case result.Status == "blocked":
+			rec.Outcome, rec.Detail = outcomeBlocked, result.Question
+		case strings.TrimSpace(result.Plan) == "":
+			rec.Outcome, rec.Detail = outcomeFailed, "returned an empty plan"
+		default:
+			rec.Outcome = outcomePlanned
+		}
+	}
+	if err := s.appendAttempt(ctx, n, rec); err != nil {
+		return err
+	}
+	if rec.Outcome != outcomePlanned {
+		return nil
+	}
+	body, err := renderPlan(Plan{Started: started, Profile: profile, Text: result.Plan})
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindPlan), body)
+}
+
+// planReviewJob has a reviewer from another family than the architect's
+// review the plan before anyone implements it. Like a code review, the ledger
+// is written first and a lost comment costs a repeated review.
+func (s *Kindling) planReviewJob(ctx context.Context, o observed) error {
+	n, head := o.issue.Number, o.pr.Head.SHA
+	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, s.family(o.plan.Profile), s.family)
+	started := time.Now()
+	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	brief, err := s.planReviewBrief(ctx, o)
+	if err != nil {
+		return err
+	}
+	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, brief, "", nil, map[string]string{"diff.patch": diff})
+	if err != nil {
+		return err
+	}
+
+	rec := Attempt{
+		Role: config.RoleReviewer, Profile: profile, Plan: true, Session: run.session, Outcome: run.outcome, Detail: run.detail,
+		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+	}
+	var result reviewerResult
+	if run.outcome == "" {
+		if err := json.Unmarshal(run.result, &result); err != nil {
+			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		} else {
+			// A plan has no further design to ask for; a plan that needs one
+			// needs changing.
+			if result.Verdict == outcomeDesign {
+				result.Verdict = outcomeChanges
+			}
+			rec.Outcome = result.Verdict
+		}
+	}
+	if err := s.appendAttempt(ctx, n, rec); err != nil {
+		return err
+	}
+	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges {
+		return nil
+	}
+	p := *o.plan
+	p.Review = &Review{Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile}
+	body, err := renderPlan(p)
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindPlan), body)
+}
+
+// readOnlyCheckout prepares a worktree at head for an agent that only reads
+// it, with the change against the default branch.
+func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (work string, env sandbox.Env, diff string, err error) {
+	if err = s.ws.sync(ctx); err != nil {
+		return
+	}
+	if work, err = s.ws.checkout(ctx, n, head); err != nil {
+		return
+	}
+	if diff, err = s.ws.diff(ctx, work, "origin/"+s.defaultBranch); err != nil {
+		return
+	}
+	env, err = sandbox.LoadEnv(ctx, work)
+	return
+}
+
+// family returns the model family of a configured profile.
+func (s *Kindling) family(profile string) string {
+	_, m := s.cfg.Profile(profile)
+	return m.Family
 }
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.

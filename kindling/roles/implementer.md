@@ -37,6 +37,11 @@ markers in the files it lists, and `/launch/pr.patch` holds the change as it was
 first written. Resolve every marker so that both the default branch's changes
 and the pull request's intent survive; the checks fail while any marker remains.
 
+When the brief includes an agreed plan, follow it: an architect wrote it and a
+reviewer accepted it, and the next review judges your change against it. If
+the plan cannot be followed as written, return `blocked` and say why rather
+than choosing another approach.
+
 When you are resumed with failing checks, fix the cause. Do not weaken or delete
 a test to make it pass unless the test itself is wrong, and say so in the
 summary if it is.

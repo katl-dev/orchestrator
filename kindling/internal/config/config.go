@@ -44,8 +44,12 @@ type Issues struct {
 }
 
 type Limits struct {
-	Rounds         int      `toml:"rounds"`          // check and fix rounds within one attempt
-	Attempts       int      `toml:"attempts"`        // implementer attempts per issue before it is stuck
+	Rounds   int `toml:"rounds"`   // check and fix rounds within one attempt
+	Attempts int `toml:"attempts"` // implementer attempts per issue before it is stuck
+	// ReviewRounds is how many reviews may ask for changes before an architect
+	// plans the fix instead of the implementer trying again.
+	ReviewRounds   int      `toml:"review_rounds"`
+	Designs        int      `toml:"designs"`         // architect attempts per issue before it is stuck
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
 }
 
@@ -80,11 +84,15 @@ type RoleSpec struct {
 }
 
 // The roles kindling runs. The reviewer must be able to differ in model family
-// from whoever wrote the change.
+// from whoever wrote the change or the plan.
 const (
 	RoleImplementer = "implementer"
 	RoleReviewer    = "reviewer"
+	RoleArchitect   = "architect" // plans a fix when review rounds do not converge
 )
+
+// roles lists every role; each must be configured.
+var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect}
 
 type Duration struct{ time.Duration }
 
@@ -100,7 +108,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, AttemptTimeout: Duration{45 * time.Minute}},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, Designs: 2, AttemptTimeout: Duration{45 * time.Minute}},
 		StateDir:     "~/.local/share/kindling",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {
@@ -136,8 +144,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 {
-		return fmt.Errorf("slots, limits.rounds and limits.attempts must be positive")
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.Designs < 1 {
+		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")
@@ -150,14 +158,14 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 			return fmt.Errorf("model %s has no price", alias)
 		}
 	}
-	for _, role := range []string{RoleImplementer, RoleReviewer} {
+	for _, role := range roles {
 		r, ok := c.Roles[role]
 		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
 			return fmt.Errorf("role %s needs instructions and at least one profile", role)
 		}
 	}
 	for name, r := range c.Roles {
-		if name != RoleImplementer && name != RoleReviewer {
+		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
 		for _, s := range r.Profiles {
