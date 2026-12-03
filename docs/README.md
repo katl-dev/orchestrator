@@ -2,7 +2,7 @@
 
 Start with the [north star](north-star.md): what katl-orchestrator is for and the principles every part keeps.
 
-Each major part has its own design in [design/](design/), listed in the north star. A design carries its own status, open questions and review findings, and can change without the north star changing.
+Each major part has its own design in [design/](design/), listed in the north star. A design carries its own status, open questions and review findings, and can change without the north star changing. The status words a design carries are defined in the section below.
 
 [background/](background/) holds dated records, such as the measurements of the team this project replaces. They are not updated.
 
