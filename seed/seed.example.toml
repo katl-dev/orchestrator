@@ -46,26 +46,26 @@ auth = "~/.codex"
 
 # Prices are dollars per million tokens. Claude prices are the list prices on
 # platform.claude.com/docs/en/about-claude/pricing (December 2026), with cache
-# writes at the one-hour rate that Claude Code uses.
+# writes at the five-minute rate, 1.25 times input, which the seed sets.
 [models."claude/haiku"]
 id = "claude-haiku-5-5"
 family = "anthropic"
-price = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.20 }
+price = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.125 }
 
 [models."claude/sonnet"]
 id = "claude-sonnet-5-5"
 family = "anthropic"
-price = { input = 2, output = 10, cache_read = 0.10, cache_write = 4 }
+price = { input = 2, output = 10, cache_read = 0.10, cache_write = 2.5 }
 
 [models."claude/opus"]
 id = "claude-opus-5-5"
 family = "anthropic"
-price = { input = 4, output = 20, cache_read = 0.20, cache_write = 8 }
+price = { input = 4, output = 20, cache_read = 0.20, cache_write = 5 }
 
 [models."claude/fable"]
 id = "claude-fable-5-2"
 family = "anthropic"
-price = { input = 8, output = 40, cache_read = 0.20, cache_write = 16 }
+price = { input = 8, output = 40, cache_read = 0.20, cache_write = 10 }
 
 # PLACEHOLDER PRICES: the seed has no published source for these. Set them
 # before relying on the reported spend of roles that run on Codex.

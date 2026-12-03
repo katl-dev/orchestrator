@@ -37,6 +37,13 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 		// headless attempt.
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config",
+		// Every tool's definition is part of the prompt each turn pays for,
+		// so an attempt gets only the tools a role uses. The sandbox, not
+		// this list, decides what an attempt may change.
+		"--tools", "Bash,Edit,Glob,Grep,Read,Write",
+		// Keeps the system prompt identical across attempts, so one
+		// attempt's cached prefix serves the next while it is warm.
+		"--exclude-dynamic-system-prompt-sections",
 		"--append-system-prompt", s.Instructions,
 	}
 	if s.Resume != "" {
@@ -48,6 +55,12 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 			"CLAUDE_CONFIG_DIR=" + configDir,
 			"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
 			"DISABLE_AUTOUPDATER=1",
+			// A subscription defaults to a one-hour cache, whose writes cost
+			// twice the input rate against 1.25 times for five minutes. An
+			// attempt's turns and check rounds come minutes apart; the hour
+			// pays off only for a fix resumed after CI, which most changes
+			// never need.
+			"CLAUDE_CODE_PROMPT_CACHE_TTL=5m",
 		},
 		Stdin: []byte(s.Brief),
 		Needs: Needs{
