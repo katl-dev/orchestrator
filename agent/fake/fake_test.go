@@ -1,0 +1,72 @@
+package fake_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/agent/conformance"
+	"github.com/katl-dev/orchestrator/agent/fake"
+)
+
+func TestFakeHarness(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "fake-harness")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", executable, "./cmd/fake-harness")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake harness: %v\n%s", err, output)
+	}
+
+	for _, test := range []struct {
+		name string
+		want []agent.Event
+	}{
+		{
+			name: "done",
+			want: []agent.Event{
+				{Kind: agent.EventSession, Session: "scripted-session"},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "model-a", Input: 11, Output: 3, CacheRead: 7, CacheWrite: 5}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "model-b", Input: 4, Output: 1, CacheRead: 6, CacheWrite: 2}},
+				{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 1, Summary: "scripted summary"}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "model-a", Input: 13, Output: 11, CacheRead: 10, CacheWrite: 14}},
+				{Kind: agent.EventResult, Result: json.RawMessage(`{"status":"done"}`)},
+				{Kind: agent.EventEnd, End: agent.EndDone},
+			},
+		},
+		{
+			name: "failed",
+			want: []agent.Event{
+				{Kind: agent.EventSession, Session: "failed-session"},
+				{Kind: agent.EventEnd, End: agent.EndFailed},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			script, err := os.ReadFile(filepath.Join("testdata", test.name+".jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			harness := fake.New(executable, script)
+			launch, err := harness.Prepare(agent.Spec{LaunchDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.CommandContext(t.Context(), launch.Argv[0], launch.Argv[1:]...)
+			cmd.Env = launch.Env
+			cmd.Stdin = bytes.NewReader(launch.Stdin)
+			stream, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run fake harness: %v", err)
+			}
+			if !bytes.Equal(stream, script) {
+				t.Fatalf("fake harness replayed %q, want %q", stream, script)
+			}
+
+			conformance.Check(t, harness, stream, test.want)
+		})
+	}
+}
