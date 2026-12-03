@@ -48,3 +48,15 @@ Each finding is a problem found in review, followed by a proposed resolution. Th
 ### 3. Results are capped at 15 lines, which some roles cannot meet
 
 **Proposed.** See [delivery.md](delivery.md#review-findings), proposal 3.
+
+### 4. A reviewer chosen afresh at each dispatch restarts the review
+
+Proposal 2 takes the first eligible profile at every dispatch, so when the implementer escalates into the reviewer's family the reviewer changes too. A new reviewer judges the change from the start and raises what the previous one had accepted, which keeps review rounds from converging ([delivery.md](delivery.md#review-findings), finding 4).
+
+**Proposed.** Amend proposal 2: the Review controller keeps the PR's previous reviewer profile while its family still differs from the author's, and only otherwise takes the first eligible profile, which then gets the earlier review in its brief. A plan is reviewed, where independence allows, by the reviewer whose findings it answers. Kindling implements this.
+
+### 5. The Re-checker needs a comparison that ignores the base
+
+The Re-checker decides whether an approval holds for a new head, but the table does not say what it compares. After a rebase, the PR's patch differs from the reviewed one in context lines, line numbers and blob hashes wherever the base changed near the change, so comparing the patches shows differences even when the change is the same, and the Re-checker cannot tell a kept change from an altered one.
+
+**Proposed.** The runner gives the Re-checker the reviewed and current patches and an interdiff of the two computed from zero-context patches, with hunk line numbers and `index` lines removed, which is empty when the rebase kept the change. The Re-checker returns `holds` or `stale`, and is told to return `stale` when unsure, since a full review follows. A head that holds keeps its review, whatever that review's verdict. The heads it checks are those the resolver and fixer produce, the rebase role of finding 1 split in two as [delivery.md](delivery.md#review-findings) finding 5 proposes. Kindling implements this.

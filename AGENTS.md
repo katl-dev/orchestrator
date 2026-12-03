@@ -51,6 +51,7 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 - The north star states purpose and principles and names no mechanism. A mechanism belongs in a design.
 - Keep proposed behaviour, established behaviour and open questions distinct, and keep a design's status line true.
 - A change that contradicts a design updates the design in the same change.
+- A kindling change prompted by its observed behaviour records the lesson as a review finding in the design it bears on, in the same change, with the issue or pull request as evidence, or says in its description why the lesson is kindling-only.
 
 ## Version control
 
