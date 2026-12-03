@@ -47,7 +47,6 @@ type Limits struct {
 	Rounds         int      `toml:"rounds"`          // check and fix rounds within one attempt
 	Attempts       int      `toml:"attempts"`        // implementer attempts per issue before it is stuck
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
-	IssueSpend     float64  `toml:"issue_spend"`     // dollars per issue before it is stuck
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -101,7 +100,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, AttemptTimeout: Duration{45 * time.Minute}, IssueSpend: 20},
+		Limits:       Limits{Rounds: 3, Attempts: 4, AttemptTimeout: Duration{45 * time.Minute}},
 		StateDir:     "~/.local/share/katl-seed",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {
@@ -137,8 +136,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.IssueSpend <= 0 {
-		return fmt.Errorf("slots, limits.rounds, limits.attempts and limits.issue_spend must be positive")
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 {
+		return fmt.Errorf("slots, limits.rounds and limits.attempts must be positive")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

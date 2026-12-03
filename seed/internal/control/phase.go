@@ -84,9 +84,6 @@ func derive(o observed, limits config.Limits) action {
 	case o.issue.HasLabel(labelStuck):
 		return action{kind: actHold, reason: "labelled " + labelStuck + "; remove the label to continue"}
 	}
-	if spend := o.ledger.currentSpend(); spend >= limits.IssueSpend {
-		return action{kind: actStuck, reason: fmt.Sprintf("spent $%.2f of the $%.2f cap", spend, limits.IssueSpend)}
-	}
 	if last := o.ledger.last(); last != nil && last.Role == config.RoleImplementer && last.Outcome == outcomeBlocked {
 		return action{kind: actStuck, reason: "the implementer asks: " + last.Detail}
 	}

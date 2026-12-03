@@ -8,7 +8,7 @@ import (
 	"github.com/katl-dev/orchestrator/seed/internal/github"
 )
 
-var testLimits = config.Limits{Rounds: 3, Attempts: 3, IssueSpend: 10}
+var testLimits = config.Limits{Rounds: 3, Attempts: 3}
 
 func openIssue(labels ...string) github.Issue {
 	i := github.Issue{Number: 7, State: "open"}
@@ -157,14 +157,9 @@ func TestDerive(t *testing.T) {
 			want: actImplement,
 		},
 		{
-			name:   "spend cap makes the issue stuck",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 6), impl(outcomeChecksFailed, "", 4.5)}}},
-			want:   actStuck,
-			reason: "$10.50",
-		},
-		{
-			name: "spend before the last stuck entry does not count",
-			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 11), stuck}}},
+			// Spend is monitored, not enforced.
+			name: "spend alone never makes an issue stuck",
+			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 500)}}},
 			want: actImplement,
 		},
 		{
