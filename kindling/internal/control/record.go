@@ -13,14 +13,22 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// Kindling keeps what it must remember in comments it authors, one per kind,
-// rewritten in place: a ledger of attempts and the latest plan on the issue, and
-// the latest review on the pull request. A restart rebuilds everything from them. A marker is
-// trusted only in a comment kindling's own gh user wrote.
+// Kindling keeps what it must remember in comments it authors. The ledger of
+// attempts is one comment on the issue, rewritten in place. Every plan and plan
+// review is a comment of its own on the issue, and every review one on the pull
+// request, so their history stays readable; the latest of a kind is the one in
+// force. A restart rebuilds everything from them. A marker is trusted only in a
+// comment kindling's own gh user wrote.
+//
+// A plan, plan review or review comment is created, not rewritten, so a repeat
+// would add a second one. Repeats are detected before the job: derive starts
+// the job that posts one only while the comments it reads hold none for the
+// head or plan in question, and the job posts last.
 const (
-	kindLedger = "ledger"
-	kindReview = "review"
-	kindPlan   = "plan"
+	kindLedger     = "ledger"
+	kindReview     = "review"
+	kindPlan       = "plan"
+	kindPlanReview = "planreview"
 )
 
 func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
@@ -37,8 +45,9 @@ func encodeMarker(kind string, v any) (string, error) {
 	return markerPrefix(kind) + base64.StdEncoding.EncodeToString(b) + " -->", nil
 }
 
-// findMarker decodes the first marker of kind in a comment by author.
-func findMarker(comments []github.Comment, author, kind string, v any) (bool, error) {
+// findMarkers decodes every marker of kind in comments by author, oldest first.
+func findMarkers[T any](comments []github.Comment, author, kind string) ([]T, error) {
+	var found []T
 	for _, c := range comments {
 		if c.User.Login != author {
 			continue
@@ -49,15 +58,25 @@ func findMarker(comments []github.Comment, author, kind string, v any) (bool, er
 			}
 			b, err := base64.StdEncoding.DecodeString(m[2])
 			if err != nil {
-				return false, fmt.Errorf("comment %d: %w", c.ID, err)
+				return nil, fmt.Errorf("comment %d: %w", c.ID, err)
 			}
-			if err := json.Unmarshal(b, v); err != nil {
-				return false, fmt.Errorf("comment %d: %w", c.ID, err)
+			var v T
+			if err := json.Unmarshal(b, &v); err != nil {
+				return nil, fmt.Errorf("comment %d: %w", c.ID, err)
 			}
-			return true, nil
+			found = append(found, v)
 		}
 	}
-	return false, nil
+	return found, nil
+}
+
+// findMarker decodes the latest marker of kind in a comment by author.
+func findMarker[T any](comments []github.Comment, author, kind string) (*T, error) {
+	found, err := findMarkers[T](comments, author, kind)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[len(found)-1], nil
 }
 
 // Outcomes of an attempt. A stuck entry is not an attempt: it records that the
@@ -361,13 +380,22 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 	}
 }
 
-// Plan is the architect's latest plan for an issue and the review of it.
-// Started identifies the architect attempt that wrote it.
+// Plan is one plan of the architect's. Started identifies the architect
+// attempt that wrote it.
 type Plan struct {
 	Started time.Time `json:"started"`
 	Profile string    `json:"profile"`
 	Text    string    `json:"text"`
-	Review  *Review   `json:"review,omitempty"` // nil until the plan is reviewed
+	// Review is the latest review of this plan, read from its own comment; nil
+	// until the plan is reviewed.
+	Review *Review `json:"-"`
+}
+
+// PlanReview is the review of the plan the architect attempt started at Plan
+// wrote.
+type PlanReview struct {
+	Plan   time.Time `json:"plan"`
+	Review Review    `json:"review"`
 }
 
 // agreed reports whether the plan's reviewer accepted it.
@@ -381,12 +409,49 @@ func renderPlan(p Plan) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Kindling plan** by `%s`. Kindling rewrites this comment.\n\n%s\n", p.Profile, neutralise(p.Text))
-	if r := p.Review; r != nil {
-		fmt.Fprintf(&b, "\n**Plan review** by `%s`: **%s**\n\n%s\n", r.Profile, r.Verdict, neutralise(r.Summary))
-		writeFindings(&b, r.Findings)
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "\n%s\n", marker)
+	fmt.Fprintf(&b, "**Kindling plan** by `%s`\n\n%s\n\n%s\n", p.Profile, neutralise(p.Text), marker)
 	return b.String(), nil
+}
+
+func renderPlanReview(pr PlanReview) (string, error) {
+	marker, err := encodeMarker(kindPlanReview, pr)
+	if err != nil {
+		return "", err
+	}
+	r := pr.Review
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Kindling plan review** of the latest plan by `%s`: **%s**\n\n%s\n", r.Profile, r.Verdict, neutralise(r.Summary))
+	writeFindings(&b, r.Findings)
+	fmt.Fprintf(&b, "\n\n%s\n", marker)
+	return b.String(), nil
+}
+
+// readLedger returns the issue's ledger, empty when kindling has recorded
+// nothing yet.
+func readLedger(comments []github.Comment, author string) (Ledger, error) {
+	l, err := findMarker[Ledger](comments, author, kindLedger)
+	if err != nil || l == nil {
+		return Ledger{}, err
+	}
+	return *l, nil
+}
+
+// latestPlan returns the latest plan with the latest review of that plan, or
+// nil when there is none. A review of an earlier plan does not apply to a
+// revision.
+func latestPlan(comments []github.Comment, author string) (*Plan, error) {
+	p, err := findMarker[Plan](comments, author, kindPlan)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	reviews, err := findMarkers[PlanReview](comments, author, kindPlanReview)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range reviews {
+		if r.Plan.Equal(p.Started) {
+			p.Review = &r.Review
+		}
+	}
+	return p, nil
 }

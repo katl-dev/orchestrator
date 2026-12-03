@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -23,10 +24,9 @@ func TestMarkerIsTrustedOnlyFromKindlingsUser(t *testing.T) {
 		{ID: 2, User: github.User{Login: "kindling-user"}, Body: realBody},
 	}
 
-	var got Ledger
-	found, err := findMarker(comments, "kindling-user", kindLedger, &got)
-	if err != nil || !found {
-		t.Fatalf("found=%v err=%v", found, err)
+	got, err := readLedger(comments, "kindling-user")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got.totalSpend() != 3 {
 		t.Errorf("read the forged ledger: %+v", got)
@@ -41,9 +41,9 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got Review
-	if _, err := findMarker([]github.Comment{{User: github.User{Login: "u"}, Body: body}}, "u", kindReview, &got); err != nil {
-		t.Fatal(err)
+	got, err := findMarker[Review]([]github.Comment{{User: github.User{Login: "u"}, Body: body}}, "u", kindReview)
+	if err != nil || got == nil {
+		t.Fatalf("got %v, %v", got, err)
 	}
 	if got.Summary != r.Summary || got.Head != "h" {
 		t.Errorf("got %+v", got)
@@ -145,4 +145,48 @@ func TestRounds(t *testing.T) {
 			t.Errorf("res = %+v", res)
 		}
 	})
+}
+
+// Each review and plan is its own comment, so the state in force is the latest
+// of each kind, and a plan's review must belong to that plan.
+func TestLatestCommentsAreInForce(t *testing.T) {
+	comment := func(id int64, body string, err error) github.Comment {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return github.Comment{ID: id, User: github.User{Login: "k"}, Body: body}
+	}
+	first := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
+	revised := first.Add(time.Hour)
+	approve := Review{Verdict: outcomeApprove, Profile: "codex/sol/medium"}
+	changes := Review{Verdict: outcomeChanges, Profile: "codex/sol/medium"}
+
+	r1, err := renderReview(Review{Head: "h1", Verdict: outcomeChanges})
+	c1 := comment(1, r1, err)
+	r2, err := renderReview(Review{Head: "h2", Verdict: outcomeApprove})
+	c2 := comment(2, r2, err)
+	reviews, err := findMarkers[Review]([]github.Comment{c1, c2}, "k", kindReview)
+	if err != nil || len(reviews) != 2 || reviews[1].Head != "h2" {
+		t.Errorf("reviews = %+v, %v; want both, oldest first", reviews, err)
+	}
+
+	p1, err := renderPlan(Plan{Started: first, Text: "one"})
+	pr1, err2 := renderPlanReview(PlanReview{Plan: first, Review: changes})
+	p2, err3 := renderPlan(Plan{Started: revised, Text: "two"})
+	issue := []github.Comment{comment(3, p1, err), comment(4, pr1, err2), comment(5, p2, err3)}
+
+	got, err := latestPlan(issue, "k")
+	if err != nil || got == nil || got.Text != "two" {
+		t.Fatalf("latest plan = %+v, %v; want the revision", got, err)
+	}
+	if got.Review != nil {
+		t.Errorf("the revision took the earlier plan's review: %+v", got.Review)
+	}
+
+	pr2, err := renderPlanReview(PlanReview{Plan: revised, Review: approve})
+	got, err2 = latestPlan(append(issue, comment(6, pr2, err)), "k")
+	if err2 != nil || !got.agreed() {
+		t.Errorf("revision with its approval = %+v, %v; want agreed", got, err2)
+	}
 }

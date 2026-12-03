@@ -542,7 +542,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
+	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
 // mechanical runs a cheap role once on work and then check, and returns its
@@ -769,7 +769,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
+	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
 // designJob asks the architect to plan the fix of the PR head. The ledger is
@@ -820,7 +820,7 @@ func (s *Kindling) designJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindPlan), body)
+	return s.gh.CreateComment(ctx, n, body)
 }
 
 // planReviewJob has a reviewer from another family than the architect's
@@ -873,13 +873,14 @@ func (s *Kindling) planReviewJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges {
 		return nil
 	}
-	p := *o.plan
-	p.Review = &Review{Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile}
-	body, err := renderPlan(p)
+	body, err := renderPlanReview(PlanReview{
+		Plan:   o.plan.Started,
+		Review: Review{Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile},
+	})
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindPlan), body)
+	return s.gh.CreateComment(ctx, n, body)
 }
 
 // recheckJob asks a cheap model whether the review of a head still holds for
@@ -940,7 +941,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
+	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads

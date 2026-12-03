@@ -132,7 +132,26 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("What changed since then is in /launch/changes.patch.\n")
 	}
 	writeReview(&b, o.review)
+	writeEarlierRounds(&b, o.reviews)
 	return b.String(), nil
+}
+
+// writeEarlierRounds lists the reviews before the latest one, one line each, so
+// a reader sees how the review moved without the full text of each.
+func writeEarlierRounds(b *strings.Builder, reviews []Review) {
+	if len(reviews) < 2 {
+		return
+	}
+	b.WriteString("\n## Earlier rounds, oldest first\n\n")
+	for _, r := range reviews[:len(reviews)-1] {
+		blocking := 0
+		for _, f := range r.Findings {
+			if f.Severity == "blocking" {
+				blocking++
+			}
+		}
+		fmt.Fprintf(b, "- %s, `%s`: %s, %d blocking. %s\n", shortSHA(r.Head), r.Profile, r.Verdict, blocking, oneLine(r.Summary, 300))
+	}
 }
 
 func writeReview(b *strings.Builder, r *Review) {
@@ -170,6 +189,7 @@ func (s *Kindling) designBrief(ctx context.Context, o observed) (string, error) 
 		fmt.Fprintf(&b, "\n## Latest review, of %s: %s\n", shortSHA(o.review.Head), o.review.Verdict)
 		writeReview(&b, o.review)
 	}
+	writeEarlierRounds(&b, o.reviews)
 	if o.plan != nil && o.plan.Review != nil && !o.plan.agreed() {
 		fmt.Fprintf(&b, "\n## Your earlier plan\n\nThe reviewer did not accept it. Revise it to settle the review below.\n\n%s\n\n## Review of the earlier plan\n", strings.TrimSpace(o.plan.Text))
 		writeReview(&b, o.plan.Review)

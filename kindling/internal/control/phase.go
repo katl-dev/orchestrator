@@ -37,8 +37,9 @@ type observed struct {
 	conflict   bool   // the open PR conflicts with its base
 	behind     bool   // the open PR's head lacks commits the default branch has
 	ledger     Ledger
-	review     *Review // the latest review, of whichever head
-	plan       *Plan   // the architect's latest plan, or nil
+	reviews    []Review // every review of the PR, oldest first
+	review     *Review  // the latest review, of whichever head
+	plan       *Plan    // the architect's latest plan, or nil
 	ci         ciState
 	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
 }
