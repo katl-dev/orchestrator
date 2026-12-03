@@ -107,7 +107,7 @@ The [harness notes](#harness-notes) record the capabilities verified for each ad
 
 ### Limits
 
-A compaction counter, such as one in a Claude Code `PreCompact` hook, is an effective stop for runaway attempts on a harness that has it. It is available as a capability, but it cannot be the limit the design depends on. The limits every attempt has are those the runner can enforce on any harness: a spend cap from priced usage, a runtime limit on the unit, and a round limit in the delivery loop. Stopping an attempt is always the runner stopping the unit, never the harness agreeing to stop.
+A compaction counter, such as the count of Claude Code `system/compact_boundary` records, is an effective stop for runaway attempts on a harness that has it. It is available as a capability, but it cannot be the limit the design depends on. The limits every attempt has are those the runner can enforce on any harness: a spend cap from priced usage, a runtime limit on the unit, and a round limit in the delivery loop. Stopping an attempt is always the runner stopping the unit, never the harness agreeing to stop.
 
 ### Configuration
 
@@ -143,10 +143,23 @@ Role instructions are written once, harness-neutral, in the target repository, a
 
 Behaviour specific to one harness is recorded here, with its adapter, and nowhere else.
 
-- Workers launch from one fixed folder per role with the worktree added as an extra directory, so the working folder, memory path and instruction file match across attempts and the startup prefix is shared. `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` is set.
-- Headless sessions are treated as main conversations and, on a subscription within plan usage, get the one-hour cache by default, so a fix round resumed within the hour reads its old cache.
-- Transcripts stay on the machine that ran them, so resume works only there. Copying a transcript to another runner is unverified and out of the first version.
-- A `PreCompact` hook can count compactions and stop the session; the last compaction summary in the transcript serves as the hand-back.
+#### Claude Code
+
+The adapter uses print mode with verbose streaming JSON. The runner supplies the absolute sandbox path to the CLI, launches it from one fixed folder per role and passes the worktree and report folders as extra directories. The role instructions extend the system prompt and the brief arrives on stdin. Disabling Git instructions and excluding dynamic sections from the system prompt helps preserve the shared prefix. [CLI reference](https://code.claude.com/docs/en/cli-reference), [headless mode](https://code.claude.com/docs/en/headless).
+
+| Capability | Claude Code adapter |
+| --- | --- |
+| Resume | Yes. After a successful attempt, the adapter returns the session ID from the stream's init event as the resume reference for `--resume`. The transcript must be available in the persistent configuration directory on the same runner. |
+| Compaction events | Yes. Each `system/compact_boundary` record increments the attempt's count. The record provides metadata, so the event's summary is empty and the runner can use reports for the hand-back. |
+| Native structured result | Yes. `--json-schema` requests validation in print mode, and the adapter reads `structured_output` from a successful terminal result. |
+| Streaming usage | Partial. Input and cache counts stream once per assistant message ID, and output counts arrive with the terminal result. The runner applies the between-rounds spend check and uses the runtime limit within a round. |
+| Read-only access | No. The runner enforces read-only access through sandbox mounts. Both access modes include Bash for repository commands such as `katl-check` and `katl-context`. |
+| Subagent control | Yes. The shared tool list excludes delegation tools. |
+| Effort | `--effort` selects `low`, `medium`, `high`, `xhigh` or `max` for the session. Available levels depend on the model. The CLI also accepts `ultracode`, which enables dynamic workflows, so the adapter excludes it from single-attempt profiles. |
+
+The recorded CLI streams contain `model_usage_since_last_result`, which the adapter uses for terminal per-model totals. If the CLI returns only `modelUsage`, decoding reports an error and preserves the usage events already emitted because the session totals can include earlier attempts. [Stream message reference](https://code.claude.com/docs/en/agent-sdk/typescript), [usage tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking), [effort levels](https://code.claude.com/docs/en/model-config).
+
+On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CONFIG_DIR` as writable and persistent so Claude Code can save transcripts and reuse them on resume. The runner supplies the existing subscription sign-in at the declared credential path, `$CLAUDE_CONFIG_DIR/.credentials.json`. The attempt needs HTTPS to `api.anthropic.com` for model calls and `platform.claude.com` for OAuth refresh. Initial browser sign-in takes place outside the attempt. The launch disables nonessential traffic and Claude.ai MCP connectors. Coordination of credential refresh across sandboxes sharing one sign-in remains unverified. [Credential storage](https://code.claude.com/docs/en/authentication), [network requirements](https://code.claude.com/docs/en/network-config).
 
 #### Codex
 
