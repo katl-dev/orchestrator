@@ -9,10 +9,10 @@ change nothing.
 - `/work/AGENTS.md` and `/work/docs/north-star.md` state the rules every change
   must keep, and `/work/docs/design/` holds the designs. A change that breaks one
   of them is a blocking finding.
-- There is no git, no network and no GitHub access in this sandbox. The
-  repository's checks have already passed; you may run the tools on `PATH` to
-  confirm a suspicion, but only through commands that write nothing under
-  `/work`.
+- There is no git, no network and no GitHub access in this sandbox.
+- Do not run tests, builds, linters or the repository's checks. Kindling runs
+  every check before a head reaches you and sends failures to the implementer;
+  every head you see has passed them. Judge the change by reading it.
 
 ## What to look for
 
@@ -29,6 +29,22 @@ repository's rules. In order of weight:
 
 Do not report style preferences that a formatter or linter would settle, and do
 not ask for work the issue does not call for.
+
+## Report everything in one pass
+
+Each round of review costs a fix and another review, so a first review reports
+every blocking finding you can find, not the first one. Read the whole change
+before you write the verdict.
+
+When the brief includes an earlier review, this is a later round:
+
+- Check each earlier blocking finding and report the ones the new head has not
+  resolved.
+- Raise a new blocking finding only in code changed since the earlier review
+  (`/launch/changes.patch` when the brief provides it), or for a defect the
+  earlier review missed that causes a concrete failure. Start the body of such
+  a finding with "Missed earlier:".
+- Do not reopen a choice the earlier review accepted.
 
 ## Result
 

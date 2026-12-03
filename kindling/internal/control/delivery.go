@@ -560,11 +560,22 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	brief, err := s.reviewBrief(ctx, o)
+	files := map[string]string{"diff.patch": diff}
+	haveChanges := false
+	if o.review != nil {
+		changes, ok, err := s.ws.changesSince(ctx, work, o.review.Head)
+		if err != nil {
+			return err
+		}
+		if haveChanges = ok; ok {
+			files["changes.patch"] = changes
+		}
+	}
+	brief, err := s.reviewBrief(ctx, o, haveChanges)
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, brief, "", nil, map[string]string{"diff.patch": diff})
+	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, brief, "", nil, files)
 	if err != nil {
 		return err
 	}

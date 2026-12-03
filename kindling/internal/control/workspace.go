@@ -177,3 +177,14 @@ func (w *workspace) remoteHead(ctx context.Context, branch string) (string, erro
 func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) {
 	return w.git(ctx, dir, nil, "diff", base+"...HEAD")
 }
+
+// changesSince returns the diff from prev to dir's HEAD. It reports false when
+// HEAD does not descend from prev, as after a rebase, or when prev is no
+// longer in the mirror.
+func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string, bool, error) {
+	if _, err := w.git(ctx, dir, nil, "merge-base", "--is-ancestor", prev, "HEAD"); err != nil {
+		return "", false, nil
+	}
+	diff, err := w.git(ctx, dir, nil, "diff", prev, "HEAD")
+	return diff, err == nil, err
+}

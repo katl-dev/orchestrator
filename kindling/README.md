@@ -68,7 +68,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | The PR conflicts with the default branch | Rebase it. A clean rebase is pushed by kindling and keeps the review. Otherwise the implementer resolves the conflict markers in the PR's change replayed onto the default branch, and the result is reviewed again |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief |
 | CI running | Wait |
-| Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's |
+| Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |

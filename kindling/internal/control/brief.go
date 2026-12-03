@@ -55,11 +55,8 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			}
 		}
 		if fix.review != nil {
-			fmt.Fprintf(&b, "\n## Review findings\n\n%s\n", fix.review.Summary)
-			for _, f := range fix.review.Findings {
-				fmt.Fprintf(&b, "\n- %s `%s:%d`: %s", f.Severity, f.Path, f.Line, f.Body)
-			}
-			b.WriteString("\n")
+			b.WriteString("\n## Review findings\n")
+			writeReview(&b, fix.review)
 		}
 	}
 	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
@@ -108,16 +105,39 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 	return "```\n" + lastLines(log, 60) + "\n```"
 }
 
-func (s *Kindling) reviewBrief(ctx context.Context, o observed) (string, error) {
+// reviewBrief briefs a review of the PR head. A later round carries the
+// earlier review, so the reviewer checks its findings instead of starting
+// over; haveChanges says /launch/changes.patch holds the diff since then.
+func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
 	}
-	return text + fmt.Sprintf(`
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, `
 # Task
 
 Review pull request #%d, which implements this issue. /work holds its head
-(%s), read-only. The change against the default branch is in
-/launch/diff.patch.
-`, o.pr.Number, o.pr.Head.SHA), nil
+(%s), read-only, and it has passed the repository's checks. The change against
+the default branch is in /launch/diff.patch.
+`, o.pr.Number, o.pr.Head.SHA)
+	if o.review == nil {
+		b.WriteString("\nThis is the first review of the pull request: report every blocking finding.\n")
+		return b.String(), nil
+	}
+	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
+	if haveChanges {
+		b.WriteString("What changed since then is in /launch/changes.patch.\n")
+	}
+	writeReview(&b, o.review)
+	return b.String(), nil
+}
+
+func writeReview(b *strings.Builder, r *Review) {
+	fmt.Fprintf(b, "\n%s\n", r.Summary)
+	for _, f := range r.Findings {
+		fmt.Fprintf(b, "\n- %s `%s:%d`: %s", f.Severity, f.Path, f.Line, f.Body)
+	}
+	b.WriteString("\n")
 }
