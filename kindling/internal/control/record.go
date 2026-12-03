@@ -76,6 +76,8 @@ const (
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; an architect plans it
 	outcomePlanned       = "planned"        // architect: wrote a plan
 	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
+	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
+	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
 	outcomeStuck         = "stuck"          // not an attempt; see above
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
@@ -212,6 +214,28 @@ func (a Attempt) rewrote() bool {
 func (l Ledger) rebasedTo(head string) bool {
 	for _, a := range l.Attempts {
 		if a.rewrote() && a.Head == head {
+			return true
+		}
+	}
+	return false
+}
+
+// rewriteOf reports whether head was produced from reviewed by one or more
+// rebases that did not change what the PR does.
+func (l Ledger) rewriteOf(head, reviewed string) bool {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if a := l.Attempts[i]; a.Head == head && a.rewrote() && a.From != head {
+			return a.From == reviewed || l.rewriteOf(a.From, reviewed)
+		}
+	}
+	return false
+}
+
+// recheckRefused reports whether a recheck of head since the issue was last
+// stuck ended without finding that the review still holds.
+func (l Ledger) recheckRefused(head string) bool {
+	for _, a := range l.current() {
+		if a.Role == config.RoleRechecker && a.Head == head && a.Outcome != outcomeHolds {
 			return true
 		}
 	}

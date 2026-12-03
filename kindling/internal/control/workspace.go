@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -211,4 +212,43 @@ func (w *workspace) discard(ctx context.Context, dir string) error {
 	}
 	_, err := w.git(ctx, dir, nil, "clean", "-q", "-fd")
 	return err
+}
+
+// hunkRE matches a hunk header's line numbers, which shift whenever the base
+// does.
+var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(,\d+)? \+\d+(,\d+)? @@`)
+
+// interdiff compares the change reviewed made against base with the change head
+// makes, each from its merge base with base. It compares the changed lines
+// only, without context, blob hashes or line numbers, which differ whenever the
+// base moved, so it is empty when a rebase kept the change.
+func (w *workspace) interdiff(ctx context.Context, dir, base, reviewed, head string) (string, error) {
+	tmp, err := os.MkdirTemp("", "kindling-interdiff-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	for name, rev := range map[string]string{"reviewed.patch": reviewed, "current.patch": head} {
+		patch, err := w.git(ctx, dir, nil, "diff", "-U0", base+"..."+rev)
+		if err != nil {
+			return "", err
+		}
+		var kept []string
+		for _, line := range strings.Split(hunkRE.ReplaceAllString(patch, "@@"), "\n") {
+			if !strings.HasPrefix(line, "index ") {
+				kept = append(kept, line)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(strings.Join(kept, "\n")+"\n"), 0o644); err != nil {
+			return "", err
+		}
+	}
+	cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--no-color", "reviewed.patch", "current.patch")
+	cmd.Dir = tmp
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		err = nil // the patches differ
+	}
+	return string(out), err
 }

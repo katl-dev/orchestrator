@@ -215,3 +215,29 @@ Make the smallest change that makes the checks pass while keeping both what
 the default branch changed and what the pull request does.
 `, o.pr.Number, how, report), nil
 }
+
+func (s *Kindling) recheckBrief(ctx context.Context, o observed) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, `
+# Task
+
+Pull request #%d implements this issue. Its head %s was reviewed with the
+verdict below. Kindling has since rebased it onto the default branch as %s,
+which /work holds read-only, and a cheap model resolved conflicts or fixed the
+build on the way. Decide whether the review still holds for the new head.
+
+- /launch/reviewed.patch: the change as reviewed.
+- /launch/current.patch: the change now.
+- /launch/interdiff.patch: how the two patches differ, with line numbers and
+  blob hashes removed. Start from it.
+
+## The review of %s: %s
+`, o.pr.Number, shortSHA(o.review.Head), shortSHA(o.pr.Head.SHA), shortSHA(o.review.Head), o.review.Verdict)
+	writeReview(&b, o.review)
+	return b.String(), nil
+}

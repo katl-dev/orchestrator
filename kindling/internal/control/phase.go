@@ -56,10 +56,11 @@ const (
 	actMerge                        // approved, green and up to date: merge it
 	actDesign                       // run the architect to plan the fix of a rejected head
 	actReviewPlan                   // run the reviewer on the architect's plan
+	actRecheck                      // judge whether the review of a mechanically rebased head still holds
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan"}[k]
+	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck"}[k]
 }
 
 type action struct {
@@ -122,6 +123,9 @@ func derive(o observed, limits config.Limits) action {
 		return implement(o, limits, fix, "CI failed on "+shortSHA(head))
 	case o.ci == ciPending:
 		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
+	case !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head):
+		// A cheap check that the rebase kept the change replaces a full review.
+		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
 	case !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
 	case o.review.Verdict != outcomeApprove:
