@@ -222,10 +222,23 @@ func TestDerive(t *testing.T) {
 			want: actRebase,
 		},
 		{
-			name: "a conflict at the attempt limit goes to the maintainer",
+			// The resolver costs no implementer attempt, so the limit does
+			// not stop it.
+			name: "a conflict at the implementer's limit still goes to the resolver",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), conflict: true,
 				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1)}},
+			},
+			want: actRebase,
+		},
+		{
+			name: "a conflict the resolver gave up on at the attempt limit goes to the maintainer",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", true), conflict: true,
+				ledger: Ledger{Attempts: []Attempt{
+					impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1),
+					{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
+				}},
 			},
 			want:   actStuck,
 			reason: "conflicts",
@@ -460,5 +473,46 @@ func TestDeriveDesign(t *testing.T) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
 		})
+	}
+}
+
+// The resolver gets one try per head; what it cannot resolve goes to the
+// implementer, and a resolution of an older head does not count.
+func TestDeriveRebaseEscalation(t *testing.T) {
+	conflicting := func(ledger ...Attempt) observed {
+		return observed{issue: openIssue(), pr: openPR("h2", true), conflict: true, ledger: Ledger{Attempts: ledger}}
+	}
+	resolver := func(outcome, from string) Attempt {
+		return Attempt{Role: config.RoleResolver, Outcome: outcome, From: from}
+	}
+	tests := []struct {
+		name          string
+		o             observed
+		wantEscalated bool
+	}{
+		{"first conflict goes to the resolver", conflicting(impl(outcomeDone, "h2", 1)), false},
+		{"a conflict the resolver called judgment goes to the implementer", conflicting(resolver(outcomeNotMechanical, "h2")), true},
+		{"a resolution failing the checks goes to the implementer", conflicting(resolver(outcomeChecksFailed, "h2")), true},
+		{"a resolver that gave up on another head tries this one", conflicting(resolver(outcomeNotMechanical, "h1")), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := derive(tt.o, testLimits)
+			if got.kind != actRebase || got.escalated != tt.wantEscalated {
+				t.Errorf("derive = %v escalated=%v (%s), want rebase escalated=%v", got.kind, got.escalated, got.reason, tt.wantEscalated)
+			}
+		})
+	}
+}
+
+// A mechanically resolved rebase is still the implementer's change, so the
+// reviewer must differ from the implementer's family, not the resolver's.
+func TestAuthorFollowsResolvedRebases(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"},
+		{Role: config.RoleResolver, Profile: "claude/haiku/low", Outcome: outcomeDone, From: "h1", Head: "h2"},
+	}}
+	if a := l.author("h2"); a == nil || a.Profile != "codex/sol/medium" {
+		t.Errorf("author(h2) = %+v, want the codex implementer", a)
 	}
 }

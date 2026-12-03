@@ -127,6 +127,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleImplementer: implementerSchema,
 		config.RoleReviewer:    reviewerSchema,
 		config.RoleArchitect:   architectSchema,
+		config.RoleResolver:    implementerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -136,7 +137,8 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	if err != nil {
 		return agentRun{}, err
 	}
-	box := s.box(env, work, role == config.RoleImplementer, l.Needs.Network)
+	writes := role == config.RoleImplementer || role == config.RoleResolver
+	box := s.box(env, work, writes, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
@@ -368,8 +370,10 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 
 // rebaseJob brings a conflicting PR onto its base. A clean rebase is the
 // kindling's own step and keeps the review, because the change is the same. A
-// conflict goes to the implementer, whose result is a new change to review.
-func (s *Kindling) rebaseJob(ctx context.Context, o observed) error {
+// conflict goes to the resolver, a cheap model that resolves it mechanically
+// and keeps the PR's commit message. Only when it cannot does the conflict go
+// to the implementer, as an attempt, whose result is a new change to review.
+func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error {
 	n, head, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
 	if err := s.ws.sync(ctx); err != nil {
 		return err
@@ -401,11 +405,120 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
-	return s.deliver(ctx, o, delivery{
-		work: work, expected: head, profile: profile, brief: brief,
-		conflicted: conflicted, files: map[string]string{"pr.patch": patch},
+	files := map[string]string{"pr.patch": patch}
+	if act.escalated {
+		profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
+		return s.deliver(ctx, o, delivery{
+			work: work, expected: head, profile: profile, brief: brief,
+			conflicted: conflicted, files: files,
+		})
+	}
+
+	// The resolver changes how the PR applies, not what it does, so the PR's
+	// own message still describes the change.
+	message, err := s.ws.git(ctx, work, nil, "log", "-1", "--format=%B", head)
+	if err != nil {
+		return err
+	}
+	env, err := sandbox.LoadEnv(ctx, work)
+	if err != nil {
+		return err
+	}
+	if err := s.prepare(ctx, n, env, work); err != nil {
+		return err
+	}
+	rec, err := s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
+		return s.checkWork(ctx, n, env, work, conflicted)
 	})
+	rec.From = head
+	if err == nil && rec.Outcome == outcomeDone {
+		rec.Head, err = s.ws.commit(ctx, work, message)
+	}
+	if err == nil && rec.Head != "" {
+		err = s.ws.push(ctx, work, branchName(n), head)
+	}
+	// A resolution that failed or was not pushed is recorded without a head,
+	// so derive sends the conflict to the implementer instead of repeating it.
+	if err != nil || rec.Head == "" {
+		if rec.Outcome == outcomeDone {
+			rec.Outcome = outcomeFailed
+			rec.Detail = "resolved without changing any file"
+			if err != nil {
+				rec.Detail = err.Error()
+			}
+		}
+		if ctx.Err() != nil {
+			return err // shutting down; the next run starts over from GitHub
+		}
+		return errors.Join(err, s.appendAttempt(ctx, n, rec))
+	}
+	return s.appendAttempt(ctx, n, rec)
+}
+
+// mechanical runs a cheap role once on work and then check, and returns its
+// ledger entry, with outcome done only when check passed. A question from it is
+// never for the maintainer: it means the work needs the implementer.
+func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env sandbox.Env, work, brief string,
+	files map[string]string, check func() (bool, string, error),
+) (Attempt, error) {
+	n := o.issue.Number
+	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
+	started := time.Now()
+	res, err := rounds{
+		max: 1,
+		attempt: func(brief, _ string) (agentRun, error) {
+			return s.runAgent(ctx, n, role, profile, env, work, brief, "", nil, files)
+		},
+		check: check,
+	}.run(brief, "")
+	if res.outcome == outcomeBlocked {
+		res.outcome = outcomeNotMechanical
+	}
+	rec := Attempt{
+		Role: role, Profile: profile, Session: res.run.session, Outcome: res.outcome, Detail: res.detail,
+		Rounds: res.rounds, EnvID: env.ID, Cost: res.cost, Started: started,
+		SessionUsage: res.run.usage, OtherModels: res.run.other,
+	}
+	if err != nil {
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+	}
+	return rec, err
+}
+
+// prepare runs the prepare command, the only one with network, so the checks
+// that follow can run without it. No model has run yet, so a failure is the
+// job's: the issue retries at the next resync.
+func (s *Kindling) prepare(ctx context.Context, n int, env sandbox.Env, work string) error {
+	if len(s.cfg.Commands.Prepare) == 0 {
+		return nil
+	}
+	ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
+	if err == nil && !ok {
+		err = fmt.Errorf("prepare failed: %s", lastLines(report, 3))
+	}
+	return err
+}
+
+// checkWork fails on any conflict marker left in conflicted, then runs the fix
+// commands and the check on work.
+func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work string, conflicted []string) (bool, string, error) {
+	markers, err := conflictMarkers(work, conflicted)
+	if err != nil {
+		return false, "", err
+	}
+	if len(markers) > 0 {
+		return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
+	}
+	for _, fix := range s.cfg.Commands.Fix {
+		ok, report, err := s.runCommand(ctx, n, "fix", fix, env, work, false)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok {
+			s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
+		}
+	}
+	return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, work, false)
 }
 
 // finishCleanRebase pushes a rebase that needed no resolution. The ledger
@@ -482,23 +595,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return run, err
 		},
 		check: func() (bool, string, error) {
-			markers, err := conflictMarkers(d.work, d.conflicted)
-			if err != nil {
-				return false, "", err
-			}
-			if len(markers) > 0 {
-				return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
-			}
-			for _, fix := range s.cfg.Commands.Fix {
-				ok, report, err := s.runCommand(ctx, n, "fix", fix, env, d.work, false)
-				if err != nil {
-					return false, "", err
-				}
-				if !ok {
-					s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
-				}
-			}
-			return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, d.work, false)
+			return s.checkWork(ctx, n, env, d.work, d.conflicted)
 		},
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
 	}.run(d.brief, d.resume)

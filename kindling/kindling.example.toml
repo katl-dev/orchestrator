@@ -95,3 +95,9 @@ instructions = "roles/architect.md"
 # One step above the implementer: it plans the fix a review keeps rejecting,
 # and its plan is reviewed by the other family before anyone implements it.
 profiles = ["claude/opus/high", "codex/sol/high"]
+
+[roles.resolver]
+instructions = "roles/resolver.md"
+# Rebase conflicts are mechanical, so a cheap model resolves them. One that
+# needs judgment goes to the implementer.
+profiles = ["claude/haiku/low", "codex/luna/low"]

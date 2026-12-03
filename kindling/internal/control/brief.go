@@ -84,8 +84,7 @@ branch with the pull request's whole change applied on top, uncommitted.
 /launch/pr.patch is the pull request's change as it was written.
 
 Resolve the conflicts so that the result keeps everything the default branch
-changed and still does what the pull request intended, then make the checks
-pass. Your commit message describes the whole change, not the resolution.
+changed and still does what the pull request intended.
 `, o.pr.Number)
 	if len(conflicted) > 0 {
 		b.WriteString("\nThese files hold conflict markers:\n\n")

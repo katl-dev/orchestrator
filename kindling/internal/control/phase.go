@@ -66,6 +66,9 @@ type action struct {
 	kind   actionKind
 	reason string
 	fix    *fixInput // actImplement on an existing PR
+	// escalated is set on actRebase when the resolver could not resolve the
+	// head's conflict, so the implementer does, as one of its attempts.
+	escalated bool
 }
 
 // fixInput is what a fix attempt must address on the PR head.
@@ -171,13 +174,18 @@ func design(o observed, limits config.Limits, reason string) action {
 	return action{kind: actDesign, reason: reason}
 }
 
-// rebase may end in a conflict the implementer resolves, so it counts against
-// the implementer's attempts.
+// rebase first leaves a conflict to the resolver, which costs no implementer
+// attempt. A conflict it could not resolve goes to the implementer, so that
+// rebase counts against the implementer's attempts.
 func rebase(o observed, limits config.Limits, reason string) action {
+	if !o.ledger.resolverGaveUp(o.pr.Head.SHA) {
+		return action{kind: actRebase, reason: reason}
+	}
+	reason += "; the resolver could not resolve it"
 	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
 		return action{kind: actStuck, reason: fmt.Sprintf("%s after %d implementer attempts", reason, n)}
 	}
-	return action{kind: actRebase, reason: reason}
+	return action{kind: actRebase, reason: reason, escalated: true}
 }
 
 func issueRefs(ns []int) string {

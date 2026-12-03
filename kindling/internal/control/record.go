@@ -64,19 +64,20 @@ func findMarker(comments []github.Comment, author, kind string, v any) (bool, er
 // kindling handed the issue to the maintainer, and limits count only what follows
 // the last one, so removing the stuck label grants a fresh allowance.
 const (
-	outcomeDone         = "done"          // implementer: checks passed and the change was pushed
-	outcomeNoChanges    = "no_changes"    // implementer: reported done but changed nothing
-	outcomeChecksFailed = "checks_failed" // implementer: round limit reached with failing checks
-	outcomeNoProgress   = "no_progress"   // implementer: the same failure twice in a row
-	outcomeBlocked      = "blocked"       // implementer or architect: asked the maintainer a question
-	outcomeFailed       = "failed"        // the harness failed or gave no valid result
-	outcomeTimeout      = "timeout"       // the runtime limit stopped it
-	outcomeApprove      = "approve"       // reviewer
-	outcomeChanges      = "changes"       // reviewer
-	outcomeDesign       = "design"        // reviewer: the fix needs a decision; an architect plans it
-	outcomePlanned      = "planned"       // architect: wrote a plan
-	outcomeStuck        = "stuck"         // not an attempt; see above
-	outcomeRebased      = "rebased"       // not an attempt: kindling rebased From onto the base without conflicts
+	outcomeDone          = "done"           // implementer: checks passed and the change was pushed
+	outcomeNoChanges     = "no_changes"     // implementer: reported done but changed nothing
+	outcomeChecksFailed  = "checks_failed"  // implementer: round limit reached with failing checks
+	outcomeNoProgress    = "no_progress"    // implementer: the same failure twice in a row
+	outcomeBlocked       = "blocked"        // implementer or architect: asked the maintainer a question
+	outcomeFailed        = "failed"         // the harness failed or gave no valid result
+	outcomeTimeout       = "timeout"        // the runtime limit stopped it
+	outcomeApprove       = "approve"        // reviewer
+	outcomeChanges       = "changes"        // reviewer
+	outcomeDesign        = "design"         // reviewer: the fix needs a decision; an architect plans it
+	outcomePlanned       = "planned"        // architect: wrote a plan
+	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
+	outcomeStuck         = "stuck"          // not an attempt; see above
+	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
 
 // Attempt is one ledger line.
@@ -89,7 +90,7 @@ type Attempt struct {
 	Rounds  int       `json:"rounds,omitempty"`
 	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed the plan, not a head
 	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
-	From    string    `json:"from,omitempty"` // rebased: the head before the rebase
+	From    string    `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
 	EnvID   string    `json:"env,omitempty"`
 	Cost    float64   `json:"cost"`
 	Started time.Time `json:"started"`
@@ -166,6 +167,17 @@ func (l Ledger) rejectionsSinceDesign() []string {
 	return verdicts
 }
 
+// resolverGaveUp reports whether the resolver tried to rebase head and did not
+// produce a head that passed the checks.
+func (l Ledger) resolverGaveUp(head string) bool {
+	for _, a := range l.current() {
+		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone {
+			return true
+		}
+	}
+	return false
+}
+
 // lastPlanned returns the architect attempt that wrote the latest plan.
 func (l Ledger) lastPlanned() *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
@@ -199,8 +211,9 @@ func (l Ledger) rebasedTo(head string) bool {
 	return false
 }
 
-// A clean rebase changes the head but not the change, so the author of a
-// rebased head is the author of the head it was rebased from.
+// A clean or mechanically resolved rebase changes the head but not the change,
+// so the author of a rebased head is the author of the head it was rebased
+// from.
 func (l Ledger) author(head string) *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
@@ -210,7 +223,7 @@ func (l Ledger) author(head string) *Attempt {
 		switch {
 		case a.Role == config.RoleImplementer && a.Outcome == outcomeDone:
 			return a
-		case a.Outcome == outcomeRebased && a.From != head:
+		case (a.Outcome == outcomeRebased || a.Role == config.RoleResolver && a.Outcome == outcomeDone) && a.From != head:
 			return l.author(a.From)
 		}
 	}

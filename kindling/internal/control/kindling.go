@@ -282,7 +282,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actReview:
 		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
 	case actRebase:
-		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o) })
+		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
 	case actDesign:
 		return s.start(ctx, o, act, "design", func(ctx context.Context) error { return s.designJob(ctx, o) })
 	case actReviewPlan:
