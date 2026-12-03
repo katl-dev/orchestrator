@@ -111,13 +111,21 @@ A compaction counter, such as one in a Claude Code `PreCompact` hook, is an effe
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
 
+The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero.
+
 ```toml
 [models]
-"claude/opus" = "<model id>"
-"codex/sol"   = "<model id>"
+"claude/opus"   = "opus-model-id"
+"claude/sonnet" = "sonnet-model-id"
+"codex/sol"     = "sol-model-id"
+
+[prices]
+"opus-model-id"   = { input = 4, output = 20, cache_read = 0.2, cache_write = 5 }
+"sonnet-model-id" = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+"sol-model-id"    = { input = 2, output = 15, cache_read = 0.2, cache_write = 0 }
 
 [roles.reviewer-risky]
-profiles = ["claude/fable/medium"]
+profiles = ["codex/sol/high"]
 
 [roles.debugger]
 profiles = ["claude/sonnet/high", "claude/opus/medium"]   # escalation order
