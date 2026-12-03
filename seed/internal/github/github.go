@@ -25,7 +25,12 @@ type Issue struct {
 	User   User    `json:"user"`
 	Labels []Label `json:"labels"`
 	// Set when the issue is a pull request; the issues API returns both.
-	PullRequest *struct{} `json:"pull_request"`
+	PullRequest  *struct{}    `json:"pull_request"`
+	Dependencies Dependencies `json:"issue_dependencies_summary"`
+}
+
+type Dependencies struct {
+	BlockedBy int `json:"blocked_by"` // open issues blocking this one
 }
 
 func (i Issue) HasLabel(name string) bool {
@@ -195,6 +200,11 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 		}
 	}
 	return found, nil
+}
+
+// OpenPRs lists the open pull requests.
+func (c *Client) OpenPRs(ctx context.Context) ([]PR, error) {
+	return list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
 }
 
 // PR reads one pull request, including its mergeability.

@@ -161,10 +161,46 @@ func (s *Seed) resync(ctx context.Context) {
 		s.log.Error("list issues", "err", err)
 		return
 	}
+	prs, err := s.gh.OpenPRs(ctx)
+	if err != nil {
+		s.log.Error("list pull requests", "err", err)
+		return
+	}
+	withPR := map[int]bool{}
+	for _, p := range prs {
+		if n, ok := branchIssue(p.Head.Ref); ok {
+			withPR[n] = true
+		}
+	}
 	for _, i := range issues {
-		if s.selects(i) {
+		switch {
+		case !s.selects(i):
+		case idleUntilUnblocked(i, withPR[i.Number]):
+			s.setBlocked(i)
+		default:
 			s.queue.add(i.Number)
 		}
+	}
+}
+
+// idleUntilUnblocked reports whether an issue cannot move until a blocker
+// closes, which the issue list already says, so reconciling it would read
+// GitHub only to wait again. Blockers gate only the start, so an issue with a
+// pull request is always reconciled; derive still checks the blockers itself.
+func idleUntilUnblocked(i github.Issue, hasPR bool) bool {
+	return i.Dependencies.BlockedBy > 0 && !hasPR
+}
+
+func (s *Seed) setBlocked(i github.Issue) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[i.Number] != nil {
+		return
+	}
+	s.status[i.Number] = IssueState{
+		Number: i.Number, Title: i.Title, Action: actWait.String(),
+		Reason: fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy),
+		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
 	}
 }
 

@@ -31,3 +31,26 @@ func TestSelects(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleUntilUnblocked(t *testing.T) {
+	blocked := github.Issue{Dependencies: github.Dependencies{BlockedBy: 2}}
+	if !idleUntilUnblocked(blocked, false) {
+		t.Error("a blocked issue with no PR is reconciled")
+	}
+	// A blocker that reopens must not stall a PR already in review.
+	if idleUntilUnblocked(blocked, true) {
+		t.Error("a blocked issue with a PR is skipped")
+	}
+	if idleUntilUnblocked(github.Issue{}, false) {
+		t.Error("an unblocked issue is skipped")
+	}
+}
+
+func TestBranchIssue(t *testing.T) {
+	for branch, want := range map[string]int{"seed/issue-6": 6, "seed/issue-6x": 0, "push-abc": 0, "seed/issue-": 0} {
+		n, ok := branchIssue(branch)
+		if n != want || ok != (want != 0) {
+			t.Errorf("%s: got %d, %v", branch, n, ok)
+		}
+	}
+}
