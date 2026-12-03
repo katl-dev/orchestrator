@@ -90,10 +90,11 @@ const (
 	RoleReviewer    = "reviewer"
 	RoleArchitect   = "architect" // plans a fix when review rounds do not converge
 	RoleResolver    = "resolver"  // resolves rebase conflicts mechanically
+	RoleFixer       = "fixer"     // fixes a rebase that fails the checks, once
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect, RoleResolver}
+var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect, RoleResolver, RoleFixer}
 
 type Duration struct{ time.Duration }
 

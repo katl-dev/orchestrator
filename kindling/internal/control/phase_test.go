@@ -516,3 +516,20 @@ func TestAuthorFollowsResolvedRebases(t *testing.T) {
 		t.Errorf("author(h2) = %+v, want the codex implementer", a)
 	}
 }
+
+// A fix after a rebase does not change who wrote the change.
+func TestAuthorFollowsFixedRebases(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"},
+		{Role: config.RoleResolver, Profile: "claude/haiku/low", Outcome: outcomeDone, From: "h1", Head: "h2"},
+		{Role: config.RoleFixer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, From: "h2", Head: "h3"},
+		// A failed fix pushed nothing, so it names no head.
+		{Role: config.RoleFixer, Profile: "claude/sonnet/medium", Outcome: outcomeChecksFailed, From: "h3"},
+	}}
+	if a := l.author("h3"); a == nil || a.Profile != "codex/sol/medium" {
+		t.Errorf("author(h3) = %+v, want the codex implementer", a)
+	}
+	if !l.rebasedTo("h3") || l.rebasedTo("h1") {
+		t.Error("rebasedTo should hold for the fixed rebase and not for the implementer's head")
+	}
+}

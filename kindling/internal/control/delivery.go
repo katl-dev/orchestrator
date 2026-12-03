@@ -128,6 +128,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleReviewer:    reviewerSchema,
 		config.RoleArchitect:   architectSchema,
 		config.RoleResolver:    implementerSchema,
+		config.RoleFixer:       implementerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -137,7 +138,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	if err != nil {
 		return agentRun{}, err
 	}
-	writes := role == config.RoleImplementer || role == config.RoleResolver
+	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer
 	box := s.box(env, work, writes, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
@@ -368,17 +369,23 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 	return s.deliver(ctx, o, delivery{work: work, expected: expected, profile: profile, resume: resume, brief: brief})
 }
 
-// rebaseJob brings a conflicting PR onto its base. A clean rebase is the
-// kindling's own step and keeps the review, because the change is the same. A
-// conflict goes to the resolver, a cheap model that resolves it mechanically
-// and keeps the PR's commit message. Only when it cannot does the conflict go
-// to the implementer, as an attempt, whose result is a new change to review.
+// rebaseJob brings a PR onto its base without changing what it does, and
+// checks the result before pushing it. A clean rebase is kindling's own step. A
+// conflict goes to the resolver, a cheap model that resolves it mechanically;
+// only one it cannot resolve goes to the implementer, as an attempt. A rebase
+// that fails the checks gets one fix from the fixer, a lower-tier model; if
+// that fails too, kindling pushes the rebase as it is, and the implementer
+// fixes the failure CI reports, as any other.
+//
+// The mechanical roles keep the PR's commit message, because the change it
+// describes is the same. Only a clean rebase that needed no fix keeps the
+// review.
 func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error {
-	n, head, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
+	n, from, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	work, err := s.ws.checkout(ctx, n, head)
+	work, err := s.ws.checkout(ctx, n, from)
 	if err != nil {
 		return err
 	}
@@ -386,40 +393,33 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	if clean {
-		return s.finishCleanRebase(ctx, o, work)
+	var conflicted []string
+	var brief string
+	var files map[string]string
+	if !clean {
+		patch, err := s.ws.diff(ctx, work, base)
+		if err != nil {
+			return err
+		}
+		if work, err = s.ws.checkout(ctx, n, base); err != nil {
+			return err
+		}
+		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
+			return err
+		}
+		if brief, err = s.conflictBrief(ctx, o, conflicted); err != nil {
+			return err
+		}
+		files = map[string]string{"pr.patch": patch}
+		if act.escalated {
+			profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
+			return s.deliver(ctx, o, delivery{
+				work: work, expected: from, profile: profile, brief: brief,
+				conflicted: conflicted, files: files,
+			})
+		}
 	}
 
-	patch, err := s.ws.diff(ctx, work, base)
-	if err != nil {
-		return err
-	}
-	if work, err = s.ws.checkout(ctx, n, base); err != nil {
-		return err
-	}
-	conflicted, err := s.ws.replay(ctx, work, head)
-	if err != nil {
-		return err
-	}
-	brief, err := s.conflictBrief(ctx, o, conflicted)
-	if err != nil {
-		return err
-	}
-	files := map[string]string{"pr.patch": patch}
-	if act.escalated {
-		profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
-		return s.deliver(ctx, o, delivery{
-			work: work, expected: head, profile: profile, brief: brief,
-			conflicted: conflicted, files: files,
-		})
-	}
-
-	// The resolver changes how the PR applies, not what it does, so the PR's
-	// own message still describes the change.
-	message, err := s.ws.git(ctx, work, nil, "log", "-1", "--format=%B", head)
-	if err != nil {
-		return err
-	}
 	env, err := sandbox.LoadEnv(ctx, work)
 	if err != nil {
 		return err
@@ -427,32 +427,106 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err := s.prepare(ctx, n, env, work); err != nil {
 		return err
 	}
-	rec, err := s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
-		return s.checkWork(ctx, n, env, work, conflicted)
-	})
-	rec.From = head
-	if err == nil && rec.Outcome == outcomeDone {
-		rec.Head, err = s.ws.commit(ctx, work, message)
-	}
-	if err == nil && rec.Head != "" {
-		err = s.ws.push(ctx, work, branchName(n), head)
-	}
-	// A resolution that failed or was not pushed is recorded without a head,
-	// so derive sends the conflict to the implementer instead of repeating it.
-	if err != nil || rec.Head == "" {
-		if rec.Outcome == outcomeDone {
-			rec.Outcome = outcomeFailed
-			rec.Detail = "resolved without changing any file"
-			if err != nil {
-				rec.Detail = err.Error()
-			}
-		}
+	// Once a model has run, every way out records it, so its spend counts.
+	var recs []Attempt
+	record := func(err error) error {
 		if ctx.Err() != nil {
 			return err // shutting down; the next run starts over from GitHub
 		}
-		return errors.Join(err, s.appendAttempt(ctx, n, rec))
+		for _, r := range recs {
+			err = errors.Join(err, s.appendAttempt(ctx, n, r))
+		}
+		return err
 	}
-	return s.appendAttempt(ctx, n, rec)
+
+	if !clean {
+		message, err := s.ws.git(ctx, work, nil, "log", "-1", "--format=%B", from)
+		if err != nil {
+			return err
+		}
+		rec, err := s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
+			markers, err := conflictMarkers(work, conflicted)
+			if err != nil || len(markers) == 0 {
+				return err == nil, "", err
+			}
+			return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
+		})
+		rec.From = from
+		if err == nil && rec.Outcome == outcomeDone {
+			if rec.Head, err = s.ws.commit(ctx, work, message); err == nil && rec.Head == "" {
+				rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
+			}
+		}
+		if err != nil {
+			rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
+		}
+		recs = append(recs, rec)
+		// A resolution without a head sends the conflict to the implementer.
+		if rec.Outcome != outcomeDone {
+			return record(err)
+		}
+	}
+	rebased, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return record(err)
+	}
+
+	passed, report, err := s.checkWork(ctx, n, env, work, nil)
+	if err != nil {
+		return record(err)
+	}
+	if !passed {
+		fixBrief, err := s.rebaseFixBrief(ctx, o, clean, report)
+		if err != nil {
+			return record(err)
+		}
+		rec, err := s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
+			return s.checkWork(ctx, n, env, work, nil)
+		})
+		rec.From = rebased
+		if err == nil && rec.Outcome != outcomeDone {
+			err = s.ws.discard(ctx, work)
+		}
+		recs = append(recs, rec)
+		if err != nil {
+			return record(err)
+		}
+	}
+	// What the fix commands or the fixer changed belongs to the PR's last
+	// commit, whose message the merge takes.
+	head, err := s.ws.amend(ctx, work)
+	if err != nil {
+		return record(err)
+	}
+	// A repeat finds the branch already moved and fails the lease.
+	if err := s.ws.push(ctx, work, branchName(n), from); err != nil {
+		return record(err)
+	}
+	if clean {
+		recs = append([]Attempt{{Role: "kindling", Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}}, recs...)
+	}
+	// The last step that changed the tree produced the pushed head.
+	if head != rebased {
+		recs[len(recs)-1].Head = head
+	}
+	// The ledger records the rebase before the review moves, so a crash in
+	// between leaves a head whose author is still known and whose review is
+	// simply redone.
+	if err := record(nil); err != nil {
+		return err
+	}
+	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)
+	if !clean || head != rebased || o.review == nil || o.review.Head != from {
+		return nil
+	}
+	r := *o.review
+	r.Head = head
+	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
+	body, err := renderReview(r)
+	if err != nil {
+		return err
+	}
+	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
 }
 
 // mechanical runs a cheap role once on work and then check, and returns its
@@ -519,35 +593,6 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 		}
 	}
 	return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, work, false)
-}
-
-// finishCleanRebase pushes a rebase that needed no resolution. The ledger
-// records it before the review moves, so a crash in between leaves a head
-// whose author is still known and whose review is simply redone.
-func (s *Kindling) finishCleanRebase(ctx context.Context, o observed, work string) error {
-	n, from := o.issue.Number, o.pr.Head.SHA
-	head, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	if err := s.ws.push(ctx, work, branchName(n), from); err != nil {
-		return err
-	}
-	if err := s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeRebased, Head: head, From: from, Started: time.Now()}); err != nil {
-		return err
-	}
-	s.log.Info("rebased without conflicts", "issue", n, "from", shortSHA(from), "to", shortSHA(head))
-	if o.review == nil || o.review.Head != from {
-		return nil
-	}
-	r := *o.review
-	r.Head = head
-	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
-	body, err := renderReview(r)
-	if err != nil {
-		return err
-	}
-	return s.gh.UpsertComment(ctx, o.pr.Number, s.self, markerPrefix(kindReview), body)
 }
 
 // delivery is one implementer attempt on a prepared worktree.
