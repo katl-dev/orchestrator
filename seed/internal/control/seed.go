@@ -213,8 +213,20 @@ func (s *Seed) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 		return s.ensureStuckRecorded(ctx, n, act.reason)
-	case actMarkReady:
-		return s.gh.MarkReady(ctx, o.pr.Number)
+	case actMerge:
+		// Inline rather than a job, because the queue reconciles one issue at
+		// a time: the next issue's observation sees the default branch this
+		// merge produced, so two PRs are never merged on the same check.
+		if o.pr.Draft {
+			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+				return err
+			}
+		}
+		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA); err != nil {
+			return err
+		}
+		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
+		return nil
 	case actOpenPR:
 		return s.ensurePR(ctx, o.issue, "")
 	case actImplement:
@@ -313,6 +325,11 @@ func (s *Seed) observe(ctx context.Context, n int) (observed, error) {
 		return o, err
 	} else {
 		o.conflict = full.Conflicts()
+	}
+	if pr.State == "open" {
+		if o.behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
+			return o, err
+		}
 	}
 	prComments, err := s.gh.Comments(ctx, pr.Number)
 	if err != nil {

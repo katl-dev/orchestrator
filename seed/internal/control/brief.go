@@ -45,6 +45,9 @@ func (s *Seed) implementBrief(ctx context.Context, o observed, fix *fixInput) (s
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
 	} else {
 		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else.\n", o.pr.Number)
+		if o.ledger.rebasedTo(fix.head) {
+			b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
+		}
 		if len(fix.ci) > 0 {
 			b.WriteString("\n## CI failures\n")
 			for _, job := range fix.ci {

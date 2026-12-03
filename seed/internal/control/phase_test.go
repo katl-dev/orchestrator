@@ -90,20 +90,40 @@ func TestDerive(t *testing.T) {
 			want: actReview,
 		},
 		{
-			name: "approved draft is marked ready",
+			name: "approved, green and up to date is merged, draft or not",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), ci: ciSuccess,
 				review: &Review{Head: "h1", Verdict: outcomeApprove},
 			},
-			want: actMarkReady,
+			want: actMerge,
 		},
 		{
-			name: "approved ready PR waits for the maintainer",
+			// Right after a push Actions has registered no runs, and a carried
+			// over approval must not merge the untested head.
+			name: "approved with no CI runs yet waits",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", false), ci: ciNone,
 				review: &Review{Head: "h1", Verdict: outcomeApprove},
 			},
 			want: actWait,
+		},
+		{
+			name: "approved and green but behind is rebased, not merged",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, behind: true,
+				review: &Review{Head: "h1", Verdict: outcomeApprove},
+			},
+			want: actRebase,
+		},
+		{
+			// A behind PR still gets its review and CI fixed first; rebasing
+			// only matters once it is otherwise ready to merge.
+			name: "behind with changes requested is fixed first",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, behind: true,
+				review: &Review{Head: "h1", Verdict: outcomeChanges},
+			},
+			want: actImplement,
 		},
 		{
 			name: "CI failure outranks an approval",

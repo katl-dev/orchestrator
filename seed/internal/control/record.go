@@ -167,6 +167,16 @@ func (l Ledger) lastImplementer() *Attempt {
 }
 
 // author returns the attempt that pushed head, or nil.
+// rebasedTo reports whether the seed produced head by rebasing a pull request.
+func (l Ledger) rebasedTo(head string) bool {
+	for _, a := range l.Attempts {
+		if a.Outcome == outcomeRebased && a.Head == head {
+			return true
+		}
+	}
+	return false
+}
+
 // A clean rebase changes the head but not the change, so the author of a
 // rebased head is the author of the head it was rebased from.
 func (l Ledger) author(head string) *Attempt {
