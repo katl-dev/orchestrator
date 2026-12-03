@@ -162,11 +162,25 @@ func (s *Seed) resync(ctx context.Context) {
 		return
 	}
 	for _, i := range issues {
-		if !slices.Contains(s.authors, i.User.Login) {
-			continue
+		if s.selects(i) {
+			s.queue.add(i.Number)
 		}
-		s.queue.add(i.Number)
 	}
+}
+
+// selects reports whether the seed works on an issue the label query
+// returned: GitHub filters by the required labels, and the seed applies the
+// rest.
+func (s *Seed) selects(i github.Issue) bool {
+	if !slices.Contains(s.authors, i.User.Login) {
+		return false
+	}
+	for _, l := range s.cfg.Issues.Exclude {
+		if i.HasLabel(l) {
+			return false
+		}
+	}
+	return true
 }
 
 // reconcile takes at most one step for an issue. It never waits on a job: a

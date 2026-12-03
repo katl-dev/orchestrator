@@ -8,8 +8,12 @@ poll_interval = "2m"
 slots = 2 # agent jobs running at once
 
 [issues]
-# The seed works on open issues that carry every one of these labels.
-labels = ["seed/ready"]
+# The seed works on open issues that carry every one of these labels and none
+# of the excluded ones. Issues blocked by an open issue wait for it, so
+# selecting every task lets the dependency graph set the order. Label an issue
+# seed/skip to keep the seed off it.
+labels = ["kind/task"]
+exclude = ["seed/skip"]
 # Whose issues and comments may reach a model. Empty means only the gh user the
 # seed runs as.
 authors = []
@@ -24,6 +28,9 @@ issue_spend = 20.0       # dollars per issue before it is stuck
 # Run in the repository's development shell at the work item's commit.
 prepare = ["go", "mod", "download"] # with network
 check = ["scripts/check"]           # without network
+# Run without network before every check, so formatting never costs a model
+# round.
+fix = [["gofumpt", "-w", "."]]
 
 # Each harness a profile names: its binary on PATH, which must resolve into
 # /nix/store, and its sign-in. For claude that is the credentials file; the

@@ -11,23 +11,25 @@ will answer you during the attempt.
 - There is no git inside this sandbox and no GitHub access. Do not try to commit,
   push, open pull requests or edit issues: the orchestrator does all of that from
   your result.
-- The tools the repository's development shell provides are on `PATH`. The
-  repository's checks are `scripts/check`; you can run it and its parts (`go test
-  ./...`, `go vet ./...`, `gofumpt -l .`), but there is no network, so you cannot
-  add a Go dependency that is not already in the module cache.
+- The tools the repository's development shell provides are on `PATH`. There
+  is no network, so you cannot add a Go dependency that is not already in the
+  module cache.
 - Do not change anything under `/work/seed/` unless the issue is about the seed.
 
 ## How to work
 
 1. Read the issue and its comments. If the issue is ambiguous in a way that
    changes what you would build, stop at once and return `blocked` with one
-   precise question instead of guessing.
+   precise question instead of guessing. If the default branch already meets
+   the issue's "Done when", return `blocked` and say what meets it, so the
+   maintainer can close the issue.
 2. Make the smallest change that resolves the issue, following AGENTS.md: tests
    that verify behaviour, documentation updated in the same change when a design
    changes, comments that state intent rather than history.
-3. Run the narrowest checks that cover your change, then end your turn. The
-   orchestrator runs `scripts/check` after you; if it fails you will be resumed
-   with the report.
+3. End your turn as soon as the change is written. Do not run the tests, linters
+   or formatters: the orchestrator formats your change, runs every check after
+   you and resumes you with the report of any that fail. Compile or run a
+   program only when you need its output to decide what to write.
 
 When the brief says the pull request conflicts with the default branch, `/work`
 holds the default branch with the pull request's change applied and conflict

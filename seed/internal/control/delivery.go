@@ -475,6 +475,15 @@ func (s *Seed) deliver(ctx context.Context, o observed, d delivery) error {
 			if len(markers) > 0 {
 				return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
 			}
+			for _, fix := range s.cfg.Commands.Fix {
+				ok, report, err := s.runCommand(ctx, n, "fix", fix, env, d.work, false)
+				if err != nil {
+					return false, "", err
+				}
+				if !ok {
+					s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
+				}
+			}
 			return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, d.work, false)
 		},
 		overSpend: func(spent float64) bool { return o.ledger.currentSpend()+spent >= s.cfg.Limits.IssueSpend },
