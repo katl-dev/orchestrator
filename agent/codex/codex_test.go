@@ -12,23 +12,34 @@ import (
 	"github.com/katl-dev/orchestrator/agent/conformance"
 )
 
+const recordedThread = "01a23cc5-a297-79f2-9993-e9211bc07e1d"
+
+const runResume agent.Session = `{"thread_id":"` + recordedThread + `","usage":{"input_tokens":19185,"output_tokens":28,"cached_input_tokens":0,"cache_write_input_tokens":0}}`
+
 // These Codex CLI 0.172.0 recordings come from a fresh and a resumed run of
-// the same thread. The resumed totals catch counting cache reads as paid input.
+// the same thread. The second attempt must exclude both the first attempt's
+// tokens and the cache reads from its uncached input.
 func TestConformance(t *testing.T) {
 	harness := codex.New("/tools/codex", "/state/codex")
+	previous := runResume
 	for _, test := range []struct {
 		name   string
+		resume *agent.Session
+		next   agent.Session
 		usage  agent.Usage
 		result json.RawMessage
 	}{
 		{
 			name:   "run",
+			next:   runResume,
 			usage:  agent.Usage{Input: 19185, Output: 28},
 			result: json.RawMessage("{\"answer\":\"I can’t access `a.txt` in this read-only workspace.\"}"),
 		},
 		{
 			name:   "resume",
-			usage:  agent.Usage{Input: 31765, Output: 48, CacheRead: 25856},
+			resume: &previous,
+			next:   `{"thread_id":"` + recordedThread + `","usage":{"input_tokens":57621,"output_tokens":48,"cached_input_tokens":25856,"cache_write_input_tokens":0}}`,
+			usage:  agent.Usage{Input: 12580, Output: 20, CacheRead: 25856},
 			result: json.RawMessage(`{"answer":"three"}`),
 		},
 	} {
@@ -37,11 +48,11 @@ func TestConformance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conformance.Check(t, harness, stream, []agent.Event{
-				{Kind: agent.EventSession, Session: "01a23cc5-a297-79f2-9993-e9211bc07e1d"},
+			conformance.Check(t, harness, test.resume, stream, []agent.Event{
+				{Kind: agent.EventSession, Session: recordedThread},
 				{Kind: agent.EventUsage, Usage: test.usage},
 				{Kind: agent.EventResult, Result: test.result},
-				{Kind: agent.EventEnd, End: agent.EndDone},
+				{Kind: agent.EventEnd, End: agent.EndDone, Resume: &test.next},
 			})
 		})
 	}
@@ -53,7 +64,7 @@ func TestFailedTurnDiscardsEarlierMessage(t *testing.T) {
 {"type":"error","message":"connection lost"}
 {"type":"turn.failed","error":{"message":"connection lost"}}
 `)
-	conformance.Check(t, codex.New("/tools/codex", "/state/codex"), stream, []agent.Event{
+	conformance.Check(t, codex.New("/tools/codex", "/state/codex"), nil, stream, []agent.Event{
 		{Kind: agent.EventSession, Session: "thread"},
 		{Kind: agent.EventEnd, End: agent.EndFailed},
 	})
@@ -81,7 +92,7 @@ func TestPrepare(t *testing.T) {
 		t.Errorf("fresh launch argv = %q, stdin = %q", fresh.Argv, fresh.Stdin)
 	}
 
-	session := agent.Session("01a23cc5-a297-79f2-9993-e9211bc07e1d")
+	session := runResume
 	spec.Resume = &session
 	spec.Access = agent.ReadOnly
 	resumed, err := harness.Prepare(spec)
@@ -91,7 +102,7 @@ func TestPrepare(t *testing.T) {
 	if slices.Contains(resumed.Argv, "--add-dir") || string(resumed.Stdin) != spec.Brief {
 		t.Errorf("resumed launch argv = %q, stdin = %q", resumed.Argv, resumed.Stdin)
 	}
-	if tail := []string{"resume", "--", string(session), "-"}; len(resumed.Argv) < len(tail) || !slices.Equal(resumed.Argv[len(resumed.Argv)-len(tail):], tail) {
+	if tail := []string{"resume", "--", recordedThread, "-"}; len(resumed.Argv) < len(tail) || !slices.Equal(resumed.Argv[len(resumed.Argv)-len(tail):], tail) {
 		t.Errorf("resumed launch argv = %q, want suffix %q", resumed.Argv, tail)
 	}
 

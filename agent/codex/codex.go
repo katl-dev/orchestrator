@@ -84,10 +84,11 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 
 	prompt := spec.Instructions + "\n\n" + spec.Brief
 	if spec.Resume != nil {
-		if *spec.Resume == "" {
-			return agent.Launch{}, errors.New("session ID is required to resume Codex")
+		previous, err := parseResume(*spec.Resume)
+		if err != nil {
+			return agent.Launch{}, err
 		}
-		argv = append(argv, "resume", "--", string(*spec.Resume))
+		argv = append(argv, "resume", "--", string(previous.ThreadID))
 		prompt = spec.Brief
 	}
 	argv = append(argv, "-")
@@ -131,16 +132,46 @@ type record struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"item"`
-	Usage struct {
-		Input      int64 `json:"input_tokens"`
-		Output     int64 `json:"output_tokens"`
-		CacheRead  int64 `json:"cached_input_tokens"`
-		CacheWrite int64 `json:"cache_write_input_tokens"`
-	} `json:"usage"`
+	Usage *tokenUsage `json:"usage"`
 }
 
-func (*Harness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+type tokenUsage struct {
+	Input      int64 `json:"input_tokens"`
+	Output     int64 `json:"output_tokens"`
+	CacheRead  int64 `json:"cached_input_tokens"`
+	CacheWrite int64 `json:"cache_write_input_tokens"`
+}
+
+type resumeState struct {
+	ThreadID agent.Session `json:"thread_id"`
+	Usage    *tokenUsage   `json:"usage"`
+}
+
+func parseResume(resume agent.Session) (resumeState, error) {
+	var state resumeState
+	if err := json.Unmarshal([]byte(resume), &state); err != nil {
+		return resumeState{}, fmt.Errorf("decode Codex resume reference: %w", err)
+	}
+	if state.ThreadID == "" || state.Usage == nil {
+		return resumeState{}, errors.New("thread ID and usage baseline are required to resume Codex")
+	}
+	return state, nil
+}
+
+func (*Harness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
+	var previous resumeState
+	var baseline tokenUsage
+	if resume != nil {
+		var err error
+		previous, err = parseResume(*resume)
+		if err != nil {
+			return err
+		}
+		baseline = *previous.Usage
+	}
+
 	decoder := json.NewDecoder(stream)
+	var threadID agent.Session
 	var result json.RawMessage
 	for {
 		var line record
@@ -152,7 +183,11 @@ func (*Harness) Decode(stream io.Reader, emit func(agent.Event) error) error {
 
 		switch line.Type {
 		case "thread.started":
-			if err := emit(agent.Event{Kind: agent.EventSession, Session: line.ThreadID}); err != nil {
+			threadID = line.ThreadID
+			if resume != nil && threadID != previous.ThreadID {
+				return fmt.Errorf("resumed Codex thread %q, expected %q", threadID, previous.ThreadID)
+			}
+			if err := emit(agent.Event{Kind: agent.EventSession, Session: threadID}); err != nil {
 				return err
 			}
 		case "item.completed":
@@ -160,14 +195,21 @@ func (*Harness) Decode(stream io.Reader, emit func(agent.Event) error) error {
 				result = json.RawMessage(line.Item.Text)
 			}
 		case "turn.completed":
-			// Codex reports thread totals, including earlier runs after resume.
-			// Cached input is included in input_tokens and priced separately.
-			usage := agent.Usage{
-				Input:      max(line.Usage.Input-line.Usage.CacheRead-line.Usage.CacheWrite, 0),
-				Output:     line.Usage.Output,
-				CacheRead:  line.Usage.CacheRead,
-				CacheWrite: line.Usage.CacheWrite,
+			if line.Usage == nil || threadID == "" {
+				return errors.New("completed Codex turn is missing usage or thread ID")
 			}
+
+			// Subtract the preceding thread totals before pricing cached input separately.
+			input := line.Usage.Input - baseline.Input
+			usage := agent.Usage{
+				Output:     line.Usage.Output - baseline.Output,
+				CacheRead:  line.Usage.CacheRead - baseline.CacheRead,
+				CacheWrite: line.Usage.CacheWrite - baseline.CacheWrite,
+			}
+			if input < 0 || usage.Output < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 {
+				return errors.New("thread usage is below the Codex resume baseline")
+			}
+			usage.Input = max(input-usage.CacheRead-usage.CacheWrite, 0)
 			if err := emit(agent.Event{Kind: agent.EventUsage, Usage: usage}); err != nil {
 				return err
 			}
@@ -177,7 +219,12 @@ func (*Harness) Decode(stream io.Reader, emit func(agent.Event) error) error {
 			if err := emit(agent.Event{Kind: agent.EventResult, Result: result}); err != nil {
 				return err
 			}
-			return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndDone})
+			state, err := json.Marshal(resumeState{ThreadID: threadID, Usage: line.Usage})
+			if err != nil {
+				return fmt.Errorf("encode Codex resume reference: %w", err)
+			}
+			next := agent.Session(state)
+			return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndDone, Resume: &next})
 		case "turn.failed":
 			return emit(agent.Event{Kind: agent.EventEnd, End: agent.EndFailed})
 		}

@@ -56,7 +56,7 @@ type usageDelta struct {
 	CacheWrite int64
 }
 
-func (*Harness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
 	decoder := json.NewDecoder(stream)
 	usage := make(map[string]agent.Usage)
 	for {
