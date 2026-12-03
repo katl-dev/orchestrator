@@ -306,6 +306,13 @@ func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 	return list[Comment](ctx, c, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", c.Repo, n))
 }
 
+// CreateComment adds a comment to an issue or pull request. It is not safe to
+// repeat by itself: a caller detects a repeat by reading the comments first.
+func (c *Client) CreateComment(ctx context.Context, n int, body string) error {
+	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
+	return err
+}
+
 // UpsertComment keeps one comment per marker on an issue or pull request: it
 // rewrites the comment by author that contains marker, or creates one. A
 // repeat therefore rewrites the same comment instead of adding another.

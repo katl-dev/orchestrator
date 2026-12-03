@@ -15,10 +15,10 @@ none of the control plane, runners or store:
 - An attempt's environment comes from the commit's own development shell
   (`nix print-dev-env`), never from the host.
 - State lives on GitHub. Each issue's phase is derived from the issue, its
-  pull request, CI and comments kindling rewrites in place: a ledger of
-  attempts and the latest plan on the issue, and the latest review on the pull
-  request. A restart
-  loses nothing but the attempts in flight.
+  pull request, CI and kindling's comments: a ledger of attempts on the issue,
+  rewritten in place, and one comment per plan, plan review and review, so
+  their history stays on the issue and the pull request. The latest of each is
+  the one in force. A restart loses nothing but the attempts in flight.
 
 Nothing outside `kindling/` imports it, and it fixes no interface for the real
 packages.

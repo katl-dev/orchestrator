@@ -368,14 +368,11 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if err != nil {
 		return o, err
 	}
-	if _, err := findMarker(comments, s.self, kindLedger, &o.ledger); err != nil {
+	if o.ledger, err = readLedger(comments, s.self); err != nil {
 		return o, err
 	}
-	var plan Plan
-	if found, err := findMarker(comments, s.self, kindPlan, &plan); err != nil {
+	if o.plan, err = latestPlan(comments, s.self); err != nil {
 		return o, err
-	} else if found {
-		o.plan = &plan
 	}
 	if o.branchHead, err = s.ws.remoteHead(ctx, branchName(n)); err != nil {
 		return o, err
@@ -416,11 +413,11 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if err != nil {
 		return o, err
 	}
-	var r Review
-	if found, err := findMarker(prComments, s.self, kindReview, &r); err != nil {
+	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
 		return o, err
-	} else if found {
-		o.review = &r
+	}
+	if len(o.reviews) > 0 {
+		o.review = &o.reviews[len(o.reviews)-1]
 	}
 	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
@@ -462,8 +459,8 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	if err != nil {
 		return err
 	}
-	var l Ledger
-	if _, err := findMarker(comments, s.self, kindLedger, &l); err != nil {
+	l, err := readLedger(comments, s.self)
+	if err != nil {
 		return err
 	}
 	l.Attempts = append(l.Attempts, a)
@@ -481,8 +478,8 @@ func (s *Kindling) ensureStuckRecorded(ctx context.Context, n int, reason string
 	if err != nil {
 		return err
 	}
-	var l Ledger
-	if _, err := findMarker(comments, s.self, kindLedger, &l); err != nil {
+	l, err := readLedger(comments, s.self)
+	if err != nil {
 		return err
 	}
 	if last := l.last(); last != nil && last.Outcome == outcomeStuck {
