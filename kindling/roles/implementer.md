@@ -14,7 +14,7 @@ will answer you during the attempt.
 - The tools the repository's development shell provides are on `PATH`. There
   is no network, so you cannot add a Go dependency that is not already in the
   module cache.
-- Do not change anything under `/work/seed/` unless the issue is about the seed.
+- Do not change anything under `/work/kindling/` unless the issue is about kindling.
 
 ## How to work
 

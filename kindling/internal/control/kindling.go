@@ -1,4 +1,4 @@
-// Package control is the seed's control loop: it observes each selected issue
+// Package control is kindling's control loop: it observes each selected issue
 // on GitHub, derives one next step, takes it and requeues. Models are called
 // only inside the implement and review jobs.
 package control
@@ -23,19 +23,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-type Seed struct {
+type Kindling struct {
 	cfg       *config.Config
 	gh        *github.Client
 	ws        *workspace
 	harnesses map[string]agent.Harness
 	log       *slog.Logger
 
-	self          string   // the gh user the seed acts as
+	self          string   // the gh user kindling acts as
 	authors       []string // whose text may reach a model
 	defaultBranch string
 
@@ -65,8 +65,8 @@ type IssueState struct {
 	Updated time.Time `json:"updated"`
 }
 
-func New(cfg *config.Config, harnesses map[string]agent.Harness, log *slog.Logger) *Seed {
-	return &Seed{
+func New(cfg *config.Config, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
+	return &Kindling{
 		cfg:       cfg,
 		gh:        &github.Client{Repo: cfg.Repo},
 		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
@@ -80,33 +80,33 @@ func New(cfg *config.Config, harnesses map[string]agent.Harness, log *slog.Logge
 	}
 }
 
-// SocketPath returns where the seed for stateDir serves its API. A Unix socket
+// SocketPath returns where kindling for stateDir serves its API. A Unix socket
 // path is limited to about 100 bytes, which a state directory can exceed, so
 // the socket lives in the runtime directory under a name derived from the
 // state directory, and the state directory is the fallback.
 func SocketPath(stateDir string) string {
 	runtime := os.Getenv("XDG_RUNTIME_DIR")
 	if runtime == "" {
-		return filepath.Join(stateDir, "seed.sock")
+		return filepath.Join(stateDir, "kindling.sock")
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(stateDir)))
-	return filepath.Join(runtime, "katl-seed-"+hex.EncodeToString(sum[:])[:12]+".sock")
+	return filepath.Join(runtime, "kindling-"+hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
-// Run reconciles until ctx is cancelled. One seed per state directory: the
-// lock file holds a flock for the process's lifetime, so a second seed fails
+// Run reconciles until ctx is cancelled. One kindling per state directory: the
+// lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
-func (s *Seed) Run(ctx context.Context) error {
+func (s *Kindling) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(s.cfg.StateDir, "seed.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(filepath.Join(s.cfg.StateDir, "kindling.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another seed holds %s: %w", lock.Name(), err)
+		return fmt.Errorf("another kindling holds %s: %w", lock.Name(), err)
 	}
 
 	if s.self, err = s.gh.Self(ctx); err != nil {
@@ -122,7 +122,7 @@ func (s *Seed) Run(ctx context.Context) error {
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	s.log.Info("seed started", "repo", s.cfg.Repo, "as", s.self, "labels", s.cfg.Issues.Labels, "slots", s.cfg.Slots)
+	s.log.Info("kindling started", "repo", s.cfg.Repo, "as", s.self, "labels", s.cfg.Issues.Labels, "slots", s.cfg.Slots)
 
 	srv, err := s.serve()
 	if err != nil {
@@ -134,7 +134,7 @@ func (s *Seed) Run(ctx context.Context) error {
 	for {
 		n, ok := s.queue.get(ctx)
 		if !ok {
-			s.log.Info("seed stopping; jobs in flight are abandoned and restart from GitHub next time")
+			s.log.Info("kindling stopping; jobs in flight are abandoned and restart from GitHub next time")
 			return nil
 		}
 		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
@@ -146,7 +146,7 @@ func (s *Seed) Run(ctx context.Context) error {
 	}
 }
 
-func (s *Seed) resyncLoop(ctx context.Context) {
+func (s *Kindling) resyncLoop(ctx context.Context) {
 	t := time.NewTicker(s.cfg.PollInterval.Duration)
 	defer t.Stop()
 	for {
@@ -161,7 +161,7 @@ func (s *Seed) resyncLoop(ctx context.Context) {
 
 // resync queues every selected issue. The queue deduplicates, so a resync
 // during a burst of job completions adds no work.
-func (s *Seed) resync(ctx context.Context) {
+func (s *Kindling) resync(ctx context.Context) {
 	issues, err := s.gh.OpenIssues(ctx, s.cfg.Issues.Labels)
 	if err != nil {
 		s.log.Error("list issues", "err", err)
@@ -197,7 +197,7 @@ func idleUntilUnblocked(i github.Issue, hasPR bool) bool {
 	return i.Dependencies.BlockedBy > 0 && !hasPR
 }
 
-func (s *Seed) setBlocked(i github.Issue) {
+func (s *Kindling) setBlocked(i github.Issue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[i.Number] != nil {
@@ -210,10 +210,10 @@ func (s *Seed) setBlocked(i github.Issue) {
 	}
 }
 
-// selects reports whether the seed works on an issue the label query
-// returned: GitHub filters by the required labels, and the seed applies the
+// selects reports whether kindling works on an issue the label query
+// returned: GitHub filters by the required labels, and kindling applies the
 // rest.
-func (s *Seed) selects(i github.Issue) bool {
+func (s *Kindling) selects(i github.Issue) bool {
 	if !slices.Contains(s.authors, i.User.Login) {
 		return false
 	}
@@ -227,7 +227,7 @@ func (s *Seed) selects(i github.Issue) bool {
 
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
-func (s *Seed) reconcile(ctx context.Context, n int) error {
+func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	s.mu.Lock()
 	if j := s.running[n]; j != nil {
 		s.mu.Unlock()
@@ -289,7 +289,7 @@ func (s *Seed) reconcile(ctx context.Context, n int) error {
 
 // start runs a job if a slot is free. Otherwise the issue waits for the next
 // slot to free, which requeues every waiting issue.
-func (s *Seed) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
 	n := o.issue.Number
 	select {
 	case s.slots <- struct{}{}:
@@ -334,7 +334,7 @@ func (s *Seed) start(ctx context.Context, o observed, act action, kind string, r
 }
 
 // observe reads everything derive needs from GitHub.
-func (s *Seed) observe(ctx context.Context, n int) (observed, error) {
+func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	var o observed
 	var err error
 	if o.issue, err = s.gh.Issue(ctx, n); err != nil {
@@ -427,7 +427,7 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
-func (s *Seed) appendAttempt(ctx context.Context, n int, a Attempt) error {
+func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return err
@@ -446,7 +446,7 @@ func (s *Seed) appendAttempt(ctx context.Context, n int, a Attempt) error {
 
 // ensureStuckRecorded writes a stuck entry unless the ledger already ends with
 // one, so repeating it is a no-op.
-func (s *Seed) ensureStuckRecorded(ctx context.Context, n int, reason string) error {
+func (s *Kindling) ensureStuckRecorded(ctx context.Context, n int, reason string) error {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return err
@@ -459,12 +459,12 @@ func (s *Seed) ensureStuckRecorded(ctx context.Context, n int, reason string) er
 		return nil
 	}
 	s.log.Warn("issue stuck; it needs the maintainer", "issue", n, "reason", reason)
-	return s.appendAttempt(ctx, n, Attempt{Role: "seed", Outcome: outcomeStuck, Detail: reason, Started: time.Now()})
+	return s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: reason, Started: time.Now()})
 }
 
 // setStatus records an issue's next step and reports whether it differs from
 // the last one recorded, which is when it is worth logging.
-func (s *Seed) setStatus(o observed, act action, j *job) bool {
+func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev, seen := s.status[o.issue.Number]
@@ -477,8 +477,8 @@ func (s *Seed) setStatus(o observed, act action, j *job) bool {
 }
 
 // logIfIdle logs, once per change, that no job runs and every issue waits on
-// something outside the seed, and what each waits on.
-func (s *Seed) logIfIdle() {
+// something outside kindling, and what each waits on.
+func (s *Kindling) logIfIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.running) > 0 {
@@ -505,7 +505,7 @@ func (s *Seed) logIfIdle() {
 	s.log.Info("idle: nothing to progress until GitHub changes", "blocked", blocked, "waiting", strings.Join(waiting, "; "))
 }
 
-// Status is the API's view of the seed.
+// Status is the API's view of kindling.
 type Status struct {
 	Repo      string       `json:"repo"`
 	Slots     int          `json:"slots"`
@@ -513,7 +513,7 @@ type Status struct {
 	Issues    []IssueState `json:"issues"`
 }
 
-func (s *Seed) snapshot() Status {
+func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: len(s.running)}
@@ -529,10 +529,10 @@ func (s *Seed) snapshot() Status {
 	return st
 }
 
-// serve answers the API on a Unix socket that only the seed's user can reach.
-func (s *Seed) serve() (*http.Server, error) {
+// serve answers the API on a Unix socket that only kindling's user can reach.
+func (s *Kindling) serve() (*http.Server, error) {
 	path := SocketPath(s.cfg.StateDir)
-	// The flock in Run proves no other seed owns this socket.
+	// The flock in Run proves no other kindling owns this socket.
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

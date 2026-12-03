@@ -6,7 +6,7 @@ Read [docs/north-star.md](docs/north-star.md) before changing anything; its prin
 
 ## State of the repository
 
-The repository holds documentation, the development shell and, under [seed/](seed/README.md), a disposable single-process orchestrator that develops this repository until the real one can. The real orchestrator has no packages yet. Run every check with:
+The repository holds documentation, the development shell and, under [kindling/](kindling/README.md), a single-process orchestrator that develops this repository from its issues. The real orchestrator has no packages yet. Run every check with:
 
 ```
 nix develop path:. -c scripts/check
@@ -14,7 +14,7 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
-Build the seed with `nix develop path:. -c go build -o ~/.local/bin/katl-seed ./seed`; `scripts/check` covers its tests. Code outside `seed/` never imports it, and it fixes no interface for the real packages. Inside it, only `seed/internal/agent` may name a harness.
+Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling`; `scripts/check` covers its tests. Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
 
 ## Product boundaries
 

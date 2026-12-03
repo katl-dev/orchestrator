@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Known returns the capabilities of every harness the seed has an adapter for,
+// Known returns the capabilities of every harness kindling has an adapter for,
 // keyed by the name profiles use.
 func Known() map[string]Capabilities {
 	return map[string]Capabilities{
@@ -19,7 +19,7 @@ func Known() map[string]Capabilities {
 
 // New builds the adapter for a harness. bin is looked up on PATH and must
 // resolve into /nix/store, the only host path an attempt can see. auth is the
-// harness's sign-in on the host. stateDir is a directory the seed owns for this
+// harness's sign-in on the host. stateDir is a directory kindling owns for this
 // harness.
 func New(name, bin, auth, stateDir string) (Harness, error) {
 	bin, err := storeBinary(bin)

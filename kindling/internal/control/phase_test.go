@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 var testLimits = config.Limits{Rounds: 3, Attempts: 3}
@@ -29,7 +29,7 @@ func impl(outcome, head string, cost float64) Attempt {
 }
 
 func TestDerive(t *testing.T) {
-	stuck := Attempt{Role: "seed", Outcome: outcomeStuck}
+	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck}
 	tests := []struct {
 		name   string
 		o      observed
@@ -287,8 +287,8 @@ func TestAuthorFollowsCleanRebases(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
 		codexWrote,
 		{Role: config.RoleReviewer, Profile: "claude/opus/medium", Outcome: outcomeApprove, Head: "h1"},
-		{Role: "seed", Outcome: outcomeRebased, From: "h1", Head: "h2"},
-		{Role: "seed", Outcome: outcomeRebased, From: "h2", Head: "h3"},
+		{Role: "kindling", Outcome: outcomeRebased, From: "h1", Head: "h2"},
+		{Role: "kindling", Outcome: outcomeRebased, From: "h2", Head: "h3"},
 	}}
 	if a := l.author("h3"); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h3) = %+v, want the codex attempt", a)

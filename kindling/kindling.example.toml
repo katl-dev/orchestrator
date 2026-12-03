@@ -1,21 +1,21 @@
-# Configuration for the seed. Copy it, adjust it and run:
-#   seed run -config seed.toml
+# Configuration for kindling. Copy it, adjust it and run:
+#   kindling run -config kindling.toml
 # Relative paths are resolved against this file's folder.
 
 repo = "katl-dev/orchestrator"
-state_dir = "~/.local/share/katl-seed"
+state_dir = "~/.local/share/kindling"
 poll_interval = "2m"
 slots = 2 # agent jobs running at once
 
 [issues]
-# The seed works on open issues that carry every one of these labels and none
+# Kindling works on open issues that carry every one of these labels and none
 # of the excluded ones. Issues blocked by an open issue wait for it, so
 # selecting every task lets the dependency graph set the order. Label an issue
-# seed/skip to keep the seed off it.
+# kindling/skip to keep kindling off it.
 labels = ["kind/task"]
-exclude = ["seed/skip"]
+exclude = ["kindling/skip"]
 # Whose issues and comments may reach a model. Empty means only the gh user the
-# seed runs as.
+# kindling runs as.
 authors = []
 
 [limits]
@@ -33,7 +33,7 @@ fix = [["gofumpt", "-w", "."]]
 
 # Each harness a profile names: its binary on PATH, which must resolve into
 # /nix/store, and its sign-in. For claude that is the credentials file; the
-# seed gives attempts their own configuration directory, so the user's hooks,
+# kindling gives attempts their own configuration directory, so the user's hooks,
 # plugins and MCP servers never reach them. For codex it is CODEX_HOME, which
 # attempts mount whole because Codex keeps sessions beside the sign-in.
 [harnesses.claude]
@@ -46,7 +46,7 @@ auth = "~/.codex"
 
 # Prices are dollars per million tokens. Claude prices are the list prices on
 # platform.claude.com/docs/en/about-claude/pricing (December 2026), with cache
-# writes at the five-minute rate, 1.25 times input, which the seed sets.
+# writes at the five-minute rate, 1.25 times input, which kindling sets.
 [models."claude/haiku"]
 id = "claude-haiku-5-5"
 family = "anthropic"
@@ -67,7 +67,7 @@ id = "claude-fable-5-2"
 family = "anthropic"
 price = { input = 8, output = 40, cache_read = 0.20, cache_write = 10 }
 
-# PLACEHOLDER PRICES: the seed has no published source for these. Set them
+# PLACEHOLDER PRICES: kindling has no published source for these. Set them
 # before relying on the reported spend of roles that run on Codex.
 [models."codex/luna"]
 id = "gpt-6-luna"

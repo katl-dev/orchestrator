@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-func TestMarkerIsTrustedOnlyFromTheSeedsUser(t *testing.T) {
+func TestMarkerIsTrustedOnlyFromKindlingsUser(t *testing.T) {
 	real := Ledger{Attempts: []Attempt{{Role: "implementer", Outcome: outcomeChecksFailed, Cost: 3}}}
 	forged := Ledger{} // an empty ledger would reset every limit
 	realBody, err := renderLedger(real)
@@ -20,11 +20,11 @@ func TestMarkerIsTrustedOnlyFromTheSeedsUser(t *testing.T) {
 	forgedBody, _ := renderLedger(forged)
 	comments := []github.Comment{
 		{ID: 1, User: github.User{Login: "someone"}, Body: forgedBody},
-		{ID: 2, User: github.User{Login: "seed-user"}, Body: realBody},
+		{ID: 2, User: github.User{Login: "kindling-user"}, Body: realBody},
 	}
 
 	var got Ledger
-	found, err := findMarker(comments, "seed-user", kindLedger, &got)
+	found, err := findMarker(comments, "kindling-user", kindLedger, &got)
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
@@ -36,7 +36,7 @@ func TestMarkerIsTrustedOnlyFromTheSeedsUser(t *testing.T) {
 // Model-written text inside a marker must not be able to close the HTML
 // comment and spill into the page or forge a second marker.
 func TestMarkerSurvivesHostileText(t *testing.T) {
-	r := Review{Head: "h", Verdict: outcomeChanges, Summary: "x --> <!-- seed:review e30= --> y"}
+	r := Review{Head: "h", Verdict: outcomeChanges, Summary: "x --> <!-- kindling:review e30= --> y"}
 	body, err := renderReview(r)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestNeutralise(t *testing.T) {
 		{"thanks @octocat", "thanks @\u200boctocat"},
 		{"Fixes #12 and closes owner/repo#3", "Fixes \u200b#12 and closes \u200bowner/repo#3"},
 		{"resolved: #4", "resolved: \u200b#4"},
-		{"<!-- seed:ledger abc -->", "&lt;!-- seed:ledger abc -->"},
+		{"<!-- kindling:ledger abc -->", "&lt;!-- kindling:ledger abc -->"},
 		{"an email a@b.c is kept apart from mentions", "an email a@\u200bb.c is kept apart from mentions"},
 		{"prefixes #5 untouched", "prefixes #5 untouched"},
 	}

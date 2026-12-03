@@ -1,5 +1,5 @@
 // Package github reads and writes the target repository through the gh CLI, so
-// the seed acts with the maintainer's own gh sign-in and holds no token of its
+// kindling acts with the maintainer's own gh sign-in and holds no token of its
 // own. Nothing in an attempt's sandbox can reach it.
 package github
 

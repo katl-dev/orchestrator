@@ -1,15 +1,15 @@
-// Command seed is a disposable, single-process orchestrator that develops
-// katl-orchestrator until katl-orchestrator can develop itself. It applies the
+// Command kindling is a single-process orchestrator that develops a repository
+// from its GitHub issues. It applies the
 // north star's ideas in one local process: the control loop is code, an agent
 // is one bounded attempt with an explicit profile and a structured result, the
-// agent works in a sandbox and the seed carries out every side effect, and
+// agent works in a sandbox and kindling carries out every side effect, and
 // every bit of state is rebuilt from GitHub.
 //
 // Usage:
 //
-//	seed run -config seed.toml     run the control loop, logging to stdout
-//	seed status -config seed.toml  print what the running seed is doing
-//	seed resync -config seed.toml  ask the running seed to look at GitHub now
+//	kindling run -config kindling.toml     run the control loop, logging to stdout
+//	kindling status -config kindling.toml  print what the running kindling is doing
+//	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 package main
 
 import (
@@ -28,9 +28,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/katl-dev/orchestrator/seed/internal/agent"
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/control"
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/control"
 )
 
 func main() {
@@ -39,7 +39,7 @@ func main() {
 	}
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	configPath := fs.String("config", "seed.toml", "configuration file")
+	configPath := fs.String("config", "kindling.toml", "configuration file")
 	_ = fs.Parse(os.Args[2:])
 
 	var err error
@@ -54,13 +54,13 @@ func main() {
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "seed:", err)
+		fmt.Fprintln(os.Stderr, "kindling:", err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: seed run|status|resync [-config seed.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync [-config kindling.toml]")
 	os.Exit(2)
 }
 
@@ -93,7 +93,7 @@ func harnesses(cfg *config.Config) (map[string]agent.Harness, error) {
 	return hs, nil
 }
 
-// client talks to the running seed's Unix socket.
+// client talks to the running kindling's Unix socket.
 func client(configPath string) (*http.Client, error) {
 	cfg, err := config.Load(configPath, agent.Known())
 	if err != nil {
@@ -113,7 +113,7 @@ func status(configPath string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.Get("http://seed/status")
+	resp, err := c.Get("http://kindling/status")
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,7 @@ func resync(configPath string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.Post("http://seed/resync", "", nil)
+	resp, err := c.Post("http://kindling/resync", "", nil)
 	if err != nil {
 		return err
 	}

@@ -12,8 +12,8 @@ import (
 	"sync"
 )
 
-// workspace owns the seed's clone of the target repository: one bare mirror
-// and one worktree per issue. Agents never run git; the seed commits and
+// workspace owns kindling's clone of the target repository: one bare mirror
+// and one worktree per issue. Agents never run git; kindling commits and
 // pushes for them.
 type workspace struct {
 	root string // state directory

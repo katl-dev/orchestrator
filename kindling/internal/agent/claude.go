@@ -9,13 +9,13 @@ import (
 
 // Claude drives Claude Code in print mode with a JSON event stream.
 //
-// Each attempt sees a configuration directory owned by the seed, not the
+// Each attempt sees a configuration directory owned by kindling, not the
 // user's, so the user's hooks, plugins, MCP servers and instructions never
 // reach an attempt. Sessions accumulate there, which is what makes resume
 // work. The sign-in is the user's credentials file, mounted into it.
 type Claude struct {
 	Bin         string // absolute path under /nix/store
-	ConfigDir   string // host directory owned by the seed
+	ConfigDir   string // host directory owned by kindling
 	Credentials string // host path of the user's .credentials.json
 }
 

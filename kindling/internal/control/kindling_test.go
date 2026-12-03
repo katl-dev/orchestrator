@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/orchestrator/seed/internal/config"
-	"github.com/katl-dev/orchestrator/seed/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 func TestSelects(t *testing.T) {
-	s := &Seed{cfg: &config.Config{Issues: config.Issues{Exclude: []string{"seed/skip"}}}, authors: []string{"me"}}
+	s := &Kindling{cfg: &config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}, authors: []string{"me"}}
 	issue := func(author string, labels ...string) github.Issue {
 		i := github.Issue{User: github.User{Login: author}}
 		for _, l := range labels {
@@ -26,7 +26,7 @@ func TestSelects(t *testing.T) {
 	}{
 		{"allowed author", issue("me", "kind/task"), true},
 		{"other author", issue("someone", "kind/task"), false},
-		{"excluded label", issue("me", "kind/task", "seed/skip"), false},
+		{"excluded label", issue("me", "kind/task", "kindling/skip"), false},
 	}
 	for _, tt := range tests {
 		if got := s.selects(tt.issue); got != tt.want {
@@ -50,7 +50,7 @@ func TestIdleUntilUnblocked(t *testing.T) {
 }
 
 func TestBranchIssue(t *testing.T) {
-	for branch, want := range map[string]int{"seed/issue-6": 6, "seed/issue-6x": 0, "push-abc": 0, "seed/issue-": 0} {
+	for branch, want := range map[string]int{"kindling/issue-6": 6, "kindling/issue-6x": 0, "push-abc": 0, "kindling/issue-": 0} {
 		n, ok := branchIssue(branch)
 		if n != want || ok != (want != 0) {
 			t.Errorf("%s: got %d, %v", branch, n, ok)
@@ -60,7 +60,7 @@ func TestBranchIssue(t *testing.T) {
 
 func TestLogsOnlyChanges(t *testing.T) {
 	var out bytes.Buffer
-	s := &Seed{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
 	ci := action{kind: actWait, reason: "CI running on abc"}
 	o := observed{issue: openIssue()}
 

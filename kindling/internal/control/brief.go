@@ -10,10 +10,10 @@ import (
 )
 
 // Briefs carry only text written by allowed authors: the issue, their comments
-// and the seed's own findings. Shared instructions come from the role file, so
+// and kindling's own findings. Shared instructions come from the role file, so
 // the brief is the only part that differs between attempts of a role.
 
-func (s *Seed) issueText(ctx context.Context, o observed) (string, error) {
+func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Issue #%d: %s\n\n%s\n", o.issue.Number, o.issue.Title, strings.TrimSpace(o.issue.Body))
 	comments, err := s.gh.Comments(ctx, o.issue.Number)
@@ -22,7 +22,7 @@ func (s *Seed) issueText(ctx context.Context, o observed) (string, error) {
 	}
 	header := false
 	for _, c := range comments {
-		if !slices.Contains(s.authors, c.User.Login) || strings.Contains(c.Body, "<!-- seed:") {
+		if !slices.Contains(s.authors, c.User.Login) || strings.Contains(c.Body, "<!-- kindling:") {
 			continue
 		}
 		if !header {
@@ -34,7 +34,7 @@ func (s *Seed) issueText(ctx context.Context, o observed) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Seed) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
+func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -70,7 +70,7 @@ func (s *Seed) implementBrief(ctx context.Context, o observed, fix *fixInput) (s
 	return b.String(), nil
 }
 
-func (s *Seed) conflictBrief(ctx context.Context, o observed, conflicted []string) (string, error) {
+func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []string) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -99,7 +99,7 @@ pass. Your commit message describes the whole change, not the resolution.
 }
 
 // ciExcerpt returns the end of a failed Actions job's log.
-func (s *Seed) ciExcerpt(ctx context.Context, id int64) string {
+func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 	log, err := s.gh.JobLog(ctx, id)
 	if err != nil {
 		s.log.Warn("read job log", "job", id, "err", err)
@@ -108,7 +108,7 @@ func (s *Seed) ciExcerpt(ctx context.Context, id int64) string {
 	return "```\n" + lastLines(log, 60) + "\n```"
 }
 
-func (s *Seed) reviewBrief(ctx context.Context, o observed) (string, error) {
+func (s *Kindling) reviewBrief(ctx context.Context, o observed) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
