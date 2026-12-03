@@ -1,0 +1,286 @@
+// Package github reads and writes the target repository through the gh CLI, so
+// the seed acts with the maintainer's own gh sign-in and holds no token of its
+// own. Nothing in an attempt's sandbox can reach it.
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+type Client struct {
+	Repo string // owner/name
+}
+
+type Issue struct {
+	Number int     `json:"number"`
+	Title  string  `json:"title"`
+	Body   string  `json:"body"`
+	State  string  `json:"state"`
+	User   User    `json:"user"`
+	Labels []Label `json:"labels"`
+	// Set when the issue is a pull request; the issues API returns both.
+	PullRequest *struct{} `json:"pull_request"`
+}
+
+func (i Issue) HasLabel(name string) bool {
+	for _, l := range i.Labels {
+		if l.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+type User struct {
+	Login string `json:"login"`
+}
+
+type Label struct {
+	Name string `json:"name"`
+}
+
+type PR struct {
+	Number int    `json:"number"`
+	State  string `json:"state"` // open or closed
+	Draft  bool   `json:"draft"`
+	Merged bool   `json:"merged"`
+	Head   struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	} `json:"head"`
+	MergedAt *string `json:"merged_at"`
+}
+
+type Comment struct {
+	ID   int64  `json:"id"`
+	User User   `json:"user"`
+	Body string `json:"body"`
+}
+
+// Job is one GitHub Actions job.
+type Job struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`     // queued, in_progress, completed, waiting, ...
+	Conclusion string `json:"conclusion"` // success, failure, cancelled, skipped, timed_out, action_required, neutral
+}
+
+// api runs gh api. body, when not nil, is sent as the JSON request body.
+func (c *Client) api(ctx context.Context, method, path string, body any, extra ...string) ([]byte, error) {
+	args := append([]string{"api", "-X", method, path}, extra...)
+	var stdin []byte
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		stdin = b
+		args = append(args, "--input", "-")
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("gh api %s %s: %w: %s", method, path, err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// list fetches every page of a list endpoint.
+func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+	out, err := c.api(ctx, "GET", path, nil, "--paginate", "--slurp")
+	if err != nil {
+		return nil, err
+	}
+	var pages [][]T
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	var all []T
+	for _, p := range pages {
+		all = append(all, p...)
+	}
+	return all, nil
+}
+
+func (c *Client) Self(ctx context.Context) (string, error) {
+	out, err := c.api(ctx, "GET", "user", nil)
+	if err != nil {
+		return "", err
+	}
+	var u User
+	if err := json.Unmarshal(out, &u); err != nil {
+		return "", err
+	}
+	return u.Login, nil
+}
+
+func (c *Client) DefaultBranch(ctx context.Context) (string, error) {
+	out, err := c.api(ctx, "GET", "repos/"+c.Repo, nil)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		return "", err
+	}
+	return r.DefaultBranch, nil
+}
+
+// OpenIssues lists open issues, not pull requests, carrying every label given.
+func (c *Client) OpenIssues(ctx context.Context, labels []string) ([]Issue, error) {
+	path := "repos/" + c.Repo + "/issues?state=open&per_page=100"
+	if len(labels) > 0 {
+		path += "&labels=" + strings.Join(labels, ",")
+	}
+	all, err := list[Issue](ctx, c, path)
+	if err != nil {
+		return nil, err
+	}
+	issues := all[:0]
+	for _, i := range all {
+		if i.PullRequest == nil {
+			issues = append(issues, i)
+		}
+	}
+	return issues, nil
+}
+
+func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), nil)
+	if err != nil {
+		return Issue{}, err
+	}
+	var i Issue
+	return i, json.Unmarshal(out, &i)
+}
+
+// PRForBranch returns the open pull request whose head is branch, or else the
+// most recent closed one, or nil.
+func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
+	owner, _, _ := strings.Cut(c.Repo, "/")
+	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=all&per_page=100&head=%s:%s", c.Repo, owner, branch))
+	if err != nil {
+		return nil, err
+	}
+	var found *PR
+	for i := range prs {
+		p := &prs[i]
+		p.Merged = p.MergedAt != nil
+		if p.State == "open" {
+			return p, nil
+		}
+		if found == nil || p.Number > found.Number {
+			found = p
+		}
+	}
+	return found, nil
+}
+
+// CreatePR opens a pull request. GitHub allows one open pull request per head
+// and base, so a repeat after a lost response fails; callers look the pull
+// request up by branch before creating one.
+func (c *Client) CreatePR(ctx context.Context, head, base, title, body string, draft bool) (int, error) {
+	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/pulls", map[string]any{
+		"head": head, "base": base, "title": title, "body": body, "draft": draft,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var p PR
+	return p.Number, json.Unmarshal(out, &p)
+}
+
+func (c *Client) EditPR(ctx context.Context, n int, title, body string) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/pulls/%d", c.Repo, n), map[string]any{"title": title, "body": body})
+	return err
+}
+
+// MarkReady takes a pull request out of draft. Repeating it is a no-op.
+func (c *Client) MarkReady(ctx context.Context, n int) error {
+	cmd := exec.CommandContext(ctx, "gh", "pr", "ready", strconv.Itoa(n), "-R", c.Repo)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("gh pr ready %d: %w: %s", n, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// AddLabel sets a label. Repeating it is a no-op.
+func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
+	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/labels", c.Repo, n), map[string]any{"labels": []string{label}})
+	return err
+}
+
+func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
+	return list[Comment](ctx, c, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", c.Repo, n))
+}
+
+// UpsertComment keeps one comment per marker on an issue or pull request: it
+// rewrites the comment by author that contains marker, or creates one. A
+// repeat therefore rewrites the same comment instead of adding another.
+func (c *Client) UpsertComment(ctx context.Context, n int, author, marker, body string) error {
+	comments, err := c.Comments(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, cm := range comments {
+		if cm.User.Login == author && strings.Contains(cm.Body, marker) {
+			if cm.Body == body {
+				return nil
+			}
+			_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", c.Repo, cm.ID), map[string]any{"body": body})
+			return err
+		}
+	}
+	_, err = c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
+	return err
+}
+
+// Jobs returns the jobs of every GitHub Actions run on a commit, each at its
+// latest attempt. CI is read through Actions rather than the checks API
+// because a fine-grained token with Actions read access cannot read checks.
+func (c *Client) Jobs(ctx context.Context, sha string) ([]Job, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", c.Repo, sha), nil)
+	if err != nil {
+		return nil, err
+	}
+	var runs struct {
+		WorkflowRuns []struct {
+			ID int64 `json:"id"`
+		} `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(out, &runs); err != nil {
+		return nil, err
+	}
+	var jobs []Job
+	for _, r := range runs.WorkflowRuns {
+		out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, r.ID), nil)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Jobs []Job `json:"jobs"`
+		}
+		if err := json.Unmarshal(out, &page); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, page.Jobs...)
+	}
+	return jobs, nil
+}
+
+// JobLog returns the log of a GitHub Actions job.
+func (c *Client) JobLog(ctx context.Context, id int64) (string, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", c.Repo, id), nil)
+	return string(out), err
+}
