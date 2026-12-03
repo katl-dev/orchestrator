@@ -1,0 +1,83 @@
+# Configuration for the seed. Copy it, adjust it and run:
+#   seed run -config seed.toml
+# Relative paths are resolved against this file's folder.
+
+repo = "katl-dev/orchestrator"
+state_dir = "~/.local/share/katl-seed"
+poll_interval = "2m"
+slots = 2 # agent jobs running at once
+
+[issues]
+# The seed works on open issues that carry every one of these labels.
+labels = ["seed/ready"]
+# Whose issues and comments may reach a model. Empty means only the gh user the
+# seed runs as.
+authors = []
+
+[limits]
+rounds = 3               # check-and-fix rounds within one implementer attempt
+attempts = 4             # implementer attempts per issue before it is stuck
+attempt_timeout = "45m"  # one harness run, and one command run
+issue_spend = 20.0       # dollars per issue before it is stuck
+
+[commands]
+# Run in the repository's development shell at the work item's commit.
+prepare = ["go", "mod", "download"] # with network
+check = ["scripts/check"]           # without network
+
+# Each harness a profile names: its binary on PATH, which must resolve into
+# /nix/store, and its sign-in. For claude that is the credentials file; the
+# seed gives attempts their own configuration directory, so the user's hooks,
+# plugins and MCP servers never reach them. For codex it is CODEX_HOME, which
+# attempts mount whole because Codex keeps sessions beside the sign-in.
+[harnesses.claude]
+bin = "claude"
+auth = "~/.claude/.credentials.json"
+
+[harnesses.codex]
+bin = "codex"
+auth = "~/.codex"
+
+# Prices are dollars per million tokens. Claude prices are the list prices on
+# platform.claude.com/docs/en/about-claude/pricing (December 2026), with cache
+# writes at the one-hour rate that Claude Code uses.
+[models."claude/haiku"]
+id = "claude-haiku-5-5"
+family = "anthropic"
+price = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.20 }
+
+[models."claude/sonnet"]
+id = "claude-sonnet-5-5"
+family = "anthropic"
+price = { input = 2, output = 10, cache_read = 0.10, cache_write = 4 }
+
+[models."claude/opus"]
+id = "claude-opus-5-5"
+family = "anthropic"
+price = { input = 4, output = 20, cache_read = 0.20, cache_write = 8 }
+
+[models."claude/fable"]
+id = "claude-fable-5-2"
+family = "anthropic"
+price = { input = 8, output = 40, cache_read = 0.20, cache_write = 16 }
+
+# PLACEHOLDER PRICES: the seed has no published source for these. Set them
+# before relying on issue_spend for roles that run on Codex.
+[models."codex/luna"]
+id = "gpt-6-luna"
+family = "openai"
+price = { input = 0.25, output = 2, cache_read = 0.025, cache_write = 0 }
+
+[models."codex/sol"]
+id = "gpt-6.2-sol"
+family = "openai"
+price = { input = 2, output = 15, cache_read = 0.2, cache_write = 0 }
+
+[roles.implementer]
+instructions = "roles/implementer.md"
+profiles = ["claude/sonnet/medium", "claude/opus/medium"] # escalation order
+
+[roles.reviewer]
+instructions = "roles/reviewer.md"
+# The first profile whose family differs from the author's reviews the change.
+profiles = ["codex/sol/medium", "claude/opus/medium"]

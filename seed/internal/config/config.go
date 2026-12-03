@@ -1,0 +1,226 @@
+// Package config loads and validates the seed's configuration file.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/katl-dev/orchestrator/seed/internal/agent"
+)
+
+type Config struct {
+	Repo         string   `toml:"repo"`
+	StateDir     string   `toml:"state_dir"`
+	PollInterval Duration `toml:"poll_interval"`
+	Slots        int      `toml:"slots"`
+
+	Issues    Issues              `toml:"issues"`
+	Limits    Limits              `toml:"limits"`
+	Commands  Commands            `toml:"commands"`
+	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
+	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
+	Roles     map[string]RoleSpec `toml:"roles"`
+
+	// Instructions holds each role's instructions, read at load from the
+	// operator's files, never from a work item's commit.
+	Instructions map[string]string `toml:"-"`
+}
+
+type Issues struct {
+	// Labels an issue must all carry to be worked on.
+	Labels []string `toml:"labels"`
+	// Authors whose issues and comments may reach a model. Empty means only
+	// the gh user the seed runs as.
+	Authors []string `toml:"authors"`
+}
+
+type Limits struct {
+	Rounds         int      `toml:"rounds"`          // check and fix rounds within one attempt
+	Attempts       int      `toml:"attempts"`        // implementer attempts per issue before it is stuck
+	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
+	IssueSpend     float64  `toml:"issue_spend"`     // dollars per issue before it is stuck
+}
+
+// Commands are the target repository's own tools, run in its development
+// shell at the work item's commit.
+type Commands struct {
+	Prepare []string `toml:"prepare"` // with network, before the agent starts
+	Check   []string `toml:"check"`   // without network
+}
+
+// Harness says where one harness is installed and signed in. What auth names
+// is the adapter's business.
+type Harness struct {
+	Bin  string `toml:"bin"`
+	Auth string `toml:"auth"`
+}
+
+type Model struct {
+	ID     string      `toml:"id"`
+	Family string      `toml:"family"`
+	Price  agent.Price `toml:"price"`
+}
+
+type RoleSpec struct {
+	Instructions string   `toml:"instructions"` // path relative to the config file
+	Profiles     []string `toml:"profiles"`     // in escalation order
+}
+
+// The roles the seed runs. The reviewer must be able to differ in model family
+// from whoever wrote the change.
+const (
+	RoleImplementer = "implementer"
+	RoleReviewer    = "reviewer"
+)
+
+type Duration struct{ time.Duration }
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	d.Duration = v
+	return err
+}
+
+// Load reads and validates the file. caps holds the capabilities of each
+// harness the seed has an adapter for.
+func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
+	c := &Config{
+		PollInterval: Duration{2 * time.Minute},
+		Slots:        2,
+		Limits:       Limits{Rounds: 3, Attempts: 4, AttemptTimeout: Duration{45 * time.Minute}, IssueSpend: 20},
+		StateDir:     "~/.local/share/katl-seed",
+	}
+	if _, err := toml.DecodeFile(path, c); err != nil {
+		return nil, fmt.Errorf("load %s: %w", path, err)
+	}
+	c.StateDir = expandHome(c.StateDir)
+	for name, h := range c.Harnesses {
+		h.Auth = expandHome(h.Auth)
+		c.Harnesses[name] = h
+	}
+	if err := c.validate(caps); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	c.Instructions = map[string]string{}
+	for name, r := range c.Roles {
+		p := r.Instructions
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(filepath.Dir(path), p)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("role %s: %w", name, err)
+		}
+		c.Instructions[name] = string(b)
+	}
+	return c, nil
+}
+
+// validate rejects any setting a harness would silently ignore, so a role can
+// never run on a profile other than the one configured.
+func (c *Config) validate(caps map[string]agent.Capabilities) error {
+	if !strings.Contains(c.Repo, "/") {
+		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
+	}
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.IssueSpend <= 0 {
+		return fmt.Errorf("slots, limits.rounds, limits.attempts and limits.issue_spend must be positive")
+	}
+	if len(c.Commands.Check) == 0 {
+		return fmt.Errorf("commands.check is required")
+	}
+	for alias, m := range c.Models {
+		if m.ID == "" || m.Family == "" {
+			return fmt.Errorf("model %s needs an id and a family", alias)
+		}
+		if m.Price == (agent.Price{}) {
+			return fmt.Errorf("model %s has no price", alias)
+		}
+	}
+	for _, role := range []string{RoleImplementer, RoleReviewer} {
+		r, ok := c.Roles[role]
+		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
+			return fmt.Errorf("role %s needs instructions and at least one profile", role)
+		}
+	}
+	for name, r := range c.Roles {
+		if name != RoleImplementer && name != RoleReviewer {
+			return fmt.Errorf("unknown role %s", name)
+		}
+		for _, s := range r.Profiles {
+			p, err := agent.ParseProfile(s)
+			if err != nil {
+				return fmt.Errorf("role %s: %w", name, err)
+			}
+			cp, ok := caps[p.Harness]
+			if !ok {
+				return fmt.Errorf("role %s: profile %s: unknown harness %q", name, s, p.Harness)
+			}
+			if h := c.Harnesses[p.Harness]; h.Bin == "" || h.Auth == "" {
+				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs bin and auth", name, s, p.Harness)
+			}
+			if _, ok := c.Models[p.ModelAlias()]; !ok {
+				return fmt.Errorf("role %s: profile %s: no model %q in [models]", name, s, p.ModelAlias())
+			}
+			if !slices.Contains(cp.Efforts, p.Effort) {
+				return fmt.Errorf("role %s: profile %s: %s does not support effort %q", name, s, p.Harness, p.Effort)
+			}
+		}
+	}
+	families := map[string]bool{}
+	for _, s := range c.Roles[RoleReviewer].Profiles {
+		p, _ := agent.ParseProfile(s)
+		families[c.Models[p.ModelAlias()].Family] = true
+	}
+	if len(families) < 2 {
+		return fmt.Errorf("role reviewer must list profiles from at least two model families, so one always differs from the author's")
+	}
+	return nil
+}
+
+// UsedHarnesses returns the harnesses some role's profile names.
+func (c *Config) UsedHarnesses() []string {
+	var used []string
+	for _, r := range c.Roles {
+		for _, s := range r.Profiles {
+			p, _ := agent.ParseProfile(s)
+			if !slices.Contains(used, p.Harness) {
+				used = append(used, p.Harness)
+			}
+		}
+	}
+	slices.Sort(used)
+	return used
+}
+
+// Profile resolves a profile string that validation has accepted.
+func (c *Config) Profile(s string) (agent.Profile, Model) {
+	p, _ := agent.ParseProfile(s)
+	return p, c.Models[p.ModelAlias()]
+}
+
+// Price returns the price of a model ID, and false when no configured model
+// has that ID.
+func (c *Config) Price(modelID string) (agent.Price, bool) {
+	for _, m := range c.Models {
+		if m.ID == modelID {
+			return m.Price, true
+		}
+	}
+	return agent.Price{}, false
+}
+
+func expandHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, rest)
+		}
+	}
+	return p
+}
