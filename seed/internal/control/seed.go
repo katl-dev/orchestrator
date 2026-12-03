@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,6 +46,7 @@ type Seed struct {
 	running map[int]*job       // runtime state: jobs in flight, lost on restart
 	status  map[int]IssueState // the last decision per issue, for the API
 	waiting map[int]bool       // issues that found no free slot
+	idle    string             // the idle summary last logged, or "" while there is work
 }
 
 type job struct {
@@ -136,6 +139,9 @@ func (s *Seed) Run(ctx context.Context) error {
 		}
 		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)
+		}
+		if s.queue.len() == 0 {
+			s.logIfIdle()
 		}
 	}
 }
@@ -234,8 +240,9 @@ func (s *Seed) reconcile(ctx context.Context, n int) error {
 		return err
 	}
 	act := derive(o, s.cfg.Limits)
-	s.setStatus(o, act, nil)
-	s.log.Info("reconcile", "issue", n, "action", act.kind.String(), "reason", act.reason)
+	if s.setStatus(o, act, nil) {
+		s.log.Info("next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
+	}
 
 	switch act.kind {
 	case actNone, actWait:
@@ -288,9 +295,12 @@ func (s *Seed) start(ctx context.Context, o observed, act action, kind string, r
 	case s.slots <- struct{}{}:
 	default:
 		s.mu.Lock()
+		already := s.waiting[n]
 		s.waiting[n] = true
 		s.mu.Unlock()
-		s.log.Info("no free slot", "issue", n, "job", kind)
+		if !already {
+			s.log.Info("no free slot", "issue", n, "job", kind)
+		}
 		return nil
 	}
 	j := &job{Kind: kind, Started: time.Now()}
@@ -452,13 +462,47 @@ func (s *Seed) ensureStuckRecorded(ctx context.Context, n int, reason string) er
 	return s.appendAttempt(ctx, n, Attempt{Role: "seed", Outcome: outcomeStuck, Detail: reason, Started: time.Now()})
 }
 
-func (s *Seed) setStatus(o observed, act action, j *job) {
+// setStatus records an issue's next step and reports whether it differs from
+// the last one recorded, which is when it is worth logging.
+func (s *Seed) setStatus(o observed, act action, j *job) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev, seen := s.status[o.issue.Number]
+	changed := !seen || prev.Action != act.kind.String() || prev.Reason != act.reason
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
 		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(),
 	}
+	return changed
+}
+
+// logIfIdle logs, once per change, that no job runs and every issue waits on
+// something outside the seed, and what each waits on.
+func (s *Seed) logIfIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.running) > 0 {
+		s.idle = ""
+		return
+	}
+	blocked := 0
+	var waiting []string
+	for _, n := range slices.Sorted(maps.Keys(s.status)) {
+		st := s.status[n]
+		switch {
+		case st.Action == actNone.String():
+		case st.Action == actWait.String() && strings.HasPrefix(st.Reason, "blocked by"):
+			blocked++
+		default:
+			waiting = append(waiting, fmt.Sprintf("#%d %s: %s", n, st.Action, st.Reason))
+		}
+	}
+	summary := fmt.Sprintf("%d blocked; %s", blocked, strings.Join(waiting, "; "))
+	if summary == s.idle {
+		return
+	}
+	s.idle = summary
+	s.log.Info("idle: nothing to progress until GitHub changes", "blocked", blocked, "waiting", strings.Join(waiting, "; "))
 }
 
 // Status is the API's view of the seed.
@@ -540,6 +584,12 @@ func (q *queue) add(n int) {
 	case q.ready <- struct{}{}:
 	default:
 	}
+}
+
+func (q *queue) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
 }
 
 func (q *queue) get(ctx context.Context) (int, bool) {
