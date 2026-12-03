@@ -216,6 +216,31 @@ func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
 	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
 }
 
+// Behind reports whether head lacks commits that base has, so that merging
+// it would combine it with changes its CI never saw.
+func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/compare/%s...%s", c.Repo, base, head), nil)
+	if err != nil {
+		return false, err
+	}
+	var cmp struct {
+		BehindBy int `json:"behind_by"`
+	}
+	if err := json.Unmarshal(out, &cmp); err != nil {
+		return false, err
+	}
+	return cmp.BehindBy > 0, nil
+}
+
+// Merge squash-merges a pull request only while its head is still head, so a
+// push after the decision to merge makes it fail instead of merging untested
+// code. A repeat after a lost response fails because the pull request is
+// already merged, which the next observation shows.
+func (c *Client) Merge(ctx context.Context, n int, head string) error {
+	_, err := c.api(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.Repo, n), map[string]any{"sha": head, "merge_method": "squash"})
+	return err
+}
+
 // CreatePR opens a pull request. GitHub allows one open pull request per head
 // and base, so a repeat after a lost response fails; callers look the pull
 // request up by branch before creating one.

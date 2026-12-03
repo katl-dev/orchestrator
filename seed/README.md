@@ -64,7 +64,8 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | CI running | Wait |
 | Head not reviewed | Review, by the first reviewer profile whose model family differs from the author's |
 | Review asks for changes | Implement a fix, with the findings in the brief |
-| Approved and green | Mark the pull request ready; you merge it |
+| Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
+| Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks |
 | Spend cap, attempt limit, an agent's question or repeated harness failures | Label `seed/stuck` and record why in the ledger |
 
 `seed/stuck` holds the issue until you remove the label, which grants a fresh
@@ -84,6 +85,6 @@ seed does not close:
 - Attempts are child processes, so stopping the seed abandons them. The next run
   starts them again from GitHub, which costs the abandoned attempt's tokens.
 - Prices for Codex models in the example configuration are placeholders.
-- A PR is rebased only when GitHub reports a conflict. A change that merges
-  cleanly but breaks with what has landed since its CI ran is caught by CI on
-  the default branch, not by the seed.
+- The seed acts as the merge queue, which holds only while it is the only
+  merger. A pull request merged by hand between the seed's up-to-date check and
+  its merge lands the seed's change on a default branch its CI never saw.
