@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/katl-dev/orchestrator/seed/internal/config"
 	"github.com/katl-dev/orchestrator/seed/internal/github"
@@ -31,6 +32,7 @@ type observed struct {
 	// opens a new one.
 	pr         *github.PR
 	branchHead string // the seed branch's commit, or empty when it does not exist
+	blockedBy  []int  // open issues GitHub records as blocking this one; read only while there is no PR
 	ledger     Ledger
 	review     *Review // the latest review, of whichever head
 	ci         ciState
@@ -93,6 +95,9 @@ func derive(o observed, limits config.Limits) action {
 		if li := o.ledger.lastImplementer(); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
 		}
+		if len(o.blockedBy) > 0 {
+			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
 		return implement(o, limits, nil, "no pull request yet")
 	}
 
@@ -115,6 +120,14 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actMarkReady, reason: "approved and checks green"}
 	}
 	return action{kind: actWait, reason: fmt.Sprintf("PR #%d approved; waiting for the maintainer to merge", o.pr.Number)}
+}
+
+func issueRefs(ns []int) string {
+	refs := make([]string, len(ns))
+	for i, n := range ns {
+		refs[i] = fmt.Sprintf("#%d", n)
+	}
+	return strings.Join(refs, ", ")
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {

@@ -276,6 +276,15 @@ func (s *Seed) observe(ctx context.Context, n int) (observed, error) {
 		return o, err
 	}
 	if pr == nil || (pr.State != "open" && !pr.Merged) {
+		blockers, err := s.gh.BlockedBy(ctx, n)
+		if err != nil {
+			return o, err
+		}
+		for _, b := range blockers {
+			if b.State == "open" {
+				o.blockedBy = append(o.blockedBy, b.Number)
+			}
+		}
 		return o, nil
 	}
 	o.pr = pr

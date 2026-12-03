@@ -187,6 +187,11 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 	return found, nil
 }
 
+// BlockedBy lists the issues GitHub records as blocking issue n.
+func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
+	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
+}
+
 // CreatePR opens a pull request. GitHub allows one open pull request per head
 // and base, so a repeat after a lost response fails; callers look the pull
 // request up by branch before creating one.

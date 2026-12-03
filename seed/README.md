@@ -55,6 +55,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 
 | What GitHub shows | Next step |
 | --- | --- |
+| No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
 | No pull request on `seed/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the check command, with up to `limits.rounds` fix rounds that resume the same session |
 | Checks pass | The seed commits with the agent's message, pushes the branch and opens a draft pull request |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief |

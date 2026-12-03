@@ -154,6 +154,18 @@ func TestDerive(t *testing.T) {
 			reason: "A or B?",
 		},
 		{
+			name:   "an open blocker holds new work",
+			o:      observed{issue: openIssue(), blockedBy: []int{1, 15}},
+			want:   actWait,
+			reason: "#1, #15",
+		},
+		{
+			// Blockers gate starting work, not finishing it.
+			name: "a blocker does not hold a PR that exists",
+			o:    observed{issue: openIssue(), blockedBy: []int{1}, pr: openPR("h1", true), ci: ciSuccess},
+			want: actReview,
+		},
+		{
 			// Reviewer failures count against no other limit.
 			name: "a harness that keeps failing makes the issue stuck",
 			o: observed{
