@@ -4,7 +4,7 @@ Status: draft · Part of [katl-orchestrator](../north-star.md)
 
 A runner is a node-level control loop on each local machine, like a kubelet: the orchestrator decides what should run, and the runner makes it so locally. It pulls work by lease, like a CI runner, so the orchestrator never needs to reach into a laptop.
 
-**Registration.** On start the runner calls the orchestrator with its name, labels and slots, then heartbeats. Example labels: `kvm`, `vmtest`, `mkosi`, `disk-large`, and one label per harness the runner is signed in to, such as `codex` and `claude`. Slots replace `implementation_jobs = 7` per host.
+**Registration.** On start the runner calls the orchestrator with its name, labels and slots, then heartbeats. Registration, heartbeats, lease requests and renewals all travel in one periodic sync ([deployment.md](deployment.md#transport-and-routes)). Example labels: `kvm`, `vmtest`, `mkosi`, `disk-large`, and one label per harness the runner is signed in to, such as `codex` and `claude`. Slots replace `implementation_jobs = 7` per host.
 
 **Slots and priority.** A runner advertises capacity by resource, like a kubelet's allocatable, never a team size. Each task kind requests resources; giving each role its own slots would leave review slots idle while implementation queues.
 
@@ -44,7 +44,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 
 1. Create or reuse the worktree for the WorkItem, using `scripts/worktree-clean` rules.
 2. Launch the worker through the adapter for the Attempt's profile: the adapter turns the role, brief and folders into a command, and the runner executes it in the sandbox ([agent-layer.md](agent-layer.md#interface)).
-3. Stream events, logs and usage to the orchestrator; keep the session ID and transcript locally.
+3. Send events, logs and usage to the orchestrator in batches; keep the session ID and transcript locally.
 4. Push to the branch early and often, so the PR always holds enough to continue elsewhere.
 5. Return the structured result and release the slot.
 
