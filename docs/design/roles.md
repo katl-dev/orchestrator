@@ -23,9 +23,9 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Release-notes check | `claude/sonnet/medium` | Release, before each publishing tag | Corrections |
 | Decision | `claude/opus/medium` | Any controller | One answer from a fixed set, with a reason |
 
-**Briefs** hold the issue, the plan, the decision rules for this job ("if X fails, do Y; ask only if Z") and links, not pasted context. Shared instructions come first and identical, the per-job brief last, so attempts of a role share a cache prefix.
+**Briefs** hold the issue, the plan, the decision rules for this job ("if X fails, do Y; ask only if Z") and links, not pasted context. They carry only admitted text ([delivery.md](delivery.md#what-a-model-may-read)). Shared instructions come first and identical, the per-job brief last, so attempts of a role share a cache prefix.
 
-**Results** follow a JSON schema per role and must fit in 15 lines. Detail goes on the PR.
+**Results** follow a JSON schema per role and must fit in 15 lines. Detail goes on the PR. A schema is composed only of the field types in [delivery.md](delivery.md#what-a-result-may-cause), which fix how each field is validated and posted.
 
 **Limits per attempt.** The runner enforces a spend cap from priced usage, a runtime limit and, where the harness reports compactions, a compaction limit (two by default); the orchestrator then dispatches the next attempt (see Runners). The WorkItem has a spend cap; hitting it opens a budget Approval instead of starting another attempt.
 
