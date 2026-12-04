@@ -17,7 +17,8 @@ katl-orchestrator moves the control loop into code. Controllers wait, route, ret
 - The agent layer is harness and model agnostic. A role is bound to a profile such as `claude/opus/medium` or `codex/sol/high` in configuration, and nothing outside the agent layer knows which harness ran an attempt.
 - Dollars per merged PR and spend against each account's limits are measured, not estimated.
 - Work survives a laptop sleeping or a pod restarting.
-- The maintainer approves, sets scope and breaks ties through a client, and is never a relay.
+- The orchestrator runs the whole cycle on its own: it works through a release's issues, raises and triages what it finds, ships the release, plans the next and continues.
+- The maintainer leads it as a head of engineering leads a team: they set direction, steer issues and take what needs escalating, through GitHub and a client. They are never a relay and never a step in routine work.
 
 ## Non-goals
 
@@ -36,8 +37,9 @@ These hold across every design. A design that needs to break one changes this do
 4. **The harness is an implementation detail.** Controllers, scheduling, budgets and briefs are written against roles and profiles. Harness-specific behaviour (launch flags, session files, hooks, cache behaviour) lives behind the agent layer's interface, and a feature one harness lacks degrades to a defined fallback, never to a special case in a controller.
 5. **State lives where it can already be recovered.** GitHub is the record for work, runners are the record for what is running, and the orchestrator's own store holds only what neither can rebuild.
 6. **When no rule matches, ask.** An unclassified event becomes a Decision with a default and a deadline, or an Approval when it needs the maintainer's authority.
-7. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
-8. **An attempt's environment is a function of the commit, not of the machine.** Builds and checks give the same result on every runner, so a difference between runners is a defect in the runner.
+7. **Routine work never waits on the maintainer.** What a rule or a Decision can settle, the orchestrator settles, records and carries on from. It escalates only what needs the maintainer's authority, the designs keep that set small and state the criterion for it, and limits and evidence, not approval, bound everything else.
+8. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
+9. **An attempt's environment is a function of the commit, not of the machine.** Builds and checks give the same result on every runner, so a difference between runners is a defect in the runner.
 
 ## Shape
 
@@ -91,10 +93,12 @@ Only runners call models. The control plane never holds a model credential, and 
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
 | No CRDs: the orchestrator keeps its own store, with GitHub and runners as sources of truth | Decided; CRDs for rebuildable state can be added later for `kubectl` |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
+| The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set and the mechanism are open in [#64](https://github.com/katl-dev/orchestrator/issues/64) |
 
 ## Risks
 
 - **Rules can't cover the odd cases the LLM leads handled.** Mitigation: Decision as the fallback for anything unclassified, and a weekly review of Decisions to promote common ones to rules.
+- **An unattended cycle ships or amplifies a mistake nobody saw.** A wrong release goes out, or work the orchestrator raises for itself grows without limit. Mitigation: a release ships on recorded evidence from gates and journeys, self-raised work is bounded by budget, and what cannot be undone stays an escalation.
 - **It's a system to maintain.** Mitigation: the first migration phase alone pays off; each later phase stands on its own and can be the last.
 - **Session affinity ties fix rounds to laptops.** Mitigation: push early, keep the PR complete, fall back to a fresh attempt.
 - **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated lane compares dollars per PR and merge rate, not just spend.
