@@ -18,3 +18,13 @@ The maintainer reads status when they want it and acts only on Approvals and Dec
 
 - Is `katlop` the right name for the CLI of a project named katl-orchestrator?
 - gRPC with an HTTP gateway is stated without alternatives. The runner and client both reach the API through the cluster's gateways, which constrains the transport ([deployment.md](deployment.md)).
+
+## Review findings
+
+Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
+
+### 1. Approvals put the maintainer in the path of a routine release
+
+The north star now has the orchestrator run a release cycle on its own, and its principle 7 keeps routine work from waiting on the maintainer. The Approvals above gate candidate and final publication, scope changes after a cut and milestone merges, which every release passes through, and [control-plane.md](control-plane.md) has a Release created by maintainer approval. No design says how a release is planned or how the maintainer steers without approving.
+
+**Proposed.** Settle it in [#64](https://github.com/katl-dev/orchestrator/issues/64): state the criterion by which an action needs the maintainer's authority, keep an Approval only for those, and turn every other gate into a rule or a Decision with a default and a deadline.
