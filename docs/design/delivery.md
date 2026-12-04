@@ -71,13 +71,106 @@ Agents keep reading and writing code and tests, finding causes, judging reviews 
 
 **Batched asks.** The control plane collects asks of one kind (admission checks, failure classification, triage, stack re-checks) for up to 10 to 15 minutes or about 8 items, then sends one call and gets one answer per item. Only asks that share context are batched, so items cannot sway each other. P0s, release blockers and anything an attempt is waiting on skip the batch. An unusable answer re-asks only its item.
 
+## Untrusted text
+
+Text crosses the agent boundary in both directions. The target repository is public, so anyone with a GitHub account can write an issue, a comment or a pull request that a brief could carry to a model. A result carries text back, and the runner and control plane turn it into commit messages, PR summaries, reviews and follow-up issues under the App's name.
+
+Two rules cover the two directions, and neither relies on the other. Inbound, a model reads only text that a trusted account wrote or vouched for. Outbound, every result is treated as hostile, because admitted text, repository content and the model itself can still be wrong.
+
+| Considered | Outcome |
+| --- | --- |
+| Admit all text and tell the model to treat it as data | Rejected. It enforces a boundary with instructions, which principle 3 rules out. |
+| A quarantined role that reads unadmitted text, has no worktree and returns only values from fixed sets | Sound, and not needed yet: no step of the design requires a model to read an outsider's text. It is the way to triage outside issues without the maintainer reading each one first; its fixed-set answers could sort and prioritise an issue but never admit its text. |
+| Post model text only inside code blocks | It disables everything GitHub interprets without a list of what to disable, but reviews and plans become hard for the maintainer to read. Kept as the fallback for a single field. |
+| Admission by authorship, and typed result fields | Chosen, as described below. |
+
+### What a model may read
+
+A **trusted account** is the App or an account on the maintainer's list. The list is part of the control plane's deployment configuration and not of the target repository, so no change an agent writes can widen it. Accounts are compared by ID, because a login can be renamed and then registered by someone else.
+
+Text is **admitted** by the rule for its kind, and only admitted text reaches a model:
+
+| Text | Admitted when |
+| --- | --- |
+| Issue title and body | A trusted account wrote it and no other account has edited it since; or, for any author, an account on the maintainer's list applied the lane's readiness label after the last edit to the title and to the body. A label the App applied never vouches. |
+| Comment, review comment or review body | A trusted account wrote it and no other account has edited it since |
+| Pull request title and body | The App opened the pull request for a WorkItem, and so wrote them |
+| Diff, check report, CI log and journey evidence of a head | A runner pushed the head under a lease, or an account on the maintainer's list did |
+| Repository content on the default branch | Always: it was merged through review |
+| Label and milestone names, branch names, logins, titles of other issues | Never as text. A brief refers to an object by number or by a name the configuration gives it. |
+
+Admission is computed from GitHub on every reconcile and never stored as a decision, so an edit withdraws it. When the author, the editor or the time of a label cannot be established, the text is not admitted.
+
+This admission is a precondition for the Scope controller's own, which orders ready issues and applies the release rule after a cut. An issue whose title and body are not admitted never becomes a WorkItem, and no role reads it, including the Groomer and Decision. When an outsider edits a vouched issue, its WorkItem starts no further attempt until the maintainer applies the label again. The orchestrator never reviews or works on a pull request it did not open. Text withheld from a brief is counted in the event log, so the maintainer can see that an agent did not read a comment.
+
+The rule does not put the maintainer in the loop for work the orchestrator raises itself. A follow-up, a journey failure filed as an issue or an issue planned for the next release is written by the App, so it is admitted as it stands, and the Groomer can triage it and label it ready without anyone vouching. What bounds that loop is not approval but the list caps on a result, the duplicate check before an issue is filed and the Budget controller's caps ([budget.md](budget.md)). The maintainer's label is needed only for an outsider's issue, which is the one kind of text nobody accountable wrote; until it is vouched for, the orchestrator shows it as waiting and otherwise leaves it alone.
+
+The rule has no exemption for a cheap or read-only role, because of what it guarantees: since no model reads unadmitted text, everything the App posts derives from admitted text, and can itself be admitted without tracking where it came from. One role that read an outsider's comment would make every later brief that quotes its result untrusted.
+
+The control plane owns the rule and applies it once, where it builds the brief and the context that travels with the lease. The runner's local copy then holds only admitted text, so `katl-context` cannot serve anything else whatever reference an agent passes, and it needs no filter of its own. The App's own objects are rendered into a brief from their decoded records, never from their raw bodies, so a model does not see a marker.
+
+Two other parts must close the routes around the rule. The sandbox gives an attempt no route to GitHub ([runner.md](runner.md#review-findings), proposal 4). The agent layer launches every attempt with the harness's web search and fetch tools disabled, because the harness provider runs them behind the model API, where that proxy does not see them, and what they return is unadmitted.
+
+### What a result may cause
+
+A result field is data of a declared type, and a role's result schema is composed only of these types ([roles.md](roles.md)). Each type has one constructor, which validates, and the GitHub client and the commit writer accept only values it produced, so no path carries a raw string from a result to GitHub or to git. The runner constructs the values when the attempt ends, so that an invalid result gets the agent layer's one repair turn while the session is still open. The control plane constructs them again from the reported JSON, because it is the one that posts. A value that is too long or has the wrong form is invalid and is never truncated.
+
+| Type | Valid when | Rendered as |
+| --- | --- | --- |
+| Choice | It is one of the values the schema lists | The orchestrator's own wording, a label from the lane's configured set, or a GitHub review event |
+| Issue reference | It is the number of an issue or pull request in the target repository | `#N`, written by the orchestrator |
+| Location | The path is relative, clean and present in the head's tree, and the line is in the file | An inline review comment where the line is in the diff, otherwise code text in the body |
+| Line | One line of at most 120 characters, with no control characters | Neutralised Markdown |
+| Prose | At most 4,000 characters, with no control characters but newline and tab | Neutralised Markdown, under a heading the orchestrator writes |
+| File | Its name is one the role template declares ([finding 3](#3-a-plan-does-not-fit-the-result)), and it is Prose of at most 30,000 characters | As Prose |
+| Commit message | A subject of at most 72 characters and a body of at most 4,000, holding none of what the paragraph below refuses | Plain text, wrapped by the runner, then the runner's own trailer paragraph |
+
+The sizes are starting values in the schemas. A list has a maximum length in its schema, starting at 30 findings and 5 follow-ups for one result. The File cap leaves room for the orchestrator's heading and marker inside GitHub's limit of 65,536 characters for a body.
+
+**Neutralised Markdown** is the result's text rewritten so that GitHub renders it and acts on none of it:
+
+- A mention of a user or team is broken, so nobody is notified.
+- A closing keyword followed by a reference is broken, so a merge closes only the issue the orchestrator names.
+- `<!--` is escaped, so the text can neither hide content from the maintainer nor imitate a marker. How a marker is encoded and where it is trusted belongs to [control-plane.md](control-plane.md#review-findings), proposal 2.
+- A reference to another repository in the form `owner/repo#N` is broken, so the text leaves no backlink there.
+
+References within the target repository, links and images are left as written, because a review or a plan needs them. A link to an issue in another repository therefore still leaves a backlink there; a list of URL forms to break could not be kept complete, and a field that must rule this out is posted as a code block, fenced by more backticks than its text contains. Kindling's `neutralise` implements the first three rewrites.
+
+**A commit message is refused, not rewritten**, because history on the default branch is permanent and a character inserted to break a mention would stay in it. The constructor refuses a message that contains a mention, a closing keyword followed by a reference, a reference to another repository, a directive that skips CI (`[skip ci]` and its variants) or a trailer. The runner appends the only trailer paragraph, which names the issue, and checks with `git interpret-trailers --parse` that the finished message's trailers are exactly the ones it wrote. A result can therefore not credit a co-author, sign off for someone or set `skip-checks`.
+
+The posted fields, by the role that returns them:
+
+| Field | From | Type | Goes to |
+| --- | --- | --- | --- |
+| Commit subject and body | Implementers, Debugger | Commit message | The commit, written by the runner. The subject is also the pull request's title. |
+| Summary | Implementers | Prose | The pull request's body, above the issue reference the control plane writes |
+| Open risks | Implementers | List of Line | The pull request's body |
+| Question, with `needs_decision` | Any role | Prose | The Decision or Approval on GitHub, and the notification |
+| Hand-back | Implementers, Debugger | File | The next attempt's brief. Not posted. |
+| Plan | Architect | File, with a Choice of planned or mechanical per step | A comment on the issue |
+| Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review event, or the controller's next step |
+| Review summary | Reviewers | Prose | The review's body |
+| Finding | Reviewers | Location, Choice and Prose | An inline comment or the review's body |
+| Follow-up or planned issue | Reviewers, Implementers, Groomer | Line for the title, Prose for the body, Issue references for what blocks it | A new issue from the App, which the Groomer triages like any other |
+| Cause, hypotheses ruled out | Debugger | Prose | A comment on the pull request |
+| Issue update | Groomer | Prose, with a Choice of label | A comment or an edit from the App, and a label |
+| Answer and reason | Decision | Choice and Line | The Decision's comment |
+
+Three things the roles table lists as returned are not result fields. The pull request number and the gates run are facts the orchestrator holds, and the runner collects journey evidence from the declared output folder, so a result never supplies a number the control plane acts on or a path the runner opens. The Release-notes check's corrections are published text, and the release design assigns them a type from this table when it specifies them.
+
+Automation in the target repository that acts on the text of a comment or a commit message would act on a result's text too, since only GitHub's own interpretations are neutralised here. The target-repository contract ([control-plane.md](control-plane.md#review-findings), proposal 3) therefore requires that no workflow gives authority to text the App posts.
+
 ## Open questions
 
 - Commit granularity: one commit per plan step, squashed at merge, or kept?
+- Does GitHub credit a `Co-authored-by` line, or honour `skip-checks`, outside the paragraph git parses as trailers? If it does, the commit message constructor also refuses those lines anywhere in the body.
+- Which API fields establish the last editor of an issue's title separately from its body, and the account behind a push? The admission rule fails closed until both are confirmed.
+- Which text does the merge put on the default branch? The validated commit message is safe there; a message GitHub composes from the pull request's title and body would carry rewritten text into history.
+- An agent can read the model credential ([runner.md](runner.md#review-findings), finding 5), and a result or a commit is public once posted. No rule about text closes this; it belongs to the sandbox design.
 
 ## Review findings
 
-Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
+Each finding is a problem found in review, followed by a proposed resolution. Unless a finding is marked resolved, its proposal is not yet agreed and is not reflected in the text above.
 
 ### 1. The delivery job is written for a Go repository with katl's tools
 
@@ -89,7 +182,7 @@ The context pack uses `go list`, the checks use `go test -json`, and the flake l
 
 A brief links issue and PR content, and the result supplies the commit message, PR summary and follow-up issues that the control plane then posts.
 
-**Proposed.** Inbound, an issue is admitted only when an allowlisted account wrote it or applied its readiness label, and `katl-context` serves only text written by allowlisted accounts and by the App. Outbound, every result field is data: its schema caps its length; mentions, issue-closing keywords and HTML comments are neutralised before posting, so a result can neither notify people, close issues nor imitate an orchestrator marker; and a commit message is a subject and a body with no trailers.
+**Resolved** in [Untrusted text](#untrusted-text), which is part of the text above.
 
 ### 3. A plan does not fit the result
 
