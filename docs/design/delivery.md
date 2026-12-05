@@ -59,12 +59,27 @@ Everything between those two is open. The consequences follow.
 **What this accepts.** The setup is not contained and the designs do not say it is.
 
 - *The model sign-in can leave.* It is readable in the sandbox and the sandbox has the network. A leaked sign-in acts on the model account and on nothing else, and is revoked by signing in again.
-- *Web content can steer output.* A page, a package's documentation or a dependency's source can carry text written to steer the model that reads it. The target repository is public, so an agent can also read its issues and comments anonymously, including text the admission rule withheld from its brief. What a steered agent can cause is what any agent can cause: a change and a typed result ([What a result may cause](#what-a-result-may-cause)), checked offline, and reviewed by roles that have no web tools.
+- *Web content can steer output.* A page, a package's documentation or a dependency's source can carry text written to steer the model that reads it. `katl-dev/katl` is public, so an agent can read its issues and comments anonymously, including text the admission rule withheld from its brief; the tracker tools ([Tracker context](#tracker-context)) withhold it as briefs do. What a steered agent can cause is what any agent can cause: a change and a typed result ([What a result may cause](#what-a-result-may-cause)), checked offline. A code change is also reviewed by roles that have no web tools. A design is not: its author checks its own work and it merges once its checks pass ([issues.md](issues.md#design-issues)), so a steered design merges unread and is found when later work stops on it.
 - *A fetched program runs.* It runs inside the sandbox, with the worktree and the attempt's caches writable and the sign-in readable, and with nothing else of the machine visible.
 
-**Roles that judge get no web tools.** The reviewers, the scout and the architecture reviewer, the re-checker and the triager read the repository and their brief and nothing else, so that the check on a change that may have been steered has not read the same page. This is the reason that restriction stands, and its way through is that a judge which cannot decide says so in its result. Whether the orchestrator's runner also narrows a judging role's network to the model API is left to the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)); kindling does not.
+**Roles that judge a code change get no web tools.** The reviewers, the scout and the architecture reviewer, the re-checker and the triager read the repository and their brief and nothing else, so that the check on a change that may have been steered has not read the same page. This is the reason that restriction stands, and its way through is that a judge which cannot decide says so in its result. Whether the orchestrator's runner also narrows a judging role's network to the model API is left to the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)); kindling does not.
 
 **How the web tools are switched.** The agent layer keeps launching with the provider-side web tools off unless the role's template asks for them, which is what [#73](https://github.com/katl-dev/orchestrator/pull/73) built and its conformance check asserts. `Spec` gains one field that turns them on ([agent-layer.md](agent-layer.md#interface)), and a role template sets it. #73 therefore stays as the default and as the behaviour of every judging role.
+
+### Tracker context
+
+**Proposed.** An attempt reads the target repository's issues and pull requests through tools served from outside its sandbox, because a design or a change depends on what other issues decide, block or have already settled, and the repository may be private. Putting the tracker in the brief does not scale: `katl-dev/katl` has over 300 open issues and many more closed ones that still carry context.
+
+The tools are read-only and few: search issues and pull requests, read one with its comments, and list what blocks or is blocked by one. Kindling serves them from its own process with its own GitHub access, and in the orchestrator the runner serves them from the control plane's cached resync ([#27](https://github.com/katl-dev/orchestrator/issues/27)). They reach the agent as an MCP server, which both harnesses support; the agent layer declares it to each harness, and it is listed with the commands an agent can call ([Agent boundary](#agent-boundary)). Search ranks with the scorer of `issues/` ([issues.md](issues.md#filing-an-issue)), which ranks katl's issues today, and until that package has moved it uses GitHub's issue search.
+
+Because the server sits outside the attempt, it applies the admission rule ([What a model may read](#what-a-model-may-read)) to what it returns, so a withheld comment stays withheld, and the attempt holds no GitHub credential. Every role gets the tools, judging roles included, since what they return is admitted text from the repository's own tracker and no web page.
+
+| Considered | Outcome |
+| --- | --- |
+| The tracker in the brief | Rejected: it does not scale to katl, and most of it is irrelevant to any one attempt. |
+| A mirror rendered to files for each attempt | Rejected by the maintainer: publishing it on every attempt and keeping it efficient and useful is more than the task needs. |
+| A read-only token and `gh` in the attempt | Rejected by the maintainer: tokens to create, expire and rotate, for access the orchestrator already has. |
+| Read-only tools served from outside the sandbox | Chosen. One server for kindling and the orchestrator, the existing scorer for search, and admission applied where the text leaves. |
 
 | Considered | Outcome |
 | --- | --- |
@@ -283,10 +298,10 @@ A list of added declarations and literals, computed without a model and handed t
 
 Agents work inside their worktree and return a structured result; the runner and control plane carry out every side effect from it. Agents hold no credential that acts on the target repository or the control plane and no command that reaches either, so a confused agent cannot push, label or merge. What an attempt may reach otherwise is in [Equipped attempts](#equipped-attempts).
 
-**What an agent can call.** A few runner commands on `PATH`, documented in the role instructions. Plain commands work on every harness and add nothing to each request's prefix, unlike MCP tool definitions.
+**What an agent can call.** A few runner commands on `PATH`, documented in the role instructions, and the tracker tools. Plain commands work on every harness and add nothing to each request's prefix; the tracker tools are an MCP server instead because they are served from outside the sandbox and need typed queries ([Tracker context](#tracker-context)).
 
 - `katl-check`: a focused compile and test run with quiet, capped output, in the agent's own sandbox ([The inner loop](#the-inner-loop)).
-- `katl-context <ref>`: the issue, plan, PR diff or earlier reports, from the runner's local copy.
+- The tracker tools ([Tracker context](#tracker-context)): issues, pull requests, plans and earlier reports.
 - Stop and ask: the agent ends the attempt with `needs_decision` and its question. The control plane batches the ask, and the runner resumes the same session with the answer. [Review finding 6](#6-a-question-does-not-say-what-kind-of-thing-is-needed) replaces the question with a typed need.
 
 **Where the mechanical work goes.** The one-command ship estimate alone was about 12% of spend.
@@ -313,7 +328,7 @@ Agents keep reading and writing code and tests, finding causes, judging reviews 
 
 ## Untrusted text
 
-Text crosses the agent boundary in both directions. The target repository is public, so anyone with a GitHub account can write an issue, a comment or a pull request that a brief could carry to a model. A result carries text back, and the runner and control plane turn it into commit messages, PR summaries, reviews and follow-up issues under the App's name.
+Text crosses the agent boundary in both directions. `katl-dev/katl` is public (this repository is private), so anyone with a GitHub account can write an issue, a comment or a pull request that a brief could carry to a model. A result carries text back, and the runner and control plane turn it into commit messages, PR summaries, reviews and follow-up issues under the App's name.
 
 Two rules cover the two directions, and neither relies on the other. Inbound, a model reads only text that a trusted account wrote or vouched for. Outbound, every result is treated as hostile, because admitted text, repository content and the model itself can still be wrong.
 
@@ -347,9 +362,9 @@ The rule does not put the maintainer in the loop for work the orchestrator raise
 
 The rule has no exemption for a cheap or read-only role, because of what it guarantees: since no model reads unadmitted text, everything the App posts derives from admitted text, and can itself be admitted without tracking where it came from. One role that read an outsider's comment would make every later brief that quotes its result untrusted.
 
-The control plane owns the rule and applies it once, where it builds the brief and the context that travels with the lease. The runner's local copy then holds only admitted text, so `katl-context` cannot serve anything else whatever reference an agent passes, and it needs no filter of its own. The App's own objects are rendered into a brief from their decoded records, never from their raw bodies, so a model does not see a marker.
+The control plane owns the rule and applies it once, where it builds the brief and the context that travels with the lease. The tracker tools apply the same rule to what they return, so no reference an agent passes reaches text the rule withheld. The App's own objects are rendered into a brief from their decoded records, never from their raw bodies, so a model does not see a marker.
 
-**What the rule covers.** It governs what the orchestrator hands a model: the brief, and the context that travels with the lease. It does not govern what an agent reads while working. A role that writes a change has the network and its harness's web tools ([Equipped attempts](#equipped-attempts)), so it can read a web page, a dependency's source and, the repository being public, an issue comment that was withheld from its brief. The guarantee two paragraphs up therefore holds only in a narrower form: what a *judging* role reads is admitted text and the repository, since those roles are launched with the web tools off, and what an authoring role returns is no longer known to derive from admitted text alone. What bounds an authoring role's output is the outbound rule below, the offline checks and review by a role that read no web page. The agent layer still launches every attempt with the provider-side web tools disabled unless the role's template asks for them, because the provider runs them behind the model API where nothing on the runner sees them.
+**What the rule covers.** It governs what the orchestrator hands a model: the brief, and the context that travels with the lease. It does not govern what an agent reads while working. A role that writes a change has the network and its harness's web tools ([Equipped attempts](#equipped-attempts)), so it can read a web page, a dependency's source and, on a public repository, an issue comment that was withheld from its brief. The guarantee two paragraphs up therefore holds only in a narrower form: what a *judging* role reads is admitted text and the repository, since those roles are launched with the web tools off, and what an authoring role returns is no longer known to derive from admitted text alone. What bounds an authoring role's output is the outbound rule below, the offline checks and review by a role that read no web page. The agent layer still launches every attempt with the provider-side web tools disabled unless the role's template asks for them, because the provider runs them behind the model API where nothing on the runner sees them.
 
 ### What a result may cause
 
