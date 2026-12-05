@@ -79,9 +79,21 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return control.New(cfg, gh, harnesses, log).Run(ctx)
+	k := control.New(cfg, gh, harnesses, log)
+	ctx, kill := context.WithCancel(context.Background())
+	defer kill()
+
+	// The first signal drains and the second cancels the jobs' context.
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		<-sigs
+		k.Drain()
+		<-sigs
+		kill()
+	}()
+	return k.Run(ctx)
 }
 
 // harnesses builds an adapter for each harness a role uses.
@@ -128,6 +140,9 @@ func status(configPath string) error {
 		return err
 	}
 	fmt.Printf("%s: %d of %d slots in use\n\n", st.Repo, st.SlotsUsed, st.Slots)
+	if st.Draining {
+		fmt.Print("draining: running jobs finish, then kindling exits\n\n")
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ISSUE\tACTION\tJOB\tSPEND\tREASON")
 	var total float64

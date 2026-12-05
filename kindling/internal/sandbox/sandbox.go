@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
 // Env is a development shell's exported variables. ID identifies it: two
@@ -39,7 +40,7 @@ var buildOnlyVars = map[string]bool{
 // (docs/design/runner.md, Hermetic environment).
 func LoadEnv(ctx context.Context, dir string) (Env, error) {
 	// path: because Nix cannot open a Git repository in the SHA-256 format.
-	cmd := exec.CommandContext(ctx, "nix", "print-dev-env", "--json", "path:"+dir)
+	cmd := proc.Command(ctx, "nix", "print-dev-env", "--json", "path:"+dir)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -149,7 +150,7 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
 	args = append(args, "--chdir", agent.WorkDir, "--")
 	args = append(args, argv...)
 
-	cmd := exec.CommandContext(ctx, "bwrap", args...)
+	cmd := proc.Command(ctx, "bwrap", args...)
 	cmd.Env = b.environ()
 	return cmd, nil
 }

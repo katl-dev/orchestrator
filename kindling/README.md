@@ -47,6 +47,15 @@ kindling status -config kindling/kindling.toml   # what each issue is waiting fo
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
 
+Stop it with Ctrl+C or SIGTERM. The first signal drains: no job takes a slot,
+no further issue is taken, the resync loop stops, and every running job
+finishes, including its pushes, pull requests and comments, before kindling
+exits 0. `status` keeps answering and says it is draining. A job that ends
+while draining is not requeued. A second signal exits at once: it cancels the
+jobs' context and kills each child's process group, which abandons what a crash
+would, and the next run recovers it from GitHub. Children run in their own
+process group, so a terminal's Ctrl+C reaches kindling alone.
+
 Spend is reported, never enforced. Each attempt's cost, priced from the
 harness's token usage and the configured model prices, is in the `attempt
 ended` log line and the issue's ledger comment, and `status` totals it per
