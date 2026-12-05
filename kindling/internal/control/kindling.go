@@ -134,7 +134,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 
 	// Attempts reach the tracker through the shared network namespace, so it
 	// listens on TCP loopback and not on a socket.
-	s.tracker, err = tracker.Start(s.gh, s.trusts, s.log)
+	s.tracker, err = tracker.Start(s.gh, s.render, s.log)
 	if err != nil {
 		return err
 	}
