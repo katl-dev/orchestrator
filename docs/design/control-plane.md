@@ -194,12 +194,12 @@ The phase says what kind of step is next, and the ledger and configuration say w
 
 | Field | Source after loss | How |
 | --- | --- | --- |
-| Usage of each pool, and of each model with its own limit, in the current window | Ledgers | The lines that ended inside the window, found by listing the repository's issue comments updated since the window began. A ledger written in the window was updated in it, so the listing misses none. Where a runner can read plan usage from a harness ([#3](https://github.com/katl-dev/orchestrator/issues/3)), that reading replaces the sum. |
+| Usage of each pool, and of each model with its own limit, in the current window | Ledgers | The lines that ended inside the window, found by listing the repository's issue comments updated since the window began. A ledger written in the window was updated in it, so the listing misses none. Where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated sum of the lines that ended after it replaces the sum. |
 | Spend rate | Ledgers | The same lines over a trailing period |
 | Throttle level | Derived | Recomputed from usage against the pacing target |
 | Per-PR caps | Configuration and GitHub | As the WorkItem's spend cap |
 | Pools, allowances and resets | Configuration | Read at start |
-| Calibration of the list-price proxy | Store only | Until the next plan usage reading after a loss, the proxy runs uncalibrated |
+| Calibration of the list-price proxy | Store only | After a loss the controller asks each pool with the plan usage capability for a reading at once, and that pool's usage is the reading's figure. The proxy for the spend after a reading stays uncalibrated until two readings in one window give a new calibration ([budget.md](budget.md#pacing-from-a-reading)), or, for a pool without the capability, until the next manual calibration |
 
 **The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane or a release is a hold on the lane's issue or the release issue ([releases.md](releases.md#steering)), and an item's cap is raised by releasing its spend hold.
 

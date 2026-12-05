@@ -133,6 +133,22 @@ Status: the price table half is built with [budget.md](budget.md#measures): the 
 
 The runner reports whether loads and compactions were observed as two booleans taken from the capabilities, so nothing past the agent layer learns which harness ran. The conformance suite gains recorded streams that reject an adapter which counts a write under two retentions, and one which marks a second request as a load.
 
+### Plan usage
+
+Status: proposed; nothing is built. [budget.md](budget.md#plan-usage) records the source for each harness, the reading's fields, and what the Budget controller does with it.
+
+**Plan usage** is a declared capability. An adapter that has it adds two pure translations in the shape of `Prepare` and `Decode`. The first returns the `Launch` of a probe that runs in the sandbox with the harness's `Needs` and no worktree, role or brief. The second decodes the probe's output into a reading: rows of window (`session`, `weekly` or `other`), scope as the vendor's label, percent used and reset time. A probe makes no model request.
+
+| Capability | When present | Fallback when absent |
+| --- | --- | --- |
+| Plan usage | A runner reads the pool's allowance bars when the Budget controller asks, and pacing is calibrated from each reading | No reading. The pool is paced on priced usage with the weekly manual calibration ([budget.md](budget.md#pacing-from-a-reading)) |
+
+| | Claude Code adapter | Codex adapter |
+| --- | --- | --- |
+| Plan usage | Proposed, to be verified on the maintainer's account. Print mode with streaming JSON and `/usage` as the prompt. The adapter decodes `usage_report.rate_limits.limits` from the assistant message, and classifies each row by `kind`, never by its label. It requires the browser sign-in, not a `setup-token` token | Proposed, to be verified on the maintainer's account. `codex app-server` over stdio with `initialize`, `initialized` and `account/rateLimits/read`. The adapter classifies each window by `windowDurationMins`, never by its slot, and reads the limits in `rateLimitsByLimitId` as scoped rows |
+
+The conformance suite gains recorded probe outputs. They must reject an adapter that reads a missing window as zero, and one that names a Codex window by its slot.
+
 ### Configuration
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
@@ -225,6 +241,5 @@ One conformance suite runs against every adapter using recorded output streams a
 
 - Does the Agent Client Protocol carry effort, usage, resume and structured results well enough to replace the per-harness adapters?
 - Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
-- Can runners read plan usage reliably from each harness, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
 - Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account. The north star now states this, and with the network in the attempt it is an accepted risk.
 - Which Codex setting turns provider-side web search on for one launch, and does a resumed launch honour it?
