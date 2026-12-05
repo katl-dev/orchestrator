@@ -20,7 +20,7 @@ The orchestrator works with nine resource kinds. None of them is a Kubernetes ob
 | Runner | Machine name, labels, slots, health, held sessions, last heartbeat | Runner controller | The runner registering |
 | Budget | Allowance used per account and per separately limited model, spend rate, throttle level, per-PR caps | Budget controller | Orchestrator start |
 
-Every phase change is an event row with a timestamp and the cause. That log replaces the checkpoint files. Dollars per PR is the sum of Attempt usage per WorkItem, which the proposed ledger keeps on each issue ([Recovery after losing the store](#recovery-after-losing-the-store)).
+Every phase change is an event row with a timestamp and the cause. That log replaces the checkpoint files. Dollars per PR is the sum of Attempt usage per WorkItem, which the proposed ledger keeps on each issue ([Recovery after losing the store](#recovery-after-losing-the-store)); which attempts count toward a merged PR is proposed in [budget.md](budget.md#classes-and-charges).
 
 **Where state lives.** Each kind of state sits where it can already be recovered, so the orchestrator's own database holds as little as possible. The table and the recovery claim below state the proposal in [Recovery after losing the store](#recovery-after-losing-the-store), which is not yet agreed; so does its keeping plans and reviews on GitHub, from review findings 2 and 4.
 
@@ -124,6 +124,17 @@ The App keeps a ledger on each issue it works on: one line per attempt charged t
 
 **What each line is charged to.** Every attempt is charged to the issues it served, and an attempt on a pull request to its WorkItem's issue. A batched ask is charged to each of its items in an equal share. An attempt that serves no issue, which today is the Release controller's until [#64](https://github.com/katl-dev/orchestrator/issues/64) gives a release its record on GitHub, is charged to one issue the App opens for the purpose and keeps closed.
 
+### Amendments from the budget measures
+
+Status: proposed with [budget.md](budget.md#measures), which defines the measures and needs the ledger to say a little more than the paragraphs above give it. Where the two differ, these amendments are the later proposal.
+
+- **A line also holds** the lane its issue was in at the grant, the number of issues the attempt is shared between and which of them is primary, the sequence of the usage it holds and whether that usage is final, and its cache-write tokens by retention ([budget.md](budget.md#records)).
+- **A fourth state, `settled`.** A line moves from `open` to `expired` to `ended` to `settled`, and `settled` records whether the result was `applied` or `fenced`. The writer sets `fenced` as soon as it finds the result superseded, and `applied` as the last GitHub write before the acknowledgement. `ended` alone therefore means that a result arrived and its effects are not confirmed, which a crash can leave behind, and the replay that completes them moves the line forward. A result for a `settled` line is acknowledged and never applied.
+- **Dispatch waits for an unsettled line as it does for an open one.** The phase projection's rule 4 already holds an item while a runner reports an unacknowledged result. After a store loss with that runner asleep, the `ended` line is the only sign of it, so the item starts nothing until the runner reports the result or the item's lease grace period has passed, when the writer settles the line as `fenced`. Without this, a new attempt could be granted and the old result then be replayed onto a ledger that had called it current.
+- **Usage reaches the line while it is open.** The writer records the latest usage snapshot on the `open` line, with its sequence. Between two versions of a line in the same state the higher sequence supplies the tokens, whole. Spend against a cap and a pool is read from lines alone, so no limit rests on usage a store loss could take back, and a line that expires keeps the usage it holds ([budget.md](budget.md#reporting-contract)).
+- **A batched attempt has a primary line**, on the lowest-numbered issue it is charged to. The writer moves it first, and the attempt's other lines copy its end time from GitHub. Each line holds the attempt's whole tokens and the number of issues sharing them: an item's spend takes its share, and a pool's sum reads primary lines only, so it counts the attempt once.
+- **A rebuild also reads by issue.** The listing of comments updated since a window began finds the lines that ended in it. Attributing a merged PR's cost needs its issue's whole ledger and the issue's earlier merges, whatever their age ([budget.md](budget.md#after-losing-the-store)).
+
 ### Results and repeats
 
 **Acknowledgement is the commit point.** A runner keeps an ended attempt's result and reports it in every sync until the control plane acknowledges it ([deployment.md](deployment.md#transport-and-routes)). The control plane acknowledges a result only after its line is `ended` and, if the result is current, after every GitHub write it causes is made. A store lost before then hears the result again and repeats those writes, so a result is neither lost between the runner and GitHub nor applied twice.
@@ -191,7 +202,7 @@ The phase says what kind of step is next, and the ledger and configuration say w
 
 **The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane has none, and [#64](https://github.com/katl-dev/orchestrator/issues/64), which settles how the maintainer steers, gives it one.
 
-**What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
+**What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt, the startup and reload tokens of [budget.md](budget.md#startup-and-reload-tokens) and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
 
 ## Open questions
 

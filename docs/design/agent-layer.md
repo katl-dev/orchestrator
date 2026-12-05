@@ -112,11 +112,32 @@ A compaction counter, such as the count of Claude Code `system/compact_boundary`
 
 The runtime limit and the spend cap apply to each turn as well as to the attempt, because an agent that builds, tests and fixes inside one turn can circle there ([delivery.md](delivery.md#handing-over)). Nothing finer is observed inside a turn: the events carry no tool calls, and counting test runs or repeated errors would need each adapter to recognise them. A turn stopped by a limit ends without a result, so where the harness can resume, the runner resumes the session once, under a short runtime limit, with a fixed brief that asks only for the handover.
 
+### Usage for the measures
+
+Status: proposed with [budget.md](budget.md#measures). The tables above describe the adapters as built: one cache-write count, one cache-write rate, and no event that marks a request. The budget measures need three additions, each harness-neutral.
+
+**Cache writes by retention.** A Usage event carries three cache-write counts in place of one: `short` for the provider's standard retention, `long` for an extended one, and `unstated` for writes whose retention the stream did not give. Each write token is in exactly one. Where a stream reports writes more than once or in more than one form, the adapter reconciles them by the rule in [budget.md](budget.md#cache-writes-by-retention), so that a token given with its retention by one record and without it by another is counted once. The `prices` table gains `cache_write_long`; `cache_write` remains the rate for `short`. A model with a `cache_write` rate that omits `cache_write_long` is a start-up error, and `unstated` writes are priced at the higher of the two.
+
+**Load events.** A Load event marks one model request whose input is context the attempt had to be given: kind `start` for the first request of a fresh session, `resume` for the first request of a continued one, and `compaction` for the first request after a compaction. It carries the model ID and that request's input-side tokens: input, cache read, and cache write by retention. These tokens are part of the attempt's Usage, not an addition to it. `Decode` already receives the attempt's original resume reference, which is how it tells `start` from `resume`.
+
+**Request usage** is a declared capability beside the others:
+
+| Capability | When present | Fallback when absent |
+| --- | --- | --- |
+| Request usage | The adapter emits a Load event for each load; the `compaction` kind also needs compaction events | No Load events. The runner reports the attempt's loads as not observed, the startup and reload shares leave it out, and their coverage shows it. Nothing is estimated |
+
+| | Claude Code adapter | Codex adapter |
+| --- | --- | --- |
+| Cache writes by retention | The stream gives both retentions on each assistant record and in the closing per-model totals, as kindling's recorded streams show | The stream gives one cache-write count and no retention. The adapter reports it as `short` if the provider charges one rate for a write whatever its retention, which is to be confirmed against the provider's pricing when the adapter is changed, and as `unstated` otherwise |
+| Request usage | Yes. Input and cache counts arrive once per assistant message ID, which is one request | No. `turn.completed` gives thread totals only |
+
+The runner reports whether loads and compactions were observed as two booleans taken from the capabilities, so nothing past the agent layer learns which harness ran. The conformance suite gains recorded streams that reject an adapter which counts a write under two retentions, and one which marks a second request as a load.
+
 ### Configuration
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
 
-The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero.
+The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. [Usage for the measures](#usage-for-the-measures) proposes a second cache-write rate that may not be omitted.
 
 ```toml
 [models]
