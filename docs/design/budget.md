@@ -6,7 +6,7 @@ The binding limit for an account is its plan allowance, shared by every runner s
 
 Each harness account is its own pool with its own allowance and reset, and the controller paces each pool separately. The sections below describe the Claude pool, which is the only one measured so far.
 
-**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by duration, model), priced at list as a proxy, and the plan usage a harness reports to runners where it is available. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars weekly.
+**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by duration, model), priced at list as a proxy, and the plan usage a harness reports to runners where it is available. Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars weekly.
 
 **Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
 

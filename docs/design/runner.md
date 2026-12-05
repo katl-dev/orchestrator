@@ -53,7 +53,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 **Recovery.** Losing a runner loses its session, warm cache and uncommitted changes, whatever the orchestrator stores. The runner keeps that loss to one round:
 
 - It pushes after each passing round, not only at the end, so a replacement starts from the branch.
-- After each round it sends the orchestrator the small files a replacement needs: the latest failure report, the last compaction summary and the hypotheses ruled out. They are a few KB each and live in the orchestrator's history.
+- After each round it sends the orchestrator the small files a replacement needs: the latest failure report, the last compaction summary and the hypotheses ruled out. They are a few KB each and live in the orchestrator's history. The runner also keeps them until the work item is released ([Disk lifecycle](#disk-lifecycle)), so a control plane that lost its store can ask for them again ([control-plane.md](control-plane.md#recovery-after-losing-the-store)).
 - A lease that stops renewing gets a grace period by priority before reassignment: a few minutes for a P0, 30 to 60 minutes for plan work, set per lane. A laptop that sleeps and wakes inside the grace period resumes its own session.
 - The scheduler avoids placing P0s on runners labelled `laptop`.
 - After an orchestrator restart, runners report their running units and keep working; nothing restarts.
@@ -138,7 +138,7 @@ Status of this section: proposed.
 
 | Owner | Released when | Kept until then |
 | --- | --- | --- |
-| Work item | It closes, and its branch or attempt ref holds every commit the runner made | Worktree, reports, build outputs |
+| Work item | It closes, its branch or attempt ref holds every commit the runner made, and the control plane has acknowledged every result of its attempts | Worktree, reports, build outputs |
 | Review worktree | The PR's head moves or the PR closes | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
