@@ -215,7 +215,7 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 
 - Harness sign-ins stay on the runners. The orchestrator never holds them and never sees prompts beyond the brief it wrote.
 - GitHub: a GitHub App for the orchestrator (issues, PRs, labels, webhooks, moving branches); runners push with a short-lived token of a second App that a ruleset confines to attempt refs, and hold no standing GitHub credential ([Pushes and fencing](#pushes-and-fencing)).
-- Release tags and publication stay with the Release action and Approvals, as today. No worker can publish.
+- Release tags and publication stay with the target's Release action, which the Release controller drives on recorded evidence ([releases.md](releases.md#candidates-and-the-final)). No worker can publish.
 - Secret scanning push protection is never bypassed; a worker that hits it stops and reports.
 
 **Isolation.** Workers get no `sudo` and run no clean-up; the target repository's commands run in the sandbox profiles of [target-repository.md](target-repository.md#how-a-command-runs), and VM clean-up runs only through `journeys.clean` from the trusted checkout. The runner enforces the boundary with a bwrap sandbox per attempt.

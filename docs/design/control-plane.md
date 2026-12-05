@@ -14,9 +14,9 @@ The orchestrator works with nine resource kinds. None of them is a Kubernetes ob
 | WorkItem | One issue: phase, brief, plan link, PR and stack position, attempt count, spend so far, cap | WorkItem controller | Scope controller, when an issue is admitted and ready |
 | Attempt | One agent run: role, profile, runner, worktree, session ID, lease, usage, result | Runner, via its lease | Any controller that needs a worker |
 | Review | PR head, risk class, reviewer attempt, findings, verdict | Review controller | WorkItem controller, when a PR opens or its head changes |
-| Release | Version, branch, cut revision, phase, candidates, blockers, admission log | Release controller | Maintainer approval |
-| Decision | A bounded question, its context links, the answer, who answered | Whoever asked | Any controller whose rules do not cover an event |
-| Approval | Action (publish, advisory, scope change, budget raise), requester, state | Maintainer | Any controller before an action that needs authority |
+| Release | Version, milestone, release issue, branch, cut revision, phase, candidates, evidence, admitted findings | Release controller | Release controller, when the release in work is cut or none is open ([releases.md](releases.md#planning)) |
+| Decision | A bounded question, its context links, its default and deadline, the answer, who answered | Whoever asked | Any controller whose rules do not cover an event |
+| Approval | Action (publishing an advisory, merging a head that changes a protected section), requester, state | Maintainer | A controller before an action in the escalation set ([releases.md](releases.md#the-escalation-set)) |
 | Runner | Machine name, labels, slots, health, held sessions, last heartbeat | Runner controller | The runner registering |
 | Budget | Allowance used per account and per separately limited model, spend rate, throttle level, per-PR caps | Budget controller | Orchestrator start |
 
@@ -47,19 +47,19 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 
 | Controller | Watches | Steps it takes | Calls a model when |
 | --- | --- | --- | --- |
-| Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; applies the admission rule after a cut | A finding may or may not fit the admission rule (Decision) |
+| Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; gives found work its release; applies the admission rule after a cut ([releases.md](releases.md#admission)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
 | WorkItem | WorkItems, PRs, gate results, queue state | Requests a plan, starts an implementer, resumes it for fix rounds, enqueues, closes on merge | Planning, implementing, debugging; a third fix round (Decision) |
 | Review | PR heads, risk labels, review results | Classifies risk by paths and labels, starts the reviewer, routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
 | Merge | Merge-ready PRs, queue state | Enqueues, submits stacks and applies pull-request state labels through the `queue` package ([issues.md](issues.md#moving-katl-queue)); watches ejections | Never; an ejection goes back to the WorkItem controller |
-| Release | Release resources, release runs | Runs the release state machine: cut checks, journeys, qualify, candidate, final, milestone close | Qualifying a candidate, release notes check, impact of a defect on cluster operators (Decision) |
+| Release | Release resources, release runs, release issues | Opens and plans the next release, cuts by the cut rule, records evidence and takes each publishing step through the target's release tooling, backports admitted fixes, abandons a version, closes the milestone, prepares advisories ([releases.md](releases.md)) | Planning a release (Release planner), release notes check, a failed release run (Journey judge) |
 | Runner | Runner heartbeats, leases | Marks runners healthy or lost, expires leases, reschedules attempts | Never |
-| Budget | Attempt usage, plan usage readings | Sets the throttle level, enforces per-PR caps, opens a budget Approval when a cap is hit | Never |
+| Budget | Attempt usage, plan usage readings | Sets the throttle level, enforces per-PR caps, makes an item at its cap Action needed in the spend category | Never |
 
 Three rules apply to every controller:
 
-1. Waiting is free. A controller that waits for CI, the queue or a runner requeues itself; no model sits idle.
+1. Waiting is free. A controller that waits for CI, the queue, a runner or the maintainer requeues itself; no model sits idle.
 2. Wake a model only for a decision or a job. Progress is written to the event log; nothing is relayed.
-3. When no rule matches, ask a Decision with a default action and a deadline. If the deadline passes, take the default or escalate to an Approval, as the rule says.
+3. When no rule matches, ask a Decision with a default action and a deadline. If the deadline passes, or the answer is unusable, take the default. A Decision never waits for the maintainer and never becomes an Approval at its deadline; it may answer `maintainer` only for a question in the escalation set of [releases.md](releases.md#the-escalation-set), and that answer makes its item Action needed.
 
 ## Lanes
 
@@ -123,7 +123,7 @@ The App keeps a ledger on each issue it works on: one line per attempt charged t
 
 **Who may change it.** The ledger is read as the App's only while the App is the last editor of each of its comments, the rule for admitted text in [delivery.md](delivery.md#what-a-model-may-read). This needs the last editor of a comment, which [#65](https://github.com/katl-dev/orchestrator/issues/65) must establish along with the editors of an issue's title and body; until then the rule fails closed, as admission already does. Only an account with write access to the repository can edit or delete the App's comment, so a change to the ledger is the maintainer's to resolve. A ledger comment someone else edited holds its item, which starts no further attempt, notifies the maintainer, and still counts toward the pool sums as it reads. The maintainer resets an item's counters through the API, and the writer records the reset as a line; counters count from the latest reset, and the pool sums ignore it.
 
-**What each line is charged to.** Every attempt is charged to the issues it served, and an attempt on a pull request to its WorkItem's issue. A batched ask is charged to each of its items in an equal share. An attempt that serves no issue, which today is the Release controller's until [#64](https://github.com/katl-dev/orchestrator/issues/64) gives a release its record on GitHub, is charged to one issue the App opens for the purpose and keeps closed.
+**What each line is charged to.** Every attempt is charged to the issues it served, and an attempt on a pull request to its WorkItem's issue. A batched ask is charged to each of its items in an equal share. An attempt for a release is charged to its release issue ([releases.md](releases.md#the-record-on-github)). An attempt that serves no issue at all is charged to one issue the App opens for the purpose and keeps closed.
 
 ### Amendments from the budget measures
 
@@ -184,8 +184,8 @@ The phase says what kind of step is next, and the ledger and configuration say w
 | Reviews asking for changes since the last plan | Ledger | Reviewer lines with that verdict and a generation above the latest Planner line's |
 | Attempts by role and outcome, failed fixes, Planner attempts | Ledger | Lines counted by role and outcome since the latest reset, and since the line the rule counts from |
 | Spend so far | Ledger and configuration | The item's lines since the latest reset, priced from the model table |
-| Spend cap | Configuration and GitHub | The lane's cap for the item's risk class, raised by budget Approvals answered on the issue |
-| Open Decision or Approval | GitHub | Its marked comment and the answer to it |
+| Spend cap | Configuration and GitHub | The lane's cap for the item's risk class, against the spend since the item was last released from a hold ([releases.md](releases.md#the-set)) |
+| Open Decision or Approval | GitHub | Its marked comment and the answer to it; for an advisory, the draft's state |
 | Lease and its generation | Ledger and runners | The `open` line, and the runner's report of it in its next sync |
 | Result not yet acknowledged | Runner | Reported in every sync until acknowledged |
 | Hand-back and round reports | Runner | Kept until the item closes and every result is acknowledged ([runner.md](runner.md#disk-lifecycle)). The control plane asks every runner for the files of an attempt it lacks, and the one holding them uploads them again under the same key. If that runner is gone, the next attempt starts from the pull request and the ledger, as after losing a runner. |
@@ -201,7 +201,7 @@ The phase says what kind of step is next, and the ledger and configuration say w
 | Pools, allowances and resets | Configuration | Read at start |
 | Calibration of the list-price proxy | Store only | Until the next plan usage reading after a loss, the proxy runs uncalibrated |
 
-**The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane has none, and [#64](https://github.com/katl-dev/orchestrator/issues/64), which settles how the maintainer steers, gives it one.
+**The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane or a release is a hold on the lane's issue or the release issue ([releases.md](releases.md#steering)), and an item's cap is raised by releasing its spend hold.
 
 **What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt, the startup and reload tokens of [budget.md](budget.md#startup-and-reload-tokens) and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
 

@@ -80,7 +80,7 @@ These rules hold for every request:
 
 **The client.** `watch` and `logs` read by cursor and poll. The MCP server is the CLI speaking MCP on its standard input and output as one more client of the API, so the control plane serves one gRPC API and no MCP endpoint ([human-interface.md](human-interface.md)).
 
-**Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost, and what it pushed meanwhile stays on its attempt refs ([runner.md](runner.md#pushes-and-fencing)). The client does not work from there. Decisions and Approvals are on GitHub and notifications reach the phone, and whether the maintainer can answer from GitHub is for [#64](https://github.com/katl-dev/orchestrator/issues/64).
+**Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost, and what it pushed meanwhile stays on its attempt refs ([runner.md](runner.md#pushes-and-fencing)). The client does not work from there. The maintainer needs it for nothing: every escalation and every steering input has a GitHub form, Decisions never wait for the maintainer, and notifications reach the phone ([releases.md](releases.md#answering-off-the-network)).
 
 ## Store and backup
 

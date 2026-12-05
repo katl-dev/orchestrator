@@ -18,8 +18,9 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Journey runner | WorkItem and Release | Pass or fail, evidence path |
 | Journey judge | After a failed journey | Real failure, flake or environment |
 | Log reader | Any worker or controller with a large log | The ten lines that matter |
-| Groomer | Scope, on a schedule | Issue updates, readiness labels |
-| Release-notes check | Release, before each publishing tag | Corrections |
+| Groomer | Scope, on a schedule | Issue updates; the priority and lane of issues the App filed, never the top priority or a label the maintainer set ([releases.md](releases.md#found-work)) |
+| Release planner | Release, when a release is opened, and on the maintainer's comment on its issue before the cut | The release's issues in order, at most three drafts of issues they need, and a summary ([releases.md](releases.md#planning)) |
+| Release-notes check | Release, before each publishing step | At most ten corrections, each Prose with an optional Location ([releases.md](releases.md#the-release-notes-check)) |
 | Decision | Any controller | One answer from a fixed set, with a reason |
 
 The resolver and fixer of [delivery.md](delivery.md#review-findings) finding 5 and the roles of findings 6 and 7 below are proposed and have their rows there. No role reviews a brief or a plan: the plan is not reviewed ([delivery.md](delivery.md#delivery-loop)), and code builds every brief, so the Brief reviewer that katl's architect briefs needed has no work here and is gone.
@@ -28,7 +29,7 @@ The resolver and fixer of [delivery.md](delivery.md#review-findings) finding 5 a
 
 **Results** are a small JSON document and, for a role that returns a long document, named files ([Results and files](#results-and-files)). The role's template declares every field by one of the types in [delivery.md](delivery.md#what-a-result-may-cause), which fix how each field is validated and posted, and the JSON Schema a harness receives is derived from that declaration ([Role templates](#role-templates)). Results carry no narration; detail goes on the PR.
 
-**Limits per attempt.** A role's template states its starting limits, and configuration may override them ([The format](#the-format)). The runner enforces a spend cap from priced usage, a runtime limit on each turn and, where the harness reports compactions, a compaction limit (two by default), and a stopped attempt hands over ([delivery.md](delivery.md#handing-over)); the orchestrator then dispatches the next attempt (see Runners). The WorkItem has a spend cap; hitting it opens a budget Approval instead of starting another attempt.
+**Limits per attempt.** A role's template states its starting limits, and configuration may override them ([The format](#the-format)). The runner enforces a spend cap from priced usage, a runtime limit on each turn and, where the harness reports compactions, a compaction limit (two by default), and a stopped attempt hands over ([delivery.md](delivery.md#handing-over)); the orchestrator then dispatches the next attempt (see Runners). The WorkItem has a spend cap; hitting it makes the item Action needed in the spend category instead of starting another attempt ([releases.md](releases.md#the-set)).
 
 **Decisions** replace the Coordinator and leads as long-lived agents. A Decision gets the question, the rule that did not match, the options, a default and links. It starts small, answers once and ends, so it is cheap and leaves an auditable record.
 
@@ -203,6 +204,7 @@ A template change takes effect when an image of the control plane that holds it 
 | Journey judge | `claude/sonnet/low`, `codex/sol/low` | — | — | — |
 | Log reader | `claude/haiku/low`, `codex/luna/low` | — | — | `haiku` for searches, logs and gates |
 | Groomer | `claude/sonnet/low`, `codex/sol/low` | — | — | Planner and Washup, `sonnet/low` |
+| Release planner | `claude/opus/medium`, `codex/sol/medium` | — | — | Planner's milestone scoping, `sonnet/low`, and the Coordinator's scope decisions, `opus/medium` |
 | Release-notes check | `claude/sonnet/medium`, `codex/sol/medium` | — | — | Release agent, `opus/medium` |
 
 "Kindling binds" is kindling's live configuration as recorded on [issue #14](https://github.com/katl-dev/orchestrator/issues/14) on 5 December 2026; a dash means kindling has no such role. The committed `kindling/kindling.example.toml` still starts the implementer and the reviewer on `codex/sol/medium`, as kindling ran from 3 to 5 December, and #96 brings it in line with this table. "katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).

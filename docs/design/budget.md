@@ -13,9 +13,9 @@ Each harness account is its own pool with its own allowance and reset, and the c
 1. Lower lane concurrency.
 2. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
 3. Hold new unplanned work; finish work already in flight.
-4. Open an Approval to pause a lane.
+4. Hold all new work until the pool resets; work in flight finishes. Waiting costs nothing, and nobody is asked: a pool's allowance is a limit the maintainer set, raised in configuration ([releases.md](releases.md#bounds)).
 
-**Per-PR caps.** Each WorkItem has a spend cap set by its lane and risk class. A worker stops at its attempt limits. Both turn a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions, into a Decision or an Approval.
+**Per-PR caps.** Each WorkItem has a spend cap set by its lane and risk class. A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
 
 **Caching by design.**
 
@@ -313,7 +313,7 @@ The attempt rows give the rest. A3 and A5 report neither loads nor compactions a
 | Merged PRs, their issues and issue state | The App's cached resync, and the WorkItem controller that maps a PR to its item | [#27](https://github.com/katl-dev/orchestrator/issues/27), [#32](https://github.com/katl-dev/orchestrator/issues/32) |
 | The lane on a line | Scope controller's admission rule; the first lane's selector in the WorkItem controller before that | [#38](https://github.com/katl-dev/orchestrator/issues/38), [#32](https://github.com/katl-dev/orchestrator/issues/32) |
 | `n` and the primary issue of a batched ask | Decisions and batched asks | [#37](https://github.com/katl-dev/orchestrator/issues/37) |
-| A record on GitHub for attempts that serve no issue | Release design | [#64](https://github.com/katl-dev/orchestrator/issues/64) |
+| A record on GitHub for attempts that serve no issue | Release design | Designed in [releases.md](releases.md#the-record-on-github) for [#64](https://github.com/katl-dev/orchestrator/issues/64): a release's attempts are charged to its release issue. Built with the Release controller ([#43](https://github.com/katl-dev/orchestrator/issues/43)) |
 | The scrape, the listener's network policy and the dashboard resource | The cluster repository | [#33](https://github.com/katl-dev/orchestrator/issues/33) |
 | How many attempt rows a store loss costs | Store backup | None. [deployment.md](deployment.md#store-and-backup) proposes an hourly volsync backup, which loses the rows of up to the last hour, or all of them if the Ceph cluster is lost |
 

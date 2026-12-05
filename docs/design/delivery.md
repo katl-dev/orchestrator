@@ -339,7 +339,7 @@ Two rules cover the two directions, and neither relies on the other. Inbound, a 
 | Considered | Outcome |
 | --- | --- |
 | Admit all text and tell the model to treat it as data | Rejected. It enforces a boundary with instructions, which principle 3 rules out. |
-| A quarantined role that reads unadmitted text, has no worktree and returns only values from fixed sets | Sound, and not needed yet: no step of the design requires a model to read an outsider's text. It is the way to triage outside issues without the maintainer reading each one first; its fixed-set answers could sort and prioritise an issue but never admit its text. |
+| A quarantined role that reads unadmitted text, has no worktree and returns only values from fixed sets | Sound, and not needed yet: no step of the design requires a model to read an outsider's text. It is the way to triage outside issues without the maintainer reading each one first; its fixed-set answers could sort and prioritise an issue but never admit its text. [releases.md](releases.md#outside-issues) decides not to build it: an outside issue waits for the maintainer's label. |
 | Post model text only inside code blocks | It disables everything GitHub interprets without a list of what to disable, but reviews and plans become hard for the maintainer to read. Kept as the fallback for a single field. |
 | Admission by authorship, and typed result fields | Chosen, as described below. |
 
@@ -362,7 +362,7 @@ Admission is computed from GitHub on every reconcile and never stored as a decis
 
 This admission is a precondition for the Scope controller's own, which orders ready issues and applies the release rule after a cut. An issue whose title and body are not admitted never becomes a WorkItem, and no role reads it, including the Groomer and Decision. When an outsider edits a vouched issue, its WorkItem starts no further attempt until the maintainer applies the label again. The orchestrator never reviews or works on a pull request it did not open. Text withheld from a brief is counted in the event log, so the maintainer can see that an agent did not read a comment.
 
-The rule does not put the maintainer in the loop for work the orchestrator raises itself. A follow-up, a journey failure filed as an issue or an issue planned for the next release is written by the App, so it is admitted as it stands, and the Groomer can triage it and label it ready without anyone vouching. What bounds that loop is not approval but the list caps on a result, intake's duplicate check before an issue is filed ([issues.md](issues.md#filing-an-issue)) and the Budget controller's caps ([budget.md](budget.md)). The maintainer's label is needed only for an outsider's issue, which is the one kind of text nobody accountable wrote; until it is vouched for, the orchestrator shows it as waiting and otherwise leaves it alone.
+The rule does not put the maintainer in the loop for work the orchestrator raises itself. A follow-up, a journey failure filed as an issue or an issue planned for the next release is written by the App, so it is admitted as it stands, and the Groomer can triage it and label it ready without anyone vouching. What bounds that loop is not approval but the list caps on a result, intake's duplicate check before an issue is filed ([issues.md](issues.md#filing-an-issue)), the Budget controller's caps ([budget.md](budget.md)) and the per-release caps on found work ([releases.md](releases.md#bounds)). The maintainer's label is needed only for an outsider's issue, which is the one kind of text nobody accountable wrote; until it is vouched for, the orchestrator shows it as waiting and otherwise leaves it alone.
 
 The rule has no exemption for a cheap or read-only role, because of what it guarantees: since no model reads unadmitted text, everything the App posts derives from admitted text, and can itself be admitted without tracking where it came from. One role that read an outsider's comment would make every later brief that quotes its result untrusted.
 
@@ -410,15 +410,19 @@ The posted fields, by the role that returns them:
 | Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review event, or the controller's next step |
 | Review summary | Reviewers | Prose | The review's body |
 | Finding | Reviewers | Location, Choice and Prose | An inline comment or the review's body |
-| Follow-up or planned issue | Reviewers, Implementers, Investigator, Groomer | Line for the title, Prose for the body, Issue references for what blocks it | A new issue from the App, which the Groomer triages like any other |
+| Follow-up or planned issue | Reviewers, Implementers, Investigator, Groomer, Release planner | Line for the title, Prose for the body, Issue references for what blocks it | A new issue from the App, which the Groomer triages like any other |
 | Handover: tried, state, concluded, suggestion | Any authoring role | Prose, Prose, Prose and Choice | The next attempt's brief and the triager's. Not posted. |
 | Candidate: ranges, what each does and is used for, callers, differences | Scout | Locations and Lines; code cuts the excerpts | The architecture reviewer's brief. Not posted as text; the ranges are kept with the attempt |
 | Instance of a similar or duplicate way | Architecture reviewer | The fields of [What it answers](#what-it-answers) | A comment on the pull request; findings to the author for `consolidate`; a new issue for `issue` |
 | Cause, hypotheses ruled out | Debugger | Prose | A comment on the pull request |
 | Issue update | Groomer | Prose, with a Choice of label | A comment or an edit from the App, and a label |
+| Priority of found work | The role that drafts it; Groomer | Choice from the configured priorities without the top one | A label on the filed issue ([releases.md](releases.md#found-work)) |
+| Release plan: issues and reasons | Release planner | Issue references, each with a Line | The release issue's body, rendered by code, and each issue's milestone ([releases.md](releases.md#planning)) |
+| Release summary | Release planner | Prose | The release issue's body, under a heading |
+| Correction | Release-notes check | Prose, with an optional Location | One release blocker issue from the App ([releases.md](releases.md#the-release-notes-check)) |
 | Answer and reason | Decision | Choice and Line | The Decision's comment |
 
-Three things the roles table lists as returned are not result fields. The pull request number and the gates run are facts the orchestrator holds, and the runner collects journey evidence from the declared output folder, so a result never supplies a number the control plane acts on or a path the runner opens. The Release-notes check's corrections are published text, and the release design assigns them a type from this table when it specifies them.
+Two things the roles table lists as returned are not result fields. The pull request number and the gates run are facts the orchestrator holds, and the runner collects journey evidence from the declared output folder, so a result never supplies a number the control plane acts on or a path the runner opens. A release's version, milestone and due date are computed by code, never returned.
 
 Automation in the target repository that acts on the text of a comment or a commit message would act on a result's text too, since only GitHub's own interpretations are neutralised here. The target-repository contract ([target-repository.md](target-repository.md#workflows-and-the-apps-text)) therefore requires that no workflow, App or bot on the target repository gives authority to text the App posts.
 
