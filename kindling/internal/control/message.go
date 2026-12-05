@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
 // The message the implementer writes is the one that reaches the default
@@ -21,7 +22,7 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 	var b strings.Builder
 	b.WriteString(subject + "\n\n")
 	if body = strings.TrimSpace(body); body != "" {
-		cmd := exec.CommandContext(ctx, "fmt", "--width=72")
+		cmd := proc.Command(ctx, "fmt", "--width=72")
 		cmd.Stdin = strings.NewReader(body + "\n")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr

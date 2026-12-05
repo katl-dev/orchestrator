@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
 // workspace owns kindling's clone of the target repository: one bare mirror
@@ -40,7 +42,7 @@ func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...s
 	if dir != "" {
 		base = append(base, "-C", dir)
 	}
-	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
+	cmd := proc.Command(ctx, "git", append(base, args...)...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -242,7 +244,7 @@ func (w *workspace) interdiff(ctx context.Context, dir, base, reviewed, head str
 			return "", err
 		}
 	}
-	cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--no-color", "reviewed.patch", "current.patch")
+	cmd := proc.Command(ctx, "git", "diff", "--no-index", "--no-color", "reviewed.patch", "current.patch")
 	cmd.Dir = tmp
 	out, err := cmd.Output()
 	var exit *exec.ExitError

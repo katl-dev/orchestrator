@@ -44,16 +44,24 @@ type Kindling struct {
 	queue *queue
 	slots chan struct{}
 
-	mu      sync.Mutex
-	running map[int]*job       // runtime state: jobs in flight, lost on restart
-	status  map[int]IssueState // the last decision per issue, for the API
-	waiting map[int]bool       // issues that found no free slot
-	idle    string             // the idle summary last logged, or "" while there is work
+	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
+	drainOnce sync.Once
+	drained   chan struct{} // closed by Drain
+
+	mu       sync.Mutex
+	draining bool               // set by Drain
+	running  map[int]*job       // runtime state: jobs in flight, lost on restart
+	status   map[int]IssueState // the last decision per issue, for the API
+	waiting  map[int]bool       // issues that found no free slot
+	idle     string             // the idle summary last logged, or "" while there is work
 
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
 	rankMu sync.Mutex
 	ranks  map[int]rankKey // the order issues take slots in, as last resynced
 }
+
+// hardStopGrace bounds how long Run waits for jobs after the hard stop.
+const hardStopGrace = 10 * time.Second
 
 type job struct {
 	Kind    string    `json:"kind"`
@@ -79,6 +87,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		harnesses: harnesses,
 		log:       log,
 		slots:     make(chan struct{}, cfg.Slots),
+		drained:   make(chan struct{}),
 		running:   map[int]*job{},
 		status:    map[int]IssueState{},
 		waiting:   map[int]bool{},
@@ -100,7 +109,28 @@ func SocketPath(stateDir string) string {
 	return filepath.Join(runtime, "kindling-"+hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
-// Run reconciles until ctx is cancelled. One kindling per state directory: the
+// Drain stops kindling from starting work: no job takes a slot, the main loop
+// takes no further issue and the resync loop stops. Jobs already running
+// finish, and Run returns once they have. Repeating it does nothing.
+func (s *Kindling) Drain() {
+	s.drainOnce.Do(func() {
+		s.mu.Lock()
+		s.draining = true
+		jobs := make([]string, 0, len(s.running))
+		for n, j := range s.running {
+			jobs = append(jobs, fmt.Sprintf("#%d %s", n, j.Kind))
+		}
+		s.mu.Unlock()
+		sort.Strings(jobs)
+		s.log.Info("kindling draining; running jobs finish first, interrupt again to exit now",
+			"jobs", strings.Join(jobs, ", "))
+		close(s.drained)
+	})
+}
+
+// Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
+// stop: it is the context of every job, so cancelling it kills them. Drain lets
+// them finish. One kindling per state directory: the
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
 func (s *Kindling) Run(ctx context.Context) error {
@@ -145,12 +175,22 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}
 	defer func() { _ = s.tracker.Close() }()
 
-	go s.resyncLoop(ctx)
+	// loop ends with the hard stop or a drain; jobs and the step in hand use ctx.
+	loop, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	go func() {
+		select {
+		case <-s.drained:
+			stopLoop()
+		case <-loop.Done():
+		}
+	}()
+
+	go s.resyncLoop(loop)
 	for {
-		n, ok := s.queue.get(ctx)
+		n, ok := s.queue.get(loop)
 		if !ok {
-			s.log.Info("kindling stopping; jobs in flight are abandoned and restart from GitHub next time")
-			return nil
+			return s.finish(ctx)
 		}
 		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)
@@ -159,6 +199,26 @@ func (s *Kindling) Run(ctx context.Context) error {
 			s.logIfIdle()
 		}
 	}
+}
+
+// finish waits for the jobs in flight. After a drain they complete. After the
+// hard stop their children are killed, so they end at once, and a job that
+// ignores its context is abandoned after a grace period; the next run
+// recovers whatever a job left half done from GitHub.
+func (s *Kindling) finish(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { s.jobs.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done:
+		case <-time.After(hardStopGrace):
+			s.log.Error("kindling stopping; a job ignored the hard stop")
+		}
+	}
+	s.log.Info("kindling stopped")
+	return nil
 }
 
 func (s *Kindling) resyncLoop(ctx context.Context) {
@@ -178,6 +238,9 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 // during a burst of job completions adds no work.
 func (s *Kindling) resync(ctx context.Context) {
 	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
+	if err != nil && ctx.Err() != nil {
+		return // interrupted by the drain or the hard stop
+	}
 	if err != nil {
 		s.log.Error("list issues", "err", err)
 		return
@@ -393,6 +456,10 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 	// its slot and takes the waiting issues, so an issue cannot record itself as
 	// waiting after the wake-up that would have requeued it.
 	s.mu.Lock()
+	if s.draining {
+		s.mu.Unlock()
+		return nil
+	}
 	select {
 	case s.slots <- struct{}{}:
 		if s.queue.anyBefore(n) {
@@ -415,7 +482,9 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 	s.mu.Unlock()
 	s.setStatus(o, act, j)
 
+	s.jobs.Add(1)
 	go func() {
+		defer s.jobs.Done()
 		err := run(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
@@ -425,6 +494,12 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		delete(s.running, n)
 		waiting := s.waiting
 		s.waiting = map[int]bool{}
+		// A draining kindling takes no further step, so nothing is requeued;
+		// the next run reads the issue's state from GitHub.
+		if s.draining {
+			s.mu.Unlock()
+			return
+		}
 		if err == nil {
 			s.queue.add(n)
 		}
@@ -694,13 +769,14 @@ type Status struct {
 	Repo      string       `json:"repo"`
 	Slots     int          `json:"slots"`
 	SlotsUsed int          `json:"slots_used"`
+	Draining  bool         `json:"draining"`
 	Issues    []IssueState `json:"issues"`
 }
 
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: len(s.running)}
+	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: len(s.running), Draining: s.draining}
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
 			is.Job = j
