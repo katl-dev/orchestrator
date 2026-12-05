@@ -1,0 +1,161 @@
+package control
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"maps"
+	"math/rand"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// slotOrder runs the contenders through a single slot and returns the order
+// their jobs started in. The slot is held while every contender asks for it, so
+// each waits, and then freed; contenders arrive in the given order, which the
+// result must not depend on.
+func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, blockedBy map[int][]int, priority []string, arrival []int) []int {
+	t.Helper()
+	cfg := &config.Config{Slots: 1, Issues: config.Issues{PriorityLabels: priority}}
+	s := New(cfg, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.setRanks(rankKeys(selected, started, blockedBy, priority))
+
+	const holder = 1000 // never a contender; it ranks last
+	gate := make(chan struct{})
+	var mu sync.Mutex
+	var order []int
+	done := map[int]bool{holder: true}
+	jobFor := func(n int) func(context.Context) error {
+		return func(context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			order = append(order, n)
+			done[n] = true
+			return nil
+		}
+	}
+	ask := func(n int, run func(context.Context) error) {
+		o := observed{issue: github.Issue{Number: n}}
+		if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", run); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ask(holder, func(context.Context) error { <-gate; return nil })
+	for _, n := range arrival {
+		ask(n, jobFor(n))
+	}
+	close(gate)
+
+	// The main loop: take the best queued issue and ask for its job.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		mu.Lock()
+		finished := len(order) == len(arrival)
+		mu.Unlock()
+		if finished {
+			break
+		}
+		n, ok := s.queue.get(ctx)
+		if !ok {
+			t.Fatalf("timed out; started %v of %v", order, arrival)
+		}
+		mu.Lock()
+		skip := done[n]
+		mu.Unlock()
+		if !skip {
+			ask(n, jobFor(n))
+		}
+	}
+	return order
+}
+
+func labelled(n int, labels ...string) github.Issue {
+	i := github.Issue{Number: n}
+	for _, l := range labels {
+		i.Labels = append(i.Labels, github.Label{Name: l})
+	}
+	return i
+}
+
+// TestSlotGoesByRank fails an implementation that grants the slot in the order
+// issues were requeued (the listing is newest first), that prefers the newest
+// issue, that takes the waiting issues in map order, or that counts only direct
+// dependants.
+func TestSlotGoesByRank(t *testing.T) {
+	tests := []struct {
+		name      string
+		selected  []github.Issue
+		started   map[int]bool
+		blockedBy map[int][]int
+		ready     []int // issues that may take a slot
+		want      []int
+	}{
+		{
+			// Oldest-first alone would start 5 before 9.
+			name:     "started work before new work",
+			selected: []github.Issue{labelled(5), labelled(9), labelled(7)},
+			started:  map[int]bool{9: true},
+			ready:    []int{5, 9, 7},
+			want:     []int{9, 5, 7},
+		},
+		{
+			// The labelled issues are the newest, and 9 holds the higher label.
+			name:     "priority label before none, in label order",
+			selected: []github.Issue{labelled(3), labelled(8, "p/high"), labelled(9, "p/top"), labelled(4)},
+			ready:    []int{3, 8, 9, 4},
+			want:     []int{9, 8, 3, 4},
+		},
+		{
+			// 9 blocks 5 which blocks 6: two wait on it, one of them indirectly.
+			// 4 blocks only 10, and is older. 2 and 3 block nothing.
+			name:      "more dependants first, through other issues, then older",
+			selected:  []github.Issue{labelled(2), labelled(3), labelled(4), labelled(9), labelled(5), labelled(6), labelled(10)},
+			blockedBy: map[int][]int{5: {9}, 6: {5}, 10: {4}},
+			ready:     []int{2, 3, 4, 9},
+			want:      []int{9, 4, 2, 3},
+		},
+		{
+			name:      "started outranks priority, which outranks dependants",
+			selected:  []github.Issue{labelled(1), labelled(2, "p/top"), labelled(3), labelled(4)},
+			started:   map[int]bool{3: true},
+			blockedBy: map[int][]int{4: {1}},
+			ready:     []int{1, 2, 3},
+			want:      []int{3, 2, 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The same order from every arrival order, including the reverse
+			// of the expected one, shows the choice does not follow arrival.
+			rng := rand.New(rand.NewSource(1))
+			arrivals := [][]int{slices.Clone(tt.ready), slices.Clone(tt.want)}
+			slices.Reverse(arrivals[1])
+			for range 10 {
+				a := slices.Clone(tt.ready)
+				rng.Shuffle(len(a), func(i, j int) { a[i], a[j] = a[j], a[i] })
+				arrivals = append(arrivals, a)
+			}
+			for _, arrival := range arrivals {
+				got := slotOrder(t, tt.selected, tt.started, tt.blockedBy, []string{"p/top", "p/high"}, arrival)
+				if !slices.Equal(got, tt.want) {
+					t.Fatalf("arrival %v: started %v, want %v", arrival, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestDependants(t *testing.T) {
+	got := dependants(map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {12}, 12: {11}})
+	want := map[int]int{9: 2, 5: 1, 4: 1, 11: 1, 12: 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

@@ -42,6 +42,9 @@ type Issues struct {
 	// Authors whose issues and comments may reach a model. Empty means only
 	// the gh user kindling runs as.
 	Authors []string `toml:"authors"`
+	// PriorityLabels order ready issues when a slot frees, highest first: an
+	// issue with any of them goes before one with none. Empty by default.
+	PriorityLabels []string `toml:"priority_labels"`
 	// DesignLabel marks design issues. An open one that blocks a selected
 	// issue is worked on too, by the designer in place of the implementer.
 	DesignLabel string `toml:"design_label"`

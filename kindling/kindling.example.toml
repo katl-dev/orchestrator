@@ -17,6 +17,11 @@ exclude = ["kindling/skip"]
 # Whose issues and comments may reach a model. Empty means only the gh user the
 # kindling runs as.
 authors = []
+# Ready issues take a free slot in this order: an issue with a pull request or a
+# ledger entry first, then one with any of these labels (highest first), then the
+# one more open selected issues wait on, directly or through others, then the
+# older. Empty means no label ranks.
+# priority_labels = ["priority/high", "priority/medium"]
 
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt
