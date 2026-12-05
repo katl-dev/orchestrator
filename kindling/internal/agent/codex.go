@@ -39,6 +39,10 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 		argv = append(argv, "resume", s.Resume)
 		prompt = s.Brief
 	}
+	search := "disabled"
+	if s.Web {
+		search = "live"
+	}
 	argv = append(argv,
 		"--json",
 		"--skip-git-repo-check",
@@ -46,6 +50,7 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 		"--ignore-rules",
 		"-m", s.ModelID,
 		"-c", "model_reasoning_effort="+s.Profile.Effort,
+		"-c", `web_search="`+search+`"`,
 		// The resumed run must restate the schema: Codex enforces it per run.
 		"--output-schema", path.Join(LaunchDir, schemaName),
 		// The sandbox is the boundary. Codex's own sandbox would need to nest

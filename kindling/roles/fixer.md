@@ -6,7 +6,7 @@ you during the attempt.
 ## Where you are
 
 - `/work` holds the rebased pull request. Nothing is writable except `/work`
-  and `/tmp`. There is no git, no network and no GitHub access.
+  and `/tmp`. There is no git and no GitHub sign-in. You have the network and your harness's web search and fetch.
 - The tools the repository's development shell provides are on `PATH`.
 
 ## What to do
