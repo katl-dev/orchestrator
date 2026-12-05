@@ -267,9 +267,51 @@ A harness signed in with a subscription reads its credential from disk, so the a
 
 ### 6. An attempt holds its `agent` slot while the runner checks
 
-During Check the model is idle but the slot is taken, and the attempt then also needs a `build` slot.
+During Check the model is idle but its `agent` slot is taken, and the attempt then also needs a `build` slot, which it can wait for while it holds the first. An earlier form of this proposal kept that and avoided deadlock by acquiring slots in one order. That still leaves a job holding a slot it does not use while it waits for another, and it never says which slots each step holds ([#24](https://github.com/katl-dev/orchestrator/issues/24)).
 
-**Proposed.** Keep it, and state the rule that makes it safe. A delivery job holds its `agent` slot from start to finish, because giving it up between rounds would make a fix round queue behind other work while its session's cache goes cold. Slots are always acquired in one order (`agent`, then `build`, then `vm`) and a holder of a later one never waits for an earlier one, so there is no deadlock. The cost is an idle `agent` slot during a check, which the measures should report as check wait per job.
+**Requirement.** Every step of every task kind states the slots it holds, and no step waits for a slot while it holds one.
+
+**Proposed.** Slots belong to steps, and leases belong to jobs. A lease lasts from its grant to its result and carries the work item, its worktree and its session, and it holds no capacity. Before a step starts, the runner grants all of the step's slots at once or none of them. The step then runs and releases them when it ends, before the job's next step waits. A step never asks for a slot after it starts. Between steps a job holds its lease and nothing else. A waiting job therefore holds no slot, so no cycle of waits can form, and no acquisition order is needed.
+
+| Task kind | Step | Run by | Holds |
+| --- | --- | --- | --- |
+| Delivery job: implement, fix round, mechanical step, debug | Prepare: worktree, environment, what the commit declares, context pack | Runner | `build` |
+| | Implement or fix turn, including the agent's own focused runs | Model | `agent` |
+| | Reload after an `environment` need ([finding 8](#8-an-attempt-cannot-add-a-tool-or-a-dependency)) | Runner | `build` |
+| | Check, and the rerun of a failing test | Runner | `build` |
+| | Handover turn after a limit stops the turn ([delivery.md](delivery.md#handing-over)) | Model | `agent` |
+| | Keep the work on the attempt ref, commit and push, evidence and report | Runner | None |
+| Rebase ([delivery.md](delivery.md#review-findings), finding 5) | Rebase | Runner | None |
+| | Check | Runner | `build` |
+| | Resolver or fixer turn | Model | `agent` |
+| Review, re-check | Shared worktree for the head | Runner | None |
+| | Review turn | Model | `agent` |
+| Journey | Boot the VMs and run the turn, as one step | Runner, then model | `vm` per VM and `agent`, together |
+| Decision, groom, triage | The call | Model | `ask` |
+
+A journey is one step because its agent works in the VMs the runner boots for it. As two steps, the booted VMs would hold `vm` while the turn waited for `agent`. The cost is an `agent` slot that sits idle while the VMs boot, which the per-commit image cache of [journeys.md](journeys.md) keeps short.
+
+**Who gets a freed slot.** The runner grants its own slots, and the control plane only places new leases. A freed slot goes first to the waiting steps of jobs the runner already holds, ordered by their work item's priority and then by how long they have waited. A slot of a kind that a higher-ranked waiting step needs is not given to a lower-ranked one, so a step that needs several slots, such as a journey, is not starved by steps that need one. The sync advertises only free slots that no waiting step needs. Grants are local, so a step never waits for a sync to start, and a runner that is off the network carries its jobs on within the grace period.
+
+**Admission.** The runner asks for a lease of a task kind only when two conditions hold. The slots that the task kind's model steps need must be free and not needed by any of its own waiting steps. And, for a kind with a `build` step, none of its own steps may be waiting for `build`. The second condition is the back-pressure: when `build` is the bottleneck, a new job would only join its queue and hold a lease and a worktree, so the runner takes none until the queue drains. The jobs a runner holds are therefore bounded without a separate limit.
+
+**What it costs.** When a check ends, every `agent` slot on its runner may be taken. The job's fix turn then waits until the next agent step there ends, because its session lives on that runner. That wait happens only when the slot the check freed did other work in the meantime, so it trades the fix turn's latency for an agent turn that would not otherwise have run. Holding the slot would not have kept the session's prompt cache warm, because a cache expires with the time since its last request whether a slot is held or not. Only the added wait matters, and where it pushes a resume past the provider's retention it shows in the reload share ([budget.md](budget.md#startup-and-reload-tokens)).
+
+A P0 placed as a new lease waits for a slot that no waiting step on that runner needs. The bound of "until the next slot frees" becomes "until the next slot frees that no running job's next step needs". That is at most until a job on that runner finishes, since admission stops while its jobs wait and each job's steps are bounded by its round and runtime limits. The scheduler also places a P0 on another runner when one has a free slot.
+
+**What this changes above.** The first row of the slots table becomes the delivery rows here. "A slot is held only while an attempt runs" becomes "a slot is held only while a step that uses it runs, and a lease holds none". The P0 bullet takes the bound above. A runner asks for leases by the admission rule. In the local loop, a held lease with no process starts its next step once that step's slots are granted. The last step of running an attempt releases the lease, because its slots were released when each step ended.
+
+**Measured.** For each step and slot kind, the slot wait: the time from the step being ready to its slots being granted, recorded with the runner's metrics. A long wait before fix turns says the runner has too few `agent` slots for the jobs it admits. A long wait before checks says it has too few `build` slots. This replaces check wait per job, which measured an idle slot that no job now holds.
+
+**Evidence.** In kindling a rebase held a slot while it ran git and the checks, and after `main` moved, rebases filled the slots while agent work waited ([#123](https://github.com/katl-dev/orchestrator/issues/123)). Since [#127](https://github.com/katl-dev/orchestrator/pull/127), kindling takes a slot only around an agent's attempt. A job that needs one partway through waits holding none, and its claim ranks ahead of issues waiting to start. That is the rule above for kindling's single slot kind. Kindling has no `build` slot, so its agent jobs, which hold their slot for their whole run, do not hold one kind while waiting for another.
+
+| Considered | Outcome |
+| --- | --- |
+| Hold `agent` for the whole job and take `build` after it, always in one order | Rejected. It cannot deadlock, but a job waits for `build` while holding an `agent` slot it does not use, and no other job can use that slot either. |
+| Grant `agent` and `build` together for the whole job | Rejected. No step waits while holding, but `build`, the slot for the heaviest work, sits idle through every model turn. |
+| Count each delivery lease against an `agent` slot for its whole life | Rejected. It is the first row under another name: the capacity is held through the check and idles the same way. |
+| A ready P0 takes a freed slot ahead of a running job's next step | Rejected. The runner would have to ask the control plane before each local grant, so every step would wait for a sync, and a runner off the network would stall its own jobs. |
+| Slots per step, granted all at once, released between steps, waiting steps of held jobs first, admission held back while `build` is queued | Chosen. |
 
 ### 7. The journey command allowlist is enforced by a harness hook
 
