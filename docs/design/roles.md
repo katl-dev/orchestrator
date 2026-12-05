@@ -8,10 +8,9 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
-| Implementer (planned) | `claude/sonnet/medium` | WorkItem, when a plan exists | PR number, gates run, open risks |
-| Implementer (unplanned) | `claude/sonnet/high` | WorkItem, low-risk work only | Same |
+| Implementer | An escalation list; a list of one never escalates | WorkItem, once a plan is in force or for an issue the Designer drafted | PR number, gates run, open risks |
 | Mechanical implementer | `claude/haiku/low` | WorkItem, for planned renames, moves, wording, config | Same |
-| Architect | `claude/opus/medium` | WorkItem, for risky or contract changes | Plan with steps marked planned or mechanical |
+| Planner | `claude/opus/high` | WorkItem, before the first implementer attempt on an issue the Designer did not draft ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical |
 | Debugger | `claude/sonnet/high`, then `claude/opus/medium` | WorkItem, on gate failure; the second profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back |
 | Risky-change reviewer | `claude/fable/medium` | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |
 | Brief reviewer | `claude/opus/medium` | Review, for briefs that define a contract or state machine | Verdict, required changes |
@@ -63,7 +62,7 @@ The Re-checker decides whether an approval holds for a new head, but the table d
 
 ### 6. No role writes a design, investigates a spike or decides what unblocks a stopped issue
 
-The Architect plans one change. Nothing in the table writes the design a `kind/design` issue asks for or answers the question a `kind/spike` issue asks, so either one that blocks work waits for the maintainer, and a WorkItem that stops goes to a general Decision with no defined answers. Kindling's first run on [issue #70](https://github.com/katl-dev/orchestrator/issues/70) stopped on the design and Decision gaps, and four open spikes block designs and tasks with nothing to work them.
+The Planner plans one change. Nothing in the table writes the design a `kind/design` issue asks for or answers the question a `kind/spike` issue asks, so either one that blocks work waits for the maintainer, and a WorkItem that stops goes to a general Decision with no defined answers. Kindling's first run on [issue #70](https://github.com/katl-dev/orchestrator/issues/70) stopped on the design and Decision gaps, and four open spikes block designs and tasks with nothing to work them.
 
 **Proposed.** Add five rows, specified in [issues.md](issues.md). Finding 7 adds a sixth.
 
@@ -103,7 +102,7 @@ Several roles on the stronger profiles begin by finding things: where something 
 | Role | Applied | How, or why not |
 | --- | --- | --- |
 | Architecture reviewer | Yes | The scout's report; its instances must lie within reported sites |
-| Architect | Yes | It is given the scout's report for the head it plans on. No further attempt is added: what it must read beyond that is the change and its reviews, which its brief already holds |
+| Planner | No | It plans before a head exists, so there is no scout report to give it; it searches the repository and the tracker itself |
 | Debugger | Yes, as already designed | The failure bundle is built without a model and the Log reader cuts large logs ([delivery.md](delivery.md#delivery-loop)) |
 | Implementers | Yes, as already designed | The context pack is built without a model |
 | Triager | Partly | Its brief holds the evidence and the nearest issues by the scorer. It still checks the claimed obstacle against the repository itself, because what to look for is not known until it reads the claim |

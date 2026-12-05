@@ -146,14 +146,14 @@ The first rule that holds gives the phase:
 4. The ledger has an `open` line, or a runner reports a result for the item not yet acknowledged: that attempt's role is at work.
 5. A Decision or Approval on the issue or pull request is unanswered: waiting for the answer.
 6. The target repository's queue reports the pull request: queued.
-7. A current plan exists: to implement if its latest review approves, to plan again if that review asks for changes, and to review the plan if it has none.
-8. The review in force has the `design` verdict, or reviewer lines asking for changes since the latest Architect line reach the lane's limit: to plan, from the rejected head.
+7. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once posted ([delivery.md](delivery.md#delivery-loop)).
+8. The review in force has the `design` verdict, or reviewer lines asking for changes since the latest Planner line reach the lane's limit: stopped, to triage.
 9. The review in force asks for changes, or a required check failed on the head that no Journey judge line for the head calls a flake or the environment: to fix.
 10. The review in force approves and the head's required checks passed: ready to merge.
 11. A pull request exists: waiting for its checks or its review.
 12. Otherwise: ready, to plan or to implement by the item's risk class.
 
-The phase says what kind of step is next, and the ledger and configuration say which: whether "to fix" starts the implementer again, a debugger, the debugger's next profile or the Architect. Because every attempt has a line from its grant and a result is acknowledged only once GitHub shows its effects, no step's effect is invisible to the function.
+The phase says what kind of step is next, and the ledger and configuration say which: whether "to fix" starts the implementer again, a debugger or the debugger's next profile. Because every attempt has a line from its grant and a result is acknowledged only once GitHub shows its effects, no step's effect is invisible to the function.
 
 ### Fields and their sources
 
@@ -169,8 +169,8 @@ The phase says what kind of step is next, and the ledger and configuration say w
 | Review in force, reviewer's profile | GitHub and ledger | As defined above; the review's marker names the reviewer attempt, and that attempt's line names the profile |
 | Verdicts posted nowhere: Re-checker, Journey judge | Ledger | The line's verdict, with the head it judged |
 | Profile that wrote the head | Ledger | The line whose commit is the head |
-| Reviews asking for changes since the last plan | Ledger | Reviewer lines with that verdict and a generation above the latest Architect line's |
-| Attempts by role and outcome, failed fixes, Architect attempts | Ledger | Lines counted by role and outcome since the latest reset, and since the line the rule counts from |
+| Reviews asking for changes since the last plan | Ledger | Reviewer lines with that verdict and a generation above the latest Planner line's |
+| Attempts by role and outcome, failed fixes, Planner attempts | Ledger | Lines counted by role and outcome since the latest reset, and since the line the rule counts from |
 | Spend so far | Ledger and configuration | The item's lines since the latest reset, priced from the model table |
 | Spend cap | Configuration and GitHub | The lane's cap for the item's risk class, raised by budget Approvals answered on the issue |
 | Open Decision or Approval | GitHub | Its marked comment and the answer to it |
@@ -195,7 +195,7 @@ The phase says what kind of step is next, and the ledger and configuration say w
 
 ## Open questions
 
-- Risk classification: are paths and labels enough to mark boot, disk, update, security and trust changes, or does the Architect mark risk in the plan?
+- Risk classification: are paths and labels enough to mark boot, disk, update, security and trust changes, or does the Planner mark risk in the plan?
 - Slot counts: is 4 `agent` slots across runners enough for the three launch tracks, given a P0 waits for the next free slot?
 - Batch window for asks: 10 to 15 minutes, or shorter while a release is in flight?
 
