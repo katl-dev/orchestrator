@@ -470,7 +470,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 - `queue/`: the pull-request world, merge simulation, enqueueing, stacks, watching, the plan and the pull-request state labels.
 - A command that exposes both to a person and to katl's scripts. Its name waits for [#5](https://github.com/katl-dev/orchestrator/issues/5).
 
-Kindling imports these packages and nothing in them imports kindling. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because kindling does so through `gh` as the maintainer and the orchestrator through its App, and because the control loop must make each write repeatable in its own way. The command is the third caller. This is a place where an interface is accepted, since the GitHub access is substituted.
+Kindling imports these packages and nothing in them imports kindling. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because kindling does so as the maintainer with their `gh` sign-in and the orchestrator through its App, and because the control loop must make each write repeatable in its own way. The command is the third caller. This is a place where an interface is accepted, since the GitHub access is substituted.
 
 **Order.** Each slice is moved with its tests, and its katl specifics become configuration.
 

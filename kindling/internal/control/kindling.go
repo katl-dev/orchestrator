@@ -67,10 +67,10 @@ type IssueState struct {
 	Updated time.Time `json:"updated"`
 }
 
-func New(cfg *config.Config, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
+func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
 	return &Kindling{
 		cfg:       cfg,
-		gh:        &github.Client{Repo: cfg.Repo},
+		gh:        gh,
 		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
 		harnesses: harnesses,
 		log:       log,

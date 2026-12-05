@@ -1,6 +1,13 @@
 package github
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
 
 func TestConflicts(t *testing.T) {
 	no, yes := false, true
@@ -19,5 +26,79 @@ func TestConflicts(t *testing.T) {
 		if got := p.Conflicts(); got != tt.want {
 			t.Errorf("mergeable=%v state=%s: got %v", tt.mergeable, tt.state, got)
 		}
+	}
+}
+
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp := f(r)
+	resp.Request = r
+	return resp, nil
+}
+
+func newTestClient(t *testing.T, rt roundTrip) *Client {
+	t.Helper()
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GH_HOST", "")
+	t.Setenv("GH_TOKEN", "test")
+	c, err := New("o/r", rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func jsonResponse(status int, body string, header http.Header) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	header.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// A list that stops at the first page would drop issues from the graph without
+// an error, so every page the Link header names must be read, in order.
+func TestOpenIssuesReadsEveryPage(t *testing.T) {
+	var requested []string
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		requested = append(requested, r.URL.String())
+		switch r.URL.Query().Get("page") {
+		case "":
+			next := http.Header{"Link": {`<https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=3>; rel="last"`}}
+			return jsonResponse(200, `[{"number":1},{"number":2,"pull_request":{}}]`, next)
+		case "2":
+			last := http.Header{"Link": {`<https://api.github.com/repositories/1/issues?state=open&per_page=100&page=1>; rel="prev"`}}
+			return jsonResponse(200, `[{"number":3}]`, last)
+		}
+		return jsonResponse(404, `{"message":"Not Found"}`, nil)
+	})
+
+	issues, err := c.OpenIssues(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []int
+	for _, i := range issues {
+		got = append(got, i.Number)
+	}
+	if fmt.Sprint(got) != "[1 3]" {
+		t.Errorf("issues = %v, want [1 3] (the pull request left out); requested %q", got, requested)
+	}
+	if len(requested) != 2 {
+		t.Errorf("requested %q, want two pages", requested)
+	}
+}
+
+// A failed request must fail the call rather than read as an empty list, which
+// would look like an issue with no blockers or comments.
+func TestFailedRequestIsAnError(t *testing.T) {
+	c := newTestClient(t, func(*http.Request) *http.Response {
+		return jsonResponse(502, `{"message":"Bad Gateway"}`, nil)
+	})
+
+	if _, err := c.BlockedBy(context.Background(), 7); err == nil {
+		t.Fatal("BlockedBy succeeded on a 502")
 	}
 }
