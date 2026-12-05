@@ -441,7 +441,7 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
 
-**What becomes configuration.** `katl-queue` fixes the repository, the kinds an issue may have, the `area: ` and `priority: ` label prefixes, which kinds count as bugs and the "Acceptance criteria" section a draft must contain. These become the target repository's intake configuration, part of the contract in [control-plane.md](control-plane.md#review-findings) proposal 3. This repository's kinds are `kind/task`, `kind/design` and `kind/spike`, none of them is a bug, and its required line is "Done when".
+**What becomes configuration.** `katl-queue` fixes the repository, the kinds an issue may have, the `area: ` and `priority: ` label prefixes, which kinds count as bugs and the "Acceptance criteria" section a draft must contain. These become the target repository's intake configuration, the `[intake]` table of its target configuration ([target-repository.md](target-repository.md#intake-and-queue-data)). This repository's kinds are `kind/task`, `kind/design` and `kind/spike`, none of them is a bug, and its required line is "Done when".
 
 | Considered | Outcome |
 | --- | --- |

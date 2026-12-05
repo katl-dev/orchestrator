@@ -8,9 +8,9 @@ The Engineer role goes away. The outer loop (plan, deliver, gates, review, fix, 
 
 A **delivery job** is the pod spec of this design: the plan step, the worker template, the checks to run, and limits on rounds, compactions and spend. Like a CI job it is a list of steps, some run by a model and some by scripts:
 
-1. **Prepare** (runner): worktree, and a context pack built without a model: the files the plan names, their direct dependencies from `go list`, nearby tests, the commands the worker will need.
+1. **Prepare** (runner): worktree, and a context pack built without a model: the files the plan names, their direct dependencies and nearby tests from the target repository's `context` command, and the focused check the worker will call ([target-repository.md](target-repository.md#context-files)).
 2. **Implement** (model): the worker takes the step. Inside its turn it compiles, writes and runs focused tests for what it touched, and fixes its own failures, so it ends the turn with a change it has seen work ([The inner loop](#the-inner-loop)). It does not format, lint, or run the full suite or the gates.
-3. **Check** (runner): formatting, lint, the full suite and the step's slow checks, offline and from the worktree alone, turned into a failure report of at most about 40 lines: failing tests, first error with `file:line`.
+3. **Check** (runner): the target repository's `fix` and `check` commands (formatting, lint, the full suite), offline and from the worktree alone, whose check report is rendered into a failure report of at most about 40 lines: failing tests, first error with `file:line` ([target-repository.md](target-repository.md#the-check-report)).
 4. **Fix** (model): the runner sends the report to the same session where the harness can resume it, so the cache is still warm; otherwise it starts a fresh session with the report and a handover.
 5. **Stop early** on the worker's own handover, on no progress (the same failing set twice), on the round limit (3 to start) or on a turn or attempt limit, keep the work, and report to the control plane ([Handing over](#handing-over)).
 6. **Commit and push** (runner), with the message from the worker's result.
@@ -29,7 +29,7 @@ Reviews that do not converge, after the lane's limit of rounds or a `design` ver
 
 **Test efficiently**
 
-- The model never reads raw test output. While coding it runs its focused tests through `katl-check`, which prints one line for a pass and a capped report for a failure; the runner's own runs feed it reports of the same form.
+- The model never reads raw test output. While coding it runs its focused tests through the target repository's focused check ([target-repository.md](target-repository.md#the-focused-check)), which prints one line for a pass and a capped report for a failure; the runner's own runs feed it reports of the same form.
 - Narrowest first: the worker's focused tests inside its turn, the full suite from the runner after it, full gates once at the end, VM journeys only at the PR gate.
 - The runner reruns a failing test and checks the known-flake list before reporting; flakes become their own issues and are never debugged in the job.
 - Warm build caches per runner save wall time; while the runner tests, the worker's turn is over and costs nothing.
@@ -98,7 +98,7 @@ Status of this section: the division of work is decided by the maintainer; the l
 
 **Decided.** An implementer hands over a change it has seen work. Inside its turn it compiles, writes and runs focused tests for what it touched, reads `go doc`, fetches a module, tries things, and fixes its own failures. The runner then formats, lints, runs the full suite offline and whatever is slow, and returns a short failure report to the same session. Kindling's implementer was told the opposite ("do not run the tests"), so every mistake cost a round trip through the full checks.
 
-**Quiet output.** A test run must cost few tokens when it passes and bounded tokens when it fails. The target repository provides one command for a focused run, part of its contract ([control-plane.md](control-plane.md#review-findings), proposal 3), which prints one line on success and, on failure, the failing tests and the first error of each with `file:line`, capped at about 40 lines, with the path of the full log for the agent to search. It runs inside the agent's own sandbox. The role instructions name it and tell the agent not to run the full suite, the linters or the formatter, which the runner does once and whose reports the agent would otherwise pay to read twice.
+**Quiet output.** A test run must cost few tokens when it passes and bounded tokens when it fails. The target repository provides one command for a focused run, part of its contract ([target-repository.md](target-repository.md#the-focused-check)), which prints one line on success and, on failure, the failing tests and the first error of each with `file:line`, capped at about 40 lines, with the path of the full log for the agent to search. It runs inside the agent's own sandbox. The role instructions name it and tell the agent not to run the full suite, the linters or the formatter, which the runner does once and whose reports the agent would otherwise pay to read twice.
 
 ### Handing over
 
@@ -304,7 +304,7 @@ Agents work inside their worktree and return a structured result; the runner and
 
 **What an agent can call.** A few runner commands on `PATH`, documented in the role instructions, and the tracker tools. Plain commands work on every harness and add nothing to each request's prefix; the tracker tools are an MCP server instead because they are served from outside the sandbox and need typed queries ([Tracker context](#tracker-context)).
 
-- `katl-check`: a focused compile and test run with quiet, capped output, in the agent's own sandbox ([The inner loop](#the-inner-loop)).
+- The focused check: the target repository's focused compile and test run with quiet, capped output, in the agent's own sandbox, named in the brief ([The inner loop](#the-inner-loop), [target-repository.md](target-repository.md#the-focused-check)).
 - The tracker tools ([Tracker context](#tracker-context)): issues, pull requests, plans and earlier reports.
 - Stop and ask: the agent ends the attempt with `needs_decision` and its question. The control plane batches the ask, and the runner resumes the same session with the answer. [Review finding 6](#6-a-question-does-not-say-what-kind-of-thing-is-needed) replaces the question with a typed need.
 
@@ -316,7 +316,7 @@ Agents work inside their worktree and return a structured result; the runner and
 | Commit | Agent | Runner, with the message from the result |
 | Push, force-push with lease | Agent | Runner, to the lease's attempt ref with a runner App token; the control plane moves the branch ([runner.md](runner.md#pushes-and-fencing)) |
 | Clean rebase | Agent | Runner; a conflict becomes a short rebase job |
-| Checks, gates, journeys | Agent | Runner, with compact reports |
+| Checks, gates, journeys | Agent | Runner, through the target's configured commands, with compact reports ([target-repository.md](target-repository.md#operations)) |
 | Open or update the PR | Agent | Control plane, from the result; the agent writes only the summary |
 | Evidence and gate results on the PR | Agent | Runner gathers, control plane posts |
 | Review findings | Reviewer | Control plane posts the reviewer's JSON |
@@ -420,7 +420,7 @@ The posted fields, by the role that returns them:
 
 Three things the roles table lists as returned are not result fields. The pull request number and the gates run are facts the orchestrator holds, and the runner collects journey evidence from the declared output folder, so a result never supplies a number the control plane acts on or a path the runner opens. The Release-notes check's corrections are published text, and the release design assigns them a type from this table when it specifies them.
 
-Automation in the target repository that acts on the text of a comment or a commit message would act on a result's text too, since only GitHub's own interpretations are neutralised here. The target-repository contract ([control-plane.md](control-plane.md#review-findings), proposal 3) therefore requires that no workflow gives authority to text the App posts.
+Automation in the target repository that acts on the text of a comment or a commit message would act on a result's text too, since only GitHub's own interpretations are neutralised here. The target-repository contract ([target-repository.md](target-repository.md#workflows-and-the-apps-text)) therefore requires that no workflow, App or bot on the target repository gives authority to text the App posts.
 
 ## Open questions
 
@@ -442,7 +442,7 @@ Each finding is a problem found in review, followed by a proposed resolution. Un
 
 The context pack uses `go list`, the checks use `go test -json`, and the flake list and gates are katl's.
 
-**Proposed.** The target-repository contract in [control-plane.md](control-plane.md#review-findings), proposal 3: the context pack, checks and reports come from commands the target repository configures, against schemas the orchestrator owns.
+**Taken up** in [target-repository.md](target-repository.md), which is itself proposed: the context pack, checks, gates, journey steps and reports come from commands that a file on the target's default branch configures, run in sandboxes the orchestrator assigns to each operation, against schemas the orchestrator owns. The delivery loop above names those operations and no target's tool.
 
 ### 2. Text from issues and PRs reaches a model, and text from a model reaches GitHub
 
