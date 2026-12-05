@@ -249,18 +249,26 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i := range prs {
+		prs[i].Merged = prs[i].MergedAt != nil
+	}
+	return choosePR(prs), nil
+}
+
+// choosePR returns the open pull request among a branch's, or else the most
+// recent closed one, or nil.
+func choosePR(prs []PR) *PR {
 	var found *PR
 	for i := range prs {
 		p := &prs[i]
-		p.Merged = p.MergedAt != nil
 		if p.State == "open" {
-			return p, nil
+			return p
 		}
 		if found == nil || p.Number > found.Number {
 			found = p
 		}
 	}
-	return found, nil
+	return found
 }
 
 // OpenPRs lists the open pull requests.
