@@ -1,6 +1,6 @@
 # Journeys
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 A katldev journey boots the branch in temporary VMs and uses it as a user would, to catch surprises a vmtest would not. It does not repeat vmtests; reproducible surprises become new vmtests. The runner does the scripted part, and a model does only the using and noticing.
 

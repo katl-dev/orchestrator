@@ -1,6 +1,6 @@
 # Agent layer
 
-Status: proposal · Part of [katl-orchestrator](../north-star.md)
+Status: proposal · Part of [seter](../north-star.md)
 
 The agent layer runs one attempt on one harness and reports what happened in harness-neutral terms. It is the only code that knows a harness's command line, files, output format or hooks. Without it, harness assumptions spread into the runner, the roles, the limits and the budget.
 
@@ -215,7 +215,7 @@ The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It d
 
 ## Standalone use
 
-The agent layer is usable without the control plane: a command takes a profile, a role, a brief and a directory, runs one attempt and prints the result and usage as JSON. This is the first deliverable, because today's agents can call it in place of `scripts/codex-role`, which gives usage per attempt before any controller exists ([migration.md](migration.md)).
+The agent layer is usable without the control plane: `seter attempt` ([human-interface.md](human-interface.md#commands)) takes a profile, a role, a brief and a directory, runs one attempt and prints the result and usage as JSON. This is the first deliverable, because today's agents can call it in place of `scripts/codex-role`, which gives usage per attempt before any controller exists ([migration.md](migration.md)).
 
 ## Testing
 

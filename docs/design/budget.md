@@ -1,6 +1,6 @@
 # Budget and caching
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 The binding limit for an account is its plan allowance, shared by every runner signed in to it. Today that is one Claude account on the Ultra plan, whose weekly allowance has a separate limit for Fable. So the Budget controller is global and paces the week, not the hour.
 
@@ -211,7 +211,7 @@ The API serves the same two windows and the PRs merged in the longer one. A figu
 
 ### Exposure
 
-**Metrics.** The control plane serves the function's output in the Prometheus text format on a listener of its own, apart from the API and the webhook, that no gateway routes to ([deployment.md](deployment.md#workload)). All are gauges. They are recomputed when a cached line, PR or issue changes and at least every five minutes, since a window's edge moves without any change. A scrape reads the last computed values.
+**Metrics.** The control plane serves the function's output in the Prometheus text format on a listener of its own, apart from the API and the webhook, that no gateway routes to ([deployment.md](deployment.md#workload)). All are gauges. They are recomputed when a cached line, PR or issue changes and at least every five minutes, since a window's edge moves without any change. A scrape reads the last computed values. The `katl_orchestrator_` prefix below is what the code registers; renaming it to `seter_` is proposed in [human-interface.md](human-interface.md#identities-that-carry-the-name).
 
 | Gauge | Labels | Value |
 | --- | --- | --- |

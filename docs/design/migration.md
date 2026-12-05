@@ -1,12 +1,12 @@
 # Mapping and migration
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 No long-lived agent survives the move; each becomes a controller, a worker or a client.
 
 | Today | Becomes |
 | --- | --- |
-| Main (front desk, relay) | `katlop` and the MCP server; reads on request, never woken |
+| Main (front desk, relay) | `seter` and `seter mcp`; reads on request, never woken |
 | Coordinator | Scope and Budget controllers, Decisions, maintainer Approvals |
 | Team A and Team B leads | WorkItem and Review controllers, configured per lane |
 | Release agent | Release controller plus Decision, release-notes and implementer workers |
@@ -22,7 +22,7 @@ Migrate in five phases. Each runs alongside the current setup and has an exit te
 1. **Agent layer.** Build the agent layer with Claude Code and Codex adapters and its standalone command: explicit profile and folder, session references, JSON result with usage ([agent-layer.md](agent-layer.md#standalone-use)). Use it from the current agents in place of `scripts/codex-role`. One interface with two adapters replaces the per-harness launcher scripts. Also finish #1475 and #1477, which become the runner's compaction limit and its push-and-enqueue step. Exit: every engineer attempt reports usage per PR.
 2. **Runner and WorkItem controller for Lane B.** Orchestrator in kube with SQLite and its backup, runners registering, WorkItem controller driving Lane B issues end to end; the Team B lead stops. Exit: a week of Lane B at equal or better merge rate and lower dollars per PR than Lane A.
 3. **Review and Merge controllers.** Reviews route to PR owners; the Merge controller queues both lanes through the `queue` package, which by then holds what `katl-queue` did; the Team A lead stops. Exit: no review or merge step needs a lead for a week.
-4. **Scope, Budget, Decisions, client.** The Coordinator and Main stop; `katlop` and the MCP server go live. Exit: a week with every pool's limits paced to its reset and every escalation recorded as a Decision or Approval.
+4. **Scope, Budget, Decisions, client.** The Coordinator and Main stop; `seter` and `seter mcp` go live. Exit: a week with every pool's limits paced to its reset and every escalation recorded as a Decision or Approval.
 5. **Release controller.** Run the next release with the controller and the Release agent side by side, the agent having the final say. Exit: one release where the controller's steps match the agent's; then the agent stops.
 
 The current setup keeps working at every phase, so stopping halfway costs nothing but the unfinished phases.
