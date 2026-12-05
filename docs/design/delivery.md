@@ -372,7 +372,7 @@ The control plane owns the rule and applies it once, where it builds the brief a
 
 ### What a result may cause
 
-A result field is data of a declared type, and a role's result schema is composed only of these types ([roles.md](roles.md)). Each type has one constructor, which validates, and the GitHub client and the commit writer accept only values it produced, so no path carries a raw string from a result to GitHub or to git. The runner constructs the values when the attempt ends, so that an invalid result gets the agent layer's one repair turn while the session is still open. The control plane constructs them again from the reported JSON, because it is the one that posts. A value that is too long or has the wrong form is invalid and is never truncated.
+A result field is data of a declared type, and a role's result is declared in its template by these types alone ([roles.md](roles.md#the-format)). Each type has one constructor, which validates, and the GitHub client and the commit writer accept only values it produced, so no path carries a raw string from a result to GitHub or to git. The runner constructs the values when the attempt ends, so that an invalid result gets the agent layer's one repair turn while the session is still open. The control plane constructs them again from the reported JSON, because it is the one that posts. A value that is too long or has the wrong form is invalid and is never truncated.
 
 | Type | Valid when | Rendered as |
 | --- | --- | --- |
@@ -381,7 +381,7 @@ A result field is data of a declared type, and a role's result schema is compose
 | Location | The path is relative, clean and present in the head's tree, and the line is in the file | An inline review comment where the line is in the diff, otherwise code text in the body |
 | Line | One line of at most 120 characters, with no control characters | Neutralised Markdown |
 | Prose | At most 4,000 characters, with no control characters but newline and tab | Neutralised Markdown, under a heading the orchestrator writes |
-| File | Its name is one the role template declares ([finding 3](#3-a-plan-does-not-fit-the-result)), and it is Prose of at most 30,000 characters | As Prose |
+| File | Its name is one the role template declares ([roles.md](roles.md#results-and-files)), and it is Prose of at most 30,000 characters | As Prose |
 | Commit message | A subject of at most 72 characters and a body of at most 4,000, holding none of what the paragraph below refuses | Plain text, wrapped by the runner, then the runner's own trailer paragraph |
 
 The sizes are starting values in the schemas. A list has a maximum length in its schema, starting at 30 findings and 5 follow-ups for one result. The File cap leaves room for the orchestrator's heading and marker inside GitHub's limit of 65,536 characters for a body.
@@ -454,7 +454,7 @@ A brief links issue and PR content, and the result supplies the commit message, 
 
 Results must fit in 15 lines, the Planner returns a plan with steps, and agents cannot write to GitHub.
 
-**Proposed.** A result is a small JSON document plus files. The role template declares the file names a role may return, the agent writes them to an output folder in `reports/`, the runner collects only declared names within a size cap, and the control plane posts them. The 15-line limit then applies to the JSON alone.
+**Resolved** in [roles.md](roles.md#results-and-files), which proposes it. A result is a small JSON document plus files. The role template declares the file names a role may return, the agent writes them to the attempt's output folder in `reports/`, the runner collects only declared names within a size cap, and the control plane posts them. The 15-line limit is withdrawn: the document is bounded by the caps of the fields its template declares.
 
 ### 4. Review rounds have no limit that leads anywhere but the maintainer
 

@@ -115,7 +115,7 @@ An open blocker makes an issue wait whether or not it has a pull request. Kindli
 
 ## Why an attempt stops
 
-Every role that can fail to finish returns `stopped` with a need in place of `blocked` and a question. The need is a field of the result, composed of the types in [delivery.md](delivery.md#what-a-result-may-cause): a Choice of kind, a Line that names what is missing, Prose for what was tried and why the attempt cannot provide it, and an Issue reference when the agent knows the issue that provides it.
+Every role that can fail to finish returns `stopped` with a need in place of `blocked` and a question. The need is a field of the result, composed of the types in [delivery.md](delivery.md#what-a-result-may-cause): a Choice of kind, a Line that names what is missing, Prose for what cannot proceed and what was tried and Prose for why the attempt cannot provide it, and an Issue reference when the agent knows the issue that provides it. The two Prose fields are not asked of a `handover` or an `environment` need, which carry their own. The group is declared once, as `need` in [roles/common.md](../../roles/common.md) ([roles.md](roles.md#the-format)).
 
 | Need | The agent means | Also carries | Handled by | Model call |
 | --- | --- | --- | --- | --- |
