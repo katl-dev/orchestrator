@@ -460,7 +460,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 | --- | --- |
 | Keep calling it | Rejected by the maintainer's direction. It also leaves kindling without intake, since kindling develops a repository that has no `katl-queue`. |
 | Make it an importable package inside `katl-dev/katl` and depend on that | Rejected. The orchestrator would depend on its target repository, and a second target would need katl. |
-| Copy it and let both copies live | Rejected. Two scorers and two sets of label rules drift apart, and each decision must have one owner. |
+| Copy it and let both copies live | Rejected as the end state. Two scorers and two sets of label rules drift apart, and each decision must have one owner. Two copies are accepted for a time, from an early copy until katl's cut-over (below). |
 | Move everything in one change | Rejected. Twenty thousand lines cannot be reviewed as one change, and the merge queue has no caller here until the Merge controller exists. |
 | Move it by slice, each slice cut over in katl as it lands | Chosen. |
 
@@ -483,11 +483,11 @@ Kindling imports these packages and nothing in them imports kindling. Each packa
 | 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | The Merge controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)); kindling, which today acts as its own merge queue |
 | 5. CI upkeep | `prune`, `cicost`, `cache` | katl's workflows only ([open question](#open-questions)) |
 
-Kindling builds slice 1a now. Slices 1b to 5, and every cut-over in katl, are built with the orchestrator. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move and in which order.
+Kindling builds slice 1a now. **Decided:** code from a later slice may be copied in earlier, into kindling or the orchestrator, when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 1b to 5 as wholes, and every cut-over in katl, are built with the orchestrator. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move and in which order.
 
 Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the open-match decision read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
 
-**katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice exist only between those two changes; for slice 1 that is from 1a until the cut-over that follows 1b. When the last slice is cut over, `cmd/katl-queue` is deleted. How katl obtains this repository's command is an [open question](#open-questions), because this repository uses Git's SHA-256 object format.
+**katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. When the last slice is cut over, `cmd/katl-queue` is deleted. How katl obtains this repository's command is an [open question](#open-questions), because this repository uses Git's SHA-256 object format.
 
 When slice 3 lands, `blocked/maintainer` on a pull request and `kindling/action-needed` on its issue say the same thing, and that slice's design decides whether one is derived from the other.
 
