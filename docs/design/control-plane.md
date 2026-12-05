@@ -41,6 +41,10 @@ Seven controllers each reconcile one resource kind: read the desired and actual 
 
 **Framework.** The orchestrator is written in Go. controller-runtime needs an API server and CRDs, so it is not used. The controllers use `k8s.io/client-go/util/workqueue` on its own: typed queues that deduplicate keys and requeue with rate limits. Around it sits a small reconcile framework: writes to the database, GitHub webhooks and runner events push keys; a periodic resync pushes every key; workers reconcile one key at a time. A webhook receiver turns GitHub events into requeues, and resyncs read through a cache so they stay inside GitHub's rate limits.
 
+The `controlplane` package implements the local store and worker loop. Each resource table holds a keyed snapshot with a revision, a phase and resource-specific JSON. A write checks the revision and commits the snapshot, any step checkpoint and any phase event in one transaction. A phase event records the old phase, the new phase, the cause and the time. A checkpoint is scoped to a resource and a step ID that the controller derives from the inputs to the step. A controller checks the checkpoint before acting and uses the destination's repeat detection for an external write whose result may have been lost before the checkpoint committed.
+
+After a commit, the store enqueues the changed key for controllers of that kind. Webhook and runner event handlers use the same enqueue entry point once they identify the affected key. The worker scans the store on startup and periodically thereafter, which also covers a restart between commit and enqueue. Pending notifications for the same key coalesce. A notification that arrives during reconciliation keeps the key eligible for another pass. Each pass reads the current state.
+
 | Controller | Watches | Steps it takes | Calls a model when |
 | --- | --- | --- | --- |
 | Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; applies the admission rule after a cut | A finding may or may not fit the admission rule (Decision) |
