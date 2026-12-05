@@ -2,7 +2,7 @@
 
 Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
-The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. Everything below the first section is proposed and has not been applied.
+The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. The API skeleton described under [Transport and routes](#transport-and-routes) is implemented. The deployment and the rest of the API are proposed.
 
 ## What the cluster provides
 
@@ -55,6 +55,8 @@ The control plane serves the webhook and the API on two ports. The network polic
 The internal gateway terminates TLS as it does for the cluster's other internal apps, and a token travels as a bearer token in the call's metadata over it. Each runner has its own token, bound to its name, so one machine can be revoked and no runner can report as another. Mutual TLS is not used: it would add a certificate authority and issuance for callers that are already on a private route.
 
 **Transport.** The API is gRPC, and every call is unary: a short request and its response, with nothing streamed or held open. The schema is a set of Protocol Buffers files in this repository and is the contract between the control plane, the runner and the CLI, whose clients and server are generated from it with `protoc` and its Go and gRPC plugins from the development shell. `protoc` is used directly because it is one command with no configuration of its own. The generated code is committed, and the check regenerates it and fails on a difference, so a build, a lint run or an attempt's sandbox never needs a generator or the network. The maintainer chose gRPC for that schema.
+
+The `orchestrator.v1` schema includes a unary `Ping` call that returns the authenticated runner's name, or an empty name for the maintainer. The gRPC server accepts service registrations before serving on the dedicated API listener. It authenticates unary calls from their bearer metadata and caps received and sent messages at 1 MiB.
 
 | Considered | Outcome |
 | --- | --- |
