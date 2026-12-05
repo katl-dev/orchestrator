@@ -96,7 +96,7 @@ func (w *workspace) checkout(ctx context.Context, n int, rev string) (string, er
 // commit records every change in dir and returns the new commit, or "" when
 // the worktree is unchanged.
 func (w *workspace) commit(ctx context.Context, dir, message string) (string, error) {
-	if _, err := w.git(ctx, dir, nil, "add", "-A"); err != nil {
+	if err := w.stage(ctx, dir); err != nil {
 		return "", err
 	}
 	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err == nil {
@@ -108,12 +108,12 @@ func (w *workspace) commit(ctx context.Context, dir, message string) (string, er
 	return w.git(ctx, dir, nil, "rev-parse", "HEAD")
 }
 
-// push moves branch to HEAD only if it is still at expected ("" meaning it
-// must not exist). A repeat after a lost response finds the branch already at
-// HEAD and fails the lease, which the caller detects by comparing heads.
-func (w *workspace) push(ctx context.Context, dir, branch, expected string) error {
+// push moves branch to head only if it is still at expected ("" meaning it
+// must not exist). A repeat after a lost response can be detected by comparing
+// the remote head with head.
+func (w *workspace) push(ctx context.Context, dir, branch, expected, head string) error {
 	ref := "refs/heads/" + branch
-	_, err := w.git(ctx, dir, nil, "push", "origin", "HEAD:"+ref, "--force-with-lease="+ref+":"+expected)
+	_, err := w.git(ctx, dir, nil, "push", "origin", head+":"+ref, "--force-with-lease="+ref+":"+expected)
 	return err
 }
 
@@ -191,10 +191,24 @@ func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string,
 	return diff, err == nil, err
 }
 
+func (w *workspace) stage(ctx context.Context, dir string) error {
+	_, err := w.git(ctx, dir, nil, "add", "-A")
+	return err
+}
+
+// worktreeTree identifies the files a commit would include, including new files
+// and deletions. It stages those files without moving HEAD.
+func (w *workspace) worktreeTree(ctx context.Context, dir string) (string, error) {
+	if err := w.stage(ctx, dir); err != nil {
+		return "", err
+	}
+	return w.git(ctx, dir, nil, "write-tree")
+}
+
 // amend folds every uncommitted change in dir into its HEAD commit, keeping
 // the message, and returns the resulting HEAD.
 func (w *workspace) amend(ctx context.Context, dir string) (string, error) {
-	if _, err := w.git(ctx, dir, nil, "add", "-A"); err != nil {
+	if err := w.stage(ctx, dir); err != nil {
 		return "", err
 	}
 	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err != nil {

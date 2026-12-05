@@ -71,11 +71,17 @@ func (st *ghState) comment(n int, author, body string) {
 // fakeGitHub answers kindling's GitHub requests from a state file, so
 // reconcile runs against a GitHub whose writes can be observed and can fail.
 type fakeGitHub struct {
-	file   string
-	origin string // the repository whose branches GitHub reports
+	file          string
+	origin        string // the repository whose branches GitHub reports
+	beforeRequest func() error
 }
 
 func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	if g.beforeRequest != nil {
+		if err := g.beforeRequest(); err != nil {
+			return nil, err
+		}
+	}
 	rec := httptest.NewRecorder()
 	g.serve(rec, r)
 	resp := rec.Result()

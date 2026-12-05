@@ -800,17 +800,13 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	return s.editLedger(ctx, n, func(l *Ledger) { l.Attempts = append(l.Attempts, a) })
 }
 
-// push replaces expected on the issue's branch with dir's HEAD. writer is the
+// push replaces expected on the issue's branch with head. writer is the
 // profile whose model wrote that commit, or empty when no model did. It is
 // recorded first: a crash after the push must not leave the head looking like
 // one no model wrote. A repeat sets the same record again, and a record of a
 // commit that was never pushed is never read.
-func (s *Kindling) push(ctx context.Context, n int, dir, expected, writer string) error {
+func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer string) error {
 	if writer != "" {
-		head, err := s.ws.git(ctx, dir, nil, "rev-parse", "HEAD")
-		if err != nil {
-			return err
-		}
 		if err := s.editLedger(ctx, n, func(l *Ledger) {
 			if l.Writers == nil {
 				l.Writers = map[string]string{}
@@ -820,7 +816,7 @@ func (s *Kindling) push(ctx context.Context, n int, dir, expected, writer string
 			return err
 		}
 	}
-	return s.ws.push(ctx, dir, branchName(n), expected)
+	return s.ws.push(ctx, dir, branchName(n), expected, head)
 }
 
 // editLedger rewrites the issue's ledger comment with edit applied.
