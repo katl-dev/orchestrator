@@ -390,7 +390,7 @@ The sizes are starting values in the schemas. A list has a maximum length in its
 
 - A mention of a user or team is broken, so nobody is notified.
 - A closing keyword followed by a reference is broken, so a merge closes only the issue the orchestrator names.
-- `<!--` is escaped, so the text can neither hide content from the maintainer nor imitate a marker. How a marker is encoded and where it is trusted belongs to [control-plane.md](control-plane.md#review-findings), proposal 2.
+- `<!--` is escaped, so the text can neither hide content from the maintainer nor imitate a marker. How a marker is encoded and where it is trusted belongs to [control-plane.md](control-plane.md#repeated-github-writes).
 - A reference to another repository in the form `owner/repo#N` is broken, so the text leaves no backlink there.
 
 References within the target repository, links and images are left as written, because a review or a plan needs them. A link to an issue in another repository therefore still leaves a backlink there; a list of URL forms to break could not be kept complete, and a field that must rule this out is posted as a code block, fenced by more backticks than its text contains. Kindling's `neutralise` implements the first three rewrites.

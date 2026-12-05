@@ -41,7 +41,7 @@ Seven controllers each reconcile one resource kind: read the desired and actual 
 
 **Framework.** The orchestrator is written in Go. controller-runtime needs an API server and CRDs, so it is not used. The controllers use `k8s.io/client-go/util/workqueue` on its own: typed queues that deduplicate keys and requeue with rate limits. Around it sits a small reconcile framework: writes to the database, GitHub webhooks and runner events push keys; a periodic resync pushes every key; workers reconcile one key at a time. A webhook receiver turns GitHub events into requeues, and resyncs read through a cache so they stay inside GitHub's rate limits.
 
-The `controlplane` package implements the local store and worker loop. Each resource table holds a keyed snapshot with a revision, a phase and resource-specific JSON. A write checks the revision and commits the snapshot, any step checkpoint and any phase event in one transaction. A phase event records the old phase, the new phase, the cause and the time. A checkpoint is scoped to a resource and a step ID that the controller derives from the inputs to the step. A controller checks the checkpoint before acting and uses the destination's repeat detection for an external write whose result may have been lost before the checkpoint committed.
+The `controlplane` package implements the local store and worker loop. Each resource table holds a keyed snapshot with a revision, a phase and resource-specific JSON. A write checks the revision and commits the snapshot, any step checkpoint and any phase event in one transaction. A phase event records the old phase, the new phase, the cause and the time. A checkpoint is scoped to a resource and a step ID that the controller derives from the inputs to the step. A controller checks the checkpoint before acting and uses the destination's repeat detection for an external write whose result may have been lost before the checkpoint committed. For GitHub that detection is proposed in [Repeated GitHub writes](#repeated-github-writes), which uses the step ID as the key a created object carries.
 
 After a commit, the store enqueues the changed key for controllers of that kind. Webhook and runner event handlers use the same enqueue entry point once they identify the affected key. The worker scans the store on startup and periodically thereafter, which also covers a restart between commit and enqueue. Pending notifications for the same key coalesce. A notification that arrives during reconciliation keeps the key eligible for another pass. Each pass reads the current state.
 
@@ -88,13 +88,14 @@ Every step is idempotent and keyed, so the orchestrator can crash, restart or re
 | Runner sleeps or goes offline | After a grace period set by priority, the attempt is rescheduled from the last push and last round's report; a runner that returns first resumes its own session |
 | Worker crashes or times out | Attempt marked failed; WorkItem retries once, then starts a debugger |
 | Duplicate GitHub event | Ignored: steps carry an idempotency key (WorkItem, phase, PR head) |
+| Crash or lost response between a GitHub write and its checkpoint | The next pass finds the object by its marker or reads the value back before writing, under the proposal in [Repeated GitHub writes](#repeated-github-writes) |
 | PR ejected from the queue | Merge controller hands it back to the WorkItem controller with the reason |
 | Worker reaches a turn or attempt limit | Handover with the work kept, then a fresh session, a stronger profile or triage, per the WorkItem rules ([delivery.md](delivery.md#handing-over)) |
 | No rule matches an event | Decision with a default and a deadline |
 
 ## Recovery after losing the store
 
-Status of this section: proposed. It depends on review findings [2](#2-outbound-side-effects-are-not-idempotent-as-described) and [4](#4-rewriting-review-findings-in-place-destroys-the-review-history), which keep plans and reviews on GitHub as the App's marked comments and reviews, and it amends how both resolve a repeat.
+Status of this section: proposed. It depends on review findings [2](#2-outbound-side-effects-are-not-idempotent-as-described) and [4](#4-rewriting-review-findings-in-place-destroys-the-review-history), which keep plans and reviews on GitHub as the App's marked comments and reviews, and on [Repeated GitHub writes](#repeated-github-writes), which replaces how both resolved a repeat.
 
 **Requirement.** Losing the store costs measures and never a limit on work. Whether the control plane comes back from an empty database or from a backup of any age, the attempt limits, the debugger escalation, the review rounds before a plan, the per-PR spend cap, each pool's pacing and the lease fence hold where they stood. A result is applied once and only while its lease is current, and a maintainer's decision stays made.
 
@@ -139,7 +140,7 @@ Status: proposed with [budget.md](budget.md#measures), which defines the measure
 
 **Acknowledgement is the commit point.** A runner keeps an ended attempt's result and reports it in every sync until the control plane acknowledges it ([deployment.md](deployment.md#transport-and-routes)). The control plane acknowledges a result only after its line is `ended` and, if the result is current, after every GitHub write it causes is made. A store lost before then hears the result again and repeats those writes, so a result is neither lost between the runner and GitHub nor applied twice.
 
-**A repeated create finds its marker without the store.** Findings 2 and 4 resolve a repeated create from an intent written to the store, which a loss takes with it. So every create a result causes, such as a follow-up issue or a review, first looks for its marker among the objects the App created since the attempt's line was granted, a time the ledger keeps. The store's intent then only saves that lookup when the store survives.
+**A repeated create finds its marker without the store.** Every create a result causes, such as a follow-up issue or a review, first looks for its marker on GitHub, and an issue among those the App changed since the attempt's line was granted, a time the ledger keeps. A store that survived only saves that lookup. [Repeated GitHub writes](#repeated-github-writes) states the marker, the key and the lookup for every write.
 
 **Dispatch waits only for open lines.** A runner that is asleep when the store comes back would make its item look idle, but its line is `open`. After a start, an item with an `open` line that no runner has reported starts nothing until that item's lease grace period has passed since the start, and the line then becomes `expired`. An item with no `open` line dispatches at once, so a routine restart delays only items whose runner is away.
 
@@ -204,11 +205,94 @@ The phase says what kind of step is next, and the ledger and configuration say w
 
 **What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt, the startup and reload tokens of [budget.md](budget.md#startup-and-reload-tokens) and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
 
+## Repeated GitHub writes
+
+Status of this section: proposed. It takes up review finding [2](#2-outbound-side-effects-are-not-idempotent-as-described), replaces the store intents that findings 2 and [4](#4-rewriting-review-findings-in-place-destroys-the-review-history) proposed, and is the rule that [Results and repeats](#results-and-repeats) relies on.
+
+**Requirement.** A crash, a restart, a lost response, a duplicate event or a lost store between a GitHub write and the record of it never leaves two objects where one was meant, and never drops a write that a result caused. Every outbound write names how a repeat is detected, from what survives losing the store: GitHub, the ledger and the results runners keep until they are acknowledged. GitHub's REST API takes no idempotency key, so the detection is the orchestrator's own.
+
+| Considered | Outcome |
+| --- | --- |
+| Write an intent to the store before the call, and resolve an intent without a result on restart, as findings 2 and 4 proposed | Rejected as the means. A lost or restored store takes the intents with it, and a backup older than the create has none, so the lookup is needed in exactly the case the intent was for. A checkpoint that records the created object still saves the lookup when the store survives. |
+| A key derived from the rendered text, such as a hash of the body | Rejected. A change to a template, a price or a neutralisation rule would make a repeat look new, and two different steps that render the same text would look like one. |
+| Find a created object through GitHub's search API | Rejected. The search index is built asynchronously and can miss an object created seconds earlier, which is the object a repeat must find, and search has a rate limit of its own. |
+| Look up through the resync cache | Rejected for the lookup. The cache may predate the create it must find. It still serves a set's first read, where a stale value costs one more pass. |
+| Match by title, as bots such as Renovate find their own dashboard issue | Rejected. A title is model text and anyone with triage rights can edit it. |
+| A marker keyed by the step that writes, and a lookup on GitHub scoped to where that step can have written | Chosen. |
+
+**Three forms.** Every write takes one of them, and the [table](#every-write) below names each write's form.
+
+- *Set.* The write states a value: a label present or absent, a milestone, an issue's state, a blocked-by link, a title or body, a ref at a commit, a review dismissed. The controller reads the value and writes only when it differs, and takes GitHub's answer that the value already holds, such as a 404 for removing an absent label or a 422 for a link or ref that exists, as success. A repeat is found by the read, and is harmless without it. Before a result is acknowledged, the values its writes set are read back from GitHub rather than from the cache.
+- *Keyed record.* One object per key, rewritten in place: the status comment, the evidence of a head, the ledger. The writer finds it by its marker, edits it when the rendering differs and creates it when none exists.
+- *Keyed create.* An object posted once and never rewritten: a pull request, a review, a plan, a statement, a Decision, a filed issue and every other comment that records an event. It carries a marker with its key, and the lookup below precedes the create.
+
+**The key.** A marker's key is the step ID the controller derives for its checkpoint ([Controllers](#controllers)), followed by the item's position when one step creates several objects from a list in a result. A step ID is derived only from inputs that survive the store: the object written to, the kind of write and the cause, which is an attempt ID, a ledger entry, a head or a Decision's key. It never holds rendered text. An attempt ID is random and at least 128 bits long, so it stays unique without a store, and it reaches every lookup through the attempt's ledger line. The text a repeat posts is also recovered: a result's fields come from the result, which its runner reports until it is acknowledged, and everything else is rendered from GitHub and configuration.
+
+**The marker** is `<!-- <prefix>:<kind> <data> -->` at the end of the body, where `<prefix>` is the orchestrator's tool prefix ([issues.md](issues.md#labels)) and `<data>` is base64 of a JSON object holding a format version, the key and any record the kind carries, such as the ledger's lines or a plan's head. Base64 keeps a model's text inside the record from ending the comment early, as kindling's markers do, and neutralised Markdown escapes `<!--` in every posted field ([delivery.md](delivery.md#what-a-result-may-cause)), so no result can hold a marker. An object without a body carries its key where GitHub offers one: a check run in its `external_id`.
+
+A marker is read only in an object the App authored, compared by account ID, so nobody else can forge one and no signature is needed. For repeat detection authorship is enough: an object someone else edited still exists and must not be created again. Reading the marker's record as state also needs the App to be the object's last editor, which [#65](https://github.com/katl-dev/orchestrator/issues/65) establishes ([The ledger](#the-ledger)). An object an account with write access deleted is not found, and the step creates it again, which the phase function would ask for anyway; the exception is the filed issue, which only an administrator can delete.
+
+**The lookup** reads GitHub, never the resync cache or search, and is scoped to where the step can have written:
+
+- A comment or review: the list of the App's comments or reviews on the one issue or pull request the step writes to.
+- A filed issue: the App's issues in any state updated since the cause's grant time, which the ledger line keeps, less a fixed allowance of five minutes for the difference between the control plane's clock and GitHub's. The list endpoint's `creator`, `state=all` and `since` parameters give this in one request or a few; `since` filters by the last update, so it returns every issue created in the window and some more.
+- A pull request: the App's pull requests, in any state, whose head is the WorkItem's branch.
+- A check run: the head's check runs of the App with the gate's name.
+
+A checkpoint that records the object a step created replaces its lookup. A missing checkpoint is never taken to mean a missing object, because a restored store can predate the create. The lookup is therefore one more read before a create, made whenever the store holds no result for the step.
+
+**A lost response.** A write whose outcome is unknown, from a timeout, a reset connection or a server error, is not retried in place. The step requeues with the controller's backoff, starting at 10 seconds so that GitHub's replicas have shown the object, and the next pass begins with the lookup. Only a definite refusal, a 4xx other than a rate limit, counts as not written.
+
+**One writer per key.** Each marked kind on an object has one controller that writes it, the work queue hands a key to one worker at a time, and the single replica is replaced with `Recreate` ([Storage](#resources-and-data-model)). No two passes therefore create one key at the same moment, which a lookup alone could not prevent.
+
+**A step that makes several writes** makes them in a fixed order and finds each earlier one before the next, as [issues.md](issues.md#action-needed) orders the statement, the label and the ledger entry and [grooming](issues.md#repeats-and-crashes) orders filing, linking and closing. A later write that needs an earlier object's number, such as a link to a filed issue, takes it from the checkpoint or from the lookup by key, never from memory of a create whose checkpoint may not have committed.
+
+**When a lookup still misses.** Every reader resolves a key to the oldest object that carries it, so a second object changes no decision. The pass that finds two removes the later one: a comment by deleting it, and an issue by first linking every issue it blocks to the oldest as well and then closing it with the reason `duplicate` and a comment that names the oldest, so that no dependant is released by the close, which is grooming's order. A review cannot be deleted and the later one has the same verdict, so it stays. Each duplicate found is counted in the event log, which measures how often a lookup misses.
+
+### Every write
+
+| Write | Made by | Form and key | How a repeat is detected |
+| --- | --- | --- | --- |
+| Ledger lines, including resets and the control loop's entries | Ledger writer | Keyed record per issue; each line keyed by its attempt ID or by the entry it follows | [The ledger](#the-ledger): lines move only forward, the writer reads GitHub and merges, an entry is written only if the ledger does not already end with it, and the ledger is the union of the App's ledger comments, so a second comment is harmless |
+| Status comment | WorkItem controller | Keyed record; key: the issue | Found by marker on the issue and rewritten only when the rendering differs ([issues.md](issues.md#the-status-comment)) |
+| Pull request | WorkItem controller | Keyed create; key: the issue and the attempt whose commit opens it | The App's pull requests from the WorkItem's branch. An open one is the WorkItem's and is updated, not opened again; one closed with this key means the phase function has already sent the item back to the default branch. GitHub also refuses a second open pull request for one head and base |
+| Pull request title, body, draft state | WorkItem controller | Set | Rendered and compared with GitHub's before writing |
+| Creating the WorkItem's branch, moving it to an attempt's commit | WorkItem controller ([runner.md](runner.md#review-findings) proposal 1) | Set | The ref is read first, and a ref at the commit is left. Which commit may move it is the lease fence's ([The ledger](#the-ledger)) and [#17](https://github.com/katl-dev/orchestrator/issues/17)'s |
+| Pushing or deleting an attempt ref | Runner | Set | Pushing the commit the ref holds changes nothing, and deleting an absent ref is taken as done |
+| Review, with its verdict and inline findings | Review controller | Keyed create; key: the pull request and the reviewer attempt, with the head in the record | The App's reviews of the pull request. The review, its event and its inline comments are one call, so no partial review exists to find |
+| Dismissing a review of an older head | Review controller | Set | The review's state is read first |
+| Gate result on a head | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; one found is updated |
+| Evidence of a head | WorkItem controller | Keyed record; key: the pull request and the head | The pull request's comments |
+| Plan | WorkItem controller | Keyed create; key: the issue and the Planner attempt | The issue's comments |
+| Architecture reviewer's instance, Debugger's cause | Review and WorkItem controllers | Keyed create; key: the pull request, the attempt and the item's position | The pull request's comments |
+| A design issue's proposals; a designer's `settled` answer | WorkItem controller | Keyed create; key: the design issue and the attempt | The design issue's comments ([issues.md](issues.md#design-issues)) |
+| Filed issue: a follow-up, a planned issue, an architecture `issue`, a triage `task` or `design`, a spike's follow-up, an unknown filed as a spike, a designer's new issue | The controller that carries out the result, through intake | Keyed create; key: the issue it is filed for, the attempt whose result asked for it and the position in that result's list | The App's issues since that attempt's grant, open and closed, so one filed and quickly closed is not filed again ([issues.md](issues.md#filing-an-issue)) |
+| A draft posted on the issue intake resolved it to | The same | Keyed create; the key the filed issue would have had | That issue's comments |
+| Blocked-by link | WorkItem controller | Set | The issue's blockers are read first ([issues.md](issues.md#repeats-and-crashes)) |
+| Labels, including `kindling/action-needed`, `kindling/maintainer-merge`, the labels of a filed issue and the queue's state labels; milestone; assignee; removing a retired label | The controller that owns the label | Set | Read first; an absent label removed or a present one added is taken as done |
+| Action-needed statement | WorkItem controller | Keyed create; key: the ledger entry that raised it | The issue's comments, before the label and the `escalated` entry ([issues.md](issues.md#action-needed)) |
+| Decision or Approval | The controller that asks | Keyed create; key: the issue or pull request, the rule that asks and its cause (a ledger entry or a head) | Their comments. The Decision's key is this key, so the step that asks finds its own Decision |
+| Answer to a Decision, or its default at the deadline | The controller that asked | Keyed create; key: the Decision's key and the answering attempt, or `default` | The comments the Decision is on |
+| Request for the maintainer's merge | WorkItem controller | Keyed create; key: the pull request and the author attempt whose change the head carries, which a rebase keeps | The pull request's comments ([issues.md](issues.md#changes-to-kindling-are-merged-by-the-maintainer)) |
+| New body for an open issue, from a designer's result or the Groomer | WorkItem controller | Set, with a marker keyed by the issue, the attempt and the item's position | A body that carries this marker is already written, and the rule that skips an issue changed since the attempt started does not count the App's own edit that carries it |
+| Groomer's comment on an issue | The controller that runs the Groomer | Keyed create; key: the issue, the attempt and the item's position | The issue's comments |
+| Spike's closing comment | WorkItem controller | Keyed create; key: the spike and the investigation | The spike's comments ([issues.md](issues.md#repeats-and-crashes)) |
+| Closing or reopening an issue | WorkItem and Release controllers | Set | Its state is read first |
+| Merging a pull request | Merge controller | Set, conditional on the head | The pull request's state is read first, and the merge names the head it may merge, so GitHub refuses a head that moved |
+| Closing a milestone | Release controller | Set | Its state is read first |
+| The issue that holds the ledger of attempts serving no issue ([The ledger](#the-ledger)) | Ledger writer | Keyed create; a fixed key | No attempt bounds its window, so it is found in the full listing of the App's issues that the startup resync reads from GitHub, and created only when that listing has none |
+| Operations of the target repository's tooling that write, such as a release | Release controller, through the contract of review finding [3](#3-the-controllers-name-katls-own-tools) | The tool's own | The contract requires each operation that writes to be safe to repeat, or to report that its effect already exists. The release design adds its rows here when it specifies them |
+
+A notification sent outside GitHub, such as a push to the maintainer's phone, is sent at least once and is not covered here; one on GitHub is the mention in a statement, which is found as the statement is.
+
+**Kindling** has no store and reads GitHub on every pass, so its lookups always run. It already finds its plans and reviews before the job that posts one ([kindling/README.md](../../kindling/README.md)), rewrites its ledger and blocker comment in place by marker, and finds a statement by the ledger entry that raised it. It searches only open issues for the origin marker of an issue triage filed, which is narrower than the open and closed search [issues.md](issues.md#filing-an-issue) requires.
+
 ## Open questions
 
 - Risk classification: are paths and labels enough to mark boot, disk, update, security and trust changes, or does the Planner mark risk in the plan?
 - Slot counts: is 4 `agent` slots across runners enough for the three launch tracks, given a P0 waits for the next free slot?
 - Batch window for asks: 10 to 15 minutes, or shorter while a release is in flight?
+- Does a GitHub list endpoint show an object as soon as the create that made it has returned? [Repeated GitHub writes](#repeated-github-writes) assumes any lag is shorter than the 10-second backoff before a lookup, and the duplicates its later pass finds and counts measure whether that holds.
 
 ## Review findings
 
@@ -224,16 +308,7 @@ A WorkItem holds its phase, attempt count, spend so far and cap, and none of tho
 
 The idempotency key (WorkItem, phase, PR head) deduplicates inbound events. Opening a PR, posting findings and filing a follow-up issue are not repeatable, and a crash between the GitHub call and the store write repeats them.
 
-**Proposed.** Give every outbound write a form that is a no-op when repeated, by kind:
-
-| Write | How a repeat is harmless |
-| --- | --- |
-| Labels, milestone, assignee | Already set semantics |
-| Pull request | The branch name is a function of the WorkItem, and GitHub allows one open PR per head and base, so create becomes find-or-create by branch |
-| Status, findings, evidence, ledger | One comment per kind per issue or PR, found by its marker and rewritten in place, never appended |
-| Follow-up issue | The draft first passes intake, which may resolve it to an existing issue ([issues.md](issues.md#filing-an-issue)). The body of a filed issue carries a marker holding a key derived from the WorkItem and the finding. The intent is written to the store before the call; on restart, an intent without a recorded result is resolved by listing the issues the App created since then, open or closed, and matching the key. Without the store, the lookup runs from the attempt's grant in the ledger ([Recovery after losing the store](#results-and-repeats)) |
-
-A marker is trusted only in an object the App itself authored, so nobody else can forge one and no signature is needed.
+**Taken up** in [Repeated GitHub writes](#repeated-github-writes), which is part of the text above and is itself proposed. It keeps this finding's set semantics, its find-or-create of the pull request by branch and its rule that a marker is trusted only in an object the App authored. It takes finding 4's reviews and plans as objects created once in place of one comment rewritten per kind, and it replaces the intent written to the store with a key derived from the step and a lookup on GitHub, so that a repeat is found after the store is lost as well.
 
 ### 3. The controllers name katl's own tools
 
@@ -245,7 +320,7 @@ The gates and the journey tooling live in `katl-dev/katl`, and this code now liv
 
 Proposal 2 keeps findings in one comment per PR, rewritten in place, so each review replaces the last. Kindling did this, and on [issue #9](https://github.com/katl-dev/orchestrator/issues/9) the earlier reviews of [PR #59](https://github.com/katl-dev/orchestrator/pull/59) survived only in local stream files. Neither the maintainer nor a later reviewer or Architect could see what earlier rounds had found and accepted, which the convergence rules of [delivery.md](delivery.md#review-findings) finding 4 depend on.
 
-**Proposed.** Amend proposal 2's findings row: the Review controller submits each review as a GitHub pull request review from the App, on the commit it reviewed, with REQUEST_CHANGES or APPROVE as the verdict and each finding as an inline comment where its line is in the diff, or in the review body where it is not. Because the App, not the maintainer, authored the PR's reviews, GitHub accepts both verdicts, which it refuses on a user's own pull request, and branch protection can require them. The latest review of the head is the one in force, and a review of an older head is dismissed when the head changes. A review's body carries a marker with a key derived from the WorkItem, the head and the reviewer attempt; the intent is written to the store before the call, and on restart an intent without a recorded result is resolved by listing the App's reviews of that commit and matching the key, as for follow-up issues. Plans and plan reviews are kept the same way, one marked comment each on the issue. Kindling keeps one comment per review and plan instead, because it acts as the maintainer and could only submit comment-only reviews ([kindling/README.md](../../kindling/README.md)).
+**Proposed.** Amend proposal 2's findings row: the Review controller submits each review as a GitHub pull request review from the App, on the commit it reviewed, with REQUEST_CHANGES or APPROVE as the verdict and each finding as an inline comment where its line is in the diff, or in the review body where it is not. Because the App, not the maintainer, authored the PR's reviews, GitHub accepts both verdicts, which it refuses on a user's own pull request, and branch protection can require them. The latest review of the head is the one in force, and a review of an older head is dismissed when the head changes. A review's body carries a marker keyed by the pull request and the reviewer attempt, and a repeat is found by listing the App's reviews of the pull request ([Repeated GitHub writes](#repeated-github-writes), which replaces the store intent first proposed here). Plans and plan reviews are kept the same way, one marked comment each on the issue. Kindling keeps one comment per review and plan instead, because it acts as the maintainer and could only submit comment-only reviews ([kindling/README.md](../../kindling/README.md)).
 
 ### 5. A worker's question goes to the maintainer even when the orchestrator can answer it
 

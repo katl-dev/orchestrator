@@ -414,7 +414,7 @@ Every step of grooming looks for its own earlier effect before it acts, so a cra
 
 A crash before step 7 leaves an open spike in Grooming, which the next pass continues. A crash after it leaves nothing to do. The maintainer closing the spike by hand at any point ends the loop where it stands, and what was filed and linked until then remains.
 
-**In the orchestrator** the Investigator is a role ([roles.md](roles.md#review-findings), finding 6), a spike is a WorkItem like a design issue, and the WorkItem controller grooms it, with each follow-up's intent written to the store before it is filed ([control-plane.md](control-plane.md#review-findings), proposal 2).
+**In the orchestrator** the Investigator is a role ([roles.md](roles.md#review-findings), finding 6), a spike is a WorkItem like a design issue, and the WorkItem controller grooms it. Each write above carries the key and is preceded by the lookup of [control-plane.md](control-plane.md#repeated-github-writes), so a repeat is found whether or not the store survived.
 
 ## Filing an issue
 
@@ -951,6 +951,6 @@ Kindling ranks the issues that need a slot by started work (a pull request or a 
 18. **`issues/`, slice 2**, and its cut-over in katl (seter-later).
 19. **`queue/`, slices 3 and 4**, each with its cut-over, designed with the Merge controller (seter-later).
 20. **Slice 5 and the deletion of `cmd/katl-queue`**, if the maintainer confirms that it moves (seter-later).
-21. **The Investigator, grooming and the typed need in the controllers** (seter-later): the role and its template, the WorkItem controller's grooming with store intents, and `environment` and `handover` handled inside the delivery job.
+21. **The Investigator, grooming and the typed need in the controllers** (seter-later): the role and its template, the WorkItem controller's grooming with each write keyed and looked up as [control-plane.md](control-plane.md#repeated-github-writes) proposes, and `environment` and `handover` handled inside the delivery job.
 22. **A supervised rebuild of kindling** (not kindling-now, and open): only if the maintainer chooses that direction. Step 2 is its gate.
 23. **Delete the upgrade rule and `kindling/stuck`**, when no open issue carries the label (seter-later).
