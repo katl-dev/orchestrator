@@ -16,6 +16,10 @@ A **delivery job** is the pod spec of this design: the plan step, the worker tem
 6. **Commit and push** (runner), with the message from the worker's result.
 7. **Evidence and report** (runner): test summary and usage to the control plane, which runs full gates and review.
 
+**Plan before implementing.** Proposed. The implementer is the cheapest profile that can write the change, and it does well only when the issue has already done the thinking. So the judgment is spent once, before any code exists, and not as a ladder of stronger models after cheap attempts fail. A Planner on a stronger profile runs before the first implementer attempt of every issue the Designer did not draft, and posts a plan on the issue that states the files or packages that change and the approach, decided; the existing code to reuse; Done-when as observable behaviour; the plausible wrong implementation a test must reject; and what is out of scope. An issue the Designer drafted already meets that standard ([issues.md](issues.md#design-issues)) and goes to the implementer directly. The plan is not reviewed, for the reason a design is not; the implementer follows it, and the code review holds the change to it.
+
+Reviews that do not converge, after the lane's limit of rounds or a `design` verdict, stop the item and go to triage instead of to a plan of the fix: a change that keeps failing review means the issue or its plan was wrong, which is a design issue or the maintainer's call. The implementer's profiles stay an escalation list, and a list of one never escalates.
+
 **Implement efficiently**
 
 - One plan step per job: each job starts small and commits, so contexts stay below compaction.
@@ -43,7 +47,7 @@ A **delivery job** is the pod spec of this design: the plan step, the worker tem
 
 Status of this section: the rule is decided by the maintainer; the mechanism is proposed. Kindling's attempts already have the whole network, because their harness needs it and nothing filters it; what is not yet built is listed in the [implementation plan](issues.md#implementation-plan).
 
-**Decided.** Every role that writes a change (the implementers, the debugger, the architect, the designer, the investigator, the resolver and the fixer) has the network and its harness's web search and fetch, in kindling and in the orchestrator, including when the target is `katl-dev/katl`. It may fetch a module, read documentation and source on the web, download a program to `/tmp` and run it, and run any experiment that answers a question about its change. This is principle 10 of the [north star](../north-star.md), and it replaces the rule that only a spike's investigation could look outside the repository.
+**Decided.** Every role that writes a change (the implementers, the debugger, the planner, the designer, the investigator, the resolver and the fixer) has the network and its harness's web search and fetch, in kindling and in the orchestrator, including when the target is `katl-dev/katl`. It may fetch a module, read documentation and source on the web, download a program to `/tmp` and run it, and run any experiment that answers a question about its change. This is principle 10 of the [north star](../north-star.md), and it replaces the rule that only a spike's investigation could look outside the repository.
 
 What access is for decides where the line is. Two things stay closed, and each has its reason.
 
@@ -165,7 +169,7 @@ katl has tried four things, and what each did is on record.
 | What katl did | What it achieved | Where it fell short |
 | --- | --- | --- |
 | A one-off audit for duplicate owners (23 November) | Found the cases above and a third (katl#491 to katl#493), in code that had merged while no rule asked an author or a reviewer to look | It is a single event. Nothing repeats it, and it found duplicates only after they had caused bugs |
-| A rule in `AGENTS.md` that every decision has one owner and that an author searches for it first (katl#489, extended in katl#1002) | Authors and plans name owners; the Architect's plan lists "the existing owner of each responsibility" | A rule an author applies to their own change is the locally best judgment again. It also has only two outcomes, consolidate or record a reason in a design, so it leans towards abstraction |
+| A rule in `AGENTS.md` that every decision has one owner and that an author searches for it first (katl#489, extended in katl#1002) | Authors and plans name owners; the Planner's plan lists "the existing owner of each responsibility" | A rule an author applies to their own change is the locally best judgment again. It also has only two outcomes, consolidate or record a reason in a design, so it leans towards abstraction |
 | The reviewer checks "single ownership first" and blocks on it | Reviews did catch second implementations when the diff contained both halves: the review of katl#1022 required a second boot-ID reader and a second trial classifier to be removed | The same reviewer weighs correctness and structure in one pass, and structure loses. The review of katl#1275 saw a default path and two partition names copied a third time, called it "minor … not a blocker" and filed katl#1287, which is open in that milestone. No one recorded why leaving it was acceptable, what would make it worth joining, or that it was now the third copy. And the reviews of katl#1066 and katl#1105 each confirmed a single owner inside the commands their diff touched while the same conclusion was drawn elsewhere, and a third bug of the class (katl#1106) was filed the same day |
 | Intake opens a recurrence audit when a third bug of one class is filed | katl#1107 was opened by that rule from the three bugs above and produced nine consolidation issues (katl#1112 to katl#1120) | It fires after the third bug, so after the harm |
 
@@ -175,7 +179,7 @@ Three things follow. Review can see this, since it did whenever it looked and th
 
 Two bounded attempts on a pull request's head, by two new roles. A **scout** on a cheap profile searches and reports without judging, and the **architecture reviewer** judges from that report and the diff without searching. The split is the maintainer's direction: finding where something is done is wide, cheap reading, weighing it is narrow, expensive thinking, and a strong model that does both spends most of its tokens on the first. Both read the repository read-only, have no web tools, run nothing and change nothing, and neither judges correctness, tests or style.
 
-**They run after the change exists**, because similarity is a property of the change as written and not of its issue. Naming the existing owner before the change is the plan's job where there is a plan: the Architect's plan lists the code to call or extend, and a triager's or an investigator's draft names it when they know it. A scout that predicts duplication for every issue before any code exists was rejected for the reason a preflight agent was: a model call per issue to guess at a change it does not write.
+**They run after the change exists**, because similarity is a property of the change as written and not of its issue. Naming the existing owner before the change is the plan's job where there is a plan: the Planner's plan lists the code to call or extend, and a triager's or an investigator's draft names it when they know it. A scout that predicts duplication for every issue before any code exists was rejected for the reason a preflight agent was: a model call per issue to guess at a change it does not write.
 
 **They run before the correctness review**, on the first head that passes the checks, so that the correctness reviewer reads the shape the change will keep and a consolidation does not invalidate a review already paid for.
 
@@ -207,7 +211,7 @@ The scout names ranges and code reads them. Code validates that every path exist
 
 ### The architecture reviewer
 
-**Profile.** `claude/opus/medium`, then `codex/sol/medium`, taking the first whose family differs from the author's, as the correctness reviewer is chosen: an author's own family tends to find its own choice reasonable. Its error in either direction is cheap to correct: a missed duplicate is met again at the next instance, and a wrong consolidation request goes to the Architect when it does not converge.
+**Profile.** `claude/opus/medium`, then `codex/sol/medium`, taking the first whose family differs from the author's, as the correctness reviewer is chosen: an author's own family tends to find its own choice reasonable. Its error in either direction is cheap to correct: a missed duplicate is met again at the next instance, and a wrong consolidation request goes to triage when it does not converge.
 
 **Brief.** The issue; the plan when there is one; the diff; the scout's report with the excerpts and records code attached; and its own earlier result on this pull request, if any. It is told to judge from these, to open a cited place only when an excerpt is not enough to answer, and not to search the repository. Code backs the instruction where it can: an instance is valid only when each of its Existing locations lies within a site the scout reported, so nothing is gained by looking elsewhere. A reviewer that finds the report insufficient to decide says so with a Choice of `more` and a Line naming what to look for, and code runs the scout once more on its next profile with that line in its brief.
 
@@ -262,8 +266,8 @@ This stands in for what happens in a team, where someone meets the second copy w
 - **The correctness reviewer** no longer weighs duplication. It is given the architectural review's result and treats its decisions as settled, as it treats a plan. A duplication it believes was missed is reported as a non-blocking finding marked as structural, and code then runs the scout once more on that head, on its next profile, with the finding in its brief.
 - **Later heads.** A re-run reads its earlier result, checks that each `consolidate` was carried out, and judges only what was added since. It does not reopen a `leave` or an `issue` it gave on this pull request.
 - **A recorded duplication** is settled until its Revisit condition holds or a new instance appears. An instance whose Existing sites carry a record must say which of the two happened, or decide `leave`.
-- **The Architect** is given the scout's report for the head it plans on, so that naming the code to call or extend does not start with a search of its own.
-- **The Architect.** When a plan exists, its choices about what to call, extend or keep apart are settled and the architecture reviewer judges the change against it. A pull request whose architectural reviews have asked for consolidation a configured number of times (two by default) goes to the Architect, as unconverging correctness reviews do ([finding 4](#4-review-rounds-have-no-limit-that-leads-anywhere-but-the-maintainer)), and the plan decides.
+- **The Planner** plans before a head exists, so it searches for the code to call or extend itself, with the tracker tools and the repository.
+- **The Planner.** When a plan exists, its choices about what to call, extend or keep apart are settled and the architecture reviewer judges the change against it. A pull request whose architectural reviews have asked for consolidation a configured number of times (two by default) stops and goes to triage, as unconverging correctness reviews do ([Plan before implementing](#delivery-loop)).
 - **An implementer that cannot do what was asked**, because joining reaches outside its task, stops with a `prerequisite` need, and triage files the work that must land first ([Handing over](#handing-over) keeps what it wrote).
 
 ### What this does not catch
@@ -402,13 +406,13 @@ The posted fields, by the role that returns them:
 | Open risks | Implementers | List of Line | The pull request's body |
 | Question, with `needs_decision` | Any role | Prose | The Decision or Approval on GitHub, and the notification |
 | Hand-back | Debugger | File | The next attempt's brief. Not posted. An implementer's is the handover below. |
-| Plan | Architect | File, with a Choice of planned or mechanical per step | A comment on the issue |
+| Plan | Planner | File, with a Choice of planned or mechanical per step | A comment on the issue |
 | Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review event, or the controller's next step |
 | Review summary | Reviewers | Prose | The review's body |
 | Finding | Reviewers | Location, Choice and Prose | An inline comment or the review's body |
 | Follow-up or planned issue | Reviewers, Implementers, Investigator, Groomer | Line for the title, Prose for the body, Issue references for what blocks it | A new issue from the App, which the Groomer triages like any other |
 | Handover: tried, state, concluded, suggestion | Any authoring role | Prose, Prose, Prose and Choice | The next attempt's brief and the triager's. Not posted. |
-| Candidate: ranges, what each does and is used for, callers, differences | Scout | Locations and Lines; code cuts the excerpts | The architecture reviewer's brief and the Architect's. Not posted as text; the ranges are kept with the attempt |
+| Candidate: ranges, what each does and is used for, callers, differences | Scout | Locations and Lines; code cuts the excerpts | The architecture reviewer's brief. Not posted as text; the ranges are kept with the attempt |
 | Instance of a similar or duplicate way | Architecture reviewer | The fields of [What it answers](#what-it-answers) | A comment on the pull request; findings to the author for `consolidate`; a new issue for `issue` |
 | Cause, hypotheses ruled out | Debugger | Prose | A comment on the pull request |
 | Issue update | Groomer | Prose, with a Choice of label | A comment or an edit from the App, and a label |
@@ -448,7 +452,7 @@ A brief links issue and PR content, and the result supplies the commit message, 
 
 ### 3. A plan does not fit the result
 
-Results must fit in 15 lines, the Architect returns a plan with steps, and agents cannot write to GitHub.
+Results must fit in 15 lines, the Planner returns a plan with steps, and agents cannot write to GitHub.
 
 **Proposed.** A result is a small JSON document plus files. The role template declares the file names a role may return, the agent writes them to an output folder in `reports/`, the runner collects only declared names within a size cap, and the control plane posts them. The 15-line limit then applies to the JSON alone.
 
@@ -456,7 +460,7 @@ Results must fit in 15 lines, the Architect returns a plan with steps, and agent
 
 The outer loop sends every blocking review back to a fix, and only an attempt limit stops it. In kindling, [issue #9](https://github.com/katl-dev/orchestrator/issues/9) went through three reviews of [PR #59](https://github.com/katl-dev/orchestrator/pull/59), and each raised a blocker the previous one had not mentioned, until the attempt limit handed the issue to the maintainer. The rounds did not converge because the reviewer reported one problem per pass and the last blocker needed a mechanism no design named; a stronger implementer would have fixed neither.
 
-**Proposed.** A first review reports every blocking finding. A later review gets the earlier review and the diff since its head, checks the earlier findings, and raises a new one only in changed code or for a defect it missed that causes a concrete failure, marked as such. The reviewer returns a third verdict, `design`, when the findings need a decision the issue and designs do not make. That verdict, or a configured number of reviews asking for changes since the last plan, starts the Architect on the rejected head instead of another fix. A reviewer from another family reviews the plan before anyone implements it, the implementer then follows it, and later reviews judge the change against it. Architect attempts have their own limit, and an Architect that finds the decision belongs to the maintainer asks instead of choosing. Kindling implements this ([kindling/README.md](../../kindling/README.md)).
+**Proposed.** A first review reports every blocking finding. A later review gets the earlier review and the diff since its head, checks the earlier findings, and raises a new one only in changed code or for a defect it missed that causes a concrete failure, marked as such. The reviewer returns a third verdict, `design`, when the findings need a decision the issue and designs do not make. Kindling implements the first review, the later review and the verdict. What the verdict, or a configured number of reviews asking for changes, leads to is now triage: a plan is written before the first attempt instead of after failed reviews ([Plan before implementing](#delivery-loop)).
 
 ### 5. Rebases spend the implementer's attempts on mechanical work
 
