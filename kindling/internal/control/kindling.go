@@ -353,12 +353,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
 		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
-	case actDesign:
-		return s.start(ctx, o, act, "design", func(ctx context.Context) error { return s.designJob(ctx, o) })
-	case actReviewPlan:
-		return s.start(ctx, o, act, "review-plan", func(ctx context.Context) error { return s.planReviewJob(ctx, o) })
 	case actRecheck:
 		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheckJob(ctx, o) })
+	case actPlan:
+		return s.start(ctx, o, act, "plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
 }

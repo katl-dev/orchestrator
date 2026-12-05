@@ -28,7 +28,7 @@ with a structured result. Nobody will answer you during the attempt.
 3. Return `blocked` with one precise question when the choice belongs to the
    maintainer: it changes a stated requirement or contradicts the north star.
 
-When the brief includes review findings or an agreed plan, address them.
+When the brief includes review findings or a plan, address them.
 
 ## Result
 

@@ -148,7 +148,7 @@ func TestRounds(t *testing.T) {
 }
 
 // Each review and plan is its own comment, so the state in force is the latest
-// of each kind, and a plan's review must belong to that plan.
+// of each kind.
 func TestLatestCommentsAreInForce(t *testing.T) {
 	comment := func(id int64, body string, err error) github.Comment {
 		t.Helper()
@@ -159,8 +159,6 @@ func TestLatestCommentsAreInForce(t *testing.T) {
 	}
 	first := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 	revised := first.Add(time.Hour)
-	approve := Review{Verdict: outcomeApprove, Profile: "codex/sol/medium"}
-	changes := Review{Verdict: outcomeChanges, Profile: "codex/sol/medium"}
 
 	r1, err := renderReview(Review{Head: "h1", Verdict: outcomeChanges})
 	c1 := comment(1, r1, err)
@@ -172,22 +170,12 @@ func TestLatestCommentsAreInForce(t *testing.T) {
 	}
 
 	p1, err := renderPlan(Plan{Started: first, Text: "one"})
-	pr1, err2 := renderPlanReview(PlanReview{Plan: first, Review: changes})
-	p2, err3 := renderPlan(Plan{Started: revised, Text: "two"})
-	issue := []github.Comment{comment(3, p1, err), comment(4, pr1, err2), comment(5, p2, err3)}
+	p2, err2 := renderPlan(Plan{Started: revised, Text: "two"})
+	issue := []github.Comment{comment(3, p1, err), comment(5, p2, err2)}
 
 	got, err := latestPlan(issue, "k")
 	if err != nil || got == nil || got.Text != "two" {
 		t.Fatalf("latest plan = %+v, %v; want the revision", got, err)
-	}
-	if got.Review != nil {
-		t.Errorf("the revision took the earlier plan's review: %+v", got.Review)
-	}
-
-	pr2, err := renderPlanReview(PlanReview{Plan: revised, Review: approve})
-	got, err2 = latestPlan(append(issue, comment(6, pr2, err)), "k")
-	if err2 != nil || !got.agreed() {
-		t.Errorf("revision with its approval = %+v, %v; want agreed", got, err2)
 	}
 }
 

@@ -52,22 +52,12 @@ When the brief includes an earlier review, this is a later round:
 Return `design` instead of `changes` when the blocking findings cannot be fixed
 without a decision the issue and the designs do not make: two designs that
 contradict each other, an approach that cannot meet a rule, or a fix that needs
-a mechanism no design names. Kindling then asks an architect for a plan before
-anyone changes the code again. State the open decision in the summary.
+a mechanism no design names. Kindling then hands the issue to triage instead
+of asking for another round. State the open decision in the summary.
 
-When the brief includes an agreed plan, judge the change against it. The plan's
+When the brief includes a plan, judge the change against it. The plan's
 decisions are settled: report where the change departs from the plan, and
 return `design` only when following the plan is itself the defect.
-
-## Reviewing a plan
-
-When the brief asks you to review an architect's plan rather than a change,
-judge whether an implementer following it would resolve the issue and every
-blocking finding it addresses while keeping the repository's rules, and
-whether it is concrete enough to follow without a further design decision. Use
-the same verdicts except `design`. A finding on a plan names no file, so give
-`path` as an empty string and `line` as 0. The plan is what the next change
-will be held to, so raise every objection now.
 
 ## Result
 

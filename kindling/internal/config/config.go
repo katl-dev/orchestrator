@@ -60,11 +60,10 @@ const selfPath = "kindling/"
 
 type Limits struct {
 	Rounds   int `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts int `toml:"attempts"` // implementer attempts per issue before it is stuck
-	// ReviewRounds is how many reviews may ask for changes before an architect
-	// plans the fix instead of the implementer trying again.
+	Attempts int `toml:"attempts"` // implementer or planner attempts per issue before it is stuck
+	// ReviewRounds is how many reviews may ask for changes before the issue
+	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
-	Designs        int      `toml:"designs"`         // architect attempts per issue before it is stuck
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
 	// Triages is how many times a blocked issue is triaged before it is
 	// stuck; zero hands every blocked issue to the maintainer.
@@ -112,7 +111,7 @@ type RoleSpec struct {
 const (
 	RoleImplementer = "implementer"
 	RoleReviewer    = "reviewer"
-	RoleArchitect   = "architect" // plans a fix when review rounds do not converge
+	RolePlanner     = "planner"   // plans an issue before its first implementer attempt
 	RoleResolver    = "resolver"  // resolves rebase conflicts mechanically
 	RoleFixer       = "fixer"     // fixes a rebase or a design change that fails the checks, once
 	RoleRechecker   = "rechecker" // judges whether a review still holds after a mechanical rebase
@@ -121,7 +120,7 @@ const (
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
+var roles = []string{RoleImplementer, RoleReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
 
 type Duration struct{ time.Duration }
 
@@ -137,7 +136,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, Designs: 2, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
 		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
@@ -177,7 +176,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.Designs < 1 {
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	for _, p := range c.Self.Paths {

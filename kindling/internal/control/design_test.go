@@ -52,7 +52,7 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 	}
 
 	// The implementer's attempts on an ordinary issue are not the designer's.
-	o := observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, "")}}}
+	o := observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, "")}}}
 	if act := derive(o, limits); act.kind != actImplement {
 		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
 	}
