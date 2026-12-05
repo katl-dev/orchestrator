@@ -427,12 +427,18 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	var conflicted []string
 	var brief string
 	var files map[string]string
+	var env sandbox.Env
 	if !clean {
 		patch, err := s.ws.diff(ctx, work, base)
 		if err != nil {
 			return err
 		}
 		if work, err = s.ws.checkout(ctx, n, base); err != nil {
+			return err
+		}
+		// The resolver gets the base's environment: conflict markers can keep
+		// the replayed tree's own declarations from loading.
+		if env, err = sandbox.LoadEnv(ctx, work); err != nil {
 			return err
 		}
 		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
@@ -446,17 +452,17 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[s.authorRole(o.issue)].Profiles, s.canResume)
 			return s.deliver(ctx, o, delivery{
 				work: work, expected: from, profile: profile, brief: brief,
-				conflicted: conflicted, files: files,
+				conflicted: conflicted, files: files, baseEnv: env,
 			})
 		}
 	}
 
-	env, err := sandbox.LoadEnv(ctx, work)
-	if err != nil {
-		return err
-	}
-	if err := s.prepare(ctx, n, env, work); err != nil {
-		return err
+	// A conflicted tree is prepared only once it is resolved, because the
+	// prepare command cannot parse a file that holds conflict markers.
+	if clean {
+		if env, err = s.prepare(ctx, n, work); err != nil {
+			return err
+		}
 	}
 	// Once a model has run, every way out records it, so its spend counts.
 	var recs []Attempt
@@ -487,6 +493,11 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			if rec.Head, err = s.ws.commit(ctx, work, message); err == nil && rec.Head == "" {
 				rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
 			}
+		}
+		// A resolution that cannot be prepared is the resolver's failure, so it
+		// is recorded and the conflict goes to the implementer.
+		if err == nil && rec.Outcome == outcomeDone {
+			env, err = s.prepare(ctx, n, work)
 		}
 		if err != nil {
 			rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
@@ -590,18 +601,20 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	return rec, err
 }
 
-// prepare runs the prepare command, the only one with network, so the checks
-// that follow can run without it. No model has run yet, so a failure is the
-// job's: the issue retries at the next resync.
-func (s *Kindling) prepare(ctx context.Context, n int, env sandbox.Env, work string) error {
-	if len(s.cfg.Commands.Prepare) == 0 {
-		return nil
+// prepare loads the worktree's environment and runs the prepare command in it,
+// with network, so the checks that follow can run without it. No model may have
+// run on a failure the caller returns as the job's: the issue then retries at
+// the next resync.
+func (s *Kindling) prepare(ctx context.Context, n int, work string) (sandbox.Env, error) {
+	env, err := sandbox.LoadEnv(ctx, work)
+	if err != nil || len(s.cfg.Commands.Prepare) == 0 {
+		return env, err
 	}
 	ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
 	if err == nil && !ok {
 		err = fmt.Errorf("prepare failed: %s", lastLines(report, 3))
 	}
-	return err
+	return env, err
 }
 
 // refresh loads the worktree's development shell and fetches what it declares.
@@ -664,6 +677,9 @@ type delivery struct {
 	// started; a marker left in one fails the checks.
 	conflicted []string
 	files      map[string]string // extra files for the launch folder
+	// baseEnv starts an attempt on a conflicted tree whose own environment
+	// does not load.
+	baseEnv sandbox.Env
 }
 
 // deliver runs the implementer with check-and-fix rounds and, if the checks
@@ -673,18 +689,27 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	started := time.Now()
 	env, err := sandbox.LoadEnv(ctx, d.work)
 	if err != nil {
-		return err
+		if len(d.conflicted) == 0 || ctx.Err() != nil {
+			return err
+		}
+		s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n, "err", err)
+		env = d.baseEnv
 	}
 	if len(s.cfg.Commands.Prepare) > 0 {
 		ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
 		}
+		// Conflict markers can break the prepare command; the implementer is
+		// there to remove them, and the refresh command fetches afterwards.
 		if !ok {
-			return s.appendAttempt(ctx, n, Attempt{
-				Role: config.RoleImplementer, Profile: d.profile, Outcome: outcomeFailed,
-				Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
-			})
+			if len(d.conflicted) == 0 {
+				return s.appendAttempt(ctx, n, Attempt{
+					Role: config.RoleImplementer, Profile: d.profile, Outcome: outcomeFailed,
+					Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
+				})
+			}
+			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
 		}
 	}
 
