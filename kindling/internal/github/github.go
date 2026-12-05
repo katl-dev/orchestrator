@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Client struct {
@@ -18,6 +21,7 @@ type Client struct {
 }
 
 type Issue struct {
+	ID     int64   `json:"id"` // what the dependencies API names an issue by
 	Number int     `json:"number"`
 	Title  string  `json:"title"`
 	Body   string  `json:"body"`
@@ -60,10 +64,16 @@ type PR struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	MergedAt *string `json:"merged_at"`
+	HTMLURL  string  `json:"html_url"`
+	Labels   []Label `json:"labels"`
 	// Set only by PR, which reads one pull request: GitHub computes
 	// mergeability on demand and leaves it null until it has.
 	Mergeable      *bool  `json:"mergeable"`
 	MergeableState string `json:"mergeable_state"` // dirty when it conflicts with its base
+}
+
+func (p *PR) HasLabel(name string) bool {
+	return slices.ContainsFunc(p.Labels, func(l Label) bool { return l.Name == name })
 }
 
 // Conflicts reports whether GitHub found a conflict with the base. Unknown
@@ -73,9 +83,11 @@ func (p *PR) Conflicts() bool {
 }
 
 type Comment struct {
-	ID   int64  `json:"id"`
-	User User   `json:"user"`
-	Body string `json:"body"`
+	ID        int64     `json:"id"`
+	User      User      `json:"user"`
+	Body      string    `json:"body"`
+	HTMLURL   string    `json:"html_url"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Job is one GitHub Actions job.
@@ -224,6 +236,31 @@ func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
 // BlockedBy lists the issues GitHub records as blocking issue n.
 func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
 	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
+}
+
+// AddBlockedBy records that the issue with ID blocker blocks issue n. GitHub
+// refuses a repeat, so callers read BlockedBy first.
+func (c *Client) AddBlockedBy(ctx context.Context, n int, blocker int64) error {
+	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by", c.Repo, n), map[string]any{"issue_id": blocker})
+	return err
+}
+
+// CreateIssue opens an issue. It is not safe to repeat by itself: a caller
+// detects a repeat by listing the open issues first.
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string) (Issue, error) {
+	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/issues", map[string]any{"title": title, "body": body, "labels": labels})
+	if err != nil {
+		return Issue{}, err
+	}
+	var i Issue
+	return i, json.Unmarshal(out, &i)
+}
+
+// RemoveLabel clears a label. GitHub refuses to remove one the issue does not
+// carry, so callers check first.
+func (c *Client) RemoveLabel(ctx context.Context, n int, label string) error {
+	_, err := c.api(ctx, "DELETE", fmt.Sprintf("repos/%s/issues/%d/labels/%s", c.Repo, n, url.PathEscape(label)), nil)
+	return err
 }
 
 // Behind reports whether head lacks commits that base has, so that merging

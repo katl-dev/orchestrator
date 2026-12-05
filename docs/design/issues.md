@@ -1,6 +1,6 @@
 # Issues: states, blocking and intake
 
-Status: proposal · Part of [katl-orchestrator](../north-star.md)
+Status: proposal; kindling implements steps 1 and 2 of the [implementation plan](#implementation-plan) · Part of [katl-orchestrator](../north-star.md)
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
@@ -29,7 +29,7 @@ Kindling at the default branch has two labels, `kindling/skip` and `kindling/stu
 
 A change in review at the time of writing adds a triager that decides what unblocks a stopped issue, a designer that writes design issues which block selected work, a refresh of the development shell after each implementer turn, and one rewritten comment that says what blocks the issue. Review of that change found the defects this design settles; each is named where it is settled.
 
-Everything from here on is proposed unless it says otherwise. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
+Everything from here on is proposed unless it says otherwise, apart from what steps 1 and 2 of the [implementation plan](#implementation-plan) cover, which kindling does. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
 
 ## Labels
 
@@ -629,7 +629,7 @@ When no open issue carries `kindling/stuck`, the rule and the label are deleted.
 
 ## Implementation plan
 
-**Decided: what kindling builds now.** `kindling/action-needed` and the full statement, and the rule that kindling never merges a change to itself; attempts that are equipped to finish and an implementer that hands over a change it has seen work; typed stops, with the handover that ends a loop and keeps its work; the triage evidence; duplicate-checked filing in a package the orchestrator reuses; the documentation-only check on design changes; and spikes. The architectural review, as a cheap scout that reports and a reviewer that judges from the report, is the maintainer's direction, and its mechanism is proposed as step 5. The stop-and-print rebuild rule is proposed as step 6 and is no decision of the maintainer's yet; a supervised rebuild is not a kindling-now step. **Left to the orchestrator:** the same rules in the runner and the controllers; the status comment and the graph-wide cycle checks; the pull-request and merge-queue parts of `katl-queue`; switching katl to the new commands; the CI upkeep commands; and removing the upgrade rule.
+**Decided: what kindling builds now.** `kindling/action-needed` and the full statement, and the rule that kindling never merges a change to itself, both of which it has (steps 1 and 2); attempts that are equipped to finish and an implementer that hands over a change it has seen work; typed stops, with the handover that ends a loop and keeps its work; the triage evidence; duplicate-checked filing in a package the orchestrator reuses; the documentation-only check on design changes; and spikes. The architectural review, as a cheap scout that reports and a reviewer that judges from the report, is the maintainer's direction, and its mechanism is proposed as step 5. The stop-and-print rebuild rule is proposed as step 6 and is no decision of the maintainer's yet; a supervised rebuild is not a kindling-now step. **Left to the orchestrator:** the same rules in the runner and the controllers; the status comment and the graph-wide cycle checks; the pull-request and merge-queue parts of `katl-queue`; switching katl to the new commands; the CI upkeep commands; and removing the upgrade rule.
 
 **Withdrawn from the plan** when attempts were given the network ([The environment need](#the-environment-need)): the step that contained the refresh command in the default branch's environment; preflight; modules in the `environment` need, with `commands.add_module` and the validation of module paths; and the tools and modules carried in a plan and in a filed issue's origin marker. What remains of them is the reload of the shell for a tool, in step 4.
 

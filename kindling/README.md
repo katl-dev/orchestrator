@@ -6,7 +6,8 @@ GitHub issues, and it is developing katl-orchestrator. It applies the
 none of the control plane, runners or store:
 
 - The control loop is code. Models are called only to implement an issue,
-  review the result and, when review rounds do not converge, plan the fix.
+  review the result, plan the fix when review rounds do not converge, decide
+  what unblocks an issue and write a design that blocks one.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
 - Agents hold no authority. An attempt runs under bubblewrap and sees only its
@@ -56,6 +57,10 @@ Kindling works on every open issue that carries all of `issues.labels` and
 none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
 links set the order. Label an issue `kindling/skip` to keep kindling off it.
 
+An open `issues.design_label` issue (`kind/design`) that blocks a selected issue
+is worked on too. The designer writes it in place of the implementer, and it is
+checked, reviewed and merged like any change.
+
 ## What it does with an issue
 
 On each pass, kindling works out the issue's next step from GitHub, takes at
@@ -64,7 +69,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | What GitHub shows | Next step |
 | --- | --- |
 | No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
-| No pull request on `kindling/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
+| No pull request on `kindling/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. A clean rebase that passes is pushed by kindling and keeps the review. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. A clean rebase that passed the checks keeps its review. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model, compares the change as reviewed with the change now and carries the review over if the rebase kept the change; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief |
@@ -73,13 +78,63 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times since the last plan, or the reviewer returns `design` | The architect reads the change and the latest review and posts a plan on the issue. A reviewer from the other model family reviews the plan, and a rejected plan is revised, up to `limits.designs` architect attempts. The implementer then fixes the head following the agreed plan, and later reviews hold the change to it |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
-| Approved, green and up to date | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
-| Attempt or design limit, an agent's question or repeated harness failures | Label `kindling/stuck` and record why in the ledger |
+| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
+| Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
+| Attempt or design limit, or an agent's question | Triage it (below) |
+| Repeated harness failures, or triage cannot help | Action needed (below) |
 
-`kindling/stuck` holds the issue until you remove the label, which grants a fresh
-attempt allowance. To answer an implementer's question, comment on
-the issue and remove the label: comments from allowed authors go into every
-brief.
+## Changes to kindling
+
+Kindling never merges a pull request that changes anything under `self.paths`,
+which always include `kindling/`. It decides this from the pull request's diff
+against its merge base, never from a label or a title. Such a pull request gets
+the label `kindling/maintainer-merge` (create it in the repository, as
+`kindling/skip`), which only displays that decision: removing it changes
+nothing and kindling puts it back.
+
+It is otherwise treated like any pull request: checked, reviewed, fixed and
+rebased. When it is approved, green and up to date, kindling takes it out of
+draft and posts one comment on it asking you to merge it with
+`gh pr merge <number> --repo <repository> --squash`; the merge closes the issue.
+A rebase posts nothing further, and a head the author changed is asked about
+again. To have it changed instead, comment on the pull request after that
+request: the head goes back to the author with your comment. Rebuild and
+restart kindling for a merged change to take effect.
+
+## Action needed
+
+When only you can move an issue, kindling posts one comment saying what blocks
+it, why and what to do, adds `kindling/action-needed` and records the hold in the ledger.
+While the label is set kindling starts nothing for the issue, does not rebase or
+merge its pull request and changes none of its labels or comments; the one write
+is completing the ledger's record of the hold. Only you remove the label. When
+you do, work continues with a fresh attempt and triage allowance, and your
+comments on the issue go into the next brief. You can add the label yourself as
+a hold, and remove it the same way. A job already running when you add it is
+not interrupted.
+
+`kindling/stuck` is retired. An open selected issue that still carries it is
+triaged if kindling applied it for a question or a spent limit; any other such
+hold, including one you applied, becomes Action needed before the old label is
+removed.
+
+After each implementer turn kindling reloads the worktree's development shell
+and runs `commands.refresh` with network, so a tool added to `flake.nix` or a
+dependency added to the code is there for the checks and the next turn. This
+runs what the agent declared with network access, with only the worktree and
+the build caches visible.
+
+The triager reads why an issue stopped and decides what unblocks it: try again,
+wait for an open issue, open a task or a design issue, or hand it to you.
+Kindling carries the decision out: it opens the issue and records it as
+blocking this one. The issue waits, and continues with a fresh attempt
+allowance when the blocker closes. One comment on the issue says what blocks
+it. An issue is triaged at most `limits.triages` times between your releases,
+and an issue triage opened is not triaged itself.
+
+[docs/design/issues.md](../docs/design/issues.md) describes these states. Of its
+implementation plan kindling has steps 1 and 2; the typed need, intake and the
+rest are not implemented.
 
 ## Known gaps
 

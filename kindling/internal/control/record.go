@@ -29,7 +29,31 @@ const (
 	kindReview     = "review"
 	kindPlan       = "plan"
 	kindPlanReview = "planreview"
+	kindBlocked    = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindOrigin     = "origin"    // in the body of an issue triage opened
+	kindStatement  = "statement" // each comment saying what the maintainer must do
+	kindReady      = "ready"     // a pull request comment asking the maintainer to merge
 )
+
+// ready marks the request to merge one change. Author is the Started of the
+// attempt that wrote the head, which a rebase keeps, so a rebased head is not
+// asked about again and a changed one is.
+type ready struct {
+	Author time.Time `json:"author"`
+}
+
+// labelActionNeeded is the one terminal state: kindling adds it and only the
+// maintainer removes it.
+const labelActionNeeded = "kindling/action-needed"
+
+// labelMaintainerMerge shows on a pull request that it changes kindling, so
+// only the maintainer merges it. Kindling writes it from the changed paths and
+// never decides anything from it.
+const labelMaintainerMerge = "kindling/maintainer-merge"
+
+// labelStuck is retired. Kindling reads it only to upgrade an issue that still
+// carries it.
+const labelStuck = "kindling/stuck"
 
 func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
 
@@ -79,9 +103,10 @@ func findMarker[T any](comments []github.Comment, author, kind string) (*T, erro
 	return &found[len(found)-1], nil
 }
 
-// Outcomes of an attempt. A stuck entry is not an attempt: it records that the
-// kindling handed the issue to the maintainer, and limits count only what follows
-// the last one, so removing the stuck label grants a fresh allowance.
+// Outcomes of an attempt. An escalated entry is not an attempt: it records that
+// the issue is Action needed, and the released entry after it that the
+// maintainer removed the label. Limits count only what follows a release. A
+// stuck entry is the retired form of a hold, read for old ledgers.
 const (
 	outcomeDone          = "done"           // implementer: checks passed and the change was pushed
 	outcomeNoChanges     = "no_changes"     // implementer: reported done but changed nothing
@@ -98,6 +123,10 @@ const (
 	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
 	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
 	outcomeStuck         = "stuck"          // not an attempt; see above
+	outcomeEscalated     = "escalated"      // not an attempt; see above
+	outcomeReleased      = "released"       // not an attempt; see above
+	outcomeTriaged       = "triaged"        // triager: decided what unblocks the issue; not yet carried out
+	outcomeDeferred      = "deferred"       // not an attempt: kindling carried out a triage; grants a fresh allowance
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
 
@@ -107,7 +136,7 @@ type Attempt struct {
 	Profile string    `json:"profile"`
 	Session string    `json:"session,omitempty"`
 	Outcome string    `json:"outcome"`
-	Detail  string    `json:"detail,omitempty"` // question, failure or stuck reason
+	Detail  string    `json:"detail,omitempty"` // question, failure or deferral reason
 	Rounds  int       `json:"rounds,omitempty"`
 	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed the plan, not a head
 	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
@@ -119,16 +148,78 @@ type Attempt struct {
 	// attempt ended: the baseline for pricing a later resume of it.
 	SessionUsage []agent.Usage `json:"session_usage,omitempty"`
 	OtherModels  []string      `json:"other_models,omitempty"` // models used besides the profile's
+	Triage       *Triage       `json:"triage,omitempty"`       // triager: the decision
+	// Final marks a stuck entry that triage has no further say in.
+	Final     bool       `json:"final,omitempty"`
+	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
+}
+
+// Statement is what the maintainer is told when an issue becomes Action
+// needed. A hold the maintainer applied by hand has only Cause and Raised.
+type Statement struct {
+	Summary  string    `json:"summary"`  // one line: what is missing
+	Blocks   string    `json:"blocks"`   // what cannot proceed and what was tried
+	Why      string    `json:"why"`      // why the orchestrator cannot resolve it
+	Do       string    `json:"do"`       // the steps
+	Category string    `json:"category"` // access, spend, requirement, outside or installation
+	Cause    string    `json:"cause"`    // one of the cause constants
+	Raised   time.Time `json:"raised"`   // Started of the ledger entry that raised it: the comment's key
+	URL      string    `json:"url"`      // the statement comment
+}
+
+const (
+	causeNeed    = "need"
+	causeTriage  = "triage"
+	causeHarness = "harness"
+	causeBudget  = "budget"
+	causeUpgrade = "upgrade"
+	causeManual  = "manual"
+)
+
+const categoryInstallation = "installation"
+
+// Triage is the triager's decision on how a blocked issue proceeds.
+type Triage struct {
+	Action string `json:"action"` // one of the triage constants
+	Reason string `json:"reason"` // what blocks the issue
+	Issue  int    `json:"issue"`  // triageExisting: the open issue that blocks it
+	Title  string `json:"title"`  // triageTask and triageDesign: the issue to open
+	Body   string `json:"body"`
+}
+
+const (
+	triageRetry      = "retry"      // nothing blocks it any more
+	triageExisting   = "existing"   // an open issue resolves it
+	triageTask       = "task"       // a new task resolves it
+	triageDesign     = "design"     // a new design issue resolves it
+	triageMaintainer = "maintainer" // only the maintainer can
+)
+
+// triages counts the triager's attempts since the maintainer last released the
+// issue, which deferrals do not reset, so triage cannot loop.
+func (l Ledger) triages() int {
+	n := 0
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := l.Attempts[i]
+		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
+			break
+		}
+		if a.Role == config.RoleTriager {
+			n++
+		}
+	}
+	return n
 }
 
 type Ledger struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
-// current returns the attempts since the issue was last stuck.
+// current returns the attempts since the issue's allowance was last granted
+// afresh: by a release, a deferral or an old hold.
 func (l Ledger) current() []Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Outcome == outcomeStuck {
+		if o := l.Attempts[i].Outcome; o == outcomeReleased || o == outcomeStuck || o == outcomeDeferred {
 			return l.Attempts[i+1:]
 		}
 	}
@@ -140,6 +231,29 @@ func (l Ledger) last() *Attempt {
 		return nil
 	}
 	return &l.Attempts[len(l.Attempts)-1]
+}
+
+// derivedReason matches the reasons the retired hold was applied with that
+// triage may now decide. A hand-applied label was recorded as "labelled
+// kindling/stuck", and repeated harness failures need the maintainer.
+var derivedReason = regexp.MustCompile(`^(the (implementer|architect) asks: |\d+ implementer attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|architect) attempts$)`)
+
+// derivedHold reports whether the ledger ends with an old hold that kindling
+// applied itself and triage may decide, followed by nothing but triage of it.
+// Anything else leaves the hold the maintainer's.
+func (l Ledger) derivedHold() bool {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if a := l.Attempts[i]; a.Role != config.RoleTriager {
+			return a.Outcome == outcomeStuck && !a.Final && derivedReason.MatchString(a.Detail)
+		}
+	}
+	return false
+}
+
+// escalated reports whether the ledger ends with a recorded hold.
+func (l Ledger) escalated() bool {
+	last := l.last()
+	return last != nil && last.Outcome == outcomeEscalated
 }
 
 func (l Ledger) totalSpend() float64 {
@@ -280,6 +394,15 @@ func (l Ledger) author(head string) *Attempt {
 	return nil
 }
 
+// authorStarted identifies the attempt that wrote head's change; it is zero
+// when the ledger records none.
+func (l Ledger) authorStarted(head string) time.Time {
+	if a := l.author(head); a != nil {
+		return a.Started
+	}
+	return time.Time{}
+}
+
 // sessionBaseline returns a session's cumulative usage when it last ended.
 func (l Ledger) sessionBaseline(session string) []agent.Usage {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
@@ -297,18 +420,18 @@ func renderLedger(l Ledger) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("**Kindling ledger.** One line per attempt; kindling rewrites this comment.\n\n")
-	b.WriteString("| Started | Role | Profile | Outcome | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, a := range l.Attempts {
 		role := a.Role
 		if a.Plan {
 			role += " (plan)"
 		}
-		outcome := a.Outcome
-		if a.Detail != "" {
-			outcome += ": " + oneLine(a.Detail, 120)
+		need := ""
+		if a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
+			need = "[statement](" + a.Statement.URL + ")"
 		}
-		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %d | $%.2f |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(outcome), a.Rounds, a.Cost)
+		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s | %d | $%.2f |\n",
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, a.Cost)
 	}
 	fmt.Fprintf(&b, "\nTotal: $%.2f\n\n%s\n", l.totalSpend(), marker)
 	return b.String(), nil

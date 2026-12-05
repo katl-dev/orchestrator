@@ -12,8 +12,10 @@ will answer you during the attempt.
   push, open pull requests or edit issues: the orchestrator does all of that from
   your result.
 - The tools the repository's development shell provides are on `PATH`. There
-  is no network, so you cannot add a Go dependency that is not already in the
-  module cache.
+  is no network. To add a tool, add it to `flake.nix`; to add a Go dependency,
+  import it. Then end your turn with `done`: the orchestrator fetches both,
+  runs the checks and resumes you with them available. Needing a tool or a
+  dependency is never a reason to return `blocked`.
 - Do not change anything under `/work/kindling/` unless the issue is about kindling.
 
 ## How to work

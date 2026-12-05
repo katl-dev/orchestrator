@@ -128,7 +128,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	}
 
 	for _, n := range []int{3, 4} {
-		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}})
+		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil)
 	}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "every selected issue is blocked") || !strings.Contains(out.String(), "blocked=2") {

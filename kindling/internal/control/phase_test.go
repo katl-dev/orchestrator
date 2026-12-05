@@ -85,9 +85,12 @@ func TestDerive(t *testing.T) {
 			want: actNone,
 		},
 		{
-			name: "stuck label holds the issue whatever else is true",
-			o:    observed{issue: openIssue(labelStuck), pr: openPR("h1", true), ci: ciFailure},
-			want: actHold,
+			name: "kindling/action-needed holds the issue whatever else is true",
+			o: observed{
+				issue: openIssue(labelActionNeeded), pr: openPR("h1", true), ci: ciFailure,
+				ledger: Ledger{Attempts: []Attempt{{Role: "kindling", Outcome: outcomeEscalated}}},
+			},
+			want: actNone,
 		},
 		{
 			// A crash between the push and opening the PR must not cost a new
@@ -177,13 +180,12 @@ func TestDerive(t *testing.T) {
 		{
 			name:   "attempt limit makes the issue stuck",
 			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 1), impl(outcomeNoProgress, "", 1), impl(outcomeChecksFailed, "", 1)}}},
-			want:   actStuck,
+			want:   actEscalate,
 			reason: "3 implementer attempts",
 		},
 		{
-			// Removing the stuck label grants a fresh allowance; otherwise the
-			// issue would be stuck again at once, forever.
-			name: "attempts before the last stuck entry do not count",
+			// An old ledger's hold still ends an allowance.
+			name: "attempts before an old stuck entry do not count",
 			o: observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{
 				impl(outcomeChecksFailed, "", 1), impl(outcomeChecksFailed, "", 1), impl(outcomeChecksFailed, "", 1), stuck,
 			}}},
@@ -198,7 +200,7 @@ func TestDerive(t *testing.T) {
 		{
 			name:   "a question goes to the maintainer",
 			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "A or B?"}}}},
-			want:   actStuck,
+			want:   actEscalate,
 			reason: "A or B?",
 		},
 		{
@@ -240,7 +242,7 @@ func TestDerive(t *testing.T) {
 					{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
 				}},
 			},
-			want:   actStuck,
+			want:   actEscalate,
 			reason: "conflicts",
 		},
 		{
@@ -253,7 +255,7 @@ func TestDerive(t *testing.T) {
 					{Role: config.RoleReviewer, Outcome: outcomeTimeout},
 				}},
 			},
-			want: actStuck,
+			want: actEscalate,
 		},
 	}
 	for _, tt := range tests {
@@ -461,13 +463,13 @@ func TestDeriveDesign(t *testing.T) {
 			name: "the design limit sends the issue to the maintainer",
 			o: rejected(refused, impl1, reviewed(outcomeDesign), planned(), reviewedPlan(outcomeChanges),
 				planned(), reviewedPlan(outcomeChanges)),
-			want:   actStuck,
+			want:   actEscalate,
 			reason: "2 architect attempts",
 		},
 		{
 			name:   "an architect's question goes to the maintainer",
 			o:      rejected(nil, impl1, reviewed(outcomeDesign), Attempt{Role: config.RoleArchitect, Outcome: outcomeBlocked, Detail: "A or B?"}),
-			want:   actStuck,
+			want:   actEscalate,
 			reason: "architect asks: A or B?",
 		},
 		{
@@ -586,5 +588,80 @@ func TestDeriveRecheck(t *testing.T) {
 				t.Errorf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
 			}
 		})
+	}
+}
+
+func TestDeriveTriage(t *testing.T) {
+	limits := testLimits
+	limits.Triages = 2
+	blocked := Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "no module"}
+	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
+	released := Attempt{Role: "kindling", Outcome: outcomeReleased}
+	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageTask}}
+	forMe := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageMaintainer, Reason: "buy it"}}
+	broke := Attempt{Role: config.RoleTriager, Outcome: outcomeFailed, Detail: "signed out"}
+	deferred := Attempt{Role: "kindling", Outcome: outcomeDeferred}
+	failed := Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}
+	ledger := func(a ...Attempt) Ledger { return Ledger{Attempts: a} }
+
+	for _, tt := range []struct {
+		name  string
+		o     observed
+		want  actionKind
+		cause string
+	}{
+		{"a question is triaged", observed{issue: openIssue(), ledger: ledger(blocked)}, actTriage, ""},
+		{"a decision is carried out", observed{issue: openIssue(), ledger: ledger(blocked, triaged)}, actUnblock, ""},
+		{"a decision for the maintainer is handed over", observed{issue: openIssue(), ledger: ledger(blocked, forMe)}, actEscalate, causeTriage},
+		{"a triage that did not run is handed over", observed{issue: openIssue(), ledger: ledger(blocked, broke)}, actEscalate, causeTriage},
+		{"waits on the blocker, with a PR too", observed{issue: openIssue(), pr: openPR("h1", true), blockedBy: []int{9}, ledger: ledger(blocked, triaged, deferred)}, actWait, ""},
+		{"retries once the blocker closes", observed{issue: openIssue(), ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
+		// Deferrals grant attempts afresh but must not grant triage afresh.
+		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actEscalate, causeNeed},
+		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
+		{"an issue triage opened is not triaged", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actEscalate, causeNeed},
+		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
+		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
+		{"a release grants attempts afresh", observed{issue: openIssue(), ledger: ledger(failed, failed, held, released)}, actImplement, ""},
+	} {
+		got := derive(tt.o, limits)
+		if got.kind != tt.want {
+			t.Errorf("%s: got %v (%s), want %v", tt.name, got.kind, got.reason, tt.want)
+			continue
+		}
+		if tt.cause != "" && got.statement.Cause != tt.cause {
+			t.Errorf("%s: cause %q, want %q", tt.name, got.statement.Cause, tt.cause)
+		}
+	}
+}
+
+// While the label is set nothing but the record of the hold is ever derived,
+// whatever else the issue's history calls for.
+func TestActionNeededIsTerminal(t *testing.T) {
+	approve := &Review{Head: "h1", Verdict: outcomeApprove}
+	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry}}
+	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: A?"}
+	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
+	for name, o := range map[string]observed{
+		"mergeable":     {pr: openPR("h1", false), ci: ciSuccess, review: approve},
+		"behind":        {pr: openPR("h1", false), ci: ciSuccess, review: approve, behind: true},
+		"conflicting":   {pr: openPR("h1", false), conflict: true},
+		"own":           {pr: openPR("h1", false), ci: ciSuccess, review: approve, own: []string{"kindling/x"}},
+		"asked":         {pr: openPR("h1", false), asked: true},
+		"triaged":       {ledger: Ledger{Attempts: []Attempt{triaged}}},
+		"upgradable":    {ledger: Ledger{Attempts: []Attempt{stuck}}},
+		"finished push": {branchHead: "h1", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+	} {
+		for _, labels := range [][]string{{labelActionNeeded}, {labelActionNeeded, labelStuck}} {
+			o.issue = openIssue(labels...)
+			if got := derive(o, testLimits); got.kind != actRecordHold {
+				t.Errorf("%s, unrecorded: %v", name, got.kind)
+			}
+			recorded := o
+			recorded.ledger = Ledger{Attempts: append(append([]Attempt{}, o.ledger.Attempts...), held)}
+			if got := derive(recorded, testLimits); got.kind != actNone {
+				t.Errorf("%s, recorded: %v", name, got.kind)
+			}
+		}
 	}
 }

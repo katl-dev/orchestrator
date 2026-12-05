@@ -23,15 +23,26 @@ rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # implementer attempts per issue before it is stuck
 review_rounds = 3        # reviews asking for changes before an architect plans the fix
 designs = 2              # architect attempts per issue before it is stuck
+triages = 2              # times a blocked issue is triaged before it is stuck
 attempt_timeout = "45m"  # one harness run, and one command run
 
 [commands]
 # Run in the repository's development shell at the work item's commit.
 prepare = ["go", "mod", "download"] # with network
 check = ["scripts/check"]           # without network
+# Run with network after each implementer turn, so a dependency the turn added
+# is fetched before the check.
+refresh = ["go", "mod", "tidy"]
 # Run without network before every check, so formatting never costs a model
 # round.
 fix = [["gofumpt", "-w", "."]]
+
+# Kindling's own code. It never merges a pull request that changes one of these
+# paths: it labels it kindling/maintainer-merge, keeps it current and asks you
+# to merge it.
+# "kindling/" is always included.
+[self]
+paths = ["kindling/"]
 
 # Each harness a profile names: its binary on PATH, which must resolve into
 # /nix/store, and its sign-in. For claude that is the credentials file; the
@@ -115,3 +126,13 @@ instructions = "roles/rechecker.md"
 # Decides whether a review still holds after the resolver or the fixer changed
 # how the PR applies. A head it is unsure of gets a full review.
 profiles = ["claude/sonnet/low", "codex/luna/low"]
+
+[roles.designer]
+instructions = "roles/designer.md"
+# Writes the design for a design issue that blocks a selected one.
+profiles = ["claude/fable/medium"]
+
+[roles.triager]
+instructions = "roles/triager.md"
+# Decides what unblocks an issue kindling cannot proceed with.
+profiles = ["claude/opus/medium", "codex/sol/medium"]

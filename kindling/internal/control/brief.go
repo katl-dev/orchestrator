@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // Briefs carry only text written by allowed authors: the issue, their comments
@@ -22,7 +24,7 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	}
 	header := false
 	for _, c := range comments {
-		if !slices.Contains(s.authors, c.User.Login) || strings.Contains(c.Body, "<!-- kindling:") {
+		if !s.admitted(c) {
 			continue
 		}
 		if !header {
@@ -34,6 +36,28 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	return b.String(), nil
 }
 
+// admitted reports whether a comment is text a person with a say wrote, not one
+// of kindling's own.
+func (s *Kindling) admitted(c github.Comment) bool {
+	return slices.Contains(s.authors, c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
+}
+
+// writePRComments adds what admitted authors said on the pull request, which
+// is where the maintainer asks for changes to a PR that is theirs to merge.
+func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment) {
+	header := false
+	for _, c := range comments {
+		if !s.admitted(c) {
+			continue
+		}
+		if !header {
+			b.WriteString("\n## Comments on the pull request\n")
+			header = true
+		}
+		fmt.Fprintf(b, "\n**%s** wrote:\n\n%s\n", c.User.Login, strings.TrimSpace(c.Body))
+	}
+}
+
 func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -41,12 +65,22 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	var b strings.Builder
 	b.WriteString(text)
+	if fix != nil {
+		comments, err := s.gh.Comments(ctx, o.pr.Number)
+		if err != nil {
+			return "", err
+		}
+		s.writePRComments(&b, comments)
+	}
 	if fix == nil {
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
 	} else {
 		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
 		if o.ledger.rebasedTo(fix.head) {
 			b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
+		}
+		if fix.asked {
+			b.WriteString("\nThe maintainer read the pull request and asked for changes in a comment on the pull request, above. Make them.\n")
 		}
 		if len(fix.ci) > 0 {
 			b.WriteString("\n## CI failures\n")
