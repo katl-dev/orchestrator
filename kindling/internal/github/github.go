@@ -12,12 +12,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
+	"github.com/cli/go-gh/v2/pkg/auth"
 )
 
 type Client struct {
@@ -31,6 +33,17 @@ type Client struct {
 // GitHub; tests substitute one that answers them.
 func New(repo string, transport http.RoundTripper) (*Client, error) {
 	opts := api.ClientOptions{Transport: transport}
+	// go-gh finds a token only in the environment, gh's hosts file or the
+	// keyring. gh itself, or a wrapper installed as gh, may hold it elsewhere,
+	// so it is asked for the token it would use.
+	opts.Host, _ = auth.DefaultHost()
+	if token, _ := auth.TokenForHost(opts.Host); token == "" {
+		out, err := exec.Command("gh", "auth", "token", "--hostname", opts.Host).Output()
+		if err != nil {
+			return nil, fmt.Errorf("no GitHub token for %s: gh auth token: %w", opts.Host, err)
+		}
+		opts.AuthToken = strings.TrimSpace(string(out))
+	}
 	rest, err := api.NewRESTClient(opts)
 	if err != nil {
 		return nil, err
