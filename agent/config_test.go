@@ -16,7 +16,7 @@ const agentConfig = `
 "runtime/fallback" = "model.v2"
 
 [prices]
-"model.v1" = { input = 2, output = 8, cache_read = 0.5, cache_write = 3 }
+"model.v1" = { input = 2, output = 8, cache_read = 0.5, cache_write = 3, cache_write_long = 4 }
 "model.v2" = { input = 0 }
 
 [roles.implementer]
@@ -39,7 +39,7 @@ func TestLoadConfig(t *testing.T) {
 	if got := config.Models["runtime/preferred"]; got != "model.v1" {
 		t.Errorf("preferred model ID = %q, want model.v1", got)
 	}
-	wantPrice := agent.Price{Input: 2, Output: 8, CacheRead: 0.5, CacheWrite: 3}
+	wantPrice := agent.Price{Input: 2, Output: 8, CacheRead: 0.5, CacheWrite: 3, CacheWriteLong: 4}
 	if got := config.Prices["model.v1"]; got != wantPrice {
 		t.Errorf("model.v1 price = %+v, want %+v", got, wantPrice)
 	}
@@ -65,6 +65,25 @@ func TestLoadConfigRejectsInvalidFallback(t *testing.T) {
 				t.Fatalf("got config %v and error %v, want startup error", config, err)
 			}
 			for _, want := range []string{"implementer", tc.profile, tc.reason} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadConfigRequiresLongCacheWriteRate(t *testing.T) {
+	for _, tc := range []struct{ name, source, model string }{
+		{"referenced", strings.Replace(agentConfig, ", cache_write_long = 4", "", 1), "model.v1"},
+		{"unreferenced", strings.Replace(agentConfig, "[prices]", "[prices]\n\"model.spare\" = { cache_write = 0 }", 1), "model.spare"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := loadAgentConfig(t, tc.source)
+			if config != nil || err == nil {
+				t.Fatalf("got config %v and error %v, want startup error", config, err)
+			}
+			for _, want := range []string{tc.model, "cache_write_long"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not contain %q", err, want)
 				}

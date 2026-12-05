@@ -114,7 +114,7 @@ The runtime limit and the spend cap apply to each turn as well as to the attempt
 
 ### Usage for the measures
 
-Status: proposed with [budget.md](budget.md#measures). The tables above describe the adapters as built: one cache-write count, one cache-write rate, and no event that marks a request. The budget measures need three additions, each harness-neutral.
+Status: the price table half is built with [budget.md](budget.md#measures): the `cache_write_long` rate, its start-up error, and pricing of the three write kinds. The split of Usage, Load events and the request usage capability are proposed. The tables above describe the adapters as built: one cache-write count and no event that marks a request. The budget measures need three additions, each harness-neutral.
 
 **Cache writes by retention.** A Usage event carries three cache-write counts in place of one: `short` for the provider's standard retention, `long` for an extended one, and `unstated` for writes whose retention the stream did not give. Each write token is in exactly one. Where a stream reports writes more than once or in more than one form, the adapter reconciles them by the rule in [budget.md](budget.md#cache-writes-by-retention), so that a token given with its retention by one record and without it by another is counted once. The `prices` table gains `cache_write_long`; `cache_write` remains the rate for `short`. A model with a `cache_write` rate that omits `cache_write_long` is a start-up error, and `unstated` writes are priced at the higher of the two.
 
@@ -137,7 +137,7 @@ The runner reports whether loads and compactions were observed as two booleans t
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
 
-The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. [Usage for the measures](#usage-for-the-measures) proposes a second cache-write rate that may not be omitted.
+The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. `cache_write` is the rate for writes at standard retention and `cache_write_long` for an extended one. A model that states `cache_write` and omits `cache_write_long`, referenced by a role or not, is a start-up error.
 
 ```toml
 [models]
@@ -146,9 +146,9 @@ The agent layer's loader takes the registered harness capabilities and reports i
 "codex/sol"     = "sol-model-id"
 
 [prices]
-"opus-model-id"   = { input = 4, output = 20, cache_read = 0.2, cache_write = 5 }
-"sonnet-model-id" = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
-"sol-model-id"    = { input = 2, output = 15, cache_read = 0.2, cache_write = 0 }
+"opus-model-id"   = { input = 4, output = 20, cache_read = 0.2, cache_write = 5, cache_write_long = 8 }
+"sonnet-model-id" = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5, cache_write_long = 4 }
+"sol-model-id"    = { input = 2, output = 15, cache_read = 0.2, cache_write = 0, cache_write_long = 0 }
 
 [roles.reviewer-risky]
 profiles = ["codex/sol/high"]

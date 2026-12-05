@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -20,7 +21,9 @@ type Price struct {
 	Input      float64 `toml:"input"`
 	Output     float64 `toml:"output"`
 	CacheRead  float64 `toml:"cache_read"`
-	CacheWrite float64 `toml:"cache_write"`
+	CacheWrite float64 `toml:"cache_write"` // writes at standard retention
+	// CacheWriteLong is the rate for writes at an extended retention.
+	CacheWriteLong float64 `toml:"cache_write_long"`
 }
 
 // LoadConfig loads and validates the agent configuration at startup. The
@@ -36,6 +39,13 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 	metadata, err := toml.DecodeFile(path, &file)
 	if err != nil {
 		return nil, fmt.Errorf("load agent configuration %q: %w", path, err)
+	}
+
+	// An omitted rate is zero, which would price long writes at nothing.
+	for _, id := range slices.Sorted(maps.Keys(file.Prices)) {
+		if metadata.IsDefined("prices", id, "cache_write") && !metadata.IsDefined("prices", id, "cache_write_long") {
+			return nil, fmt.Errorf("%s: model %q has cache_write and no cache_write_long", path, id)
+		}
 	}
 
 	config := &Config{
@@ -62,7 +72,8 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			if !metadata.IsDefined("prices", id, "input") &&
 				!metadata.IsDefined("prices", id, "output") &&
 				!metadata.IsDefined("prices", id, "cache_read") &&
-				!metadata.IsDefined("prices", id, "cache_write") {
+				!metadata.IsDefined("prices", id, "cache_write") &&
+				!metadata.IsDefined("prices", id, "cache_write_long") {
 				return nil, fmt.Errorf("%s: role %q profile %q: model %q has no price", path, role, text, id)
 			}
 			if !slices.Contains(caps.Efforts, profile.Effort) {
