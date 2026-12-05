@@ -542,7 +542,7 @@ func TestHandAppliedHold(t *testing.T) {
 	}
 	f.removeLabel(labelActionNeeded)
 	f.must()
-	if f.outcomes() != "escalated released" || f.next().kind != actImplement {
+	if f.outcomes() != "escalated released" || f.next().kind != actPlan {
 		t.Errorf("ledger %q, next %v", f.outcomes(), f.next().kind)
 	}
 }
@@ -566,7 +566,7 @@ func TestUpgradeTriagesADerivedHold(t *testing.T) {
 	f.edit(func(st *ghState) { st.Comments[7] = nil })
 	f.record(append(issue70(), Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry, Reason: "fetched now"}})...)
 	f.must()
-	if len(f.labels()) != 0 || len(f.statements()) != 0 || f.next().kind != actImplement {
+	if len(f.labels()) != 0 || len(f.statements()) != 0 || f.next().kind != actPlan {
 		t.Errorf("labels %q, ledger %q", f.labels(), f.outcomes())
 	}
 }
@@ -601,7 +601,7 @@ func TestUpgradeHandsOverOtherHolds(t *testing.T) {
 				}
 				f.removeLabel(labelActionNeeded)
 				f.must()
-				if len(f.labels()) != 0 || f.next().kind != actImplement {
+				if len(f.labels()) != 0 || f.next().kind != actPlan {
 					t.Errorf("after release: labels %q, next %v", f.labels(), f.next().kind)
 				}
 			})

@@ -14,25 +14,24 @@ import (
 )
 
 // Kindling keeps what it must remember in comments it authors. The ledger of
-// attempts is one comment on the issue, rewritten in place. Every plan and plan
-// review is a comment of its own on the issue, and every review one on the pull
+// attempts is one comment on the issue, rewritten in place. Every plan is a
+// comment of its own on the issue, and every review one on the pull
 // request, so their history stays readable; the latest of a kind is the one in
 // force. A restart rebuilds everything from them. A marker is trusted only in a
 // comment kindling's own gh user wrote.
 //
-// A plan, plan review or review comment is created, not rewritten, so a repeat
+// A plan or review comment is created, not rewritten, so a repeat
 // would add a second one. Repeats are detected before the job: derive starts
 // the job that posts one only while the comments it reads hold none for the
 // head or plan in question, and the job posts last.
 const (
-	kindLedger     = "ledger"
-	kindReview     = "review"
-	kindPlan       = "plan"
-	kindPlanReview = "planreview"
-	kindBlocked    = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
-	kindOrigin     = "origin"    // in the body of an issue triage opened
-	kindStatement  = "statement" // each comment saying what the maintainer must do
-	kindReady      = "ready"     // a pull request comment asking the maintainer to merge
+	kindLedger    = "ledger"
+	kindReview    = "review"
+	kindPlan      = "plan"
+	kindBlocked   = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindOrigin    = "origin"    // in the body of an issue triage opened
+	kindStatement = "statement" // each comment saying what the maintainer must do
+	kindReady     = "ready"     // a pull request comment asking the maintainer to merge
 )
 
 // ready marks the request to merge one change. Author is the Started of the
@@ -117,13 +116,13 @@ const (
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
-	outcomeBlocked       = "blocked"        // author or architect: asked the maintainer a question
+	outcomeBlocked       = "blocked"        // author or planner: asked the maintainer a question
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
-	outcomeDesign        = "design"         // reviewer: the fix needs a decision; an architect plans it
-	outcomePlanned       = "planned"        // architect: wrote a plan
+	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
+	outcomePlanned       = "planned"        // planner: wrote a plan
 	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
 	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
 	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
@@ -143,7 +142,7 @@ type Attempt struct {
 	Outcome string    `json:"outcome"`
 	Detail  string    `json:"detail,omitempty"` // question, failure or deferral reason
 	Rounds  int       `json:"rounds,omitempty"`
-	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed the plan, not a head
+	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
 	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
 	From    string    `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
 	EnvID   string    `json:"env,omitempty"`
@@ -241,7 +240,7 @@ func (l Ledger) last() *Attempt {
 // derivedReason matches the reasons the retired hold was applied with that
 // triage may now decide. A hand-applied label was recorded as "labelled
 // kindling/stuck", and repeated harness failures need the maintainer.
-var derivedReason = regexp.MustCompile(`^(the (implementer|designer|architect) asks: |\d+ (implementer|designer) attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|designer|architect) attempts$)`)
+var derivedReason = regexp.MustCompile(`^(the (implementer|designer|planner|architect) asks: |\d+ (implementer|designer|planner) attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|designer|planner|architect) attempts$)`)
 
 // derivedHold reports whether the ledger ends with an old hold that kindling
 // applied itself and triage may decide, followed by nothing but triage of it.
@@ -280,11 +279,16 @@ func (l Ledger) trailingHarnessFailures() int {
 	return n
 }
 
+// roleArchitect is what earlier ledgers recorded the planner as.
+const roleArchitect = "architect"
+
 // authored reports whether a was run by role. A design issue's designer attempts
-// were once recorded as the implementer's, so there those entries still count as
-// the designer's.
+// were once recorded as the implementer's, and the planner's as the architect's,
+// so those entries still count.
 func authored(a Attempt, role string) bool {
-	return a.Role == role || role == config.RoleDesigner && a.Role == config.RoleImplementer
+	return a.Role == role ||
+		role == config.RoleDesigner && a.Role == config.RoleImplementer ||
+		role == config.RolePlanner && a.Role == roleArchitect
 }
 
 // currentAttempts counts the attempts in role since the issue was last stuck.
@@ -298,14 +302,14 @@ func (l Ledger) currentAttempts(role string) int {
 	return n
 }
 
-// rejectionsSinceDesign returns the verdicts of the reviews of heads that
-// rejected them since the last architect attempt, or since the issue was last
-// stuck, oldest first.
-func (l Ledger) rejectionsSinceDesign() []string {
+// rejections returns the verdicts of the reviews of heads that rejected them
+// since the last plan, or since the issue was last stuck, oldest first. A review
+// of a plan, which earlier ledgers hold, is not a rejection of a head.
+func (l Ledger) rejections() []string {
 	var verdicts []string
 	for _, a := range l.current() {
 		switch {
-		case a.Role == config.RoleArchitect:
+		case authored(a, config.RolePlanner):
 			verdicts = nil
 		case a.Role == config.RoleReviewer && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
 			verdicts = append(verdicts, a.Outcome)
@@ -336,10 +340,10 @@ func (l Ledger) resolverGaveUp(head string) bool {
 	return false
 }
 
-// lastPlanned returns the architect attempt that wrote the latest plan.
+// lastPlanned returns the planner attempt that wrote the latest plan.
 func (l Ledger) lastPlanned() *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := &l.Attempts[i]; a.Role == config.RoleArchitect && a.Outcome == outcomePlanned {
+		if a := &l.Attempts[i]; authored(*a, config.RolePlanner) && a.Outcome == outcomePlanned {
 			return a
 		}
 	}
@@ -526,27 +530,12 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 	}
 }
 
-// Plan is one plan of the architect's. Started identifies the architect
-// attempt that wrote it.
+// Plan is the planner's plan for an issue. Started identifies the planner
+// attempt that wrote it. Once posted it is in force: no one reviews it.
 type Plan struct {
 	Started time.Time `json:"started"`
 	Profile string    `json:"profile"`
 	Text    string    `json:"text"`
-	// Review is the latest review of this plan, read from its own comment; nil
-	// until the plan is reviewed.
-	Review *Review `json:"-"`
-}
-
-// PlanReview is the review of the plan the architect attempt started at Plan
-// wrote.
-type PlanReview struct {
-	Plan   time.Time `json:"plan"`
-	Review Review    `json:"review"`
-}
-
-// agreed reports whether the plan's reviewer accepted it.
-func (p *Plan) agreed() bool {
-	return p != nil && p.Review != nil && p.Review.Verdict == outcomeApprove
 }
 
 func renderPlan(p Plan) (string, error) {
@@ -556,19 +545,6 @@ func renderPlan(p Plan) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling plan** by `%s`\n\n%s\n\n%s\n", p.Profile, neutralise(p.Text), marker)
-	return b.String(), nil
-}
-
-func renderPlanReview(pr PlanReview) (string, error) {
-	marker, err := encodeMarker(kindPlanReview, pr)
-	if err != nil {
-		return "", err
-	}
-	r := pr.Review
-	var b strings.Builder
-	fmt.Fprintf(&b, "**Kindling plan review** of the latest plan by `%s`: **%s**\n\n%s\n", r.Profile, r.Verdict, neutralise(r.Summary))
-	writeFindings(&b, r.Findings)
-	fmt.Fprintf(&b, "\n\n%s\n", marker)
 	return b.String(), nil
 }
 
@@ -582,22 +558,7 @@ func readLedger(comments []github.Comment, author string) (Ledger, error) {
 	return *l, nil
 }
 
-// latestPlan returns the latest plan with the latest review of that plan, or
-// nil when there is none. A review of an earlier plan does not apply to a
-// revision.
+// latestPlan returns the plan in force, the latest one, or nil when there is none.
 func latestPlan(comments []github.Comment, author string) (*Plan, error) {
-	p, err := findMarker[Plan](comments, author, kindPlan)
-	if err != nil || p == nil {
-		return nil, err
-	}
-	reviews, err := findMarkers[PlanReview](comments, author, kindPlanReview)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range reviews {
-		if r.Plan.Equal(p.Started) {
-			p.Review = &r.Review
-		}
-	}
-	return p, nil
+	return findMarker[Plan](comments, author, kindPlan)
 }

@@ -57,7 +57,7 @@ var (
   }
 }`)
 
-	architectSchema = json.RawMessage(`{
+	plannerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "plan", "question"],
@@ -97,7 +97,7 @@ type recheckerResult struct {
 	Summary string `json:"summary"`
 }
 
-type architectResult struct {
+type plannerResult struct {
 	Status   string `json:"status"`
 	Plan     string `json:"plan"`
 	Question string `json:"question"`
@@ -154,7 +154,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	schema := map[string]json.RawMessage{
 		config.RoleImplementer: implementerSchema,
 		config.RoleReviewer:    reviewerSchema,
-		config.RoleArchitect:   architectSchema,
+		config.RolePlanner:     plannerSchema,
 		config.RoleResolver:    implementerSchema,
 		config.RoleFixer:       implementerSchema,
 		config.RoleRechecker:   recheckerSchema,
@@ -166,7 +166,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		Profile: p, ModelID: model.ID,
 		Instructions: s.cfg.Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
-		Web: writes || role == config.RoleArchitect,
+		Web: writes || role == config.RolePlanner,
 		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
 	})
 	if err != nil {
@@ -883,32 +883,33 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
-// designJob asks the architect to plan the fix of the PR head. The ledger is
-// written before the plan comment, so a crash between them costs a repeated
-// design, never an unrecorded spend; derive detects the lost plan by the start
-// time of the attempt that wrote it.
-func (s *Kindling) designJob(ctx context.Context, o observed) error {
-	n, head := o.issue.Number, o.pr.Head.SHA
-	profile := escalate(o.ledger, config.RoleArchitect, s.cfg.Roles[config.RoleArchitect].Profiles)
+// planJob asks the planner to plan an issue before any code exists, and posts
+// the plan on the issue. The ledger is written before the plan comment, so a
+// crash between them costs a repeated plan, never an unrecorded spend;
+// planInForce detects the lost plan by the start time of the attempt that wrote
+// it.
+func (s *Kindling) planJob(ctx context.Context, o observed) error {
+	n := o.issue.Number
+	profile := escalate(o.ledger, config.RolePlanner, s.cfg.Roles[config.RolePlanner].Profiles)
 	started := time.Now()
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
 	if err != nil {
 		return err
 	}
-	brief, err := s.designBrief(ctx, o)
+	brief, err := s.planBrief(ctx, o)
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RoleArchitect, profile, env, work, brief, "", nil, map[string]string{"diff.patch": diff})
+	run, err := s.runAgent(ctx, n, config.RolePlanner, profile, env, work, brief, "", nil, nil)
 	if err != nil {
 		return err
 	}
 
 	rec := Attempt{
-		Role: config.RoleArchitect, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		Role: config.RolePlanner, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
+		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
 	}
-	var result architectResult
+	var result plannerResult
 	if run.outcome == "" {
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
@@ -928,66 +929,6 @@ func (s *Kindling) designJob(ctx context.Context, o observed) error {
 		return nil
 	}
 	body, err := renderPlan(Plan{Started: started, Profile: profile, Text: result.Plan})
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, n, body)
-}
-
-// planReviewJob has a reviewer from another family than the architect's
-// review the plan before anyone implements it. Like a code review, the ledger
-// is written first and a lost comment costs a repeated review.
-func (s *Kindling) planReviewJob(ctx context.Context, o observed) error {
-	n, head := o.issue.Number, o.pr.Head.SHA
-	// The reviewer whose findings the plan answers judges it, when it may.
-	previous := ""
-	if o.plan.Review != nil {
-		previous = o.plan.Review.Profile
-	} else if o.review != nil {
-		previous = o.review.Profile
-	}
-	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, s.family(o.plan.Profile), previous, s.family)
-	started := time.Now()
-	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
-	if err != nil {
-		return err
-	}
-	brief, err := s.planReviewBrief(ctx, o)
-	if err != nil {
-		return err
-	}
-	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, brief, "", nil, map[string]string{"diff.patch": diff})
-	if err != nil {
-		return err
-	}
-
-	rec := Attempt{
-		Role: config.RoleReviewer, Profile: profile, Plan: true, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
-	}
-	var result reviewerResult
-	if run.outcome == "" {
-		if err := json.Unmarshal(run.result, &result); err != nil {
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		} else {
-			// A plan has no further design to ask for; a plan that needs one
-			// needs changing.
-			if result.Verdict == outcomeDesign {
-				result.Verdict = outcomeChanges
-			}
-			rec.Outcome = result.Verdict
-		}
-	}
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
-		return err
-	}
-	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges {
-		return nil
-	}
-	body, err := renderPlanReview(PlanReview{
-		Plan:   o.plan.Started,
-		Review: Review{Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile},
-	})
 	if err != nil {
 		return err
 	}

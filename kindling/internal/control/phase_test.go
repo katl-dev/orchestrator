@@ -9,7 +9,10 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3, Designs: 2}
+var testLimits = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3}
+
+// withTriage lets a stop go to the triager instead of the maintainer.
+var withTriage = config.Limits{Rounds: 3, Attempts: 3, ReviewRounds: 3, Triages: 2}
 
 func openIssue(labels ...string) github.Issue {
 	i := github.Issue{Number: 7, State: "open"}
@@ -42,8 +45,11 @@ func reviewedPlan(verdict string) Attempt {
 var planStarted = time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
 func planned() Attempt {
-	return Attempt{Role: config.RoleArchitect, Profile: "claude/opus/high", Outcome: outcomePlanned, Started: planStarted}
+	return Attempt{Role: config.RolePlanner, Profile: "claude/opus/high", Outcome: outcomePlanned, Started: planStarted}
 }
+
+// inForce is the plan comment planned() wrote.
+var inForce = &Plan{Started: planStarted}
 
 // rejected is a green PR head whose review is the ledger's latest review of
 // a head.
@@ -72,7 +78,7 @@ func TestDerive(t *testing.T) {
 		{
 			name: "new issue is implemented",
 			o:    observed{issue: openIssue()},
-			want: actImplement,
+			want: actPlan,
 		},
 		{
 			name: "closed issue needs nothing",
@@ -103,7 +109,7 @@ func TestDerive(t *testing.T) {
 			// Someone else moved the branch: the ledger's attempt is not what
 			// the branch holds.
 			name: "branch at a head no attempt pushed is implemented again",
-			o:    observed{issue: openIssue(), branchHead: "h2", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+			o:    observed{issue: openIssue(), plan: inForce, branchHead: "h2", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
 			want: actImplement,
 		},
 		{
@@ -179,14 +185,14 @@ func TestDerive(t *testing.T) {
 		},
 		{
 			name:   "attempt limit makes the issue stuck",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 1), impl(outcomeNoProgress, "", 1), impl(outcomeChecksFailed, "", 1)}}},
+			o:      observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 1), impl(outcomeNoProgress, "", 1), impl(outcomeChecksFailed, "", 1)}}},
 			want:   actEscalate,
 			reason: "3 implementer attempts",
 		},
 		{
 			// An old ledger's hold still ends an allowance.
 			name: "attempts before an old stuck entry do not count",
-			o: observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{
+			o: observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{
 				impl(outcomeChecksFailed, "", 1), impl(outcomeChecksFailed, "", 1), impl(outcomeChecksFailed, "", 1), stuck,
 			}}},
 			want: actImplement,
@@ -194,7 +200,7 @@ func TestDerive(t *testing.T) {
 		{
 			// Spend is monitored, not enforced.
 			name: "spend alone never makes an issue stuck",
-			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 500)}}},
+			o:    observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 500)}}},
 			want: actImplement,
 		},
 		{
@@ -403,13 +409,11 @@ func TestSummariseCI(t *testing.T) {
 	}
 }
 
-// Review rounds that do not converge go to an architect, whose plan is
-// reviewed before anyone implements it, and the design loop is bounded too.
-func TestDeriveDesign(t *testing.T) {
+// Review rounds that do not converge stop the issue for triage; planning
+// happens before the first attempt only. Rejects an implementation that sends
+// a rejected head back to a planner or keeps implementing past the limit.
+func TestDeriveReviewsDoNotConverge(t *testing.T) {
 	impl1 := impl(outcomeDone, "h1", 1)
-	agreed := &Plan{Started: planStarted, Review: &Review{Verdict: outcomeApprove}}
-	unreviewed := &Plan{Started: planStarted}
-	refused := &Plan{Started: planStarted, Review: &Review{Verdict: outcomeChanges}}
 	tests := []struct {
 		name   string
 		o      observed
@@ -418,72 +422,50 @@ func TestDeriveDesign(t *testing.T) {
 	}{
 		{
 			name: "rejections below the limit are fixed by the implementer",
-			o:    rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
+			o:    rejected(inForce, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
 			want: actImplement,
 		},
 		{
-			name:   "the third rejection in a row goes to the architect",
-			o:      rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
-			want:   actDesign,
-			reason: "3 reviews",
+			name:   "the third rejection in a row goes to triage",
+			o:      rejected(inForce, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
+			want:   actTriage,
+			reason: "did not converge: 3 asked for changes",
 		},
 		{
 			// Approvals in between do not reset the count: a rebase or CI fix
 			// after an approval is not progress on the review.
 			name: "an approval between rejections still counts toward the limit",
-			o: rejected(nil, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeApprove),
+			o: rejected(inForce, impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeApprove),
 				impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges)),
-			want: actDesign,
+			want: actTriage,
 		},
 		{
-			name:   "a reviewer asking for a design gets one at once",
-			o:      rejected(nil, impl1, reviewed(outcomeDesign)),
-			want:   actDesign,
-			reason: "asks for a design",
+			name:   "a reviewer asking for a design goes to triage at once",
+			o:      rejected(inForce, impl1, reviewed(outcomeDesign)),
+			want:   actTriage,
+			reason: "did not converge",
 		},
 		{
-			name: "a new plan is reviewed before it is implemented",
-			o:    rejected(unreviewed, impl1, reviewed(outcomeDesign), planned()),
-			want: actReviewPlan,
+			name: "triage is not available to an issue triage opened, so it goes to the maintainer",
+			o: func() observed {
+				o := rejected(inForce, impl1, reviewed(outcomeDesign))
+				o.spawned = true
+				return o
+			}(),
+			want:   actEscalate,
+			reason: "did not converge",
 		},
 		{
-			// Neither the design verdict nor the rejections before the plan
-			// may send the issue back to the architect.
-			name: "an agreed plan is implemented",
-			o: rejected(agreed, reviewed(outcomeChanges), impl1, reviewed(outcomeChanges), impl1, reviewed(outcomeDesign),
-				planned(), reviewedPlan(outcomeApprove)),
+			// An earlier ledger's plan review is not a rejection of a head.
+			name: "a review of a plan does not count as a rejection",
+			o: rejected(inForce, impl1, reviewed(outcomeChanges), planned(), reviewedPlan(outcomeChanges),
+				impl1, reviewed(outcomeChanges)),
 			want: actImplement,
-		},
-		{
-			name: "a rejected plan is revised",
-			o:    rejected(refused, impl1, reviewed(outcomeDesign), planned(), reviewedPlan(outcomeChanges)),
-			want: actDesign,
-		},
-		{
-			name: "the design limit sends the issue to the maintainer",
-			o: rejected(refused, impl1, reviewed(outcomeDesign), planned(), reviewedPlan(outcomeChanges),
-				planned(), reviewedPlan(outcomeChanges)),
-			want:   actEscalate,
-			reason: "2 architect attempts",
-		},
-		{
-			name:   "an architect's question goes to the maintainer",
-			o:      rejected(nil, impl1, reviewed(outcomeDesign), Attempt{Role: config.RoleArchitect, Outcome: outcomeBlocked, Detail: "A or B?"}),
-			want:   actEscalate,
-			reason: "architect asks: A or B?",
-		},
-		{
-			// The ledger records a plan the issue's plan comment does not
-			// hold: the comment write was lost and the plan must be redone,
-			// not an older plan implemented.
-			name: "a plan lost after its ledger entry is designed again",
-			o:    rejected(&Plan{Started: planStarted.Add(-time.Hour), Review: &Review{Verdict: outcomeApprove}}, impl1, reviewed(outcomeDesign), planned()),
-			want: actDesign,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := derive(tt.o, testLimits)
+			got := derive(tt.o, withTriage)
 			if got.kind != tt.want {
 				t.Fatalf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
 			}
@@ -491,6 +473,129 @@ func TestDeriveDesign(t *testing.T) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
 		})
+	}
+}
+
+// An implementer issue is planned before its first attempt. Rejects planning
+// design issues, planning after a pull request exists, planning twice, and an
+// implementer that starts before the plan is in force.
+func TestDerivePlan(t *testing.T) {
+	legacy := planned()
+	legacy.Role = roleArchitect
+	tests := []struct {
+		name   string
+		o      observed
+		want   actionKind
+		reason string
+	}{
+		{
+			name: "a new implementer issue is planned before any attempt",
+			o:    observed{issue: openIssue()},
+			want: actPlan,
+		},
+		{
+			name: "a design issue is never planned",
+			o:    observed{issue: openIssue(), author: config.RoleDesigner},
+			want: actImplement,
+		},
+		{
+			name: "with a plan in force the implementer runs",
+			o:    observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{planned()}}},
+			want: actImplement,
+		},
+		{
+			// Plans are written only before a pull request exists.
+			name: "an open pull request without a plan is not planned",
+			o:    observed{issue: openIssue(), pr: openPR("h1", true), ci: ciPending},
+			want: actWait,
+		},
+		{
+			// An earlier ledger recorded the planner as the architect.
+			name: "a legacy architect plan is the plan in force",
+			o:    observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{legacy}}},
+			want: actImplement,
+		},
+		{
+			// The comment is posted after the ledger entry; a plan older than
+			// the entry means the newer one was lost.
+			name: "a plan lost after its ledger entry is planned again",
+			o: observed{
+				issue: openIssue(), plan: &Plan{Started: planStarted.Add(-time.Hour)},
+				ledger: Ledger{Attempts: []Attempt{planned()}},
+			},
+			want: actPlan,
+		},
+		{
+			name: "a blocked issue waits before it is planned",
+			o:    observed{issue: openIssue(), blockedBy: []int{3}},
+			want: actWait,
+		},
+		{
+			name: "a failed planner attempt is retried",
+			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}}}},
+			want: actPlan,
+		},
+		{
+			name:   "planner attempts are limited",
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeChecksFailed}, {Role: config.RolePlanner, Outcome: outcomeChecksFailed}, {Role: roleArchitect, Outcome: outcomeChecksFailed}}}},
+			want:   actTriage,
+			reason: "3 planner attempts",
+		},
+		{
+			name:   "a planner's question is triaged",
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeBlocked, Detail: "A or B?"}}}},
+			want:   actTriage,
+			reason: "planner asks: A or B?",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := derive(tt.o, withTriage)
+			if got.kind != tt.want {
+				t.Fatalf("derive = %v (%s), want %v", got.kind, got.reason, tt.want)
+			}
+			if !strings.Contains(got.reason, tt.reason) {
+				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
+			}
+		})
+	}
+}
+
+// The implementer's brief carries the plan once it is posted. Rejects a brief
+// that omits the plan or invents one when there is none.
+func TestWritePlan(t *testing.T) {
+	var b strings.Builder
+	writePlan(&b, &Plan{Text: "  Change package x.  "})
+	if !strings.Contains(b.String(), "Change package x.") {
+		t.Errorf("brief lacks the plan: %q", b.String())
+	}
+
+	b.Reset()
+	writePlan(&b, nil)
+	if b.Len() != 0 {
+		t.Errorf("brief without a plan holds %q", b.String())
+	}
+}
+
+// A one-profile ladder is used as it is: failures never run past its end, and
+// the issue is not failed for it. Rejects an index past the list and a ladder
+// that needs two profiles.
+func TestOneProfileLadder(t *testing.T) {
+	profiles := []string{"claude/opus/high"}
+	failed := []Attempt{impl(outcomeFailed, "", 1), impl(outcomeChecksFailed, "", 1)}
+	p, _ := chooseAuthor(Ledger{Attempts: failed}, config.RoleImplementer, profiles, func(string) bool { return true })
+	if p != profiles[0] {
+		t.Errorf("chooseAuthor = %q, want %q", p, profiles[0])
+	}
+
+	planFailures := Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}, {Role: config.RolePlanner, Outcome: outcomeTimeout}}}
+	if got := escalate(planFailures, config.RolePlanner, profiles); got != profiles[0] {
+		t.Errorf("escalate = %q, want %q", got, profiles[0])
+	}
+
+	// Within the attempt limit the issue keeps going on the one profile.
+	if got := derive(observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: failed[:1]}}, testLimits); got.kind != actImplement {
+		t.Errorf("derive = %v (%s), want implement", got.kind, got.reason)
 	}
 }
 
@@ -615,14 +720,14 @@ func TestDeriveTriage(t *testing.T) {
 		{"a decision for the maintainer is handed over", observed{issue: openIssue(), ledger: ledger(blocked, forMe)}, actEscalate, causeTriage},
 		{"a triage that did not run is handed over", observed{issue: openIssue(), ledger: ledger(blocked, broke)}, actEscalate, causeTriage},
 		{"waits on the blocker, with a PR too", observed{issue: openIssue(), pr: openPR("h1", true), blockedBy: []int{9}, ledger: ledger(blocked, triaged, deferred)}, actWait, ""},
-		{"retries once the blocker closes", observed{issue: openIssue(), ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
+		{"retries once the blocker closes", observed{issue: openIssue(), plan: inForce, ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
 		// Deferrals grant attempts afresh but must not grant triage afresh.
 		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actEscalate, causeNeed},
 		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
 		{"an issue triage opened is not triaged", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actEscalate, causeNeed},
 		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
 		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
-		{"a release grants attempts afresh", observed{issue: openIssue(), ledger: ledger(failed, failed, held, released)}, actImplement, ""},
+		{"a release grants attempts afresh", observed{issue: openIssue(), plan: inForce, ledger: ledger(failed, failed, held, released)}, actImplement, ""},
 	} {
 		got := derive(tt.o, limits)
 		if got.kind != tt.want {

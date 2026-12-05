@@ -6,7 +6,7 @@ GitHub issues, and it is developing katl-orchestrator. It applies the
 none of the control plane, runners or store:
 
 - The control loop is code. Models are called only to implement an issue,
-  review the result, plan the fix when review rounds do not converge, decide
+  plan an issue before it is implemented, review the result, decide
   what unblocks an issue and write a design that blocks one.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
@@ -17,7 +17,7 @@ none of the control plane, runners or store:
   (`nix print-dev-env`), never from the host.
 - State lives on GitHub. Each issue's phase is derived from the issue, its
   pull request, CI and kindling's comments: a ledger of attempts on the issue,
-  rewritten in place, and one comment per plan, plan review and review, so
+  rewritten in place, and one comment per plan and review, so
   their history stays on the issue and the pull request. The latest of each is
   the one in force. A restart loses nothing but the attempts in flight.
 
@@ -79,18 +79,19 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | What GitHub shows | Next step |
 | --- | --- |
 | No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
-| No pull request on `kindling/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
+| An implementer issue, not a design issue, with no pull request and no plan in force | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
+| No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. A clean rebase that passes is pushed by kindling and keeps the review. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. A clean rebase that passed the checks keeps its review. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model, compares the change as reviewed with the change now and carries the review over if the rebase kept the change; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
 | CI failing on the head | Implement a fix, with the failing job's log in the brief. On a design issue the fixer fixes it instead, once, and a failure it leaves goes to Action needed |
 | CI running | Wait |
 | Head not reviewed, on an issue other than a design issue | Review, by the PR's previous reviewer while its model family still differs from the author's, otherwise by the first reviewer profile whose family does. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
 | Review asks for changes | Implement a fix, with the findings in the brief |
-| Reviews have asked for changes `limits.review_rounds` times since the last plan, or the reviewer returns `design` | The architect reads the change and the latest review and posts a plan on the issue. A reviewer from the other model family reviews the plan, and a rejected plan is revised, up to `limits.designs` architect attempts. The implementer then fixes the head following the agreed plan, and later reviews hold the change to it |
+| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
-| Attempt or design limit, or an agent's question | Triage it (below) |
+| Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
 
 ## Tracker tools

@@ -40,7 +40,7 @@ type observed struct {
 	ledger     Ledger
 	reviews    []Review // every review of the PR, oldest first
 	review     *Review  // the latest review, of whichever head
-	plan       *Plan    // the architect's latest plan, or nil
+	plan       *Plan    // the planner's latest plan, or nil
 	ci         ciState
 	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
 	spawned    bool         // triage opened this issue
@@ -67,8 +67,7 @@ const (
 	actReview                       // run the reviewer on the PR head
 	actRebase                       // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
 	actMerge                        // approved, green and up to date: merge it
-	actDesign                       // run the architect to plan the fix of a rejected head
-	actReviewPlan                   // run the reviewer on the architect's plan
+	actPlan                         // run the planner before the first implementer attempt
 	actRecheck                      // judge whether the review of a mechanically rebased head still holds
 	actTriage                       // run the triager on a stop it may decide
 	actUnblock                      // carry out the triager's decision
@@ -76,7 +75,7 @@ const (
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck", "triage", "unblock", "fix"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix"}[k]
 }
 
 type action struct {
@@ -228,6 +227,9 @@ func step(o observed, limits config.Limits) action {
 		if len(o.blockedBy) > 0 {
 			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
+		if needsPlan(o) {
+			return plan(o, limits)
+		}
 		return implement(o, limits, nil, "no pull request yet")
 	}
 
@@ -275,40 +277,49 @@ func step(o observed, limits config.Limits) action {
 	return action{kind: actMerge, reason: "approved, green and up to date"}
 }
 
-// fixReview decides how a head the review rejected is fixed. The implementer
-// fixes it unless review rounds have not converged or the reviewer asks for a
-// design; then an architect plans the fix first, and the plan is reviewed
-// before anyone implements it.
-func fixReview(o observed, limits config.Limits, head string) action {
-	verdicts := o.ledger.rejectionsSinceDesign()
-	switch {
-	case len(verdicts) > 0 && verdicts[len(verdicts)-1] == outcomeDesign:
-		return design(o, limits, "the review asks for a design")
-	case len(verdicts) >= limits.ReviewRounds:
-		return design(o, limits, fmt.Sprintf("%d reviews asked for changes", len(verdicts)))
-	}
-	// The plan comment is written after its ledger entry, so a plan older than
-	// the last one the ledger records was lost in between.
-	if planned := o.ledger.lastPlanned(); planned != nil && (o.plan == nil || !o.plan.Started.Equal(planned.Started)) {
-		return design(o, limits, "the last plan was not recorded")
-	}
-	if o.plan != nil {
-		switch {
-		case o.plan.Review == nil:
-			return action{kind: actReviewPlan, reason: "plan not reviewed"}
-		case o.plan.Review.Verdict != outcomeApprove:
-			return design(o, limits, "the plan review asked for changes")
-		}
-	}
-	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
+// needsPlan reports whether the issue gets a plan before its first implementer
+// attempt: its change is written by the implementer, no pull request exists yet
+// and no plan is in force. A design issue is never planned, because the designer
+// decides in its change what a plan would.
+//
+// Kindling cannot yet tell an issue the designer drafted, whose body is already
+// a plan, so every implementer issue is planned. Skipping those goes here.
+func needsPlan(o observed) bool {
+	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce()
 }
 
-func design(o observed, limits config.Limits, reason string) action {
-	if n := o.ledger.currentAttempts(config.RoleArchitect); n >= limits.Designs {
-		reason = fmt.Sprintf("%s after %d architect attempts", reason, n)
+// planInForce reports whether the latest plan comment is the one the ledger's
+// last planner entry wrote. The comment is posted after its entry, so an entry
+// without its comment means the plan was lost in between and is written again.
+// Earlier ledgers recorded the planner as the architect, which counts.
+func (o observed) planInForce() bool {
+	planned := o.ledger.lastPlanned()
+	return o.plan != nil && (planned == nil || o.plan.Started.Equal(planned.Started))
+}
+
+func plan(o observed, limits config.Limits) action {
+	if n := o.ledger.currentAttempts(config.RolePlanner); n >= limits.Attempts {
+		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
 	}
-	return action{kind: actDesign, reason: reason}
+	return action{kind: actPlan, reason: "no plan for the issue"}
+}
+
+// fixReview decides how a head the review rejected is fixed. The implementer
+// fixes it until reviews have asked for changes limits.ReviewRounds times or the
+// reviewer asks for a design; then the reviews did not converge and the issue
+// stops for triage, since another implementer attempt would repeat them.
+func fixReview(o observed, limits config.Limits, head string) action {
+	verdicts := o.ledger.rejections()
+	switch {
+	case len(verdicts) > 0 && verdicts[len(verdicts)-1] == outcomeDesign:
+		reason := "the reviews did not converge: the latest asks for a design"
+		return escalation(causeBudget, reason, reason)
+	case len(verdicts) >= limits.ReviewRounds:
+		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", len(verdicts))
+		return escalation(causeBudget, reason, reason)
+	}
+	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
 }
 
 // rebase first leaves a conflict to the resolver, which costs no author
