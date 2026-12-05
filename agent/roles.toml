@@ -1,0 +1,105 @@
+# Role configuration: the table in docs/design/roles.md. Load it with
+# agent.LoadConfig. The model IDs, families and rates are also in
+# kindling/kindling.example.toml; a test holds the two files to each other.
+
+[models]
+"claude/haiku"  = "claude-haiku-5-5"
+"claude/sonnet" = "claude-sonnet-5-5"
+"claude/opus"   = "claude-opus-5-5"
+"claude/fable"  = "claude-fable-5-2"
+"codex/luna"    = "gpt-6-luna"
+"codex/sol"     = "gpt-6.2-sol"
+"codex/astra"   = "gpt-6.2-astra"
+
+# Dollars per million tokens. Claude rates are the list prices on
+# platform.claude.com/docs/en/about-claude/pricing (December 2026), with
+# cache_write at 1.25 times input and cache_write_long at twice input.
+[prices]
+"claude-haiku-5-5"  = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.125, cache_write_long = 0.20 }
+"claude-sonnet-5-5" = { input = 2, output = 10, cache_read = 0.10, cache_write = 2.5, cache_write_long = 4 }
+"claude-opus-5-5"   = { input = 4, output = 20, cache_read = 0.20, cache_write = 5, cache_write_long = 8 }
+"claude-fable-5-2"  = { input = 8, output = 40, cache_read = 0.20, cache_write = 10, cache_write_long = 16 }
+# PLACEHOLDER PRICES: there is no published source for these. gpt-6.2-astra
+# repeats the rates of gpt-6.2-sol.
+"gpt-6-luna"    = { input = 0.25, output = 2, cache_read = 0.025, cache_write = 0, cache_write_long = 0 }
+"gpt-6.2-sol"   = { input = 2, output = 15, cache_read = 0.2, cache_write = 0, cache_write_long = 0 }
+"gpt-6.2-astra" = { input = 2, output = 15, cache_read = 0.2, cache_write = 0, cache_write_long = 0 }
+
+[families]
+"claude-haiku-5-5"  = "anthropic"
+"claude-sonnet-5-5" = "anthropic"
+"claude-opus-5-5"   = "anthropic"
+"claude-fable-5-2"  = "anthropic"
+"gpt-6-luna"        = "openai"
+"gpt-6.2-sol"       = "openai"
+"gpt-6.2-astra"     = "openai"
+
+[roles.planner]
+profiles = ["claude/opus/high", "codex/sol/high"]
+
+[roles.implementer]
+profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"]
+
+[roles.mechanical-implementer]
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.debugger]
+profiles = ["claude/sonnet/high", "claude/opus/medium", "codex/astra/high"]
+
+[roles.reviewer]
+profiles = ["claude/opus/medium", "codex/astra/medium"]
+
+[roles.risky-change-reviewer]
+profiles = ["claude/fable/medium", "codex/astra/high"]
+
+[roles.architecture]
+profiles = ["claude/opus/medium", "codex/sol/medium"]
+
+[roles.scout]
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.resolver]
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.fixer]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+[roles.rechecker]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+# One attempt on each profile, not an escalation order.
+[roles.design-proposer]
+profiles = ["claude/opus/medium", "codex/astra/medium"]
+
+[roles.designer]
+profiles = ["claude/fable/medium", "claude/opus/high", "codex/astra/high"]
+
+[roles.investigator]
+profiles = ["claude/opus/high", "codex/sol/high"]
+
+[roles.spike-reviewer]
+profiles = ["claude/opus/medium", "codex/astra/medium"]
+
+[roles.triager]
+profiles = ["claude/opus/medium", "codex/sol/medium"]
+
+[roles.decision]
+profiles = ["claude/opus/medium", "codex/sol/medium"]
+
+[roles.journey-runner]
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.journey-runner-exploratory]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+[roles.journey-judge]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+[roles.log-reader]
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.groomer]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+[roles.release-notes-check]
+profiles = ["claude/sonnet/medium", "codex/sol/medium"]

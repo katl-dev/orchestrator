@@ -178,7 +178,7 @@ A template change takes effect when an image of the control plane that holds it 
 
 ## Profiles
 
-**Proposed.** This table is the role configuration that [#96](https://github.com/katl-dev/orchestrator/issues/96) commits and checks, and the one that kindling's bindings and katl's policy are compared against. It settles [issue #14](https://github.com/katl-dev/orchestrator/issues/14).
+**Established** as configuration: [agent/roles.toml](../../agent/roles.toml) binds every row, and a test holds it to this table. Of the roles below, only those kindling runs are dispatched today. This table is also the one that kindling's bindings and katl's policy are compared against. It settles [issue #14](https://github.com/katl-dev/orchestrator/issues/14).
 
 | Role | Profiles, in order | Must differ in family from | Kindling binds | katl ran |
 | --- | --- | --- | --- | --- |
@@ -207,7 +207,7 @@ A template change takes effect when an image of the control plane that holds it 
 | Release planner | `claude/opus/medium`, `codex/sol/medium` | — | — | Planner's milestone scoping, `sonnet/low`, and the Coordinator's scope decisions, `opus/medium` |
 | Release-notes check | `claude/sonnet/medium`, `codex/sol/medium` | — | — | Release agent, `opus/medium` |
 
-"Kindling binds" is kindling's live configuration as recorded on [issue #14](https://github.com/katl-dev/orchestrator/issues/14) on 5 December 2026; a dash means kindling has no such role. The committed `kindling/kindling.example.toml` still starts the implementer and the reviewer on `codex/sol/medium`, as kindling ran from 3 to 5 December, and #96 brings it in line with this table. "katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).
+"Kindling binds" is kindling's live configuration as recorded on [issue #14](https://github.com/katl-dev/orchestrator/issues/14) on 5 December 2026; a dash means kindling has no such role. The committed `kindling/kindling.example.toml` binds the roles kindling runs as this table does; an operator's own copy changes only when they change it. "katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).
 
 ### Reading a list
 
@@ -251,7 +251,7 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 
 **The author.** The author is the attempt that wrote the head under review: the ledger line whose commit is the head, which names its profile ([control-plane.md](control-plane.md#fields-and-their-sources)). Earlier commits on the pull request were judged at their own heads by a profile independent of whoever wrote them, and a later review checks the diff since that head ([delivery.md](delivery.md#review-findings), finding 4). So a change that one family began and another finished is judged against the family that finished it, and the rule can always be met with two families. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
 
-**Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. Kindling implements this as `chooseReviewer`.
+**Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. `agent.SelectIndependent` implements this, and kindling uses it for the reviewer and the re-checker.
 
 **Where it is checked: both at start and at dispatch.**
 
@@ -259,7 +259,9 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 - *At dispatch*, the controller that starts a covered role resolves the author's family and refuses to start a profile of that family. There is no fallback to the same family. If the author's family cannot be resolved, because the author's model alias is no longer configured, the role does not start either, and the item goes to Action needed with the category of the orchestrator's own installation ([issues.md](issues.md#the-maintainer-need)).
 - Start alone is not enough, because the author is known only at dispatch, and it changes with escalation and step-down. Dispatch alone is not enough, because it would find a bad list in the middle of a pull request instead of at start.
 
-The roles a template marks as covered are fixed by the template and not by configuration, so a change to the file cannot turn the rule off. Configuration chooses only the profiles.
+The roles a template marks as covered are fixed by the template and not by configuration, so a change to the file cannot turn the rule off. Configuration chooses only the profiles. Until templates exist, the agent layer holds the five role keys itself: `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`.
+
+**What is wired.** The start check is established for all five covered roles in the agent layer's loader. Kindling's loader accepts only the roles it runs, so it checks the reviewer and the re-checker, and the dispatch check is established for those two. Kindling records a head's writer in its ledger before pushing it, so a crash before the attempt is recorded does not leave a model's head looking like one no attempt wrote. The risky-change reviewer, architecture reviewer and spike reviewer have no dispatch path yet; the production Review controller is [#35](https://github.com/katl-dev/orchestrator/issues/35). Kindling's ledger names no profile for a clean rebase, so a head it made counts as one no attempt wrote.
 
 ### The fixer's profile
 

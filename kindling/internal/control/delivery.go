@@ -161,18 +161,17 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleDesigner:    implementerSchema,
 		config.RoleTriager:     triagerSchema,
 	}[role]
-	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer || role == config.RoleDesigner
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
 		Instructions: s.cfg.Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
-		Web: writes || role == config.RolePlanner,
+		Web: writes(role) || role == config.RolePlanner,
 		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
 	})
 	if err != nil {
 		return agentRun{}, err
 	}
-	box := s.box(env, work, writes, l.Needs.Network)
+	box := s.box(env, work, writes(role), l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
@@ -559,8 +558,16 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return record(err)
 	}
+	// The writer is the last model that changed the pushed commit. A fixer
+	// whose work left the rebased commit as it was wrote nothing.
+	writer := ""
+	for _, r := range recs {
+		if r.Outcome == outcomeDone && (r.Role == config.RoleResolver || head != rebased) {
+			writer = r.Profile
+		}
+	}
 	// A repeat finds the branch already moved and fails the lease.
-	if err := s.ws.push(ctx, work, branchName(n), from); err != nil {
+	if err := s.push(ctx, n, work, from, writer); err != nil {
 		return record(err)
 	}
 	if clean {
@@ -816,7 +823,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		return s.appendAttempt(ctx, n, rec)
 	}
-	if err := s.ws.push(ctx, d.work, branchName(n), d.expected); err != nil {
+	if err := s.push(ctx, n, d.work, d.expected, d.profile); err != nil {
 		return fail(err)
 	}
 	// The ledger names the pushed head before the pull request exists, so a
@@ -829,17 +836,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
-func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
+func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
-	authorFamily := ""
-	if a := o.ledger.author(head, o.authorRole()); a != nil {
-		authorFamily = s.family(a.Profile)
-	}
-	previous := ""
-	if o.review != nil {
-		previous = o.review.Profile
-	}
-	profile := chooseReviewer(s.cfg.Roles[config.RoleReviewer].Profiles, authorFamily, previous, s.family)
 	started := time.Now()
 
 	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
@@ -950,9 +948,8 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 // reviewed with the change now. A review that holds is carried over;
 // otherwise the ledger records why and the head gets a full review. The ledger
 // is written first, so a lost comment costs a repeated recheck.
-func (s *Kindling) recheckJob(ctx context.Context, o observed) error {
+func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) error {
 	n, head, reviewed := o.issue.Number, o.pr.Head.SHA, o.review.Head
-	profile := escalate(o.ledger, config.RoleRechecker, s.cfg.Roles[config.RoleRechecker].Profiles)
 	started := time.Now()
 	work, env, current, err := s.readOnlyCheckout(ctx, n, head)
 	if err != nil {
@@ -1137,7 +1134,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		if fixed, err = s.ws.amend(ctx, work); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
-			if err = s.ws.push(ctx, work, branchName(n), head); err == nil {
+			if err = s.push(ctx, n, work, head, rec.Profile); err == nil {
 				rec.Head = fixed
 			}
 		}
