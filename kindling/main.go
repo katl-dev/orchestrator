@@ -31,6 +31,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 func main() {
@@ -74,9 +75,13 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
+	gh, err := github.New(cfg.Repo, nil)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return control.New(cfg, harnesses, log).Run(ctx)
+	return control.New(cfg, gh, harnesses, log).Run(ctx)
 }
 
 // harnesses builds an adapter for each harness a role uses.

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,17 +19,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// The test binary doubles as gh: started under that name it answers from a
-// state file, so reconcile runs against a GitHub whose writes can be observed
-// and can fail.
-func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "gh" {
-		fakeGH()
-		return
-	}
-	os.Exit(m.Run())
-}
 
 type ghState struct {
 	Issue    github.Issue
@@ -76,49 +67,55 @@ func (st *ghState) comment(n int, author, body string) {
 	})
 }
 
-func fakeGH() {
-	file := os.Getenv("FAKE_GH")
-	st := loadState(file)
-	args := os.Args[1:]
-	var method, path string
-	if args[0] == "api" {
-		method, path = args[2], args[3]
-	} else {
-		method, path = "CLI", strings.Join(args[:3], " ")
-	}
+// fakeGitHub answers kindling's GitHub requests from a state file, so
+// reconcile runs against a GitHub whose writes can be observed and can fail.
+type fakeGitHub struct{ file string }
+
+func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	g.serve(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
+func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	st := loadState(g.file)
 	var body map[string]any
-	if slices.Contains(args, "--input") {
-		if err := json.NewDecoder(os.Stdin).Decode(&body); err != nil {
-			panic(err)
+	if r.Body != nil {
+		if b, _ := io.ReadAll(r.Body); len(b) > 0 {
+			if err := json.Unmarshal(b, &body); err != nil {
+				panic(err)
+			}
 		}
 	}
 	out := func(v any) {
-		if slices.Contains(args, "--slurp") {
-			v = []any{v}
-		}
-		_ = json.NewEncoder(os.Stdout).Encode(v)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
 	}
-	route, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/o/r/"), "?")
+	// The escaped path keeps a label's slash inside its segment.
+	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
 
-	if method != "GET" {
-		st.Writes = append(st.Writes, method+" "+route)
+	if r.Method != "GET" {
+		st.Writes = append(st.Writes, r.Method+" "+route)
 		fail := len(st.Writes) == st.FailAt
 		if fail && !st.Lost {
-			st.save(file)
-			os.Exit(1)
+			st.save(g.file)
+			http.Error(w, "injected failure", http.StatusInternalServerError)
+			return
 		}
 		switch {
-		case method == "CLI":
+		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
 			st.PR.Labels = append(st.PR.Labels, github.Label{Name: body["labels"].([]any)[0].(string)})
-		case method == "DELETE" && parts[1] == "70":
+		case r.Method == "DELETE" && parts[1] == "70":
 			st.PR.Labels = nil
-		case method == "POST" && parts[len(parts)-1] == "comments":
+		case r.Method == "POST" && parts[len(parts)-1] == "comments":
 			n, _ := strconv.Atoi(parts[1])
 			st.comment(n, "me", body["body"].(string))
-		case method == "PATCH" && parts[1] == "comments":
+		case r.Method == "PATCH" && parts[1] == "comments":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
 			for _, cs := range st.Comments {
 				for i := range cs {
@@ -127,18 +124,19 @@ func fakeGH() {
 					}
 				}
 			}
-		case method == "POST" && parts[len(parts)-1] == "labels":
+		case r.Method == "POST" && parts[len(parts)-1] == "labels":
 			l := body["labels"].([]any)[0].(string)
 			if !st.Issue.HasLabel(l) {
 				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: l})
 			}
-		case method == "DELETE":
+		case r.Method == "DELETE":
 			l := strings.ReplaceAll(parts[len(parts)-1], "%2F", "/")
 			st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(x github.Label) bool { return x.Name == l })
 		}
-		st.save(file)
+		st.save(g.file)
 		if fail {
-			os.Exit(1)
+			http.Error(w, "injected failure", http.StatusInternalServerError)
+			return
 		}
 		out(map[string]any{})
 		return
@@ -169,8 +167,7 @@ func fakeGH() {
 	case parts[0] == "commits":
 		out(map[string]any{"commit": map[string]string{"message": st.Message}})
 	default:
-		_, _ = os.Stderr.WriteString("unexpected " + route)
-		os.Exit(1)
+		http.Error(w, "unexpected "+route, http.StatusNotFound)
 	}
 }
 
@@ -184,23 +181,20 @@ type fixture struct {
 func newFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	repo := newGitRepo(t)
-	bin := t.TempDir()
-	exe, err := os.Executable()
+	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
+	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
+	// The client reads its sign-in from gh's configuration; keep the
+	// maintainer's out of the test.
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GH_HOST", "")
+	t.Setenv("GH_TOKEN", "test")
+	gh, err := github.New("o/r", fakeGitHub{file: f.file})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(exe, filepath.Join(bin, "gh")); err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{t: t, repo: repo, file: filepath.Join(bin, "state.json")}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("FAKE_GH", f.file)
-	// Under -race each exit of the fake would otherwise sleep for a second.
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
 
 	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
-	f.s = New(cfg, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
 	f.s.slots = make(chan struct{}) // no slot is ever free, so no job starts
 
@@ -397,7 +391,7 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 					t.Errorf("request lacks %q:\n%s", want, f.requests()[0])
 				}
 			}
-			if !slices.Contains(st.Writes, "CLI pr ready 70") {
+			if st.PR.Draft || !slices.Contains(st.Writes, "POST graphql") {
 				t.Errorf("left in draft: %q", st.Writes)
 			}
 		})

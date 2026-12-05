@@ -1,6 +1,7 @@
-// Package github reads and writes the target repository through the gh CLI, so
-// kindling acts with the maintainer's own gh sign-in and holds no token of its
-// own. Nothing in an attempt's sandbox can reach it.
+// Package github reads and writes the target repository with the maintainer's
+// own gh sign-in, which kindling reads from gh's configuration and holds in
+// memory for its lifetime. Attempts cannot reach it: the sandbox gives them
+// their own PID namespace and an empty home directory.
 package github
 
 import (
@@ -8,16 +9,37 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
-	"os/exec"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cli/go-gh/v2/pkg/api"
 )
 
 type Client struct {
-	Repo string // owner/name
+	Repo    string // owner/name
+	rest    *api.RESTClient
+	graphQL *api.GraphQLClient
+}
+
+// New returns a client for repo, owner/name, signed in as gh is. One client
+// reuses its connections across calls. A nil transport sends requests to
+// GitHub; tests substitute one that answers them.
+func New(repo string, transport http.RoundTripper) (*Client, error) {
+	opts := api.ClientOptions{Transport: transport}
+	rest, err := api.NewRESTClient(opts)
+	if err != nil {
+		return nil, err
+	}
+	graphQL, err := api.NewGraphQLClient(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{Repo: repo, rest: rest, graphQL: graphQL}, nil
 }
 
 type Issue struct {
@@ -61,7 +83,8 @@ type Label struct {
 
 type PR struct {
 	Number int    `json:"number"`
-	State  string `json:"state"` // open or closed
+	NodeID string `json:"node_id"` // what GraphQL names it by
+	State  string `json:"state"`   // open or closed
 	Draft  bool   `json:"draft"`
 	Merged bool   `json:"merged"`
 	Head   struct {
@@ -103,42 +126,53 @@ type Job struct {
 	Conclusion string `json:"conclusion"` // success, failure, cancelled, skipped, timed_out, action_required, neutral
 }
 
-// api runs gh api. body, when not nil, is sent as the JSON request body.
-func (c *Client) api(ctx context.Context, method, path string, body any, extra ...string) ([]byte, error) {
-	args := append([]string{"api", "-X", method, path}, extra...)
-	var stdin []byte
+// api sends one REST request. body, when not nil, is sent as JSON.
+func (c *Client) api(ctx context.Context, method, path string, body any) ([]byte, error) {
+	out, _, err := c.request(ctx, method, path, body)
+	return out, err
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		stdin = b
-		args = append(args, "--input", "-")
+		r = bytes.NewReader(b)
 	}
-	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	resp, err := c.rest.RequestWithContext(ctx, method, path, r)
 	if err != nil {
-		return nil, fmt.Errorf("gh api %s %s: %w: %s", method, path, err, strings.TrimSpace(stderr.String()))
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	return out, nil
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	return out, resp.Header, nil
 }
 
-// list fetches every page of a list endpoint.
+var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+
+// list fetches every page of a list endpoint, following each response's Link
+// header to the next.
 func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
-	out, err := c.api(ctx, "GET", path, nil, "--paginate", "--slurp")
-	if err != nil {
-		return nil, err
-	}
-	var pages [][]T
-	if err := json.Unmarshal(out, &pages); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
-	}
 	var all []T
-	for _, p := range pages {
-		all = append(all, p...)
+	for path != "" {
+		out, header, err := c.request(ctx, "GET", path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var page []T
+		if err := json.Unmarshal(out, &page); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+		all = append(all, page...)
+		path = ""
+		if m := nextPage.FindStringSubmatch(header.Get("Link")); m != nil {
+			path = m[1]
+		}
 	}
 	return all, nil
 }
@@ -344,11 +378,16 @@ func (c *Client) EditPR(ctx context.Context, n int, title, body string) error {
 	return err
 }
 
-// MarkReady takes a pull request out of draft. Repeating it is a no-op.
+// MarkReady takes a pull request out of draft, which only GraphQL can do. It
+// reads the pull request first, so a repeat finds it ready and writes nothing.
 func (c *Client) MarkReady(ctx context.Context, n int) error {
-	cmd := exec.CommandContext(ctx, "gh", "pr", "ready", strconv.Itoa(n), "-R", c.Repo)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("gh pr ready %d: %w: %s", n, err, strings.TrimSpace(string(out)))
+	p, err := c.PR(ctx, n)
+	if err != nil || !p.Draft {
+		return err
+	}
+	const mutation = `mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }`
+	if err := c.graphQL.DoWithContext(ctx, mutation, map[string]any{"id": p.NodeID}, nil); err != nil {
+		return fmt.Errorf("mark pull request %d ready: %w", n, err)
 	}
 	return nil
 }
