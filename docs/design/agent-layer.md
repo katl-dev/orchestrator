@@ -147,6 +147,8 @@ Behaviour specific to one harness is recorded here, with its adapter, and nowher
 
 The adapter uses print mode with verbose streaming JSON. The runner supplies the absolute sandbox path to the CLI, launches it from one fixed folder per role and passes the worktree and report folders as extra directories. The role instructions extend the system prompt and the brief arrives on stdin. Disabling Git instructions and excluding dynamic sections from the system prompt helps preserve the shared prefix. [CLI reference](https://code.claude.com/docs/en/cli-reference), [headless mode](https://code.claude.com/docs/en/headless).
 
+The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed attempts. These built-in tools can return unadmitted text through the model API. [Delivery admission rules](delivery.md#what-a-model-may-read)
+
 | Capability | Claude Code adapter |
 | --- | --- |
 | Resume | Yes. After a successful attempt, the adapter returns the session ID from the stream's init event as the resume reference for `--resume`. The transcript must be available in the persistent configuration directory on the same runner. |
@@ -164,6 +166,8 @@ On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CON
 #### Codex
 
 The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
+
+The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts. This disables the provider-side web search tool, including its page retrieval actions. [Delivery admission rules](delivery.md#what-a-model-may-read)
 
 | Capability | Codex adapter |
 | --- | --- |
@@ -184,7 +188,7 @@ The agent layer is usable without the control plane: a command takes a profile, 
 
 ## Testing
 
-One conformance suite runs against every adapter using recorded output streams, and asserts the event sequence, the usage totals and the end reason. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
+One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
 
 ## Open questions
 

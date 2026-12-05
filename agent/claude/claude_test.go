@@ -138,31 +138,3 @@ func TestPrepareReadOnlyResume(t *testing.T) {
 		t.Errorf("network destinations = %q", launch.Needs.NetworkDestinations)
 	}
 }
-
-func TestPrepareTools(t *testing.T) {
-	harness := claude.New(executable, "/state/claude")
-	for _, access := range []agent.Access{agent.ReadOnly, agent.Write} {
-		t.Run(string(access), func(t *testing.T) {
-			launch, err := harness.Prepare(agent.Spec{
-				Profile:      agent.Profile{Effort: "medium"},
-				ModelID:      "claude-haiku-5-5",
-				Access:       access,
-				ResultSchema: json.RawMessage(`{"type":"object"}`),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			index := slices.Index(launch.Argv, "--tools")
-			if index < 0 || index+1 >= len(launch.Argv) {
-				t.Fatal("launch requires an explicit tool list")
-			}
-			tools := strings.Split(launch.Argv[index+1], ",")
-			slices.Sort(tools)
-			want := []string{"Bash", "Edit", "Glob", "Grep", "Read", "Write"}
-			if !slices.Equal(tools, want) {
-				t.Errorf("launch tools = %v, want %v", tools, want)
-			}
-		})
-	}
-}

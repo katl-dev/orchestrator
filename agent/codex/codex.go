@@ -63,6 +63,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "allow_login_shell=false",
 		"-c", "cli_auth_credentials_store=file",
 		"-c", "forced_login_method=chatgpt",
+		"-c", `web_search="disabled"`,
 		"-c", "features.multi_agent=false",
 		"-c", "features.multi_agent_v2=false",
 		"-c", "features.goals=false",
