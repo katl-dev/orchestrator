@@ -129,7 +129,10 @@ type (
 
 // Figures holds sums only, so that a ratio is divided after any aggregation.
 type Figures struct {
-	PRDollars            map[PRRole]float64 // PRs merged in the 28-day window
+	// PRDollars holds the PRs merged in the 28-day window. A PR that no line
+	// is charged to has a zero under an empty role, here and in
+	// MergedPRDollars.
+	PRDollars            map[PRRole]float64
 	MergedPRs            map[WindowLane]int
 	MergedPRDollars      map[WindowLaneRole]float64
 	SpendDollars         map[WindowRoleClass]float64
@@ -199,7 +202,7 @@ func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, 
 	attributed := map[int][]share{} // by PR number
 	for _, a := range attempts {
 		for _, line := range a.lines {
-			charge, pr := chargeOf(line, merges[line.Issue], r)
+			charge, pr := chargeOf(line, a.primary.Granted, merges[line.Issue], r)
 			if charge == ChargeMerged {
 				attributed[pr] = append(attributed[pr], share{a, line})
 			}
@@ -233,6 +236,12 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 			}
 		}
 		f.MergedPRs[WindowLane{window, lane}]++
+		if len(attributed[pr.Number]) == 0 {
+			f.MergedPRDollars[WindowLaneRole{Window: window, Lane: lane}] += 0
+			if window == Window28Days {
+				f.PRDollars[PRRole{PR: pr.Number, Issue: pr.Issue, Lane: lane}] = 0
+			}
+		}
 		own := map[*attempt]bool{}
 		for _, s := range attributed[pr.Number] {
 			role, dollars := s.attempt.primary.Role, s.attempt.spend/float64(s.line.Shares)
@@ -399,11 +408,12 @@ func classOf(line Line) Class {
 	}
 }
 
-// chargeOf takes the merges of the line's issue, earliest first, and returns
-// the PR number when the charge is merged.
-func chargeOf(line Line, merges []MergedPR, r Records) (Charge, int) {
+// chargeOf takes the attempt's grant time, from its primary line, and the merges
+// of the line's issue, earliest first. It returns the PR number when the charge
+// is merged.
+func chargeOf(line Line, granted time.Time, merges []MergedPR, r Records) (Charge, int) {
 	for _, pr := range merges {
-		if pr.Merged.After(line.Granted) {
+		if pr.Merged.After(granted) {
 			return ChargeMerged, pr.Number
 		}
 	}

@@ -60,7 +60,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pr, reason) (katl_orchestrator_inexact_attempts{figure=\"pr_dollars\"}) > 0",
+          "expr": "sum by (pr, reason) (katl_orchestrator_inexact_attempts{figure=\"pr_dollars\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -632,9 +632,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind) (katl_orchestrator_reload_dollars{window=\"$window\"}) / on () group_left () (sum(katl_orchestrator_reload_cohort_dollars{window=\"$window\"}) > 0)",
+          "expr": "sum(katl_orchestrator_reload_dollars{window=\"$window\"}) / (sum(katl_orchestrator_reload_cohort_dollars{window=\"$window\"}) > 0)",
           "instant": true,
-          "legendFormat": "all {{kind}}",
+          "legendFormat": "all",
           "refId": "A"
         },
         {
@@ -642,9 +642,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (role, kind) (katl_orchestrator_reload_dollars{window=\"$window\"}) / on (role) group_left () (sum by (role) (katl_orchestrator_reload_cohort_dollars{window=\"$window\"}) > 0)",
+          "expr": "sum by (role) (katl_orchestrator_reload_dollars{window=\"$window\"}) / (sum by (role) (katl_orchestrator_reload_cohort_dollars{window=\"$window\"}) > 0)",
           "instant": true,
-          "legendFormat": "{{role}} {{kind}}",
+          "legendFormat": "{{role}}",
           "refId": "B"
         }
       ],

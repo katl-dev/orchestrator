@@ -2,7 +2,6 @@ package measures_test
 
 import (
 	"encoding/json"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -21,18 +20,9 @@ type sample struct {
 
 func get(t *testing.T, e *measures.Exporter, path string) (int, string, string) {
 	t.Helper()
-	server := httptest.NewServer(e.Handler())
-	defer server.Close()
-	response, err := http.Get(server.URL + path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, response.Header.Get("Content-Type"), string(body)
+	recorder := httptest.NewRecorder()
+	e.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	return recorder.Code, recorder.Header().Get("Content-Type"), recorder.Body.String()
 }
 
 var (
@@ -207,22 +197,40 @@ func TestDashboard(t *testing.T) {
 		}
 	}
 
-	found := false
+	var byRole, total bool
 	for _, panel := range dashboard.Panels {
 		if panel.Title != "Merged PRs" {
 			continue
 		}
 		for _, target := range panel.Targets {
-			found = found || strings.Contains(target.Expr, "sum by (pr, issue, lane, role) (katl_orchestrator_pr_dollars)")
+			byRole = byRole || strings.Contains(target.Expr, "sum by (pr, issue, lane, role) (katl_orchestrator_pr_dollars)")
+			total = total || strings.Contains(target.Expr, `label_replace(sum by (pr, issue, lane) (katl_orchestrator_pr_dollars), "role", "total", "", "")`)
 		}
 	}
-	if !found {
-		t.Error("no Merged PRs table of pr_dollars by PR and role")
+	if !byRole || !total {
+		t.Errorf("Merged PRs table: pr_dollars by role %v, total across roles %v, want both", byRole, total)
 	}
 
 	for _, path := range []string{"/", "/grafana/", "/metrics/x"} {
 		if status, _, _ := get(t, exporter, path); status != http.StatusNotFound {
 			t.Errorf("GET %s status = %d, want 404", path, status)
+		}
+	}
+}
+
+func TestMergedPRWithoutLinesShowsZeroDollars(t *testing.T) {
+	exporter := measures.NewExporter()
+	records := measures.Records{MergedPRs: []measures.MergedPR{{Number: 7, Issue: 6, Merged: at(10, 0, 0)}}}
+	if err := exporter.Update(records, examplePrices(), now); err != nil {
+		t.Fatal(err)
+	}
+	samples := scrape(t, exporter)
+	for gauge, labels := range map[string]map[string]string{
+		"pr_dollars":        {"pr": "7", "issue": "6", "lane": measures.LaneNone, "role": ""},
+		"merged_pr_dollars": {"window": "7d", "lane": measures.LaneNone, "role": ""},
+	} {
+		if got, count := sum(t, samples, gauge, labels); count != 1 || got != 0 {
+			t.Errorf("%s = %v over %d series, want one zero", gauge, got, count)
 		}
 	}
 }

@@ -96,7 +96,9 @@ func TestBatchedAttemptIsReadFromItsPrimaryLine(t *testing.T) {
 func TestInexactSpend(t *testing.T) {
 	unpriced := line("unpriced", 1, 1, at(7, 0, 0), at(7, 1, 0))
 	unpriced.Usage["unknown"] = tokens(1e6, 0, 5, 3, 0)
-	unpriced.Usage["free"] = tokens(1e6, 0, 0, 0, 0)
+
+	free := line("free", 5, 1, at(7, 0, 0), at(7, 1, 0))
+	free.Usage = map[string]agent.Tokens{"free": tokens(1e6, 0, 0, 0, 0)}
 
 	missing := line("missing", 2, 1, at(7, 0, 0), at(7, 1, 0))
 	missing.State, missing.Settlement, missing.Outcome = measures.StateExpired, "", ""
@@ -111,7 +113,7 @@ func TestInexactSpend(t *testing.T) {
 	prices := examplePrices()
 	prices["free"] = agent.Price{}
 	figures, err := measures.Compute(measures.Records{
-		Lines:    []measures.Line{unpriced, missing, partial, unstated},
+		Lines:    []measures.Line{unpriced, free, missing, partial, unstated},
 		Attempts: []measures.AttemptRow{{AttemptID: "partial", LoadsObserved: true, CompactionsObserved: true}},
 	}, prices, now)
 	if err != nil {
@@ -161,4 +163,19 @@ func TestWindowIsHalfOpen(t *testing.T) {
 			Window: window, Role: "implementer", Class: measures.ClassUseful,
 		}], 1)
 	}
+}
+
+func TestSecondaryShareUsesThePrimaryGrantTime(t *testing.T) {
+	primary := line("batch", 1, 1, at(9, 0, 0), at(9, 1, 0))
+	primary.Shares = 2
+	secondary := primary
+	secondary.Issue, secondary.Granted = 2, time.Time{}
+
+	// Issue 2 merged before the attempt was granted.
+	figures := compute(t, measures.Records{
+		Lines:     []measures.Line{primary, secondary},
+		MergedPRs: []measures.MergedPR{{Number: 20, Issue: 2, Merged: at(8, 0, 0)}},
+	})
+	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2, Lane: "b", Role: "implementer"}], 0)
+	near(t, "open", figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen}], 1)
 }

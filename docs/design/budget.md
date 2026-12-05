@@ -230,6 +230,8 @@ The API serves the same two windows and the PRs merged in the longer one. A figu
 
 `katl_orchestrator_inexact_attempts` always has the labels `figure`, `window`, `pr` and `reason`. `figure` is `pr_dollars`, with `pr` set and `window` empty, or `merged_pr_dollars`, `spend_dollars` or `charged_dollars`, with `window` set and `pr` empty. Each such figure has a series for every reason, zeros included.
 
+A merged PR with no lines charged to it has a zero in `katl_orchestrator_pr_dollars` and `katl_orchestrator_merged_pr_dollars` with an empty `role`, so it appears in the dashboard's tables.
+
 Sums are exposed and ratios are not, so a panel that groups differently still divides after it adds. The `profile` label carries the profile's text, which is the form every part outside the agent layer already uses. The per-PR gauge has one series for each role of each PR merged in 28 days, which one repository and one maintainer keep to a few hundred.
 
 **API.** The budget read endpoint of [human-interface.md](human-interface.md) returns the same output: the windowed figures, and for one PR its lines with the tokens, rates and dollars of each, which is the hand check laid out.
