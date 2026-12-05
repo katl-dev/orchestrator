@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,6 +170,12 @@ type Statement struct {
 	Cause    string    `json:"cause"`    // one of the cause constants
 	Raised   time.Time `json:"raised"`   // Started of the ledger entry that raised it: the comment's key
 	URL      string    `json:"url"`      // the statement comment
+	// Key is what a mechanical cause is keyed by, such as a dead end, or "".
+	// A key an issue was held for is never raised on it again.
+	Key string `json:"key"`
+	// Tried is when the comment was last written to be applied. Of several
+	// from one ledger state, the latest tried is the one a hold was applied for.
+	Tried time.Time `json:"tried"`
 }
 
 const (
@@ -178,6 +185,8 @@ const (
 	causeBudget  = "budget"
 	causeUpgrade = "upgrade"
 	causeManual  = "manual"
+	causeDeadEnd = "dead-end"
+	causeCycle   = "cycle"
 )
 
 const categoryInstallation = "installation"
@@ -260,6 +269,14 @@ func (l Ledger) escalated() bool {
 	return last != nil && last.Outcome == outcomeEscalated
 }
 
+// raised reports whether any hold, released or not, was for key.
+func (l Ledger) raised(key string) bool {
+	return slices.ContainsFunc(l.Attempts, func(a Attempt) bool {
+		return a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.Key == key
+	})
+}
+
+// totalSpend adds up what every attempt cost.
 func (l Ledger) totalSpend() float64 {
 	var s float64
 	for _, a := range l.Attempts {

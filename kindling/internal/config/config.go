@@ -48,6 +48,11 @@ type Issues struct {
 	// DesignLabel marks design issues. An open one that blocks a selected
 	// issue is worked on too, by the designer in place of the implementer.
 	DesignLabel string `toml:"design_label"`
+	// DesignKind marks a design issue whether or not kindling may work it, and
+	// SpikeLabel a spike. Kindling reads both only to say why it does not work
+	// a blocker.
+	DesignKind string `toml:"design_kind"`
+	SpikeLabel string `toml:"spike_label"`
 }
 
 // Self describes kindling's own code in the target repository.
@@ -140,7 +145,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
 		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
-		Issues:       Issues{DesignLabel: "kind/design"},
+		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		StateDir:     "~/.local/share/kindling",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {

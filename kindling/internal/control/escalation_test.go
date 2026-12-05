@@ -28,6 +28,11 @@ type ghState struct {
 	Behind   int
 	Message  string
 	Writes   []string
+	Blockers []github.Issue // the open issues blocking Issue
+	// Graph is what the resync's issue list answers, with each issue's open
+	// blockers. Nil fails the list. Issue's labels are added to its own entry.
+	Graph         []github.Issue
+	GraphBlockers map[int][]github.Issue
 	// FailAt fails the write of that number, once. With Lost the write takes
 	// effect and only its response is lost.
 	FailAt int
@@ -103,7 +108,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
 		vars := body["variables"].(map[string]any)
-		if _, ok := vars["ref"]; !ok { // the resync's issue list, which no test answers
+		if _, ok := vars["ref"]; !ok { // the resync's issue list
+			if st.Graph != nil {
+				out(map[string]any{"data": g.issueList(st)})
+				return
+			}
 			http.Error(w, "unexpected issue list", http.StatusNotFound)
 			return
 		}
@@ -184,6 +193,32 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// issueList answers github.Client.OpenIssueGraph's query.
+func (g fakeGitHub) issueList(st *ghState) map[string]any {
+	node := func(i github.Issue) map[string]any {
+		if i.Number == st.Issue.Number {
+			i.Labels = append(slices.Clone(i.Labels), st.Issue.Labels...)
+		}
+		return map[string]any{
+			"fullDatabaseId": strconv.Itoa(i.Number), "number": i.Number, "title": i.Title, "state": "OPEN",
+			"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
+			"labels":                   map[string]any{"nodes": i.Labels},
+			"issueDependenciesSummary": map[string]any{"blockedBy": len(st.GraphBlockers[i.Number])},
+		}
+	}
+	nodes := []map[string]any{}
+	for _, i := range st.Graph {
+		blockers := []map[string]any{}
+		for _, b := range st.GraphBlockers[i.Number] {
+			blockers = append(blockers, node(b))
+		}
+		n := node(i)
+		n["blockedBy"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": blockers}
+		nodes = append(nodes, n)
+	}
+	return map[string]any{"repository": map[string]any{"issues": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}
+}
+
 // observe answers github.Client.Observe's query in GraphQL's terms.
 func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	actor := func(login string) map[string]any { return map[string]any{"__typename": "User", "login": login} }
@@ -200,12 +235,19 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
 	i := st.Issue
+	blockers := []map[string]any{}
+	for _, b := range st.Blockers {
+		blockers = append(blockers, map[string]any{
+			"fullDatabaseId": strconv.Itoa(b.Number), "number": b.Number, "title": b.Title,
+			"state": strings.ToUpper(b.State), "author": actor(b.User.Login), "labels": labels(b.Labels),
+		})
+	}
 	repo := map[string]any{
 		"issue": map[string]any{
 			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
 			"state": strings.ToUpper(i.State), "author": actor(i.User.Login), "labels": labels(i.Labels),
-			"issueDependenciesSummary": map[string]any{"blockedBy": 0},
-			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
+			"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
+			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": blockers},
 			"comments":                 comments(i.Number),
 		},
 		"ref": nil,

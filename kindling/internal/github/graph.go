@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number title state author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy } repository { nameWithOwner }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
@@ -62,7 +62,10 @@ type gqlIssue struct {
 		PageInfo gqlPage    `json:"pageInfo"`
 		Nodes    []gqlIssue `json:"nodes"`
 	} `json:"blockedBy"`
-	Comments gqlComments `json:"comments"`
+	Comments   gqlComments `json:"comments"`
+	Repository struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"repository"`
 }
 
 func (g gqlIssue) issue() (Issue, error) {
@@ -70,8 +73,13 @@ func (g gqlIssue) issue() (Issue, error) {
 	if err != nil {
 		return Issue{}, fmt.Errorf("issue %d id %q: %w", g.Number, g.FullDatabaseID, err)
 	}
+	repositoryURL := ""
+	if r := g.Repository.NameWithOwner; r != "" {
+		repositoryURL = "/repos/" + r
+	}
 	return Issue{
-		ID: id, Number: g.Number, Title: g.Title, Body: g.Body,
+		RepositoryURL: repositoryURL,
+		ID:            id, Number: g.Number, Title: g.Title, Body: g.Body,
 		State: strings.ToLower(g.State), User: g.Author.user(), Labels: g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
 	}, nil
@@ -272,11 +280,10 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 
 	// headRefName matches a branch of that name in any fork; only this
 	// repository's branch is the issue's.
-	owner, _, _ := strings.Cut(c.Repo, "/")
 	var prs []PR
 	comments := map[int]gqlComments{}
 	for _, p := range resp.Repository.PullRequests.Nodes {
-		if p.HeadOwner == nil || !strings.EqualFold(p.HeadOwner.Login, owner) {
+		if p.HeadOwner == nil || !c.owns(p.HeadOwner.Login) {
 			continue
 		}
 		pr := PR{

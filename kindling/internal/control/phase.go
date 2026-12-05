@@ -51,6 +51,8 @@ type observed struct {
 	// change, and asked when they have since commented on the PR.
 	ready bool
 	asked bool
+	// stalls are what the latest resync found to raise on the issue.
+	stalls []Statement
 }
 
 type actionKind int
@@ -143,6 +145,11 @@ func derive(o observed, limits config.Limits) action {
 	switch {
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
+	// The report is as old as the last resync, so the issue must still be
+	// blocked. A stall is the maintainer's to clear and is never triaged.
+	case o.pr == nil && len(o.blockedBy) > 0 && o.unraised() != nil:
+		st := o.unraised()
+		return action{kind: actEscalate, reason: st.Summary, statement: st}
 	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	}
@@ -157,6 +164,17 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+// unraised returns the first of the issue's stalls it was never held for, or
+// nil.
+func (o observed) unraised() *Statement {
+	for _, st := range o.stalls {
+		if !o.ledger.raised(st.Key) {
+			return &st
+		}
+	}
+	return nil
 }
 
 // triageable reports whether triage may still decide a stop. An issue triage

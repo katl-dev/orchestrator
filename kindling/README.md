@@ -43,7 +43,7 @@ and each configured harness installed from Nix and signed in. It logs to
 stdout. While it runs:
 
 ```
-kindling status -config kindling/kindling.toml   # what each issue is waiting for
+kindling status -config kindling/kindling.toml   # what each issue waits for, and what stalls
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
 
@@ -126,6 +126,41 @@ the resolver or the fixer, and gives it up when that attempt ends. A job that
 waits for a slot partway through gets the next free one before any issue
 waiting to start, and waiting jobs are served in the order above. `kindling
 status` lists a running rebase, and `slots_used` counts held slots only.
+
+## Dead ends and cycles
+
+Each resync also looks for what keeps the selection from ever progressing. Only
+a selected issue with no pull request waits on its blockers here.
+
+A dead end is an open blocker kindling will not work, reached from a selected
+issue directly or through other selected issues. A blocker kindling works, with
+a job in flight, in CI or waiting for your merge is not one. A blocker in another
+repository is always a dead end, cleared by doing it by hand. The first row that
+applies names it:
+
+| The blocker | What clears it |
+| --- | --- |
+| Carries a label in `issues.exclude` | Remove the label |
+| Was opened by someone outside `issues.authors` | Do it by hand and close it |
+| Is Action needed | Resolve the hold and remove the label |
+| Is a spike (`issues.spike_label`, `kind/spike`) and not selected | Do it by hand and close it |
+| Is a design issue (`issues.design_kind`, `kind/design`) without `issues.design_label` | Add `issues.design_label` |
+| Lacks a label in `issues.labels` | Remove the blocked-by link |
+
+A cycle is a set of selected issues that each wait on another of them.
+
+`kindling status` lists both, grouped by dead end, and says `Stalled` when no
+selected issue is ready and nothing is in flight; the log says each once.
+Kindling makes the lowest-numbered selected issue a dead end holds up, or the
+lowest-numbered issue in a cycle, Action needed, with one statement per dead end
+naming everything it holds up. A dead end that is itself Action needed is only
+reported, because its hold already told you. Nothing is written on the dead end.
+Removing the label says you mean the wait, and kindling does not raise that dead
+end or cycle on that issue again. If a lower-numbered issue later comes to wait
+on the same dead end, it is raised on that issue too. A pass that cannot read
+every blocker keeps the previous report and raises nothing. Before raising,
+kindling reads the graph again, and raises only what it still shows. A title
+whose author is outside `issues.authors` is not quoted in the statement.
 
 ## Tracker tools
 

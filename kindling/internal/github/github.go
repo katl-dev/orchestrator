@@ -63,6 +63,9 @@ type Issue struct {
 	State  string  `json:"state"`
 	User   User    `json:"user"`
 	Labels []Label `json:"labels"`
+	// RepositoryURL ends in the owner and name of the issue's repository, which
+	// a dependency need not share with the issue it blocks.
+	RepositoryURL string `json:"repository_url"`
 	// Set when the issue is a pull request; the issues API returns both.
 	PullRequest  *IssuePR     `json:"pull_request"`
 	Dependencies Dependencies `json:"issue_dependencies_summary"`
@@ -86,6 +89,12 @@ func (i Issue) HasLabel(name string) bool {
 	return false
 }
 
+// InRepo reports whether the issue belongs to repo, owner/name. One read with
+// no repository is taken to.
+func (i Issue) InRepo(repo string) bool {
+	return i.RepositoryURL == "" || strings.HasSuffix(strings.ToLower(i.RepositoryURL), "/repos/"+strings.ToLower(repo))
+}
+
 type User struct {
 	Login string `json:"login"`
 }
@@ -103,6 +112,11 @@ type PR struct {
 	Head   struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
+		// Repo is the head's repository, as REST lists it; a deleted fork has
+		// none.
+		Repo struct {
+			Owner User `json:"owner"`
+		} `json:"repo"`
 	} `json:"head"`
 	MergedAt *string `json:"merged_at"`
 	HTMLURL  string  `json:"html_url"`
@@ -284,9 +298,30 @@ func choosePR(prs []PR) *PR {
 	return found
 }
 
-// OpenPRs lists the open pull requests.
+// OpenPRs lists the open pull requests from this repository's branches. A
+// fork's branch of the same name is none of them.
 func (c *Client) OpenPRs(ctx context.Context) ([]PR, error) {
-	return list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
+	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
+	return slices.DeleteFunc(prs, func(p PR) bool { return !c.owns(p.Head.Repo.Owner.Login) }), err
+}
+
+// owns reports whether a head repository's owner is this repository's.
+func (c *Client) owns(login string) bool {
+	owner, _, _ := strings.Cut(c.Repo, "/")
+	return strings.EqualFold(login, owner)
+}
+
+// Repository returns the owner/name of the issue's repository, or "" when it
+// was read with none.
+func (i Issue) Repository() string {
+	_, repo, _ := strings.Cut(i.RepositoryURL, "/repos/")
+	return repo
+}
+
+// EditComment rewrites a comment. Repeating it is a no-op.
+func (c *Client) EditComment(ctx context.Context, id int64, body string) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", c.Repo, id), map[string]any{"body": body})
+	return err
 }
 
 // PR reads one pull request, including its mergeability.

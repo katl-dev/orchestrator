@@ -3,7 +3,6 @@ package control
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -46,20 +45,45 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 	return b.String(), nil
 }
 
-// findStatement returns the statement comment by author raised by the ledger
-// entry started at raised, or nil.
-func findStatement(comments []github.Comment, author string, raised time.Time) (*Statement, github.Comment, error) {
+// postedStatement is a statement as one of the issue's comments holds it.
+type postedStatement struct {
+	Statement
+	comment int64
+}
+
+// postedStatements returns the statement comments by author, oldest first.
+func postedStatements(comments []github.Comment, author string) ([]postedStatement, error) {
+	var all []postedStatement
 	for _, c := range comments {
 		found, err := findMarker[Statement]([]github.Comment{c}, author, kindStatement)
 		if err != nil {
-			return nil, c, err
+			return nil, err
 		}
-		if found != nil && found.Raised.Equal(raised) {
+		if found != nil {
 			found.URL = c.HTMLURL
-			return found, c, nil
+			all = append(all, postedStatement{Statement: *found, comment: c.ID})
 		}
 	}
-	return nil, github.Comment{}, nil
+	return all, nil
+}
+
+// lastTried returns the statement most recently written to be applied among
+// those match accepts, or nil.
+func lastTried(all []postedStatement, match func(Statement) bool) *postedStatement {
+	var last *postedStatement
+	for i := range all {
+		if p := &all[i]; match(p.Statement) && (last == nil || !p.Tried.Before(last.Tried)) {
+			last = p
+		}
+	}
+	return last
+}
+
+// sameFacts reports whether two statements tell the maintainer the same, from
+// the same ledger state.
+func (st Statement) sameFacts(o Statement) bool {
+	return st.Cause == o.Cause && st.Key == o.Key && st.Raised.Equal(o.Raised) && st.Category == o.Category &&
+		st.Summary == o.Summary && st.Blocks == o.Blocks && st.Why == o.Why && st.Do == o.Do
 }
 
 // fixedStatement fills the template for a cause from facts kindling holds. The
@@ -69,9 +93,12 @@ func findStatement(comments []github.Comment, author string, raised time.Time) (
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
 //   - upgrade: the reason recorded for the old hold, or ""
+//   - dead-end and cycle: the summary, what blocks, why, and what to do
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
+	case causeDeadEnd, causeCycle:
+		st.Summary, st.Blocks, st.Why, st.Do = facts[0], facts[1], facts[2], facts[3]
 	case causeNeed:
 		st.Summary = "an answer to an agent's question"
 		st.Why = "The agent could not continue without an answer, and triage may not decide this one."

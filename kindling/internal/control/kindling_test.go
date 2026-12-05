@@ -121,14 +121,18 @@ func TestFinishesUnselectedIssues(t *testing.T) {
 // like any other idle state.
 func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "no open issue is selected") {
 		t.Errorf("with no issues:\n%s", &out)
 	}
 
 	for _, n := range []int{3, 4} {
-		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil)
+		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}},
+			[]github.Issue{{Number: 13, Title: "Later"}}, map[int]string{13: "carries `kindling/skip`"})
+	}
+	if got := s.status[3].Reason; got != "blocked by #13 (Later; not worked: carries `kindling/skip`)" {
+		t.Errorf("reason = %q", got)
 	}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "every selected issue is blocked") || !strings.Contains(out.String(), "blocked=2") {

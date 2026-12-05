@@ -14,6 +14,13 @@ slots = 2 # agent jobs running at once
 # kindling/skip to keep kindling off it.
 labels = ["kind/task"]
 exclude = ["kindling/skip"]
+# An open issue with design_label that blocks a selected one is worked too, by
+# the designer. design_kind marks a design issue whether or not kindling may
+# work it, and spike_label a spike, which kindling does not work yet; both only
+# name why a blocker is a dead end.
+design_label = "kind/design"
+design_kind = "kind/design"
+spike_label = "kind/spike"
 # Whose issues and comments may reach a model. Empty means only the gh user the
 # kindling runs as.
 authors = []

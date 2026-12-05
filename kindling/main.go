@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -155,7 +156,38 @@ func status(configPath string) error {
 		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, is.Action, j, is.Spend, is.Reason)
 	}
 	_, _ = fmt.Fprintf(w, "\t\ttotal\t$%.2f\t\n", total)
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	printStalls(os.Stdout, st)
+	return nil
+}
+
+// printStalls writes what keeps the selection from progressing, if anything.
+func printStalls(w io.Writer, st control.Status) {
+	if st.Stalled {
+		_, _ = fmt.Fprintln(w, "\nStalled: no selected issue is ready and nothing is in flight.")
+	}
+	if len(st.DeadEnds) > 0 {
+		_, _ = fmt.Fprintln(w, "\nDead ends:")
+	}
+	for _, d := range st.DeadEnds {
+		holds := make([]string, len(d.Holds))
+		for i, n := range d.Holds {
+			holds[i] = fmt.Sprintf("#%d", n)
+		}
+		_, _ = fmt.Fprintf(w, "%s %s: %s. Holds up %s. To clear it: %s.", d.Name(), d.Title, d.Reason, strings.Join(holds, ", "), d.Action)
+		if d.Raise != 0 {
+			_, _ = fmt.Fprintf(w, " Raised on #%d.", d.Raise)
+		}
+		_, _ = fmt.Fprintln(w)
+	}
+	if len(st.Cycles) > 0 {
+		_, _ = fmt.Fprintln(w, "\nCycles:")
+	}
+	for _, c := range st.Cycles {
+		_, _ = fmt.Fprintln(w, c.Text)
+	}
 }
 
 func resync(configPath string) error {

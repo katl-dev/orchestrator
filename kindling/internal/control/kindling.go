@@ -59,6 +59,15 @@ type Kindling struct {
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
 	rankMu sync.Mutex
 	ranks  map[int]rankKey // the order issues take slots in, as last resynced
+
+	// Runtime state of the stall report, rebuilt by resync.
+	stalls        stallReport
+	logged        map[string]string // what was last logged of each dead end and cycle
+	stalledLogged bool
+	raisedKeys    map[string]bool // a cache of ledgers, to save reads
+	// noHold holds the issues last seen with no hold awaiting its release. An
+	// idle issue outside it is reconciled, since only that records a release.
+	noHold map[int]bool
 }
 
 // hardStopGrace bounds how long Run waits for jobs after the hard stop.
@@ -234,37 +243,38 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 	}
 }
 
-// resync queues every selected issue. The queue deduplicates, so a resync
-// during a burst of job completions adds no work.
-func (s *Kindling) resync(ctx context.Context) {
+// selectionGraph is what one pass reads of the selection and its blockers.
+type selectionGraph struct {
+	listed     []github.Issue
+	selected   map[int]bool
+	blockersOf map[int][]github.Issue
+	withPR     map[int]bool
+	complete   bool // every blocker was read
+}
+
+// readGraph reads the open issues carrying the selecting labels, the design
+// issues that block them, their open blockers and which have a pull request.
+func (s *Kindling) readGraph(ctx context.Context) (selectionGraph, error) {
+	g := selectionGraph{selected: map[int]bool{}, withPR: map[int]bool{}, complete: true}
 	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
-	if err != nil && ctx.Err() != nil {
-		return // interrupted by the drain or the hard stop
-	}
 	if err != nil {
-		s.log.Error("list issues", "err", err)
-		return
+		return g, fmt.Errorf("list issues: %w", err)
 	}
 	prs, err := s.gh.OpenPRs(ctx)
 	if err != nil {
-		s.log.Error("list pull requests", "err", err)
-		return
+		return g, fmt.Errorf("list pull requests: %w", err)
 	}
-	selected := map[int]bool{}
-	withPR := map[int]bool{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
-			withPR[n] = true
+			g.withPR[n] = true
 		}
 	}
-	var chosen, ready []github.Issue
-	blockedBy := map[int][]int{}
 	// The list grows while it is walked: a design issue blocking a selected
 	// issue joins it, and may itself be blocked by another design.
 	for k := 0; k < len(issues); k++ {
 		i := issues[k]
-		selected[i.Number] = s.selects(i)
-		if !selected[i.Number] {
+		g.selected[i.Number] = s.selects(i)
+		if !g.selected[i.Number] {
 			continue
 		}
 		// A design issue that joined the list was not read with its blockers.
@@ -272,35 +282,101 @@ func (s *Kindling) resync(ctx context.Context) {
 		if i.Dependencies.BlockedBy > 0 && !read {
 			if blockers, err = s.openBlockers(ctx, i.Number); err != nil {
 				s.log.Error("list blockers", "issue", i.Number, "err", err)
+				g.complete = false
 			}
+			blockersOf[i.Number] = blockers
 		}
 		for _, b := range blockers {
-			if b.HasLabel(s.cfg.Issues.DesignLabel) && !slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == b.Number }) {
+			if b.InRepo(s.cfg.Repo) && b.HasLabel(s.cfg.Issues.DesignLabel) && !slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == b.Number }) {
 				issues = append(issues, b)
 			}
 		}
+	}
+	g.listed, g.blockersOf = issues, blockersOf
+	return g, nil
+}
+
+// resync queues every selected issue. The queue deduplicates, so a resync
+// during a burst of job completions adds no work.
+func (s *Kindling) resync(ctx context.Context) {
+	g, err := s.readGraph(ctx)
+	if err != nil && ctx.Err() != nil {
+		return // interrupted by the drain or the hard stop
+	}
+	if err != nil {
+		s.suspendRaising()
+		s.log.Error("resync", "err", err)
+		return
+	}
+	var chosen, ready []github.Issue
+	blockedBy := map[int][]int{}
+	var idle []github.Issue
+	for _, i := range g.listed {
+		if !g.selected[i.Number] {
+			continue
+		}
 		chosen = append(chosen, i)
-		for _, b := range blockers {
+		for _, b := range g.blockersOf[i.Number] {
 			blockedBy[i.Number] = append(blockedBy[i.Number], b.Number)
 		}
-		if idleUntilUnblocked(i, withPR[i.Number]) {
-			s.setBlocked(i, blockers)
-			continue
+		if i.HasLabel(labelActionNeeded) || i.HasLabel(labelStuck) {
+			s.noteHold(i.Number, true)
+		}
+		if idleUntilUnblocked(i, g.withPR[i.Number]) {
+			idle = append(idle, i)
+			if s.knownUnheld(i.Number) {
+				continue
+			}
 		}
 		ready = append(ready, i)
 	}
 	// Ranked before anything is queued, so the queue never orders by stale keys.
-	s.setRanks(rankKeys(chosen, withPR, blockedBy, s.cfg.Issues.PriorityLabels))
+	s.setRanks(rankKeys(chosen, g.withPR, blockedBy, s.cfg.Issues.PriorityLabels))
+	queued := len(ready) > 0
 	for _, i := range ready {
 		s.queue.add(i.Number)
 	}
-	queued := len(ready) > 0
-	s.finishUnselected(selected)
+	s.finishUnselected(g.selected)
+	// A report from part of the graph would name only some of what a dead end
+	// holds up, in a statement that is posted once. The last one stands.
+	if g.complete {
+		s.recordStalls(s.stallsOf(g.listed, g.selected, g.blockersOf, g.withPR))
+	} else {
+		s.suspendRaising()
+	}
+	s.mu.Lock()
+	notes := s.stalls.blockerNotes
+	s.mu.Unlock()
+	for _, i := range idle {
+		s.setBlocked(i, g.blockersOf[i.Number], notes)
+	}
+	// An idle issue is otherwise never reconciled.
+	for _, n := range s.unraisedStalls() {
+		s.queue.add(n)
+		queued = true
+	}
 	// The main loop checks for idleness only after reconciling, so a resync
 	// that queues nothing, as when every issue is blocked, checks here.
 	if !queued && s.queue.len() == 0 {
 		s.logIfIdle()
 	}
+}
+
+// noteHold records whether issue n may have a hold whose release is not yet in
+// its ledger.
+func (s *Kindling) noteHold(n int, held bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noHold == nil {
+		s.noHold = map[int]bool{}
+	}
+	s.noHold[n] = !held
+}
+
+func (s *Kindling) knownUnheld(n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noHold[n]
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
@@ -327,7 +403,7 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	}
 }
 
-func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue) {
+func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, notes map[int]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[i.Number] != nil {
@@ -337,7 +413,15 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue) {
 	if len(blockers) > 0 {
 		names := make([]string, len(blockers))
 		for k, b := range blockers {
-			names[k] = fmt.Sprintf("#%d (%s)", b.Number, b.Title)
+			name := b.Title
+			if note := notes[b.Number]; note != "" && b.InRepo(s.cfg.Repo) {
+				name += "; not worked: " + note
+			}
+			ref := fmt.Sprintf("#%d", b.Number)
+			if !b.InRepo(s.cfg.Repo) {
+				ref = b.Repository() + ref
+			}
+			names[k] = fmt.Sprintf("%s (%s)", ref, name)
 		}
 		reason = "blocked by " + strings.Join(names, ", ")
 	}
@@ -354,17 +438,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue) {
 // selects reports whether kindling works on an issue the label query
 // returned: GitHub filters by the required labels, and kindling applies the
 // rest.
-func (s *Kindling) selects(i github.Issue) bool {
-	if !slices.Contains(s.authors, i.User.Login) {
-		return false
-	}
-	for _, l := range s.cfg.Issues.Exclude {
-		if i.HasLabel(l) {
-			return false
-		}
-	}
-	return true
-}
+func (s *Kindling) selects(i github.Issue) bool { return s.unselected(i) == nil }
 
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
@@ -380,9 +454,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	// The maintainer may have excluded the issue since it was queued.
+	if w := s.unselected(o.issue); w != nil && w.kind == notWorkedExcluded {
+		s.setStatus(o, action{kind: actNone, reason: w.reason()}, nil)
+		return nil
+	}
 	if o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
+	s.noteHold(n, o.ledger.escalated() || o.issue.HasLabel(labelActionNeeded) || o.issue.HasLabel(labelStuck))
+	s.noteRaised(o)
 	if err := s.showMaintainerMerge(ctx, o); err != nil {
 		return err
 	}
@@ -401,7 +482,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actRelease:
 		return s.release(ctx, o)
 	case actEscalate:
-		return s.handOver(ctx, o, *act.statement)
+		st := act.statement
+		if st.Key != "" {
+			if st, err = s.confirmStall(ctx, n, st.Key); err != nil || st == nil {
+				return err
+			}
+		}
+		return s.handOver(ctx, o, *st)
 	case actUnblock:
 		return s.unblock(ctx, o)
 	case actTriage:
@@ -602,6 +689,10 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, err
 	}
 	o.issue, o.branchHead = v.Issue, v.BranchHead
+	// The maintainer may have excluded the issue since the report was made.
+	if s.unselected(o.issue) == nil {
+		o.stalls = s.stallsFor(n)
+	}
 	o.author = config.RoleImplementer
 	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
 		o.author = config.RoleDesigner
@@ -851,12 +942,19 @@ type Status struct {
 	SlotsUsed int          `json:"slots_used"`
 	Draining  bool         `json:"draining"`
 	Issues    []IssueState `json:"issues"`
+	// Stalled says that no selected issue is ready and nothing is in flight.
+	Stalled  bool           `json:"stalled"`
+	DeadEnds []DeadEndState `json:"dead_ends"`
+	Cycles   []CycleState   `json:"cycles"`
 }
 
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining}
+	st := Status{
+		Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining,
+		Stalled: s.stalled(), DeadEnds: s.stalls.deadEnds, Cycles: s.stalls.cycles,
+	}
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
 			is.Job = j

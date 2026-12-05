@@ -135,3 +135,15 @@ func TestTokenFromGhWhenGoGhFindsNone(t *testing.T) {
 		t.Errorf("Authorization = %q, want gh's token", auth)
 	}
 }
+
+// A fork may name its branch as an issue's, which must not pass for it.
+func TestOpenPRsLeavesOutForks(t *testing.T) {
+	c := newTestClient(t, func(*http.Request) *http.Response {
+		return jsonResponse(200, `[{"number":1,"head":{"repo":{"owner":{"login":"O"}}}},
+		  {"number":2,"head":{"repo":{"owner":{"login":"someone"}}}},{"number":3,"head":{"repo":null}}]`, nil)
+	})
+	prs, err := c.OpenPRs(context.Background())
+	if err != nil || len(prs) != 1 || prs[0].Number != 1 {
+		t.Errorf("prs = %+v, %v", prs, err)
+	}
+}
