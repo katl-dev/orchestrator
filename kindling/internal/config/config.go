@@ -23,6 +23,7 @@ type Config struct {
 	Issues    Issues              `toml:"issues"`
 	Limits    Limits              `toml:"limits"`
 	Commands  Commands            `toml:"commands"`
+	Self      Self                `toml:"self"`
 	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
 	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
 	Roles     map[string]RoleSpec `toml:"roles"`
@@ -41,7 +42,21 @@ type Issues struct {
 	// Authors whose issues and comments may reach a model. Empty means only
 	// the gh user kindling runs as.
 	Authors []string `toml:"authors"`
+	// DesignLabel marks design issues. An open one that blocks a selected
+	// issue is worked on too, by the designer in place of the implementer.
+	DesignLabel string `toml:"design_label"`
 }
+
+// Self describes kindling's own code in the target repository.
+type Self struct {
+	// Paths hold kindling; a pull request that changes one is merged only by
+	// the maintainer. Load always includes "kindling/".
+	Paths []string `toml:"paths"`
+}
+
+// selfPath cannot be configured away: kindling runs outside the sandbox with
+// the maintainer's sign-in.
+const selfPath = "kindling/"
 
 type Limits struct {
 	Rounds   int `toml:"rounds"`   // check and fix rounds within one attempt
@@ -51,6 +66,9 @@ type Limits struct {
 	ReviewRounds   int      `toml:"review_rounds"`
 	Designs        int      `toml:"designs"`         // architect attempts per issue before it is stuck
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
+	// Triages is how many times a blocked issue is triaged before it is
+	// stuck; zero hands every blocked issue to the maintainer.
+	Triages int `toml:"triages"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -58,6 +76,9 @@ type Limits struct {
 type Commands struct {
 	Prepare []string `toml:"prepare"` // with network, before the agent starts
 	Check   []string `toml:"check"`   // without network
+	// Refresh runs with network after each implementer turn, before the
+	// checks, to fetch the dependencies the turn declared.
+	Refresh []string `toml:"refresh"`
 	// Fix commands rewrite the worktree mechanically, such as a formatter.
 	// They run without network before every check, so what they can repair
 	// never costs a model round; a fix command that fails is left for the
@@ -92,10 +113,12 @@ const (
 	RoleResolver    = "resolver"  // resolves rebase conflicts mechanically
 	RoleFixer       = "fixer"     // fixes a rebase that fails the checks, once
 	RoleRechecker   = "rechecker" // judges whether a review still holds after a mechanical rebase
+	RoleDesigner    = "designer"  // the implementer of a design issue
+	RoleTriager     = "triager"   // decides what unblocks an issue that cannot proceed
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect, RoleResolver, RoleFixer, RoleRechecker}
+var roles = []string{RoleImplementer, RoleReviewer, RoleArchitect, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
 
 type Duration struct{ time.Duration }
 
@@ -111,13 +134,17 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, Designs: 2, AttemptTimeout: Duration{45 * time.Minute}},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, Designs: 2, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
+		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
 	c.StateDir = expandHome(c.StateDir)
+	if !slices.Contains(c.Self.Paths, selfPath) {
+		c.Self.Paths = append(c.Self.Paths, selfPath)
+	}
 	for name, h := range c.Harnesses {
 		h.Auth = expandHome(h.Auth)
 		c.Harnesses[name] = h
@@ -149,6 +176,12 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	}
 	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.Designs < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
+	}
+	for _, p := range c.Self.Paths {
+		// A leading colon is git pathspec magic, which can exclude paths.
+		if p == "" || strings.HasPrefix(p, ":") {
+			return fmt.Errorf("self.paths: %q is not a path", p)
+		}
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

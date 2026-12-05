@@ -163,6 +163,15 @@ func conflictMarkers(dir string, files []string) ([]string, error) {
 	return found, nil
 }
 
+// changes lists what head's change against its merge base with base touches
+// under paths. Renames are not followed, so moving a file out of a path
+// touches it.
+func (w *workspace) changes(ctx context.Context, base, head string, paths []string) ([]string, error) {
+	args := append([]string{"diff", "--name-only", "-z", "--no-renames", base + "..." + head, "--"}, paths...)
+	out, err := w.git(ctx, w.mirror(), nil, args...)
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
+}
+
 // remoteHead returns the commit branch points at on GitHub, or "" when the
 // branch does not exist.
 func (w *workspace) remoteHead(ctx context.Context, branch string) (string, error) {

@@ -180,16 +180,31 @@ func (s *Kindling) resync(ctx context.Context) {
 			withPR[n] = true
 		}
 	}
-	for _, i := range issues {
+	// The list grows while it is walked: a design issue blocking a selected
+	// issue joins it, and may itself be blocked by another design.
+	for k := 0; k < len(issues); k++ {
+		i := issues[k]
 		selected[i.Number] = s.selects(i)
-		switch {
-		case !selected[i.Number]:
-		case idleUntilUnblocked(i, withPR[i.Number]):
-			s.setBlocked(i)
-		default:
-			s.queue.add(i.Number)
-			queued = true
+		if !selected[i.Number] {
+			continue
 		}
+		var blockers []github.Issue
+		if i.Dependencies.BlockedBy > 0 {
+			if blockers, err = s.openBlockers(ctx, i.Number); err != nil {
+				s.log.Error("list blockers", "issue", i.Number, "err", err)
+			}
+			for _, b := range blockers {
+				if b.HasLabel(s.cfg.Issues.DesignLabel) && !slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == b.Number }) {
+					issues = append(issues, b)
+				}
+			}
+		}
+		if idleUntilUnblocked(i, withPR[i.Number]) {
+			s.setBlocked(i, blockers)
+			continue
+		}
+		s.queue.add(i.Number)
+		queued = true
 	}
 	s.finishUnselected(selected)
 	// The main loop checks for idleness only after reconciling, so a resync
@@ -203,8 +218,9 @@ func (s *Kindling) resync(ctx context.Context) {
 // closes, which the issue list already says, so reconciling it would read
 // GitHub only to wait again. Blockers gate only the start, so an issue with a
 // pull request is always reconciled; derive still checks the blockers itself.
+// A held issue is reconciled too, so that its hold is recorded or upgraded.
 func idleUntilUnblocked(i github.Issue, hasPR bool) bool {
-	return i.Dependencies.BlockedBy > 0 && !hasPR
+	return i.Dependencies.BlockedBy > 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
 }
 
 // finishUnselected marks every issue kindling no longer works on as finished,
@@ -215,22 +231,33 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for n, st := range s.status {
-		if !selected[n] && s.running[n] == nil && st.Action != actNone.String() {
+		if !selected[n] && s.running[n] == nil && (st.Action != actNone.String() || st.Reason == reasonActionNeeded) {
 			st.Action, st.Reason, st.Updated = actNone.String(), "no longer open and selected", time.Now()
 			s.status[n] = st
 		}
 	}
 }
 
-func (s *Kindling) setBlocked(i github.Issue) {
+func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[i.Number] != nil {
 		return
 	}
+	reason := fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy)
+	if len(blockers) > 0 {
+		names := make([]string, len(blockers))
+		for k, b := range blockers {
+			names[k] = fmt.Sprintf("#%d (%s)", b.Number, b.Title)
+		}
+		reason = "blocked by " + strings.Join(names, ", ")
+	}
+	if prev := s.status[i.Number]; prev.Reason != reason {
+		s.log.Info("blocked", "issue", i.Number, "reason", reason)
+	}
 	s.status[i.Number] = IssueState{
 		Number: i.Number, Title: i.Title, Action: actWait.String(),
-		Reason: fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy),
+		Reason: reason,
 		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
 	}
 }
@@ -264,6 +291,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	if err := s.showMaintainerMerge(ctx, o); err != nil {
+		return err
+	}
 	act := derive(o, s.cfg.Limits)
 	if s.setStatus(o, act, nil) {
 		s.log.Info("next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
@@ -272,15 +302,18 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	switch act.kind {
 	case actNone, actWait:
 		return nil
-	case actHold:
-		return s.ensureStuckRecorded(ctx, n, "labelled "+labelStuck)
-	case actStuck:
-		// The label goes first: once it is set, every later reconcile holds the
-		// issue, and actHold completes the ledger if this one stops here.
-		if err := s.gh.AddLabel(ctx, n, labelStuck); err != nil {
-			return err
-		}
-		return s.ensureStuckRecorded(ctx, n, act.reason)
+	case actAskMerge:
+		return s.askMerge(ctx, o)
+	case actRecordHold:
+		return s.recordHold(ctx, n)
+	case actRelease:
+		return s.release(ctx, o)
+	case actEscalate:
+		return s.handOver(ctx, o, *act.statement)
+	case actUnblock:
+		return s.unblock(ctx, o)
+	case actTriage:
+		return s.start(ctx, o, act, "triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
 	case actMerge:
 		// Inline rather than a job, because the queue reconciles one issue at
 		// a time: the next issue's observation sees the default branch this
@@ -381,6 +414,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if o.plan, err = latestPlan(comments, s.self); err != nil {
 		return o, err
 	}
+	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	if o.branchHead, err = s.ws.remoteHead(ctx, branchName(n)); err != nil {
 		return o, err
 	}
@@ -388,16 +422,16 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if err != nil {
 		return o, err
 	}
-	if pr == nil || (pr.State != "open" && !pr.Merged) {
-		blockers, err := s.gh.BlockedBy(ctx, n)
+	if pr == nil || !pr.Merged {
+		blockers, err := s.openBlockers(ctx, n)
 		if err != nil {
 			return o, err
 		}
 		for _, b := range blockers {
-			if b.State == "open" {
-				o.blockedBy = append(o.blockedBy, b.Number)
-			}
+			o.blockedBy = append(o.blockedBy, b.Number)
 		}
+	}
+	if pr == nil || (pr.State != "open" && !pr.Merged) {
 		return o, nil
 	}
 	o.pr = pr
@@ -415,6 +449,15 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		if o.behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
 			return o, err
 		}
+		// Fetched first: against a stale default branch, a change that undoes
+		// newer work would not show. An error here stops the merge.
+		if err := s.ws.sync(ctx); err != nil {
+			return o, err
+		}
+		if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
+			return o, err
+		}
+
 	}
 	prComments, err := s.gh.Comments(ctx, pr.Number)
 	if err != nil {
@@ -426,12 +469,90 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if len(o.reviews) > 0 {
 		o.review = &o.reviews[len(o.reviews)-1]
 	}
+	if err := s.observeReady(&o, prComments); err != nil {
+		return o, err
+	}
 	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
 		return o, err
 	}
 	o.ci, o.ciFailed = summariseCI(runs)
 	return o, nil
+}
+
+// observeReady reads whether the maintainer was asked to merge the head's
+// change, and whether they have commented on the PR since.
+func (s *Kindling) observeReady(o *observed, prComments []github.Comment) error {
+	author := o.ledger.authorStarted(o.pr.Head.SHA)
+	for _, c := range prComments {
+		found, err := findMarker[ready]([]github.Comment{c}, s.self, kindReady)
+		if err != nil {
+			return err
+		}
+		if found == nil || !found.Author.Equal(author) {
+			continue
+		}
+		o.ready = true
+		o.asked = slices.ContainsFunc(prComments, func(later github.Comment) bool {
+			return s.admitted(later) && later.CreatedAt.After(c.CreatedAt) && later.CreatedAt.After(author)
+		})
+	}
+	return nil
+}
+
+// showMaintainerMerge makes the PR's label agree with its changed paths. Both
+// writes are already-set safe. A held issue is left alone.
+func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
+	if o.issue.State != "open" || o.issue.HasLabel(labelActionNeeded) || o.pr == nil || o.pr.State != "open" {
+		return nil
+	}
+	labelled := o.pr.HasLabel(labelMaintainerMerge)
+	switch {
+	case len(o.own) > 0 && !labelled:
+		return s.gh.AddLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	case len(o.own) == 0 && labelled:
+		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	}
+	return nil
+}
+
+// askMerge takes the PR out of draft and asks the maintainer to merge it, with
+// a new comment so that they are notified. derive calls for it only while the
+// PR holds no ready marker for the head's change, which detects a repeat. The
+// comment names no head, so it stays true across rebases.
+func (s *Kindling) askMerge(ctx context.Context, o observed) error {
+	if o.pr.Draft {
+		if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+			return err
+		}
+	}
+	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA)})
+	if err != nil {
+		return err
+	}
+	paths := make([]string, len(o.own))
+	for i, p := range o.own {
+		paths[i] = "`" + neutralise(p) + "`"
+	}
+	body := fmt.Sprintf(`**This pull request changes kindling and is ready for you to merge.** It is approved by `+"`%s`"+` and green. It changes these paths of kindling's own: %s.
+
+Kindling runs outside the sandbox with your sign-in, so it never merges a change to itself. It acts as you on GitHub, so GitHub offers you no approving review here: your merge is the approval. Kindling keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
+
+To accept it, squash-merge it:
+
+    gh pr merge %d --repo %s --squash
+
+The merge closes #%d. For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
+
+%s
+`, o.review.Profile, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, o.issue.Number, marker)
+	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
+	return s.gh.CreateComment(ctx, o.pr.Number, body)
+}
+
+func (s *Kindling) openBlockers(ctx context.Context, n int) ([]github.Issue, error) {
+	blockers, err := s.gh.BlockedBy(ctx, n)
+	return slices.DeleteFunc(blockers, func(b github.Issue) bool { return b.State != "open" }), err
 }
 
 // summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
@@ -478,22 +599,14 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindLedger), body)
 }
 
-// ensureStuckRecorded writes a stuck entry unless the ledger already ends with
-// one, so repeating it is a no-op.
-func (s *Kindling) ensureStuckRecorded(ctx context.Context, n int, reason string) error {
-	comments, err := s.gh.Comments(ctx, n)
+// stateBlocked keeps the issue's one comment on what triage did about it. A
+// repeat rewrites the same comment.
+func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
+	marker, err := encodeMarker(kindBlocked, struct{}{})
 	if err != nil {
 		return err
 	}
-	l, err := readLedger(comments, s.self)
-	if err != nil {
-		return err
-	}
-	if last := l.last(); last != nil && last.Outcome == outcomeStuck {
-		return nil
-	}
-	s.log.Warn("issue stuck; it needs the maintainer", "issue", n, "reason", reason)
-	return s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: reason, Started: time.Now()})
+	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindBlocked), text+"\n\n"+marker+"\n")
 }
 
 // setStatus records an issue's next step and reports whether it differs from
@@ -524,7 +637,7 @@ func (s *Kindling) logIfIdle() {
 	for _, n := range slices.Sorted(maps.Keys(s.status)) {
 		st := s.status[n]
 		switch {
-		case st.Action == actNone.String():
+		case st.Action == actNone.String() && st.Reason != reasonActionNeeded:
 		case st.Action == actWait.String() && strings.HasPrefix(st.Reason, "blocked by"):
 			blocked++
 		default:

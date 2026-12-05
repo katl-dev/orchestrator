@@ -9,8 +9,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-const labelStuck = "kindling/stuck"
-
 // maxHarnessFailures stops an issue whose attempts keep failing to run at all,
 // such as a reviewer whose harness is signed out, which no other limit counts.
 const maxHarnessFailures = 2
@@ -33,7 +31,7 @@ type observed struct {
 	// opens a new one.
 	pr         *github.PR
 	branchHead string // kindling branch's commit, or empty when it does not exist
-	blockedBy  []int  // open issues GitHub records as blocking this one; read only while there is no PR
+	blockedBy  []int  // open issues GitHub records as blocking this one; read until the PR merges
 	conflict   bool   // the open PR conflicts with its base
 	behind     bool   // the open PR's head lacks commits the default branch has
 	ledger     Ledger
@@ -42,6 +40,14 @@ type observed struct {
 	plan       *Plan    // the architect's latest plan, or nil
 	ci         ciState
 	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
+	spawned    bool         // triage opened this issue
+	// own lists the paths of kindling's own that the open PR changes. Any
+	// makes the PR the maintainer's to merge.
+	own []string
+	// ready is set when the maintainer has been asked to merge the head's
+	// change, and asked when they have since commented on the PR.
+	ready bool
+	asked bool
 }
 
 type actionKind int
@@ -49,8 +55,10 @@ type actionKind int
 const (
 	actNone       actionKind = iota // finished: nothing more to do
 	actWait                         // waiting on CI or the maintainer; resync looks again
-	actHold                         // the maintainer holds the issue with the stuck label
-	actStuck                        // hand the issue to the maintainer
+	actAskMerge                     // tell the maintainer a PR is theirs to merge
+	actRecordHold                   // the issue is labelled kindling/action-needed: record the hold
+	actEscalate                     // make the issue action needed
+	actRelease                      // the maintainer removed kindling/action-needed: record the release
 	actImplement                    // run the implementer, fresh or to fix the PR head
 	actOpenPR                       // the branch holds a finished attempt but no PR
 	actReview                       // run the reviewer on the PR head
@@ -59,10 +67,12 @@ const (
 	actDesign                       // run the architect to plan the fix of a rejected head
 	actReviewPlan                   // run the reviewer on the architect's plan
 	actRecheck                      // judge whether the review of a mechanically rebased head still holds
+	actTriage                       // run the triager on a stop it may decide
+	actUnblock                      // carry out the triager's decision
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "hold", "stuck", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck", "triage", "unblock"}[k]
 }
 
 type action struct {
@@ -72,6 +82,16 @@ type action struct {
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
+	statement *Statement // actEscalate: what to tell the maintainer
+}
+
+// reasonActionNeeded is the status of a held issue, which waits on the
+// maintainer although kindling does nothing with it.
+const reasonActionNeeded = "action needed: remove the " + labelActionNeeded + " label to continue"
+
+func escalation(cause, reason string, facts ...string) action {
+	st := fixedStatement(cause, facts...)
+	return action{kind: actEscalate, reason: reason, statement: &st}
 }
 
 // fixInput is what a fix attempt must address on the PR head.
@@ -79,6 +99,7 @@ type fixInput struct {
 	head   string
 	ci     []github.Job // failing CI jobs
 	review *Review      // blocking review of the head, or nil
+	asked  bool         // the maintainer asked for changes in a comment
 }
 
 // derive decides the next step for an issue from what GitHub holds. It is the
@@ -90,14 +111,97 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: "issue closed"}
 	case o.pr != nil && o.pr.Merged:
 		return action{kind: actNone, reason: fmt.Sprintf("PR #%d merged", o.pr.Number)}
+	// Nothing below may come before these: while the label is set kindling
+	// does nothing but complete the record of the hold.
+	case o.issue.HasLabel(labelActionNeeded) && !o.ledger.escalated():
+		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
+	case o.issue.HasLabel(labelActionNeeded):
+		return action{kind: actNone, reason: reasonActionNeeded}
+	case o.ledger.escalated():
+		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
 	case o.issue.HasLabel(labelStuck):
-		return action{kind: actHold, reason: "labelled " + labelStuck + "; remove the label to continue"}
+		return upgrade(o, limits)
 	}
+
+	last := o.ledger.last()
+	switch {
+	case last != nil && last.Role == config.RoleTriager:
+		return triaged(o, limits)
+	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	}
+	act := step(o, limits)
+	switch {
+	// The triager would meet the same broken harness.
+	case act.kind == actEscalate && act.statement.Cause != causeHarness && triageable(o, limits):
+		return action{kind: actTriage, reason: act.reason}
+	case act.kind == actMerge && len(o.own) > 0 && o.ready:
+		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
+	case act.kind == actMerge && len(o.own) > 0:
+		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
+	}
+	return act
+}
+
+// triageable reports whether triage may still decide a stop. An issue triage
+// opened is not triaged itself, so triage never builds a chain of its own
+// issues.
+func triageable(o observed, limits config.Limits) bool {
+	return !o.spawned && o.ledger.triages() < limits.Triages
+}
+
+// triaged follows the triager's latest attempt: its decision is carried out,
+// and a decision for the maintainer, or no decision, is handed over.
+func triaged(o observed, limits config.Limits) action {
+	last := o.ledger.last()
+	if last.Outcome != outcomeTriaged {
+		reason := "triage did not finish: " + last.Detail
+		return escalation(causeTriage, reason, stopReason(o, limits)+"\n\nTriage did not finish: "+last.Detail)
+	}
+	if last.Triage.Action == triageMaintainer {
+		return escalation(causeTriage, "triaged: "+last.Triage.Reason, last.Triage.Reason)
+	}
+	return action{kind: actUnblock, reason: "triaged: " + last.Triage.Reason}
+}
+
+// stopReason is why the issue stopped before it was triaged.
+func stopReason(o observed, limits config.Limits) string {
+	for n := len(o.ledger.Attempts); n > 0 && o.ledger.Attempts[n-1].Role == config.RoleTriager; n-- {
+		o.ledger.Attempts = o.ledger.Attempts[:n-1]
+	}
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
+		return last.Detail
+	}
+	return step(o, limits).reason
+}
+
+// upgrade moves an issue off the retired label. A hold kindling applied for a
+// reason triage may now decide is triaged, and the label goes when the decision
+// is carried out. Any other hold becomes action needed.
+func upgrade(o observed, limits config.Limits) action {
+	if o.ledger.derivedHold() {
+		switch last := o.ledger.last(); {
+		case last.Role == config.RoleTriager:
+			return triaged(o, limits)
+		case triageable(o, limits):
+			return action{kind: actTriage, reason: last.Detail}
+		}
+	}
+	reason := ""
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
+		reason = last.Detail
+	}
+	return escalation(causeUpgrade, "upgrading the "+labelStuck+" hold", reason)
+}
+
+// step is derive before triage: what the issue's own history calls for.
+func step(o observed, limits config.Limits) action {
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeBlocked {
-		return action{kind: actStuck, reason: "the " + last.Role + " asks: " + last.Detail}
+		return escalation(causeNeed, "the "+last.Role+" asks: "+last.Detail, "The "+last.Role+" asks: "+last.Detail)
 	}
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
-		return action{kind: actStuck, reason: fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)}
+		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
+		return escalation(causeHarness, reason, reason)
 	}
 
 	if o.pr == nil {
@@ -118,13 +222,15 @@ func derive(o observed, limits config.Limits) action {
 		// once it no longer applies to the base.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
 	case o.ci == ciFailure:
-		fix := &fixInput{head: head, ci: o.ciFailed}
+		fix := &fixInput{head: head, ci: o.ciFailed, asked: o.asked}
 		if reviewed && o.review.Verdict != outcomeApprove {
 			fix.review = o.review
 		}
 		return implement(o, limits, fix, "CI failed on "+shortSHA(head))
 	case o.ci == ciPending:
 		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
+	case o.asked:
+		return implement(o, limits, &fixInput{head: head, asked: true}, "the maintainer asked for changes")
 	case !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head):
 		// A cheap check that the rebase kept the change replaces a full review.
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
@@ -175,7 +281,8 @@ func fixReview(o observed, limits config.Limits, head string) action {
 
 func design(o observed, limits config.Limits, reason string) action {
 	if n := o.ledger.currentAttempts(config.RoleArchitect); n >= limits.Designs {
-		return action{kind: actStuck, reason: fmt.Sprintf("%s after %d architect attempts", reason, n)}
+		reason = fmt.Sprintf("%s after %d architect attempts", reason, n)
+		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actDesign, reason: reason}
 }
@@ -189,7 +296,8 @@ func rebase(o observed, limits config.Limits, reason string) action {
 	}
 	reason += "; the resolver could not resolve it"
 	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
-		return action{kind: actStuck, reason: fmt.Sprintf("%s after %d implementer attempts", reason, n)}
+		reason = fmt.Sprintf("%s after %d implementer attempts", reason, n)
+		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actRebase, reason: reason, escalated: true}
 }
@@ -205,7 +313,8 @@ func issueRefs(ns []int) string {
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
 	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
 		last := o.ledger.lastImplementer()
-		return action{kind: actStuck, reason: fmt.Sprintf("%d implementer attempts; the last ended %s", n, last.Outcome)}
+		reason = fmt.Sprintf("%d implementer attempts; the last ended %s", n, last.Outcome)
+		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actImplement, reason: reason, fix: fix}
 }
@@ -256,7 +365,7 @@ func chooseReviewer(profiles []string, authorFamily, previous string, family fun
 }
 
 // escalate picks a role's profile: one step along its list for each attempt
-// of the role in a row, since the issue was last stuck, that gave no result.
+// of the role in a row, since its allowance was last granted, that gave no result.
 func escalate(l Ledger, role string, profiles []string) string {
 	cur := l.current()
 	failures := 0

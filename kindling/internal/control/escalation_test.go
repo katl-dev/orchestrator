@@ -1,0 +1,656 @@
+package control
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// The test binary doubles as gh: started under that name it answers from a
+// state file, so reconcile runs against a GitHub whose writes can be observed
+// and can fail.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "gh" {
+		fakeGH()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type ghState struct {
+	Issue    github.Issue
+	PR       *github.PR
+	Comments map[int][]github.Comment
+	Behind   int
+	Message  string
+	Writes   []string
+	// FailAt fails the write of that number, once. With Lost the write takes
+	// effect and only its response is lost.
+	FailAt int
+	Lost   bool
+}
+
+func loadState(path string) *ghState {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		panic(err)
+	}
+	st := &ghState{}
+	if err := json.Unmarshal(b, st); err != nil {
+		panic(err)
+	}
+	return st
+}
+
+func (st *ghState) save(path string) {
+	b, err := json.Marshal(st)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		panic(err)
+	}
+}
+
+func (st *ghState) comment(n int, author, body string) {
+	id := 1
+	for _, cs := range st.Comments {
+		id += len(cs)
+	}
+	st.Comments[n] = append(st.Comments[n], github.Comment{
+		ID: int64(id), User: github.User{Login: author}, Body: body,
+		HTMLURL:   "https://gh.test/c/" + strconv.Itoa(id),
+		CreatedAt: time.Date(2026, 12, 5, 0, 0, id, 0, time.UTC),
+	})
+}
+
+func fakeGH() {
+	file := os.Getenv("FAKE_GH")
+	st := loadState(file)
+	args := os.Args[1:]
+	var method, path string
+	if args[0] == "api" {
+		method, path = args[2], args[3]
+	} else {
+		method, path = "CLI", strings.Join(args[:3], " ")
+	}
+	var body map[string]any
+	if slices.Contains(args, "--input") {
+		if err := json.NewDecoder(os.Stdin).Decode(&body); err != nil {
+			panic(err)
+		}
+	}
+	out := func(v any) {
+		if slices.Contains(args, "--slurp") {
+			v = []any{v}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(v)
+	}
+	route, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/o/r/"), "?")
+	parts := strings.Split(route, "/")
+
+	if method != "GET" {
+		st.Writes = append(st.Writes, method+" "+route)
+		fail := len(st.Writes) == st.FailAt
+		if fail && !st.Lost {
+			st.save(file)
+			os.Exit(1)
+		}
+		switch {
+		case method == "CLI":
+			st.PR.Draft = false
+		case parts[len(parts)-1] == "labels" && parts[1] == "70":
+			st.PR.Labels = append(st.PR.Labels, github.Label{Name: body["labels"].([]any)[0].(string)})
+		case method == "DELETE" && parts[1] == "70":
+			st.PR.Labels = nil
+		case method == "POST" && parts[len(parts)-1] == "comments":
+			n, _ := strconv.Atoi(parts[1])
+			st.comment(n, "me", body["body"].(string))
+		case method == "PATCH" && parts[1] == "comments":
+			id, _ := strconv.ParseInt(parts[2], 10, 64)
+			for _, cs := range st.Comments {
+				for i := range cs {
+					if cs[i].ID == id {
+						cs[i].Body = body["body"].(string)
+					}
+				}
+			}
+		case method == "POST" && parts[len(parts)-1] == "labels":
+			l := body["labels"].([]any)[0].(string)
+			if !st.Issue.HasLabel(l) {
+				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: l})
+			}
+		case method == "DELETE":
+			l := strings.ReplaceAll(parts[len(parts)-1], "%2F", "/")
+			st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(x github.Label) bool { return x.Name == l })
+		}
+		st.save(file)
+		if fail {
+			os.Exit(1)
+		}
+		out(map[string]any{})
+		return
+	}
+
+	switch {
+	case route == "issues/7":
+		out(st.Issue)
+	case len(parts) == 3 && parts[2] == "comments":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.Comment{}, st.Comments[n]...))
+	case strings.HasSuffix(route, "blocked_by"):
+		out([]github.Issue{})
+	case route == "pulls":
+		prs := []github.PR{}
+		if st.PR != nil {
+			prs = append(prs, *st.PR)
+		}
+		out(prs)
+	case route == "pulls/70":
+		out(st.PR)
+	case parts[0] == "compare":
+		out(map[string]int{"behind_by": st.Behind})
+	case route == "actions/runs":
+		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 1}}})
+	case route == "actions/runs/1/jobs":
+		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: "success"}}})
+	case parts[0] == "commits":
+		out(map[string]any{"commit": map[string]string{"message": st.Message}})
+	default:
+		_, _ = os.Stderr.WriteString("unexpected " + route)
+		os.Exit(1)
+	}
+}
+
+type fixture struct {
+	t    *testing.T
+	s    *Kindling
+	repo *gitRepo
+	file string
+}
+
+func newFixture(t *testing.T, labels ...string) *fixture {
+	t.Helper()
+	repo := newGitRepo(t)
+	bin := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(bin, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, repo: repo, file: filepath.Join(bin, "state.json")}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_GH", f.file)
+	// Under -race each exit of the fake would otherwise sleep for a second.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
+
+	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
+	f.s = New(cfg, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
+	f.s.slots = make(chan struct{}) // no slot is ever free, so no job starts
+
+	// Whatever a test does, kindling never removes the maintainer's label.
+	t.Cleanup(func() {
+		for _, w := range f.state().Writes {
+			if strings.HasPrefix(w, "DELETE") && strings.HasSuffix(w, labelActionNeeded) {
+				t.Errorf("kindling removed %s: %s", labelActionNeeded, w)
+			}
+		}
+	})
+	return f
+}
+
+func (f *fixture) state() *ghState { return loadState(f.file) }
+
+func (f *fixture) edit(change func(*ghState)) {
+	st := f.state()
+	change(st)
+	st.save(f.file)
+}
+
+func (f *fixture) reconcile() error { return f.s.reconcile(context.Background(), 7) }
+
+func (f *fixture) must() {
+	f.t.Helper()
+	if err := f.reconcile(); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) next() action {
+	f.t.Helper()
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return derive(o, f.s.cfg.Limits)
+}
+
+func (f *fixture) record(attempts ...Attempt) {
+	f.t.Helper()
+	body, err := renderLedger(Ledger{Attempts: attempts})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.comment(7, "me", body) })
+}
+
+func (f *fixture) ledger() []Attempt {
+	f.t.Helper()
+	l, err := readLedger(f.state().Comments[7], "me")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return l.Attempts
+}
+
+func (f *fixture) statements() []string {
+	var found []string
+	for _, c := range f.state().Comments[7] {
+		if strings.Contains(c.Body, markerPrefix(kindStatement)) {
+			found = append(found, c.Body)
+		}
+	}
+	return found
+}
+
+func (f *fixture) labels() []string {
+	var ls []string
+	for _, l := range f.state().Issue.Labels {
+		ls = append(ls, l.Name)
+	}
+	return ls
+}
+
+func (f *fixture) removeLabel(name string) {
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool { return l.Name == name })
+	})
+}
+
+func (f *fixture) outcomes() string {
+	var o []string
+	for _, a := range f.ledger() {
+		o = append(o, a.Outcome)
+	}
+	return strings.Join(o, " ")
+}
+
+// approvedPR gives the issue an open, approved and green pull request whose
+// head changes the default branch as edit does.
+func (f *fixture) approvedPR(edit func(dir string)) string {
+	f.t.Helper()
+	r := f.repo
+	r.commit("main", map[string]string{"kindling/main.go": "package main\n\nfunc main() {}\n"}, "kindling")
+	r.run(r.origin, "checkout", "-q", "-b", "kindling/issue-7")
+	edit(r.origin)
+	r.run(r.origin, "add", "-A")
+	r.run(r.origin, "commit", "-q", "-m", "change")
+	head := r.run(r.origin, "rev-parse", "HEAD")
+	r.run(r.origin, "checkout", "-q", "main")
+
+	f.edit(func(st *ghState) {
+		pr := openPR(head, true)
+		pr.Head.Ref = "kindling/issue-7"
+		st.PR = pr
+		st.Message = "Change it\n\nRefs #7\n"
+	})
+	f.approve(head)
+	f.record(impl(outcomeDone, head, 1))
+	return head
+}
+
+func (f *fixture) approve(head string) {
+	f.t.Helper()
+	review, err := renderReview(Review{Head: head, Verdict: outcomeApprove, Profile: "codex/sol/medium"})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.comment(70, "me", review) })
+}
+
+// requests returns the comments asking the maintainer to merge.
+func (f *fixture) requests() []string {
+	var found []string
+	for _, c := range f.state().Comments[70] {
+		if strings.Contains(c.Body, markerPrefix(kindReady)) {
+			found = append(found, c.Body)
+		}
+	}
+	return found
+}
+
+func (f *fixture) prLabelled() bool { return f.state().PR.HasLabel(labelMaintainerMerge) }
+
+func write(t *testing.T, name string) func(string) {
+	return func(dir string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func merged(st *ghState) bool {
+	return slices.Contains(st.Writes, "PUT pulls/70/merge")
+}
+
+func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
+	for name, tt := range map[string]struct {
+		title string
+		edit  func(*testing.T) func(string)
+		path  string // the kindling path touched, or "" when kindling merges
+	}{
+		"role instructions": {"docs", func(t *testing.T) func(string) { return write(t, "kindling/roles/implementer.md") }, "kindling/roles/implementer.md"},
+		"example config":    {"docs", func(t *testing.T) func(string) { return write(t, "kindling/kindling.example.toml") }, "kindling/kindling.example.toml"},
+		"among other files": {"docs", func(t *testing.T) func(string) {
+			return func(dir string) { write(t, "docs/a.md")(dir); write(t, "kindling/main.go")(dir) }
+		}, "kindling/main.go"},
+		"moved out": {"docs", func(t *testing.T) func(string) {
+			return func(dir string) {
+				if err := os.Rename(filepath.Join(dir, "kindling/main.go"), filepath.Join(dir, "main.go")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, "kindling/main.go"},
+		"deleted": {"docs", func(t *testing.T) func(string) {
+			return func(dir string) { _ = os.Remove(filepath.Join(dir, "kindling/main.go")) }
+		}, "kindling/main.go"},
+		"about kindling, changes none": {"Fix kindling", func(t *testing.T) func(string) { return write(t, "docs/kindling/notes.md") }, ""},
+		"similar name":                 {"docs", func(t *testing.T) func(string) { return write(t, "kindling-notes/a.md") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.edit(func(st *ghState) { st.Issue.Title = tt.title })
+			f.approvedPR(tt.edit(t))
+			f.must()
+			st := f.state()
+			if tt.path == "" {
+				if !merged(st) || f.prLabelled() || len(f.requests()) != 0 {
+					t.Fatalf("writes = %q", st.Writes)
+				}
+				return
+			}
+			if merged(st) || !f.prLabelled() || st.Issue.HasLabel(labelActionNeeded) || len(f.requests()) != 1 {
+				t.Fatalf("writes = %q", st.Writes)
+			}
+			for _, want := range []string{"`" + tt.path + "`", "gh pr merge 70 --repo o/r --squash", "closes #7", "rebuild"} {
+				if !strings.Contains(f.requests()[0], want) {
+					t.Errorf("request lacks %q:\n%s", want, f.requests()[0])
+				}
+			}
+			if !slices.Contains(st.Writes, "CLI pr ready 70") {
+				t.Errorf("left in draft: %q", st.Writes)
+			}
+		})
+	}
+}
+
+func TestWaitingForTheMaintainersMerge(t *testing.T) {
+	waiting := func(t *testing.T) (*fixture, string) {
+		f := newFixture(t)
+		head := f.approvedPR(write(t, "kindling/main.go"))
+		f.must()
+		return f, head
+	}
+	t.Run("removing the label makes nothing mergeable", func(t *testing.T) {
+		f, _ := waiting(t)
+		f.edit(func(st *ghState) { st.PR.Labels = nil })
+		f.must()
+		f.must()
+		if merged(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
+			t.Errorf("writes = %q", f.state().Writes)
+		}
+	})
+	t.Run("a pull request that stops changing kindling loses the label", func(t *testing.T) {
+		f := newFixture(t)
+		f.approvedPR(write(t, "docs/a.md"))
+		f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: labelMaintainerMerge}} })
+		f.must()
+		if f.prLabelled() {
+			t.Error("label kept")
+		}
+	})
+	t.Run("it is still rebased when behind", func(t *testing.T) {
+		f, _ := waiting(t)
+		f.edit(func(st *ghState) { st.Behind = 1 })
+		if got := f.next(); got.kind != actRebase {
+			t.Errorf("next = %v (%s)", got.kind, got.reason)
+		}
+	})
+	t.Run("a rebased head is not asked about again", func(t *testing.T) {
+		f, head := waiting(t)
+		r := f.repo
+		r.run(r.origin, "checkout", "-q", "kindling/issue-7")
+		r.run(r.origin, "commit", "-q", "--amend", "-m", "rebased")
+		rebased := r.run(r.origin, "rev-parse", "HEAD")
+		r.run(r.origin, "checkout", "-q", "main")
+		f.edit(func(st *ghState) { st.PR.Head.SHA = rebased; st.Comments[7] = nil })
+		f.record(impl(outcomeDone, head, 1), Attempt{Role: "kindling", Outcome: outcomeRebased, From: head, Head: rebased})
+		f.approve(rebased)
+		f.must()
+		if got := f.next(); got.kind != actWait || len(f.requests()) != 1 {
+			t.Errorf("next = %v, %d requests", got.kind, len(f.requests()))
+		}
+
+		// A head the author changed is a new thing to read.
+		again := impl(outcomeDone, rebased, 1)
+		again.Started = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+		f.edit(func(st *ghState) { st.Comments[7] = nil })
+		f.record(again)
+		f.must()
+		if len(f.requests()) != 2 {
+			t.Errorf("%d requests after the author changed the head", len(f.requests()))
+		}
+	})
+	for name, tt := range map[string]struct {
+		author string
+		old    bool
+		want   actionKind
+	}{
+		"a comment since the request is a change request": {"me", false, actImplement},
+		"an outsider's comment is not":                    {"someone", false, actWait},
+		"an earlier comment is not":                       {"me", true, actWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := waiting(t)
+			f.edit(func(st *ghState) {
+				st.comment(70, tt.author, "please rename it")
+				if tt.old {
+					st.Comments[70][len(st.Comments[70])-1].CreatedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+				}
+			})
+			if got := f.next(); got.kind != tt.want {
+				t.Errorf("next = %v (%s), want %v", got.kind, got.reason, tt.want)
+			}
+		})
+	}
+}
+
+// A failure at any write of asking, whether or not it took effect, ends in the
+// label, one request and no merge.
+func TestAskingToMergeRepeats(t *testing.T) {
+	for at := 1; at <= 3; at++ {
+		for _, lost := range []bool{false, true} {
+			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
+				f := newFixture(t)
+				f.approvedPR(write(t, "kindling/main.go"))
+				f.edit(func(st *ghState) { st.FailAt, st.Lost = len(st.Writes)+at, lost })
+				if err := f.reconcile(); err == nil {
+					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
+				}
+				f.must()
+				f.must()
+				if merged(f.state()) || !f.prLabelled() || len(f.requests()) != 1 {
+					t.Errorf("%d requests, writes %q", len(f.requests()), f.state().Writes)
+				}
+			})
+		}
+	}
+}
+
+// A failure at any write, whether or not it took effect, ends in one
+// statement, the label and one recorded hold.
+func TestHandOverRepeats(t *testing.T) {
+	for at := 1; at <= 3; at++ {
+		for _, lost := range []bool{false, true} {
+			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
+				f := newFixture(t)
+				f.record(impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1))
+				f.edit(func(st *ghState) { st.FailAt, st.Lost = at, lost })
+				if err := f.reconcile(); err == nil {
+					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
+				}
+				f.must()
+				f.must()
+				if len(f.statements()) != 1 || !slices.Equal(f.labels(), []string{labelActionNeeded}) || f.outcomes() != "failed failed escalated" {
+					t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
+				}
+				if st := f.ledger()[2].Statement; st.Cause != causeHarness || st.URL == "" {
+					t.Errorf("recorded statement %+v", st)
+				}
+			})
+		}
+	}
+}
+
+func TestHandAppliedHold(t *testing.T) {
+	f := newFixture(t, labelActionNeeded)
+	f.must()
+	before := len(f.state().Writes)
+	f.must()
+	if f.outcomes() != "escalated" || f.ledger()[0].Statement.Cause != causeManual || len(f.statements()) != 0 || len(f.state().Writes) != before {
+		t.Fatalf("ledger %q, writes %q", f.outcomes(), f.state().Writes)
+	}
+	f.removeLabel(labelActionNeeded)
+	f.must()
+	if f.outcomes() != "escalated released" || f.next().kind != actImplement {
+		t.Errorf("ledger %q, next %v", f.outcomes(), f.next().kind)
+	}
+}
+
+// The ledger of issue #70 as the retired code left it.
+func issue70() []Attempt {
+	question := "Can the next attempt start with the gRPC and Protocol Buffers Go modules and their transitive dependencies preloaded, or can it have temporary access to a Go module proxy?"
+	return []Attempt{
+		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeBlocked, Detail: question, Rounds: 1},
+		{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: " + question},
+	}
+}
+
+func TestUpgradeTriagesADerivedHold(t *testing.T) {
+	f := newFixture(t, labelStuck)
+	f.s.cfg.Limits.Triages = 2
+	f.record(issue70()...)
+	if got := f.next(); got.kind != actTriage {
+		t.Fatalf("next = %v (%s)", got.kind, got.reason)
+	}
+	f.edit(func(st *ghState) { st.Comments[7] = nil })
+	f.record(append(issue70(), Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry, Reason: "fetched now"}})...)
+	f.must()
+	if len(f.labels()) != 0 || len(f.statements()) != 0 || f.next().kind != actImplement {
+		t.Errorf("labels %q, ledger %q", f.labels(), f.outcomes())
+	}
+}
+
+func TestUpgradeHandsOverOtherHolds(t *testing.T) {
+	stuck := func(detail string) Attempt { return Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: detail} }
+	final := stuck("the implementer asks: A?")
+	final.Final = true
+	for name, ledger := range map[string][]Attempt{
+		"applied by hand":      {stuck("labelled kindling/stuck")},
+		"never recorded":       nil,
+		"harness failures":     {stuck("2 attempts in a row failed to run: signed out")},
+		"triage had its say":   {final},
+		"hand-applied again":   append(issue70(), impl(outcomeDone, "h1", 1)),
+		"triage for the owner": append(issue70(), Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageMaintainer, Reason: "pay"}}),
+	} {
+		// Every write of the upgrade is failed in turn; 0 fails none.
+		for at := 0; at <= 4; at++ {
+			t.Run(name+" "+strconv.Itoa(at), func(t *testing.T) {
+				f := newFixture(t, labelStuck)
+				if ledger != nil {
+					f.record(ledger...)
+				}
+				f.edit(func(st *ghState) { st.FailAt = at })
+				if err := f.reconcile(); (err != nil) != (at > 0) {
+					t.Fatalf("err = %v, writes %q", err, f.state().Writes)
+				}
+				f.must()
+				f.must()
+				if len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) || !strings.HasSuffix(f.outcomes(), "escalated") {
+					t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
+				}
+				f.removeLabel(labelActionNeeded)
+				f.must()
+				if len(f.labels()) != 0 || f.next().kind != actImplement {
+					t.Errorf("after release: labels %q, next %v", f.labels(), f.next().kind)
+				}
+			})
+		}
+	}
+}
+
+func TestRefusedDecisionIsHandedOver(t *testing.T) {
+	f := newFixture(t)
+	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: 7, Reason: "blocked on itself"}})
+	f.must()
+	if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "cannot block this one") || !slices.Equal(f.labels(), []string{labelActionNeeded}) {
+		t.Errorf("labels %q, statements %q", f.labels(), f.statements())
+	}
+}
+
+func TestStatementKeepsEveryPart(t *testing.T) {
+	long := func(c string) string { return strings.Repeat(c, 3000) + "end" + c }
+	st := Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: causeNeed, Category: "access"}
+	body, err := renderStatement(st, Attempt{}, nil, long("e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"s", "b", "w", "d", "e"} {
+		if !strings.Contains(body, long(c)) {
+			t.Errorf("part %q was cut", c)
+		}
+	}
+	m := markerRE.FindStringSubmatch(body)
+	raw, err := base64.StdEncoding.DecodeString(m[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Statement
+	if err := json.Unmarshal(raw, &got); err != nil || got != st {
+		t.Errorf("marker lost the statement: %v", err)
+	}
+}
+
+func TestLedgerShowsNoProse(t *testing.T) {
+	body, err := renderLedger(Ledger{Attempts: []Attempt{
+		{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "a long question"},
+		{Role: "kindling", Outcome: outcomeEscalated, Statement: &Statement{URL: "https://gh.test/c/1"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, _, _ := strings.Cut(body, "<!--")
+	if strings.Contains(table, "a long question") || !strings.Contains(table, "| escalated | [statement](https://gh.test/c/1) |") {
+		t.Errorf("table:\n%s", table)
+	}
+}

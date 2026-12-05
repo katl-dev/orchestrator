@@ -77,6 +77,19 @@ var (
     "summary": {"type": "string"}
   }
 }`)
+
+	triagerSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "reason", "issue", "title", "body"],
+  "properties": {
+    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer"]},
+    "reason": {"type": "string"},
+    "issue": {"type": "integer"},
+    "title": {"type": "string"},
+    "body": {"type": "string"}
+  }
+}`)
 )
 
 type recheckerResult struct {
@@ -145,6 +158,8 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleResolver:    implementerSchema,
 		config.RoleFixer:       implementerSchema,
 		config.RoleRechecker:   recheckerSchema,
+		config.RoleDesigner:    implementerSchema,
+		config.RoleTriager:     triagerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -154,7 +169,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	if err != nil {
 		return agentRun{}, err
 	}
-	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer
+	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer || role == config.RoleDesigner
 	box := s.box(env, work, writes, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
@@ -364,7 +379,7 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 // implementJob implements the issue, or fixes what CI or the review reported on
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
-	profile, resume := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
+	profile, resume := chooseImplementer(o.ledger, s.cfg.Roles[s.authorRole(o.issue)].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
@@ -428,7 +443,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		files = map[string]string{"pr.patch": patch}
 		if act.escalated {
-			profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[config.RoleImplementer].Profiles, s.canResume)
+			profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[s.authorRole(o.issue)].Profiles, s.canResume)
 			return s.deliver(ctx, o, delivery{
 				work: work, expected: from, profile: profile, brief: brief,
 				conflicted: conflicted, files: files,
@@ -589,6 +604,33 @@ func (s *Kindling) prepare(ctx context.Context, n int, env sandbox.Env, work str
 	return err
 }
 
+// refresh loads the worktree's development shell and fetches what it declares.
+// A non-empty report says why the worktree's own declarations do not work,
+// which is for the agent to fix.
+func (s *Kindling) refresh(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
+	env, err := sandbox.LoadEnv(ctx, work)
+	if err != nil {
+		if ctx.Err() != nil {
+			return env, "", ctx.Err()
+		}
+		return env, "The development shell no longer loads:\n\n" + err.Error(), nil
+	}
+	if len(s.cfg.Commands.Refresh) == 0 {
+		return env, "", nil
+	}
+	_, report, err := s.runCommand(ctx, n, "refresh", s.cfg.Commands.Refresh, env, work, true)
+	return env, report, err
+}
+
+// authorRole is the role that writes an issue's change. Its attempts are
+// recorded and limited as the implementer's.
+func (s *Kindling) authorRole(i github.Issue) string {
+	if i.HasLabel(s.cfg.Issues.DesignLabel) {
+		return config.RoleDesigner
+	}
+	return config.RoleImplementer
+}
+
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
 // commands and the check on work.
 func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work string, conflicted []string) (bool, string, error) {
@@ -651,11 +693,18 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	res, err := rounds{
 		max: s.cfg.Limits.Rounds,
 		attempt: func(brief, resume string) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, config.RoleImplementer, d.profile, env, d.work, brief, resume, baseline, d.files)
+			run, err := s.runAgent(ctx, n, s.authorRole(o.issue), d.profile, env, d.work, brief, resume, baseline, d.files)
 			baseline = run.usage
 			return run, err
 		},
 		check: func() (bool, string, error) {
+			// The turn may have declared a tool or a dependency: the checks,
+			// and the next turn, get the environment the worktree now declares.
+			next, report, err := s.refresh(ctx, n, d.work)
+			if err != nil || report != "" {
+				return false, report, err
+			}
+			env = next
 			return s.checkWork(ctx, n, env, d.work, d.conflicted)
 		},
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,

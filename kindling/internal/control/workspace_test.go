@@ -59,6 +59,9 @@ func (r *gitRepo) commit(branch string, files map[string]string, msg string) str
 		r.run(r.origin, "checkout", "-q", branch)
 	}
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(r.origin, name)), 0o755); err != nil {
+			r.t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(r.origin, name), []byte(content), 0o644); err != nil {
 			r.t.Fatal(err)
 		}

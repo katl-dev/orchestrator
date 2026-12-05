@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,5 +61,38 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 				t.Errorf("err = %v, want one mentioning %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Kindling's own path cannot be configured away.
+func TestSelfPathsAlwaysHoldKindling(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(paths string) (*Config, error) {
+		dir := t.TempDir()
+		if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "kindling.toml")
+		if err := os.WriteFile(path, []byte(strings.Replace(string(example), `paths = ["kindling/"]`, paths, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, caps)
+	}
+	for _, paths := range []string{"", "paths = []", `paths = ["issues/"]`} {
+		c, err := load(paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(c.Self.Paths, "kindling/") {
+			t.Errorf("%q: paths = %q", paths, c.Self.Paths)
+		}
+	}
+	for _, paths := range []string{`paths = [":(exclude)kindling"]`, `paths = [""]`} {
+		if _, err := load(paths); err == nil {
+			t.Errorf("%q accepted", paths)
+		}
 	}
 }
