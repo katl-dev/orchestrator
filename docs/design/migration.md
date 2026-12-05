@@ -15,17 +15,19 @@ No long-lived agent survives the move; each becomes a controller, a worker or a 
 | Escalation table | Controller rules, with Decision as the fallback |
 | Checkpoint files | Orchestrator SQLite and the event log |
 | `scripts/codex-role` | The agent layer's Codex adapter |
-| `katl-queue` | Called by the Merge controller, unchanged |
+| `katl-queue` | Moved into this repository slice by slice, as the `issues` and `queue` packages the controllers and kindling use; katl's copy is deleted as each slice is cut over ([issues.md](issues.md#moving-katl-queue)) |
 
 Migrate in five phases. Each runs alongside the current setup and has an exit test before the next starts.
 
 1. **Agent layer.** Build the agent layer with Claude Code and Codex adapters and its standalone command: explicit profile and folder, session references, JSON result with usage ([agent-layer.md](agent-layer.md#standalone-use)). Use it from the current agents in place of `scripts/codex-role`. One interface with two adapters replaces the per-harness launcher scripts. Also finish #1475 and #1477, which become the runner's compaction limit and its push-and-enqueue step. Exit: every engineer attempt reports usage per PR.
 2. **Runner and WorkItem controller for Lane B.** Orchestrator in kube with SQLite and its backup, runners registering, WorkItem controller driving Lane B issues end to end; the Team B lead stops. Exit: a week of Lane B at equal or better merge rate and lower dollars per PR than Lane A.
-3. **Review and Merge controllers.** Reviews route to PR owners; the orchestrator drives `katl-queue` for both lanes; the Team A lead stops. Exit: no review or merge step needs a lead for a week.
+3. **Review and Merge controllers.** Reviews route to PR owners; the Merge controller queues both lanes through the `queue` package, which by then holds what `katl-queue` did; the Team A lead stops. Exit: no review or merge step needs a lead for a week.
 4. **Scope, Budget, Decisions, client.** The Coordinator and Main stop; `katlop` and the MCP server go live. Exit: a week with every pool's limits paced to its reset and every escalation recorded as a Decision or Approval.
 5. **Release controller.** Run the next release with the controller and the Release agent side by side, the agent having the final say. Exit: one release where the controller's steps match the agent's; then the agent stops.
 
 The current setup keeps working at every phase, so stopping halfway costs nothing but the unfinished phases.
+
+The move of `katl-queue` runs beside these phases and does not wait for them. Issue intake moves first, because kindling needs it now, and the agent team keeps `scripts/katl-issue` and `scripts/katl-queue` throughout: each becomes a wrapper around this repository's command when its slice is cut over ([issues.md](issues.md#moving-katl-queue)). The pull-request and merge-queue slices must be cut over before phase 3 starts.
 
 ## Review findings
 

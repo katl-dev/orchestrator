@@ -14,17 +14,22 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
-Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling`; `scripts/check` covers its tests. Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
+Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling`; `scripts/check` covers its tests. Kindling is not a throwaway and is not frozen: what it has was enough to start on the orchestrator, and it is improved as running it shows what is missing. Each such lesson is recorded in the design it bears on, which is how it reaches the orchestrator (see Documentation). Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
 
 ## Product boundaries
 
 - The orchestrator drives harnesses such as Claude Code and Codex. It never implements its own tool loop and never calls a model API from the control plane.
 - Only the agent layer (`docs/design/agent-layer.md`) may know a harness's command line, files, output format or hooks. Controllers, scheduling, budgets and briefs are written against roles and profiles (`harness/model/effort`). A harness name in any other package is a defect.
 - A capability one harness lacks gets a defined fallback in the agent layer or runner, never a branch in a controller.
-- Agents hold no authority: they return a structured result, and the runner and control plane carry out side effects. Do not add a path by which an agent process reaches GitHub or the control plane.
-- Enforce boundaries with the sandbox, not with instructions or harness hooks.
-- An attempt's environment comes from the commit it works on, never from the runner's machine. Do not read a tool, a path or a variable from the host inside an attempt.
-- The orchestrator calls the target repository's tools (`katl-queue`, gates, journeys, release tooling) and does not replace them. What it calls is configuration, not code in this repository.
+- Agents hold no authority: they return a structured result, and the runner and control plane carry out side effects. Do not give an attempt a credential that acts on the target repository or the control plane, or a command that reaches either.
+- Agents are equipped to finish: every role that writes a change has the network and its harness's web tools (`docs/design/delivery.md`, Equipped attempts). Roles that judge or search for a judge (the reviewers, the scout, the re-checker, the triager) get no web tools. Do not add a restriction that leaves an agent unable to finish without stating its reason and the way through that needs no maintainer. The investigator of a spike additionally reads every harness's sign-in and, where set up, tokens for a scratch repository (`docs/design/issues.md`, Spikes); do not extend those two to another role.
+- Enforce boundaries with the sandbox, not with instructions or harness hooks. An attempt with the network is not contained beyond holding no authority: its model sign-in can leak and what it reads can steer it. Do not describe it as contained.
+- Checks are closed: they run without network, from what is committed, in the environment the commit declares. An agent's own test run inside its turn is never evidence that a check passed.
+- An attempt's environment comes from the commit it works on, never from the runner's machine. Do not read a tool, a path or a variable from the host inside an attempt. A tool an agent needs is added to `flake.nix`, and the shell is reloaded between turns.
+- The orchestrator calls the target repository's tools (gates, journeys, release tooling) and does not replace them. What it calls is configuration, not code in this repository.
+- Issue intake, the issue graph and the merge queue are the orchestrator's own. What `katl-queue` does in `katl-dev/katl` moves here slice by slice, into top-level packages that kindling may import (`docs/design/issues.md`). Do not add a call to `katl-queue`, and do not write a second implementation of something it already does: move it.
+- `kindling/action-needed` is the one label that is state: the only one whose presence code reads to decide what happens next. Only the maintainer removes it, and no code path may.
+- Kindling never merges a pull request whose diff touches `kindling/`, role instructions and configuration included. The maintainer merges those, and the check reads the pull request's changed paths. `kindling/maintainer-merge` on such a pull request is a display that kindling writes and no code reads, so removing it makes nothing mergeable; the pull request is otherwise checked, reviewed, fixed and rebased like any other.
 - One maintainer and one target repository. Do not add multi-tenant structure.
 - The control plane's Kubernetes manifests live in the maintainer's cluster repository. This repository publishes an image.
 
@@ -32,7 +37,8 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 
 - Write Go. Keep shell to small glue.
 - Get tools through the flake's development shell, never through `go install`, `pip` or `npm -g`. Add a tool by adding it to `flake.nix`.
-- Give every decision one owner. Before adding code that parses, renders, derives, resolves, retries, times out or names a fixed identity, search for the code that already owns it and call or extend that.
+- Give every decision one owner. Before adding code that parses, renders, derives, resolves, retries, times out or names a fixed identity, search for the code that already owns it and call or extend that. Search by the value's nouns and by its literal or command, not by the name you mean to give it.
+- Joining two similar things is a choice with a cost, and leaving them apart can be the right one. When you knowingly write something that does what other code already does and keep it separate, put a comment that begins `Deliberate duplication:` at the new site and at each existing one, naming the others and what would make joining them worth it. The architectural review (`docs/design/delivery.md`) is shown these, and a third instance reopens the question.
 - Every reconcile step is safe to repeat. A side effect outside process memory (a GitHub write, a push, a file another process reads) states in a comment how a repeat is detected.
 - Controllers never block on a model, a runner or CI. They record what they wait for and requeue.
 - Keep the API surface small: package-private by default, concrete types from constructors, interfaces accepted only where substitution is needed. The harness interface is such a place; most others are not.

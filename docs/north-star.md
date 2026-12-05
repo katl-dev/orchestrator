@@ -22,7 +22,7 @@ katl-orchestrator moves the control loop into code. Controllers wait, route, ret
 
 ## Non-goals
 
-- Replacing `katl-queue`, gates, journeys or the release tooling. The orchestrator calls them.
+- Replacing the target repository's gates, journeys or release tooling. The orchestrator calls them. Tracking issues, what blocks them and the order in which changes merge is the control loop itself, so the orchestrator owns it and does not call a tool for it.
 - Encoding every edge case. Anything the orchestrator cannot classify goes to a decision call or to the maintainer.
 - Multi-tenant use. One maintainer and one target repository, with one account per harness.
 - Building an agent harness. The orchestrator drives existing harnesses and never implements its own tool loop.
@@ -32,14 +32,16 @@ katl-orchestrator moves the control loop into code. Controllers wait, route, ret
 These hold across every design. A design that needs to break one changes this document first.
 
 1. **Waiting is free.** A controller that waits for CI, the queue, a runner or the maintainer requeues itself. No model sits idle, and no model relays a message to another.
-2. **Attempts are finite.** An attempt is one bounded agent run with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it. What happens next is the orchestrator's decision.
-3. **Agents hold no authority.** An agent works inside its worktree and returns a structured result. The runner and the control plane carry out every side effect from that result, so a confused agent cannot push, label, merge or publish. A harness may need its own model sign-in readable to run at all; that is the one credential an agent may be able to reach. The boundary is enforced by a sandbox, not by instructions or harness hooks.
+2. **Attempts are finite.** An attempt is one bounded agent run with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it. An attempt that is not converging stops and hands over what it tried and what it concluded, and the work it did is kept. What happens next is the orchestrator's decision.
+3. **Agents hold no authority.** An agent works inside its worktree and returns a structured result. The runner and the control plane carry out every side effect from that result, so a confused agent cannot push, label, merge or publish. A harness may need its own model sign-in readable to run at all, and an attempt that investigates a spike may also read the other harnesses' sign-ins and tokens for a scratch repository, because it must be able to answer its question. No attempt holds anything that acts on the target repository or the control plane. The boundary is enforced by a sandbox, not by instructions or harness hooks.
 4. **The harness is an implementation detail.** Controllers, scheduling, budgets and briefs are written against roles and profiles. Harness-specific behaviour (launch flags, session files, hooks, cache behaviour) lives behind the agent layer's interface, and a feature one harness lacks degrades to a defined fallback, never to a special case in a controller.
 5. **State lives where it can already be recovered.** GitHub is the record for work, runners are the record for what is running, and the orchestrator's own store holds only what neither can rebuild.
 6. **When no rule matches, ask.** An unclassified event becomes a Decision with a default and a deadline, or an Approval when it needs the maintainer's authority.
 7. **Routine work never waits on the maintainer.** What a rule or a Decision can settle, the orchestrator settles, records and carries on from. It escalates only what needs the maintainer's authority, the designs keep that set small and state the criterion for it, and limits and evidence, not approval, bound everything else.
 8. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
 9. **An attempt's environment is a function of the commit, not of the machine.** Builds and checks give the same result on every runner, so a difference between runners is a defect in the runner.
+10. **Agents are equipped to finish.** An attempt has the access it needs to complete its job, including the network. Containment protects authority and the reproducibility of checks; it doesn't limit what an agent may learn. A restriction that leaves an agent unable to finish needs a stated reason and a way through that doesn't involve the maintainer.
+11. **What is best for one task is weighed against the whole repository.** An attempt sees one task, so before its change merges, a review that asks nothing else looks for what the change does in a similar or duplicate way to something the repository already has. Leaving two things alike is a legitimate answer and an abstraction is not the default: the choice is made deliberately, from the concrete risk that the two diverge and the cost of joining them now, and it is recorded where the next change that adds another will meet it.
 
 ## Shape
 
@@ -75,7 +77,8 @@ Only runners call models. The control plane never holds a model credential, and 
 | Agent layer | [design/agent-layer.md](design/agent-layer.md) | Harness interface, profiles, attempt spec, events, limits, capability fallbacks |
 | Control plane | [design/control-plane.md](design/control-plane.md) | Resources, where state lives, storage, controllers, lanes, failure handling |
 | Runner | [design/runner.md](design/runner.md) | Registration, slots, leases, supervision, sandbox, hermetic environment, disk layout, credentials |
-| Delivery | [design/delivery.md](design/delivery.md) | Delivery job, inner loop, agent boundary, where mechanical work goes |
+| Delivery | [design/delivery.md](design/delivery.md) | Delivery job, what an attempt may reach, the inner loop and its handover, architectural review, agent boundary, where mechanical work goes |
+| Issues | [design/issues.md](design/issues.md) | Labels and states, why an attempt stops, triage, what the maintainer is shown, design issues, spikes, intake, the move of `katl-queue` |
 | Roles | [design/roles.md](design/roles.md) | Role templates, briefs, results, Decisions |
 | Journeys | [design/journeys.md](design/journeys.md) | User-journey validation in VMs |
 | Budget | [design/budget.md](design/budget.md) | Usage, pacing, caps, caching rules, measures |
@@ -93,12 +96,17 @@ Only runners call models. The control plane never holds a model credential, and 
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
 | No CRDs: the orchestrator keeps its own store, with GitHub and runners as sources of truth | Decided; CRDs for rebuildable state can be added later for `kubectl` |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
+| What `katl-queue` does in `katl-dev/katl` (issue intake, the issue graph, the merge queue) becomes part of the orchestrator | Decided; packages and order proposed in [design/issues.md](design/issues.md#moving-katl-queue) |
 | The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set and the mechanism are open in [#64](https://github.com/katl-dev/orchestrator/issues/64) |
+| Every authoring role has the network and its harness's web tools, in kindling and in the orchestrator, against katl included; authority stays outside the attempt and checks stay offline (principle 10) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#equipped-attempts) |
+| An implementer hands over a change it has seen work, and stops with a handover when its own build, test and fix loop does not converge (principle 2) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#the-inner-loop) |
+| A pull request gets an explicit architectural review, separate from the correctness review, whose answers include leaving a duplication in place (principle 11) | Direction decided; the principle's wording and the mechanism are proposed in [design/delivery.md](design/delivery.md#architectural-review) |
 
 ## Risks
 
 - **Rules can't cover the odd cases the LLM leads handled.** Mitigation: Decision as the fallback for anything unclassified, and a weekly review of Decisions to promote common ones to rules.
 - **An unattended cycle ships or amplifies a mistake nobody saw.** A wrong release goes out, or work the orchestrator raises for itself grows without limit. Mitigation: a release ships on recorded evidence from gates and journeys, self-raised work is bounded by budget, and what cannot be undone stays an escalation.
+- **An agent with the network leaks its model sign-in or is steered by what it reads.** Both are accepted with principle 10 and neither is contained. Mitigation: a leaked sign-in acts on nothing but the model account and is revoked by signing in again; what a steered agent can cause is a typed result, checked offline from what is committed and reviewed by roles that have no web access.
 - **It's a system to maintain.** Mitigation: the first migration phase alone pays off; each later phase stands on its own and can be the last.
 - **Session affinity ties fix rounds to laptops.** Mitigation: push early, keep the PR complete, fall back to a fresh attempt.
 - **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated lane compares dollars per PR and merge rate, not just spend.

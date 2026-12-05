@@ -35,8 +35,8 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 **Attempts are finite.** Each attempt is one bounded agent loop with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it.
 
 - The runner enforces every limit by stopping the unit: the spend cap from priced usage, the runtime limit, and a compaction limit where the harness reports compactions ([agent-layer.md](agent-layer.md#limits)).
-- The hand-back is built without an extra model call, from the round reports and, where the harness exposes it, the last compaction summary.
-- The orchestrator dispatches the next attempt per the WorkItem rules: fresh with that hand-back, a stronger model, or a debugger.
+- An attempt that stops returns a handover, and one that a limit stops is asked for it in one short resumed turn where the harness can resume; otherwise the handover is built without a model call, from the round reports and, where the harness exposes it, the last compaction summary. The work an unfinished attempt wrote is kept on its attempt ref ([delivery.md](delivery.md#handing-over)).
+- The orchestrator dispatches the next attempt per the WorkItem rules: the same session where it can be resumed, else a fresh one with the handover, then a stronger profile or a debugger, then triage.
 
 This way spend goes on the work itself. What remains as overhead is each attempt's startup, files re-read by a fresh attempt, and attempts that fail; [budget.md](budget.md) measures that share.
 
@@ -93,7 +93,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 - Read-write: the work item's worktree, its `reports/`, the role folder and the agent's session directory.
 - Read-only: the environment the commit declares (see Hermetic environment), the mirror and shared build caches. The host system is not visible.
 - Not visible: the runner's state and credentials, other work items, `trusted/main` write access, the rest of the home directory.
-- Network: only the destinations the adapter declares for its harness. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane.
+- Network: an attempt of a role that writes a change has the network, by principle 10 of the north star ([delivery.md](delivery.md#equipped-attempts)). The check sandbox has none. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane, and no credential for either is inside it.
 - Journeys: the runner boots VMs outside the sandbox and gives the agent only a user shell into them, so the agent never needs `/dev/kvm` or root.
 
 Harness hooks may still block banned commands as a convenience where a harness has them; the sandbox is what makes the agent boundary hold even when an agent ignores its instructions, and it is the only enforcement the design relies on.
@@ -111,7 +111,7 @@ Status of this section: the requirement is decided; the mechanism is proposed.
 | Tools and their versions | The environment comes from the target repository at the work item's commit, never from the host. The sandbox exposes that environment's closure and no host `PATH`, `/usr` or home directory |
 | Environment variables | The process starts from an empty environment plus the declared one. Locale and time zone are set to fixed values |
 | Paths | The worktree, reports and caches are mounted at the same fixed paths inside every sandbox, so no output or prompt carries a runner's home directory |
-| Network | Checks have none; dependencies are fetched in Prepare and pinned by the repository's lock files |
+| Network | Checks have none. What the commit's lock files declare is fetched by the runner before each check, so a check never depends on what an agent fetched for itself |
 | Caches | A cache is keyed by the environment's identity, so a cache can make a build faster but cannot change its result |
 | User and host identity | A fixed user, home and hostname inside the sandbox |
 | The harness itself | Configuration pins a version per harness. A runner whose installed version differs does not advertise that harness |
@@ -185,19 +185,19 @@ Fine-grained tokens and App installation tokens are scoped to repositories and p
 
 The runner runs the checks on code the agent just wrote, with the runner's own access to credentials, state and the network.
 
-**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. `katl-check` inside the agent's sandbox is a client of a socket the runner binds into it; the runner takes the `build` slot, runs the target repository's check command in the check sandbox and returns the capped report. Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
+**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through `katl-check`, which is the target repository's quiet check command and no client of the runner; an earlier form of this proposal ran them in the check sandbox through a socket, which an agent that may run its own code no longer needs. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
 
 ### 4. bubblewrap cannot restrict the network to one destination
 
 A network namespace is all or nothing, so "only the model API" needs a mechanism the design does not mention, and builds need their downloads done before the network is cut.
 
-**Proposed.** The agent sandbox has no network of its own. The runner runs a forward proxy that allows only the hosts the adapter declares, reachable from the sandbox through a socket, and the harness is pointed at it by the usual proxy variables. It filters on the requested host and does not intercept TLS. Dependency downloads happen in the Prepare step, outside the sandbox, through the target repository's prepare command.
+**Withdrawn for authoring roles.** The proposal was a forward proxy that allows only the hosts the adapter declares. The maintainer has decided that every role that writes a change has the whole network ([delivery.md](delivery.md#equipped-attempts)), so those attempts share the host's network and no proxy is built for them. For the judging roles, which need only the model API, the proxy remains possible and is an open question of the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)). Checks have no network at all, and the runner fetches what the commit declares before each one.
 
 ### 5. The model credential is inside the sandbox
 
 A harness signed in with a subscription reads its credential from disk, so the agent can read it too, while the design says agents hold no credentials.
 
-**Proposed.** Accept it as a stated exception and bound it. Principle 3 is about authority over the repository and the control plane, and the north star should say so and name the model credential as the exception. The adapter declares the credential path, the sandbox exposes only that path, and the proxy from proposal 4 leaves the model API as the only place it could be sent. Where a harness accepts a key supplied per request, the proxy adds it and nothing is mounted. Each adapter's issue must also establish how its harness refreshes a sign-in when several sandboxes share it.
+**Proposed.** Accept it as a stated exception and bound it. Principle 3 is about authority over the repository and the control plane, and the north star should say so and name the model credential as the exception. The adapter declares the credential path and the sandbox exposes only that path. With the network in the attempt nothing confines where it could be sent, which the north star lists as an accepted risk: it acts on the model account alone and is revoked by signing in again. Each adapter's issue must also establish how its harness refreshes a sign-in when several sandboxes share it.
 
 ### 6. An attempt holds its `agent` slot while the runner checks
 
@@ -210,3 +210,11 @@ During Check the model is idle but the slot is taken, and the attempt then also 
 That is an instruction-level control on one harness.
 
 **Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The restriction and the recording then share one chokepoint that no harness can bypass.
+
+### 8. An attempt cannot add a tool or a dependency
+
+Dependencies are fetched and the environment is evaluated in Prepare, from the commit the attempt starts at. An attempt whose change needs a new module or tool therefore cannot obtain it: the agent has no network and the checks run in the old environment. kindling's first attempt at katl-dev/orchestrator#70 ended with a question to the maintainer for this reason.
+
+**Proposed.** The agent has the network ([delivery.md](delivery.md#equipped-attempts)) and adds a module itself with the repository's own tool, which records it in the repository's module files. After each agent turn and before Check the runner re-evaluates the environment from the worktree and fetches what the worktree declares, with the target repository's command, as kindling does with its `refresh` command. A tool is added to the environment's declaration by the turn, which then ends with an `environment` need naming the commands it expects; the runner reloads, verifies them and resumes the session, at the cost of no check, commit or round ([issues.md](issues.md#the-environment-need)). There is no preflight, no list of modules for the runner to fetch, and no command inside the sandbox that makes the runner act while the agent waits.
+
+The fetch runs on agent-written declarations with network and holds no credential. It needs no tighter containment than the attempt had, which ran its own code with the same network. What it must not do is write a cache that trusted builds read, so it sees only the worktree and the work item's own cache ([Disk lifecycle](#disk-lifecycle)).

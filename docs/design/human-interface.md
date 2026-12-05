@@ -27,3 +27,9 @@ Each finding is a problem found in review, followed by a proposed resolution. Th
 The north star now has the orchestrator run a release cycle on its own, and its principle 7 keeps routine work from waiting on the maintainer. The Approvals above gate candidate and final publication, scope changes after a cut and milestone merges, which every release passes through, and [control-plane.md](control-plane.md) has a Release created by maintainer approval. No design says how a release is planned or how the maintainer steers without approving.
 
 **Proposed.** Settle it in [#64](https://github.com/katl-dev/orchestrator/issues/64): state the criterion by which an action needs the maintainer's authority, keep an Approval only for those, and turn every other gate into a rule or a Decision with a default and a deadline.
+
+### 2. The maintainer cannot see on GitHub what needs them, or why
+
+An Approval or an escalated Decision is a row behind the API. The maintainer steers through GitHub, where nothing marks the issue, and kindling's equivalent on [issue #70](https://github.com/katl-dev/orchestrator/issues/70) was a label with its reason cut short in a table.
+
+**Proposed.** [issues.md](issues.md#action-needed): every Approval and every Decision that escalates sets `kindling/action-needed` on its issue and posts one new comment that states what blocks it, why the orchestrator cannot resolve it and exactly what to do. Removing the label is the maintainer's answer where no choice between options is needed, and `katlop approve` and `decide` remain for the rest. The notification above is sent when the label is set. `katlop watch` lists the issues that carry it.
