@@ -125,7 +125,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 // did not approve, as far as kindling holds them.
 func (s *Kindling) evidence(o observed) string {
 	var b strings.Builder
-	if li := o.ledger.lastImplementer(); li != nil && li.Outcome != outcomeDone {
+	if li := o.ledger.lastAuthor(o.authorRole()); li != nil && li.Outcome != outcomeDone {
 		if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
 			b.Write(handback)
 		}

@@ -108,11 +108,11 @@ func findMarker[T any](comments []github.Comment, author, kind string) (*T, erro
 // maintainer removed the label. Limits count only what follows a release. A
 // stuck entry is the retired form of a hold, read for old ledgers.
 const (
-	outcomeDone          = "done"           // implementer: checks passed and the change was pushed
-	outcomeNoChanges     = "no_changes"     // implementer: reported done but changed nothing
-	outcomeChecksFailed  = "checks_failed"  // implementer: round limit reached with failing checks
-	outcomeNoProgress    = "no_progress"    // implementer: the same failure twice in a row
-	outcomeBlocked       = "blocked"        // implementer or architect: asked the maintainer a question
+	outcomeDone          = "done"           // author: checks passed and the change was pushed
+	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
+	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
+	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
+	outcomeBlocked       = "blocked"        // author or architect: asked the maintainer a question
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
 	outcomeApprove       = "approve"        // reviewer
@@ -236,7 +236,7 @@ func (l Ledger) last() *Attempt {
 // derivedReason matches the reasons the retired hold was applied with that
 // triage may now decide. A hand-applied label was recorded as "labelled
 // kindling/stuck", and repeated harness failures need the maintainer.
-var derivedReason = regexp.MustCompile(`^(the (implementer|architect) asks: |\d+ implementer attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|architect) attempts$)`)
+var derivedReason = regexp.MustCompile(`^(the (implementer|designer|architect) asks: |\d+ (implementer|designer) attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|designer|architect) attempts$)`)
 
 // derivedHold reports whether the ledger ends with an old hold that kindling
 // applied itself and triage may decide, followed by nothing but triage of it.
@@ -275,11 +275,18 @@ func (l Ledger) trailingHarnessFailures() int {
 	return n
 }
 
+// authored reports whether a was run by role. A design issue's designer attempts
+// were once recorded as the implementer's, so there those entries still count as
+// the designer's.
+func authored(a Attempt, role string) bool {
+	return a.Role == role || role == config.RoleDesigner && a.Role == config.RoleImplementer
+}
+
 // currentAttempts counts the attempts in role since the issue was last stuck.
 func (l Ledger) currentAttempts(role string) int {
 	n := 0
 	for _, a := range l.current() {
-		if a.Role == role {
+		if authored(a, role) {
 			n++
 		}
 	}
@@ -300,6 +307,17 @@ func (l Ledger) rejectionsSinceDesign() []string {
 		}
 	}
 	return verdicts
+}
+
+// fixerFailed reports whether the fixer was run on head since the issue was last
+// stuck and did not produce a head that passed the checks.
+func (l Ledger) fixerFailed(head string) bool {
+	for _, a := range l.current() {
+		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone {
+			return true
+		}
+	}
+	return false
 }
 
 // resolverGaveUp reports whether the resolver tried to rebase head and did not
@@ -323,12 +341,12 @@ func (l Ledger) lastPlanned() *Attempt {
 	return nil
 }
 
-// lastImplementer returns the latest implementer attempt since the issue was
-// last stuck.
-func (l Ledger) lastImplementer() *Attempt {
+// lastAuthor returns the latest attempt of the authoring role since the issue
+// was last stuck.
+func (l Ledger) lastAuthor(role string) *Attempt {
 	cur := l.current()
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role == config.RoleImplementer {
+		if authored(cur[i], role) {
 			return &cur[i]
 		}
 	}
@@ -375,20 +393,20 @@ func (l Ledger) recheckRefused(head string) bool {
 	return false
 }
 
-// author returns the implementer attempt that wrote head, or nil. A rebase
-// changes the head but not the change, so the author of a rebased head is the
-// author of the head it was rebased from.
-func (l Ledger) author(head string) *Attempt {
+// author returns the attempt of the authoring role that wrote head, or nil. A
+// rebase changes the head but not the change, so the author of a rebased head
+// is the author of the head it was rebased from.
+func (l Ledger) author(head, role string) *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
 		if a.Head != head {
 			continue
 		}
 		switch {
-		case a.Role == config.RoleImplementer && a.Outcome == outcomeDone:
+		case authored(*a, role) && a.Outcome == outcomeDone:
 			return a
 		case a.rewrote() && a.From != head:
-			return l.author(a.From)
+			return l.author(a.From, role)
 		}
 	}
 	return nil
@@ -396,8 +414,8 @@ func (l Ledger) author(head string) *Attempt {
 
 // authorStarted identifies the attempt that wrote head's change; it is zero
 // when the ledger records none.
-func (l Ledger) authorStarted(head string) time.Time {
-	if a := l.author(head); a != nil {
+func (l Ledger) authorStarted(head, role string) time.Time {
+	if a := l.author(head, role); a != nil {
 		return a.Started
 	}
 	return time.Time{}

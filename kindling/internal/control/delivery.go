@@ -309,13 +309,17 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 	return false, fmt.Sprintf("`%s` failed (%v). Last lines of its output:\n\n```\n%s\n```", strings.Join(argv, " "), runErr, lastLines(out.String(), 40)), nil
 }
 
-// rounds is the inner loop of one implementer attempt: the agent works, the
+// rounds is the inner loop of one author attempt: the agent works, the
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
 	max       int
 	attempt   func(brief, resume string) (agentRun, error)
 	check     func() (bool, string, error)
 	canResume bool
+	// giveUp, when set, is asked after a failed check; a non-empty answer ends
+	// the attempt as checks_failed with it as the detail, so the agent is not
+	// given the failure to fix.
+	giveUp func() string
 }
 
 type roundsResult struct {
@@ -361,6 +365,9 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 		case passed:
 			res.outcome = outcomeDone
 			return res, nil
+		case r.giveUp != nil && r.giveUp() != "":
+			res.outcome, res.detail = outcomeChecksFailed, r.giveUp()
+			return res, nil
 		case report == prevReport:
 			res.outcome, res.detail = outcomeNoProgress, "the same check failure twice in a row"
 			return res, nil
@@ -381,7 +388,7 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 // implementJob implements the issue, or fixes what CI or the review reported on
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
-	profile, resume := chooseImplementer(o.ledger, s.cfg.Roles[s.authorRole(o.issue)].Profiles, s.canResume)
+	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
@@ -451,7 +458,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		files = map[string]string{"pr.patch": patch}
 		if act.escalated {
-			profile, _ := chooseImplementer(o.ledger, s.cfg.Roles[s.authorRole(o.issue)].Profiles, s.canResume)
+			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
 			return s.deliver(ctx, o, delivery{
 				work: work, expected: from, profile: profile, brief: brief,
 				conflicted: conflicted, files: files, baseEnv: env,
@@ -637,15 +644,6 @@ func (s *Kindling) refresh(ctx context.Context, n int, work string) (sandbox.Env
 	return env, report, err
 }
 
-// authorRole is the role that writes an issue's change. Its attempts are
-// recorded and limited as the implementer's.
-func (s *Kindling) authorRole(i github.Issue) string {
-	if i.HasLabel(s.cfg.Issues.DesignLabel) {
-		return config.RoleDesigner
-	}
-	return config.RoleImplementer
-}
-
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
 // commands and the check on work.
 func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work string, conflicted []string) (bool, string, error) {
@@ -668,7 +666,7 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 	return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, work, false)
 }
 
-// delivery is one implementer attempt on a prepared worktree.
+// delivery is one author attempt on a prepared worktree.
 type delivery struct {
 	work     string // the worktree, already at the attempt's starting point
 	expected string // the branch's commit the push must replace; "" when it must not exist
@@ -684,7 +682,7 @@ type delivery struct {
 	baseEnv sandbox.Env
 }
 
-// deliver runs the implementer with check-and-fix rounds and, if the checks
+// deliver runs the issue's author with check-and-fix rounds and, if the checks
 // pass, commits, pushes and opens or updates the pull request.
 func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
@@ -707,7 +705,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		if !ok {
 			if len(d.conflicted) == 0 {
 				return s.appendAttempt(ctx, n, Attempt{
-					Role: config.RoleImplementer, Profile: d.profile, Outcome: outcomeFailed,
+					Role: o.authorRole(), Profile: d.profile, Outcome: outcomeFailed,
 					Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
 				})
 			}
@@ -715,12 +713,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
+	var fixes []Attempt
+	var fixerFailure string
 	baseline := o.ledger.sessionBaseline(d.resume)
 	p, _ := s.cfg.Profile(d.profile)
 	res, err := rounds{
 		max: s.cfg.Limits.Rounds,
 		attempt: func(brief, resume string) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, s.authorRole(o.issue), d.profile, env, d.work, brief, resume, baseline, d.files)
+			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
 			baseline = run.usage
 			return run, err
 		},
@@ -732,13 +732,48 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 				return false, report, err
 			}
 			env = next
-			return s.checkWork(ctx, n, env, d.work, d.conflicted)
+			// A change outside the role's paths is a judgment error, so it goes
+			// back to the author like any other failed round.
+			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
+				return false, report, err
+			}
+			passed, report, err := s.checkWork(ctx, n, env, d.work, d.conflicted)
+			if passed || err != nil || !o.design() {
+				return passed, report, err
+			}
+			// A design's failed check is mechanical, such as a broken link, so
+			// the fixer gets it once; the designer never does.
+			brief, err := s.checkFixBrief(ctx, o, report)
+			if err != nil {
+				return false, "", err
+			}
+			rec, err := s.mechanical(ctx, o, config.RoleFixer, env, d.work, brief, nil, func() (bool, string, error) {
+				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
+					return false, report, err
+				}
+				return s.checkWork(ctx, n, env, d.work, d.conflicted)
+			})
+			fixes = append(fixes, rec)
+			if err == nil && rec.Outcome != outcomeDone {
+				fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
+			}
+			return rec.Outcome == outcomeDone, report, err
 		},
+		giveUp:    func() string { return fixerFailure },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
 	}.run(d.brief, d.resume)
 
+	// The fixer's attempts ran inside this one, so they are recorded first.
+	if ctx.Err() == nil {
+		for _, f := range fixes {
+			if err := s.appendAttempt(ctx, n, f); err != nil {
+				return err
+			}
+		}
+	}
+
 	rec := Attempt{
-		Role: config.RoleImplementer, Profile: d.profile, Session: res.run.session,
+		Role: o.authorRole(), Profile: d.profile, Session: res.run.session,
 		Outcome: res.outcome, Detail: res.detail, Rounds: res.rounds, EnvID: env.ID,
 		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other,
 	}
@@ -787,7 +822,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 func (s *Kindling) reviewJob(ctx context.Context, o observed) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	authorFamily := ""
-	if a := o.ledger.author(head); a != nil {
+	if a := o.ledger.author(head, o.authorRole()); a != nil {
 		authorFamily = s.family(a.Profile)
 	}
 	previous := ""
@@ -1099,4 +1134,68 @@ func lastLines(s string, n int) string {
 		out = "…" + out[len(out)-4000:]
 	}
 	return out
+}
+
+// outsidePaths fails a change that touches a path outside the patterns of
+// role's configuration, with a report naming the paths. It runs where the
+// commit is made, before the checks, so the agent cannot skip it.
+func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string, error) {
+	paths, err := s.ws.outside(ctx, work, s.cfg.Roles[role].Paths)
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("The %s may change only files matching %s. Your change also touches:\n\n- %s\n\nRevert those paths.",
+		role, strings.Join(s.cfg.Roles[role].Paths, ", "), strings.Join(paths, "\n- ")), nil
+}
+
+// fixChecksJob has the fixer make a design head that fails CI pass again, and
+// pushes the result as the head's replacement. A repeat after a lost push finds
+// the branch moved and fails the lease; the ledger then lacks the fixer's
+// attempt, which only costs the attempt limit one spare.
+func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) error {
+	n, head := o.issue.Number, act.fix.head
+	if err := s.ws.sync(ctx); err != nil {
+		return err
+	}
+	work, err := s.ws.checkout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	env, err := s.prepare(ctx, n, work)
+	if err != nil {
+		return err
+	}
+	var failures strings.Builder
+	for _, job := range act.fix.ci {
+		fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+	}
+	brief, err := s.checkFixBrief(ctx, o, failures.String())
+	if err != nil {
+		return err
+	}
+	rec, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
+		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
+			return false, report, err
+		}
+		return s.checkWork(ctx, n, env, work, nil)
+	})
+	rec.From = head
+	if err == nil && rec.Outcome == outcomeDone {
+		// The fix belongs to the head's commit, whose message the merge takes.
+		var fixed string
+		if fixed, err = s.ws.amend(ctx, work); err == nil && fixed == head {
+			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
+		} else if err == nil {
+			if err = s.ws.push(ctx, work, branchName(n), head); err == nil {
+				rec.Head = fixed
+			}
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+	}
+	return errors.Join(err, s.appendAttempt(ctx, n, rec))
 }

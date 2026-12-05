@@ -349,6 +349,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
 		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
+	case actFix:
+		return s.start(ctx, o, act, "fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
 		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
 	case actDesign:
@@ -413,6 +415,10 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	var err error
 	if o.issue, err = s.gh.Issue(ctx, n); err != nil {
 		return o, err
+	}
+	o.author = config.RoleImplementer
+	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
+		o.author = config.RoleDesigner
 	}
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
@@ -493,7 +499,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 // observeReady reads whether the maintainer was asked to merge the head's
 // change, and whether they have commented on the PR since.
 func (s *Kindling) observeReady(o *observed, prComments []github.Comment) error {
-	author := o.ledger.authorStarted(o.pr.Head.SHA)
+	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
 	for _, c := range prComments {
 		found, err := findMarker[ready]([]github.Comment{c}, s.self, kindReady)
 		if err != nil {
@@ -536,9 +542,14 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 			return err
 		}
 	}
-	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA)})
+	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())})
 	if err != nil {
 		return err
+	}
+	// A design change is merged unreviewed, so there is no reviewer to name.
+	approval := "not reviewed, as a design change"
+	if !o.design() && o.review != nil {
+		approval = "approved by `" + o.review.Profile + "`"
 	}
 	paths := make([]string, len(o.own))
 	for i, p := range o.own {
@@ -555,7 +566,7 @@ To accept it, squash-merge it:
 The merge closes #%d. For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
 
 %s
-`, o.review.Profile, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, o.issue.Number, marker)
+`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, o.issue.Number, marker)
 	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
 	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }

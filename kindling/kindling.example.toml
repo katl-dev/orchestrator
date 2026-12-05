@@ -131,6 +131,8 @@ profiles = ["claude/sonnet/low", "codex/luna/low"]
 instructions = "roles/designer.md"
 # Writes the design for a design issue that blocks a selected one.
 profiles = ["claude/fable/medium"]
+# A design changes documentation only; a change to any other path fails the round.
+paths = ["docs/**", "AGENTS.md", "**/*.md"]
 
 [roles.triager]
 instructions = "roles/triager.md"

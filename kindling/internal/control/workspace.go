@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -260,4 +261,22 @@ func (w *workspace) interdiff(ctx context.Context, dir, base, reviewed, head str
 		err = nil // the patches differ
 	}
 	return string(out), err
+}
+
+// outside lists the paths in dir that differ from HEAD, untracked files
+// included, and match none of patterns. Patterns are git globs, applied by git
+// itself as exclusions so that they mean the same as self.paths do for
+// changes. Empty patterns allow every path.
+func (w *workspace) outside(ctx context.Context, dir string, patterns []string) ([]string, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	args := []string{"ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", "."}
+	for _, p := range patterns {
+		args = append(args, ":(exclude,glob)"+p)
+	}
+	out, err := w.git(ctx, dir, nil, args...)
+	paths := strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
+	slices.Sort(paths)
+	return slices.Compact(paths), err
 }

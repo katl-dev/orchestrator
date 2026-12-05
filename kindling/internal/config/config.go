@@ -102,6 +102,9 @@ type Model struct {
 type RoleSpec struct {
 	Instructions string   `toml:"instructions"` // path relative to the config file
 	Profiles     []string `toml:"profiles"`     // in escalation order
+	// Paths are git glob patterns for the files the role's change may touch;
+	// empty means any.
+	Paths []string `toml:"paths"`
 }
 
 // The roles kindling runs. The reviewer must be able to differ in model family
@@ -111,9 +114,9 @@ const (
 	RoleReviewer    = "reviewer"
 	RoleArchitect   = "architect" // plans a fix when review rounds do not converge
 	RoleResolver    = "resolver"  // resolves rebase conflicts mechanically
-	RoleFixer       = "fixer"     // fixes a rebase that fails the checks, once
+	RoleFixer       = "fixer"     // fixes a rebase or a design change that fails the checks, once
 	RoleRechecker   = "rechecker" // judges whether a review still holds after a mechanical rebase
-	RoleDesigner    = "designer"  // the implementer of a design issue
+	RoleDesigner    = "designer"  // writes a design issue's change in place of the implementer
 	RoleTriager     = "triager"   // decides what unblocks an issue that cannot proceed
 )
 
