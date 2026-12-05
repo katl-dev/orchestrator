@@ -124,6 +124,8 @@ The App keeps a ledger on each issue it works on: one line per attempt charged t
 
 **What each line is charged to.** Every attempt is charged to the issues it served, and an attempt on a pull request to its WorkItem's issue. A batched ask is charged to each of its items in an equal share. An attempt that serves no issue, which today is the Release controller's until [#64](https://github.com/katl-dev/orchestrator/issues/64) gives a release its record on GitHub, is charged to one issue the App opens for the purpose and keeps closed.
 
+**What the budget measures need of a line.** [budget.md](budget.md#reporting-contract) computes its measures from the lines and adds four requirements to them. A line's tokens are by kind for each model the attempt used, with cache writes in the two kinds of [budget.md](budget.md#cache-writes-by-duration), because an attempt that used a model other than its profile's is still priced by that model's rates. The line of a batched ask holds the attempt's whole tokens and the number of issues it was charged to, and a sum divides when it prices, so the shares add up to the attempt exactly and the pool sums count it once. A line that becomes `expired` records the latest total of usage the control plane had received for the attempt, marked partial, so that an attempt whose runner never returns still counts against its item's cap and its pool; the result replaces it if it arrives. And the outcome distinguishes a result that was applied, a result that carries a need, no valid result, and a result that was fenced.
+
 ### Results and repeats
 
 **Acknowledgement is the commit point.** A runner keeps an ended attempt's result and reports it in every sync until the control plane acknowledges it ([deployment.md](deployment.md#transport-and-routes)). The control plane acknowledges a result only after its line is `ended` and, if the result is current, after every GitHub write it causes is made. A store lost before then hears the result again and repeats those writes, so a result is neither lost between the runner and GitHub nor applied twice.
@@ -191,7 +193,7 @@ The phase says what kind of step is next, and the ledger and configuration say w
 
 **The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane has none, and [#64](https://github.com/katl-dev/orchestrator/issues/64), which settles how the maintainer steers, gives it one.
 
-**What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
+**What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as check wait and each attempt's compactions and context starts ([budget.md](budget.md#reporting-contract)). Losing them since the last backup costs measures, which is all the backup must protect.
 
 ## Open questions
 

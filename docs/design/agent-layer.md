@@ -106,6 +106,60 @@ A harness declares what it supports, and the runner applies one defined fallback
 
 The [harness notes](#harness-notes) record the capabilities verified for each adapter.
 
+### Usage for the budget measures
+
+Status of this section: proposed, for the measures defined in [budget.md](budget.md#measures-definitions-and-inputs). The events and capabilities above are what the `agent` package has; nothing below is built.
+
+**Long cache writes.** `Usage` gains a second cache-write count, and `Price` a rate for it:
+
+```go
+type Usage struct {
+	ModelID        string
+	Input          int64
+	Output         int64
+	CacheRead      int64
+	CacheWrite     int64 // written at the provider's standard retention
+	CacheWriteLong int64 // written at an extended retention the provider prices higher
+}
+```
+
+The split is by price class, so no provider's durations appear outside an adapter. An adapter whose stream gives one cache-write count reports it as `CacheWrite`, and its harness note says so. The `prices` table gains `cache_write_long`, and the loader rejects a model that sets `cache_write` and omits `cache_write_long`, so a long write is never priced at zero by omission ([budget.md](budget.md#cache-writes-by-duration)).
+
+**Context starts.** A new event reports what an attempt pays to hold a context before it works in it:
+
+```go
+const EventContext EventKind = "context"
+
+// ContextStart says why a model request was the first on its context.
+type ContextStart string
+
+const (
+	ContextFresh      ContextStart = "fresh"      // the launch began a new session
+	ContextResume     ContextStart = "resume"     // the launch resumed a session
+	ContextCompaction ContextStart = "compaction" // the harness compacted the session
+)
+
+// Context reports the first model request after a context start. Usage holds
+// that request's input-side tokens by kind for one model; Output is zero. It is
+// not cumulative, and its tokens are also inside the attempt's Usage events.
+type Context struct {
+	Start ContextStart
+	Usage Usage
+}
+```
+
+| Event | Carries | Used for |
+| --- | --- | --- |
+| Context | The kind of context start, and the model ID, input, cache-read, cache-write and long-cache-write tokens of the first request after it | Startup and carried-context shares |
+
+`Capabilities` gains `ContextUsage []ContextStart`, the kinds of start whose first request the adapter reports. An adapter lists a kind only when a recorded stream in the conformance suite shows that request's usage on its own; a first request whose usage cannot be told from the next one's is not reported.
+
+| Capability | When present | Fallback when absent |
+| --- | --- | --- |
+| Context usage, per kind of start | The runner reports each start of that kind with the tokens of its first request | The runner reports that the start happened, which it knows from `Spec.Resume` and from Compaction events, with no tokens. The attempt is unmeasured for that kind, and the budget's shares leave it out and show their coverage. Nothing is estimated. |
+
+`Decode` emits a Context event from the same bytes on every replay, as it does every other event, so a replayed stream reports the same starts.
+
 ### Limits
 
 A compaction counter, such as the count of Claude Code `system/compact_boundary` records, is an effective stop for runaway attempts on a harness that has it. It is available as a capability, but it cannot be the limit the design depends on. The limits every attempt has are those the runner can enforce on any harness: a spend cap from priced usage, a runtime limit on the unit, and a round limit in the delivery loop. Stopping an attempt is always the runner stopping the unit, never the harness agreeing to stop.
@@ -162,6 +216,8 @@ The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed atte
 | Subagent control | Yes. The shared tool list excludes delegation tools. |
 | Effort | `--effort` selects `low`, `medium`, `high`, `xhigh` or `max` for the session. Available levels depend on the model. The CLI also accepts `ultracode`, which enables dynamic workflows, so the adapter excludes it from single-attempt profiles. |
 
+Cache writes by retention are in the stream and the adapter does not read them yet. The stream kindling recorded (`kindling/internal/agent/testdata/claude-run.jsonl`) carries, on each assistant message, `usage.cache_creation` with `ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`, and in the terminal per-model totals `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens`; every write in that run is a one-hour write. The adapter's own recorded streams were trimmed of these fields. Proposed ([Usage for the budget measures](#usage-for-the-budget-measures)): the adapter reports five-minute writes as `CacheWrite` and one-hour writes as `CacheWriteLong`, and a record that carries only the combined count as `CacheWrite`. Proposed also: it declares context usage for `fresh` and `resume`, reading the input and cache counts of the launch's first assistant message ID, which the streaming-usage row already relies on. It does not declare `compaction` until a recorded stream that contains a `compact_boundary` shows which message is the first request on the compacted context ([budget.md](budget.md#open-questions)).
+
 The recorded CLI streams contain `model_usage_since_last_result`, which the adapter uses for terminal per-model totals. If the CLI returns only `modelUsage`, decoding reports an error and preserves the usage events already emitted because the session totals can include earlier attempts. [Stream message reference](https://code.claude.com/docs/en/agent-sdk/typescript), [usage tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking), [effort levels](https://code.claude.com/docs/en/model-config).
 
 On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CONFIG_DIR` as writable and persistent so Claude Code can save transcripts and reuse them on resume. The runner supplies the existing subscription sign-in at the declared credential path, `$CLAUDE_CONFIG_DIR/.credentials.json`. The attempt needs HTTPS to `api.anthropic.com` for model calls and `platform.claude.com` for OAuth refresh. Initial browser sign-in takes place outside the attempt. The launch disables nonessential traffic and Claude.ai MCP connectors. Coordination of credential refresh across sandboxes sharing one sign-in remains unverified. [Credential storage](https://code.claude.com/docs/en/authentication), [network requirements](https://code.claude.com/docs/en/network-config).
@@ -181,6 +237,8 @@ The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts. T
 | Read-only access | Yes. The adapter selects `read-only` for read-only roles and `workspace-write` with writable extra directories for write roles. |
 | Subagent control | Yes. The adapter disables `features.multi_agent` and `features.multi_agent_v2`. |
 
+Proposed ([Usage for the budget measures](#usage-for-the-budget-measures)): the adapter declares no context usage, because `turn.completed` gives totals for the turn and no usage per request, and it reports no long cache writes. Its attempts are unmeasured for the startup and carried-context shares.
+
 The CLI documentation describes JSONL mode, schema-constrained output, and resume. The Codex CLI 0.172.0 event processor establishes which notifications reach JSONL and how it reports token totals. [Non-interactive mode](https://developers.openai.com/codex/noninteractive) · [JSONL event processor](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs) · [Feature flags](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/features/src/lib.rs)
 
 The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It declares `chatgpt.com` for model requests and `auth.openai.com` for OAuth refresh. The runner supplies a dedicated writable Codex home for the credential, its lock, and runner-local session state. Codex refreshes credentials in place and uses a sibling lock to coordinate commits. Sharing rotated credentials across separately staged copies is a runner design question. [Codex authentication](https://developers.openai.com/codex/auth) · [Model endpoint](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/model-provider-info/src/lib.rs) · [OAuth refresh](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/manager.rs) · [Credential storage lock](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/storage_commit.rs)
@@ -199,4 +257,5 @@ One conformance suite runs against every adapter using recorded output streams a
 - Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
 - Can runners read plan usage reliably from each harness, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
 - Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account. The north star now states this, and with the network in the attempt it is an accepted risk.
+- Which Claude Code record is the first request on a compacted context, and does the request that writes the summary report its own usage? Until a recorded stream answers it, the adapter reports no `compaction` context start.
 - Which Codex setting turns provider-side web search on for one launch, and does a resumed launch honour it?
