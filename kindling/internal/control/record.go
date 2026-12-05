@@ -59,6 +59,11 @@ func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
 
 var markerRE = regexp.MustCompile(`<!-- kindling:([a-z]+) ([A-Za-z0-9+/=]+) -->`)
 
+// stripMarkers removes kindling's markers from text a model will read.
+func stripMarkers(text string) string {
+	return strings.TrimSpace(markerRE.ReplaceAllString(text, ""))
+}
+
 // encodeMarker hides data in an HTML comment. Base64 keeps "--" and anything
 // else a model wrote from ending the comment early.
 func encodeMarker(kind string, v any) (string, error) {

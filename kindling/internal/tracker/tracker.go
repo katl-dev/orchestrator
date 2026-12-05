@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,9 +46,11 @@ type Server struct {
 	token string
 	http  *http.Server
 
-	src   Source
-	admit func(login string) bool
-	log   *slog.Logger
+	src Source
+	// render is what a model may read of text by login, and false when the
+	// text is withheld. Kindling owns the rule and its marker format.
+	render func(login, text string) (string, bool)
+	log    *slog.Logger
 
 	mu        sync.Mutex // guards the corpus
 	items     map[int]github.Issue
@@ -57,9 +58,9 @@ type Server struct {
 	refreshed time.Time // when the last refresh started
 }
 
-// Start listens on a random loopback port. admit says whether text by a login
-// may reach a model.
-func Start(src Source, admit func(login string) bool, log *slog.Logger) (*Server, error) {
+// Start listens on a random loopback port. render decides what of a text by a
+// login may reach a model.
+func Start(src Source, render func(login, text string) (string, bool), log *slog.Logger) (*Server, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -70,7 +71,7 @@ func Start(src Source, admit func(login string) bool, log *slog.Logger) (*Server
 	}
 	s := &Server{
 		url: "http://" + l.Addr().String() + "/mcp", token: hex.EncodeToString(raw),
-		src: src, admit: admit, log: log, items: map[int]github.Issue{},
+		src: src, render: render, log: log, items: map[int]github.Issue{},
 	}
 
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "tracker", Version: "1"}, nil)
@@ -187,7 +188,7 @@ func (s *Server) search(ctx context.Context, _ *mcp.CallToolRequest, a searchArg
 		found++
 		// Titles are written by anyone, so they are withheld like bodies.
 		title := i.Title
-		if !s.admit(i.User.Login) {
+		if _, ok := s.render(i.User.Login, i.Title); !ok {
 			title = "(title by " + i.User.Login + " withheld)"
 		}
 		fmt.Fprintf(&b, "#%d %s %s %.2f %s\n", i.Number, kind(i), stateOf(i), m.Score, title)
@@ -244,17 +245,14 @@ func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (
 	return text(b.String()), nil, nil
 }
 
-var marker = regexp.MustCompile(`(?s)<!-- kindling:.*?-->`)
-
-// visible is what a model may read of text by login: the text of an admitted
-// author with kindling's own HTML comment markers stripped, otherwise one line
-// saying it was withheld. The marker is stripped only after admission, so an
-// outsider cannot pass text off as kindling's.
+// visible is what a model may read of text by login, or one line saying it was
+// withheld.
 func (s *Server) visible(login, body, what string) string {
-	if !s.admit(login) {
+	text, ok := s.render(login, body)
+	if !ok {
 		return fmt.Sprintf("[%s by %s withheld]", what, login)
 	}
-	return strings.TrimSpace(marker.ReplaceAllString(body, ""))
+	return text
 }
 
 func writeRefs(b *strings.Builder, label string, refs []github.Issue) {

@@ -17,7 +17,7 @@ import (
 
 func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Issue #%d: %s\n\n%s\n", o.issue.Number, o.issue.Title, strings.TrimSpace(o.issue.Body))
+	fmt.Fprintf(&b, "# Issue #%d: %s\n\n%s\n", o.issue.Number, o.issue.Title, stripMarkers(o.issue.Body))
 	comments, err := s.gh.Comments(ctx, o.issue.Number)
 	if err != nil {
 		return "", err
@@ -38,6 +38,17 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 
 // trusts reports whether text by login may reach a model.
 func (s *Kindling) trusts(login string) bool { return slices.Contains(s.authors, login) }
+
+// render is what a model may read of text by login: an admitted author's text
+// without kindling's markers, which carry state for kindling and mean nothing
+// to a model. A marker is stripped only after admission, so an outsider cannot
+// pass text off as kindling's.
+func (s *Kindling) render(login, text string) (string, bool) {
+	if !s.trusts(login) {
+		return "", false
+	}
+	return stripMarkers(text), true
+}
 
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.

@@ -190,3 +190,22 @@ func TestLatestCommentsAreInForce(t *testing.T) {
 		t.Errorf("revision with its approval = %+v, %v; want agreed", got, err2)
 	}
 }
+
+// A model reads issues and comments with kindling's markers removed. Rejects a
+// render that passes a marker through, strips text around it, or strips an
+// outsider's text instead of withholding it.
+func TestRenderStripsMarkersAfterAdmission(t *testing.T) {
+	marker, err := encodeMarker("origin", map[string]int{"for": 34})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Kindling{authors: []string{"maintainer"}}
+
+	got, ok := s.render("maintainer", "Done when it works.\n\n"+marker+"\n")
+	if !ok || got != "Done when it works." {
+		t.Errorf("render(maintainer) = %q, %t", got, ok)
+	}
+	if got, ok := s.render("outsider", "text "+marker); ok {
+		t.Errorf("render(outsider) = %q, admitted", got)
+	}
+}
