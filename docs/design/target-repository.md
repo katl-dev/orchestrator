@@ -1,0 +1,213 @@
+# Target repository
+
+Status: draft; everything below is proposed, except where a paragraph marks kindling's established behaviour · Part of [katl-orchestrator](../north-star.md)
+
+The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. It takes up [delivery.md](delivery.md#review-findings) finding 1 and [control-plane.md](control-plane.md#review-findings) finding 3, and answers the open question of [journeys.md](journeys.md#open-questions) on what a journey is.
+
+## Requirement
+
+- **The orchestrator knows no language and no tool of the target.** No controller, runner or delivery design names a target's script, build tool or test runner, except as an example of what a target might configure. Each operation that needs one is a configured command with an input and an output the orchestrator defines, so `katl-dev/katl` and this repository fulfil the same contract with different commands.
+- **What the orchestrator parses, it owns.** A command's output that code acts on is a JSON document against a schema in this repository. What a model reads is rendered from that document by the orchestrator, so every report an agent sees has one form.
+- **A pull request cannot change what runs outside the sandboxes agent code already reaches**, and cannot change which program fills which operation, until it merges.
+- **The repository's own automation gives no authority to text the App posts** ([Workflows and the App's text](#workflows-and-the-apps-text)).
+- **One target repository.** The file describes one repository; nothing here is keyed by repository.
+
+What stays the orchestrator's own and is therefore not in the contract: the issue graph, intake's scoring and decisions, and the merge queue ([issues.md](issues.md#moving-katl-queue)). The contract carries only their repository-specific data.
+
+| Considered | Outcome |
+| --- | --- |
+| Built-in support per language: a Go adapter that runs `go list` and parses `go test -json` | Rejected. The orchestrator would grow code for each language a target uses, and katl's checks are more than its Go tests (mkosi images, VM tests, linters). |
+| Commands whose free-text output the runner parses, or the log reader role summarises | Rejected. Parsing would be target-specific code here, and a model call per report is spend the target's own tools can avoid by emitting a document. |
+| Commands in the maintainer's deployment configuration, as kindling's `[commands]` | Rejected for the orchestrator. The commands change with the repository's code, so they belong in it, versioned and reviewed with it. Kindling keeps its own (below). |
+| A file in the target repository read at the work item's commit | Rejected. A pull request could then choose which program runs where, including where it has device access. |
+| A file read from the default branch that maps each operation to a command, which runs in a sandbox the orchestrator assigns to the operation and returns a document against the orchestrator's schema | Chosen. |
+
+## The file
+
+The target repository keeps one TOML file, the **target configuration**, beside the Lane configuration. Its path is a setting of the control plane's deployment, with `.orchestrator/target.toml` as the default until [#5](https://github.com/katl-dev/orchestrator/issues/5) names the project.
+
+**Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is rebuilt from GitHub like the Lane configuration ([control-plane.md](control-plane.md#resources-and-data-model)).
+
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, a glob that does not parse or a reference to an undefined gate is an error. A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
+
+**Schema.** Every key, with katl's likely values as the example:
+
+```toml
+# The environment every command and attempt runs in, declared by the commit
+# (runner.md, Hermetic environment; realisation is #45's).
+[environment]
+shell = "default"                  # the flake's devShells.<system>.<shell>
+cache_variable = "KATL_DEV_CACHE"  # the one variable that points the repository's tools at a cache root
+paths = ["/dev/kvm"]               # nothing by default; see Gates
+
+# Run with network, at the work item's commit (established in kindling).
+[commands]
+prepare = ["go", "mod", "download"]
+refresh = ["go", "mod", "tidy"]
+fix = [["gofumpt", "-w", "."]]
+context = ["scripts/orchestrator/context"]
+focused = ["scripts/orchestrator/focused"]   # the agent calls this one
+check = ["scripts/orchestrator/check"]
+timeout = "30m"                              # per run, for each command above
+
+[check]
+flakes = "dev/flakes.txt"           # failure names known to flake, one per line, read from the default branch
+
+[gates.unit]
+command = ["scripts/orchestrator/gate", "unit"]
+timeout = "40m"
+
+[gates.vmtest]
+command = ["scripts/orchestrator/gate", "vmtest"]
+paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent means always
+requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
+timeout = "90m"
+
+[journeys]
+build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
+up = ["scripts/orchestrator/journey-up"]         # from the trusted checkout
+clean = ["scripts/orchestrator/journey-clean"]   # from the trusted checkout
+requires = ["kvm", "mkosi"]
+timeout = "20m"
+
+# What role templates refer to by name (roles.md).
+[agents]
+guidance = "AGENTS.md"              # the agent guidance file every template tells the agent to read
+
+[paths]
+documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
+
+[intake]
+kinds = ["kind/bug", "kind/task", "kind/design", "kind/spike"]
+bug_kinds = ["kind/bug"]
+area_prefix = "area/"
+priority_prefix = "priority/"
+required_section = "Acceptance criteria"
+
+# Data the Merge controller needs from the repository, defined with #36.
+# There is no queue command.
+[queue]
+```
+
+A command is an argument list, never a shell string, and a relative program path is resolved in the checkout it runs from. Every command runs inside the development shell named by `environment.shell`, evaluated at the commit it runs from.
+
+## How a command runs
+
+These rules hold for every operation, so the runner has one way to run a configured command and each operation adds only its input and output.
+
+- **Sandbox by operation, never by the file.** The orchestrator assigns each operation one of three profiles, and the file cannot move an operation between them. *Fetch*: the worktree and the work item's cache writable, the network, nothing else of the machine; it is what the attempt itself had. *Check*: the worktree and the work item's cache writable, no network ([runner.md](runner.md#review-findings), finding 3). *Host*: the trusted checkout read-only, the work item's journey artifacts read-only, the device and service paths of the VM tooling, no network beyond the VMs' own, and no worktree write access. No profile holds the runner's state, a GitHub credential or a harness sign-in. Which devices each profile exposes, and how, is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+- **Input on standard input.** An operation that takes input gets one JSON document on standard input and nothing appended to its arguments. A command that takes none gets an empty input.
+- **Output on standard output.** An operation that returns a document writes exactly that JSON document to standard output. Standard error is the log: the runner keeps it whole in the work item's `reports/` and passes its path, never its text, to whatever reads the report.
+- **Exit status.** 0 means the command ran and, for a check or gate, passed; 1 means it ran and found failures; any other status, a timeout or a document that does not validate is an *error*: the command could not say. An error is not evidence about the change. The runner turns it into a mechanical report that says the command could not run and quotes at most the last 40 lines of its log, and treats it as a failure of the round, because the change may have caused it (a broken build script is a change too). The same error twice is no progress, as for any failing set ([delivery.md](delivery.md#delivery-loop)).
+- **Safe to repeat.** Every command must give the same outcome when run twice on the same input, and the runner relies on it: a runner that restarts mid-command runs it again. `journeys.up` with an identifier that is already up returns what is up, and `journeys.clean` releases only what is not live.
+- **Recorded.** Each run is recorded with the commit, the environment's identity, the configuration's commit, the operation, the exit status and the report, so two results compare only when all match ([runner.md](runner.md#hermetic-environment)).
+
+## Operations
+
+| Operation | When | Runs from | Profile | Input | Output | If absent |
+| --- | --- | --- | --- | --- | --- | --- |
+| `prepare` | Before an attempt's first turn, and after a rebase | Work item's commit | Fetch | None | Exit status | Nothing is fetched |
+| `refresh` | After each turn of a role that writes a change | Worktree | Fetch | None | Exit status | Nothing is fetched |
+| `fix` | Before each check, each in order | Worktree | Check | None | Exit status; a failure is left for the check to report | Nothing is rewritten |
+| `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
+| `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
+| `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
+| Gate | On a head whose checks passed, once, when its `paths` match the change | Head commit | Check, with `environment.paths` | The changed paths | Check report | A Lane may not require it |
+| `journeys.build` | A journey step | Head commit | Check, with `environment.paths` | The work item's identifier | Artifacts | No journeys |
+| `journeys.up` | After `build` | Trusted checkout | Host | Identifier, artifacts, setup | VMs and tools | No journeys |
+| `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host | The live identifiers | Exit status | No journeys |
+
+`prepare`, `refresh`, `fix` and `check` are what kindling runs today; the check report and the other operations are new.
+
+### Context files
+
+Input: `{"paths": ["issues/score.go", "..."]}`, paths relative to the repository root. Output: `{"files": [{"path": "...", "reason": "dependency" | "test"}]}`, at most 50 entries, ordered by relevance as the command judges it. The runner keeps an entry only when its path is relative, clean and a file in the tree, drops the rest, and writes the context pack from the named paths and the kept entries. The command decides what a direct dependency and a nearby test are; for a Go repository that is `go list` and the `_test.go` files beside each package.
+
+### The check report
+
+The one document a check, a gate and a rerun return, and the source of every failure report a model reads:
+
+```json
+{
+  "status": "pass" | "fail",
+  "summary": "unit: 812 passed, 2 failed",
+  "failures": [
+    {
+      "name": "go:katl/nodes.TestJoin/timeout",
+      "path": "nodes/join_test.go",
+      "line": 88,
+      "message": "first error, at most 10 lines"
+    }
+  ],
+  "omitted": 0
+}
+```
+
+- `summary` is a Line, and `message` Prose of at most 10 lines, both under the types of [What a result may cause](delivery.md#what-a-result-may-cause); a report is admitted text when a runner produced it from a head pushed under a lease ([What a model may read](delivery.md#what-a-model-may-read)).
+- `failures` holds at most 50 entries, and `omitted` counts the rest. `status` is `fail` exactly when the exit status is 1 and is checked against it.
+- `name` identifies the failure across runs: a test's full name, or a linter's rule with its path. The no-progress rule compares the sets of names of two rounds, and the flake list and a rerun name failures the same way, so a name that changes between runs of the same failure makes every round look like progress. `path` and `line` are optional, validated as a Location is, and dropped when invalid.
+- *Reruns.* The runner reruns a failing check once with input `{"only": ["<name>", "..."]}` and consults the flake list before reporting ([delivery.md](delivery.md#delivery-loop)). A command that ignores `only` runs everything, which is correct and slower.
+
+**Rendered for a model** by one renderer in the orchestrator: the summary, then for each failure its name, its `path:line` and its message, capped at about 40 lines, then the path of the full log. A fix round gets this, never the log.
+
+### The focused check
+
+The one command an agent runs on its own, inside its turn and its own sandbox ([The inner loop](delivery.md#the-inner-loop)). The brief names it from `commands.focused`, and the role instructions refer to it as the focused check and never by a target's name. Its arguments are the repository's own selectors, such as package paths. It prints text in the rendered form above: one line on a pass; on a failure the failing tests and each one's first error with `file:line`, capped at about 40 lines, ending with the path of its full log. Its exit status follows the rules above. Its output is never evidence: only the runner's check counts.
+
+The target repository renders this text itself, so two producers of one form exist: the target's command and the orchestrator's renderer. The contract fixes the form so that an agent reads one kind of report whichever produced it. An orchestrator-owned command on the attempt's `PATH` that rendered the target's report would remove the second producer, and was rejected because a tool in the attempt then comes from the runner's machine and not from the commit (principle 9).
+
+### Gates
+
+A gate is a named check that is slower or narrower than `check`: VM tests, image builds, an integration suite. A Lane's required gates name gates of this file ([control-plane.md](control-plane.md#lanes)). The runner runs each required gate whose `paths` match the change once, on the head, after its checks pass and before review, and reports the check report to the control plane, which posts it as evidence. `requires` names the runner labels a gate needs, so the scheduler leases it only to a runner that has them; the devices of `environment.paths` are exposed to the check profile only for a gate or journey build that requires them. A gate gets `{"changed": ["path", "..."]}` as input so it can narrow itself further.
+
+### Journeys
+
+A journey is a task kind built into the orchestrator: the sequence of [journeys.md](journeys.md) (build, boot, use, record, replay, judge, tear down) is code here, and only the steps that touch the target's VM tooling are configured. A journey is therefore not a gate with a model step, which would put the model and the replay inside a target's command.
+
+- `journeys.build` builds what the VMs boot from the head and writes it under the work item's output folder. Input `{"id": "wi-123-j1"}`; output `{"artifacts": ["relative path", "..."]}`, each validated to lie under that folder.
+- `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. The runner's one VM command ([runner.md](runner.md#review-findings), finding 7) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `docs` are paths in the trusted checkout given to the agent read-only.
+- `journeys.clean` gets `{"live": ["id", "..."]}` and releases every VM, network, volume and image the tooling holds for an identifier not in the list. One command therefore serves both tear-down after a journey and the disk reconcile's sweep for orphans ([runner.md](runner.md#disk-lifecycle)), and repeating it is a no-op.
+
+`up` and `clean` run from the trusted checkout under the Host profile because they hold the VM tooling's privileges, which agent-written code must not reach. `build` runs from the head, because what it builds is the change, and in the Check profile, because it is agent-written code.
+
+### Intake and queue data
+
+`[intake]` carries what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the issue kinds, which of them are bugs, the label prefixes for area and priority, and the section a draft must contain. This repository's are `kind/task`, `kind/design` and `kind/spike`, no bug kind, and "Done when".
+
+`[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold, and its keys are defined with that controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) and slices 3 and 4 of the move. The queue is the orchestrator's own, so there is no command to enqueue or report queue state. The checks a merge requires are read from the default branch's rules on GitHub and are not repeated here, so they have one owner.
+
+### Release
+
+The release tooling stays the target's, and the release design adds its operations to this file under the same rules when it specifies them. Nothing is defined for it yet.
+
+## Trust
+
+- **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. Those programs run only in the Fetch and Check profiles, which reach no more than the attempt that wrote the change already did, so running agent-written code there gives it nothing new. The mapping from operation to program, the timeouts and the gate selection come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or choose a program for the Host profile.
+- **What runs from the trusted checkout.** `journeys.up` and `journeys.clean` hold the VM tooling's access, so they run from the trusted checkout and its environment, never from a work item's commit: only code that merged through checks and review reaches that access. Merged code is still code an agent wrote, so the Host profile holds no more than VM tests need: the runner user's own KVM and VM session, never root, a system-wide hypervisor socket, a credential or the runner's state. Bounding it that way is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+- **Not chosen: the maintainer merges the Host scripts.** Extending kindling's rule ([issues.md](issues.md#changes-to-kindling-are-merged-by-the-maintainer)) to the file and the Host scripts was considered and rejected. The Host operations also run in the default branch's development shell, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a bounded Host profile makes the rule unnecessary.
+- **No credential reaches a command.** No profile holds a GitHub credential, the runner's state or a harness sign-in, and a command's report is data that code validates, never an instruction.
+
+## Workflows and the App's text
+
+**Requirement on the target repository.** No workflow, App or bot on the target repository grants authority on the strength of text the orchestrator's App posts. Authority here is any write, merge, release, deployment, label, comment, run with secrets, or rerun with elevated permissions.
+
+The App posts text a model wrote: commit messages, pull request titles and bodies, review bodies and comments, issue titles and bodies, and comments. [What a result may cause](delivery.md#what-a-result-may-cause) neutralises only what GitHub itself interprets in that text: mentions, closing keywords, markers and cross-repository references. Anything else that reads the text and acts would act on a model's words, and through them on whatever steered the model, so the orchestrator cannot make that safe from its side. The forms this rules out are, at least:
+
+- a command parsed from a comment or review, such as `/merge`, `/deploy`, `/retest` or `/approve`, accepted from the App or from any account the App's text could imitate;
+- an expression such as `${{ github.event.comment.body }}`, `github.event.pull_request.title`, `github.event.issue.body` or `github.event.head_commit.message` expanded into a `run:` step or a script, which turns the text into code (template injection);
+- a workflow on `issue_comment`, `pull_request_review`, `pull_request_review_comment` or `pull_request_target` that runs with write permissions or secrets and takes any decision from the event's text;
+- a directive in a commit message or pull request body that changes which checks run, beyond what the commit message constructor already refuses.
+
+What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
+
+**Who keeps it.** The maintainer, when connecting a repository and when adding automation to it. The orchestrator does not verify it: installed Apps are invisible to a workflow scan, and judging what a workflow does with text is the kind of edge case it does not encode. The target can check the injection form in its own CI with a workflow linter such as zizmor, whose template-injection audit flags those expansions.
+
+## Kindling
+
+**Established.** Kindling reads `prepare`, `refresh`, `fix` and `check` from its own configuration's `[commands]` table, runs them in its sandbox in the development shell of the worktree, with the network for `prepare` and `refresh` and without it for the others, judges a check by its exit status alone, keeps the combined output as a log in the issue's reports, and passes its last 40 lines to the next round. The mechanical report for an error above is that behaviour. It has no context pack, focused check, gates or journeys. Kindling is not required to adopt the file. When it does, the first step is the check report, because the no-progress rule and the failure reports are what the exit status alone cannot give.
+
+## Open questions
+
+- The file's path waits on the project's name ([#5](https://github.com/katl-dev/orchestrator/issues/5)).
+- Are 50 context files and 50 failures the right caps? The measures of tool-result share ([delivery.md](delivery.md#delivery-loop)) decide.
+- Which devices and services the Host profile exposes, and whether a gate that requires `kvm` gets `/dev/kvm` in the check profile or runs its VMs through `journeys.up`, is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).

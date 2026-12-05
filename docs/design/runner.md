@@ -17,7 +17,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 | Decision | `ask` | None | Yes, by kind |
 | Groom, triage | `ask` | None | Already batched |
 
-- `agent` is a harness session doing work; `build` is CPU-heavy Go and `mkosi` work; `vm` is KVM; `ask` is a short model call with no worktree, in its own larger pool so decisions never wait behind implementation.
+- `agent` is a harness session doing work; `build` is CPU-heavy work of the target's checks, gates and image builds; `vm` is KVM; `ask` is a short model call with no worktree, in its own larger pool so decisions never wait behind implementation.
 - A slot is held only while an attempt runs. Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
 - No preemption: a running attempt always finishes, and the round, compaction and spend limits keep attempts short. When a slot frees, the next task is a P0 if one is ready, otherwise the next ready task from the plan. A P0 waits only until the next slot frees.
 - An account or model with its own allowance is a quota held by the Budget controller, not a slot type.
@@ -42,7 +42,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 
 **Running an attempt.**
 
-1. Create or reuse the worktree for the WorkItem, using `scripts/worktree-clean` rules.
+1. Create or reuse the worktree for the WorkItem from the mirror; the runner owns its lifecycle ([Disk lifecycle](#disk-lifecycle)).
 2. Launch the worker through the adapter for the Attempt's profile: the adapter turns the role, brief and folders into a command, and the runner executes it in the sandbox ([agent-layer.md](agent-layer.md#interface)).
 3. Send events, logs and usage to the orchestrator in batches; keep the session ID and transcript locally.
 4. Push each passing round to the attempt ref and report its commit, so the control plane moves the PR's branch to it and the PR always holds enough to continue elsewhere ([Pushes and fencing](#pushes-and-fencing)).
@@ -64,8 +64,8 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 
 ```
 ~/.local/share/seter-runner/         # SETER_RUNNER_ROOT
-├── mirror/katl.git                  # bare mirror; every worktree comes from it
-├── trusted/main/                    # read-only worktree at origin/main; trusted scripts run here
+├── mirror/target.git                # bare mirror of the target repository; every worktree comes from it
+├── trusted/main/                    # read-only worktree at origin/main; the target's trusted commands run here
 ├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
 ├── work/wi-<n>/                     # one per work item
 │   ├── src/                         # git worktree on the branch
@@ -74,11 +74,11 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 │   └── context-pack.json            # files, dependencies, commands for the worker
 ├── review/<pr>-<sha>/               # shared read-only worktree per PR head
 └── state/runner.db                  # leases, attempts, session index, worktree index
-~/.cache/seter-runner/               # go-build, gomod, mkosi, vmtest images; safe to delete
+~/.cache/seter-runner/               # the target's build caches by environment (for katl: Go, mkosi, VM images); safe to delete
 ```
 
 - Workers launch in `roles/<harness>/<role>/` with the worktree made available as an extra directory, so the launch folder and instructions match across attempts and the startup prefix is shared. Sessions collect per role, and a resume starts from the same folder.
-- The runner owns the lifecycle: fetches the mirror, creates or rebuilds worktrees from the pushed branch, locks one active attempt per work item, releases everything a work item owns when it closes ([Disk lifecycle](#disk-lifecycle)), and runs `vmtest-clean` from `trusted/main`. Workers never create or delete worktrees.
+- The runner owns the lifecycle: fetches the mirror, creates or rebuilds worktrees from the pushed branch, locks one active attempt per work item, releases everything a work item owns when it closes ([Disk lifecycle](#disk-lifecycle)), and runs the target's `journeys.clean` from `trusted/main` ([target-repository.md](target-repository.md#journeys)). Workers never create or delete worktrees.
 - When the role instructions change on main, the runner has each adapter regenerate its role folders: one prefix rewrite per role, instead of every agent reading AGENTS.md and the 23 KB README.
 
 **Supervision.** The runner is the `seter-runner` command, run by the user systemd unit `seter-runner.service` ([human-interface.md](human-interface.md#commands)). Each attempt runs as its own transient systemd unit, started with `systemd-run --user` and named `seter-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
@@ -116,7 +116,7 @@ Status of this section: the requirement is decided; the mechanism is proposed.
 | User and host identity | A fixed user, home and hostname inside the sandbox |
 | The harness itself | Configuration pins a version per harness. A runner whose installed version differs does not advertise that harness |
 
-**Mechanism.** The target repository declares its environment as a Nix flake development shell, which both `katl-dev/katl` and this repository already have. In Prepare the runner evaluates the shell at the work item's commit, builds it through the Nix daemon and records the environment's store path. The agent sandbox and the check sandbox mount the store read-only and start from that environment. Nix is delegated to because it already gives a content-addressed identity for a toolchain and builds it in its own sandbox; the alternative of a container image pinned by digest would add a registry and a second definition of the toolchain next to the flake.
+**Mechanism.** The target repository declares its environment as a Nix flake development shell, which both `katl-dev/katl` and this repository already have, and its target configuration names the shell (`environment.shell`, [target-repository.md](target-repository.md#the-file)). In Prepare the runner evaluates the shell at the work item's commit, builds it through the Nix daemon and records the environment's store path. The agent sandbox and the check sandbox mount the store read-only and start from that environment. Nix is delegated to because it already gives a content-addressed identity for a toolchain and builds it in its own sandbox; the alternative of a container image pinned by digest would add a registry and a second definition of the toolchain next to the flake.
 
 A change to the flake or its lock in a PR produces a different environment for that work item, which is how toolchain updates are tested. Evaluating a flake from a PR is evaluating untrusted code; Nix evaluates it without network or write access and builds it sandboxed, and the result is used only inside the work item's sandboxes.
 
@@ -132,7 +132,7 @@ Status of this section: proposed.
 
 **Evidence.** On the agent team's host, 264 worktrees held 523G. 298G of that was gate builds, each worktree's starting from an empty mkosi cache. Another 40G was Go caches duplicated per worktree. Logs, scratch files and abandoned directories also collected under `~/.local/state/katl-dev`. Nothing owned removal, so removal happened only when someone noticed the disk filling.
 
-**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to a WorkItem, `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through `vmtest-clean` from `trusted/main`.
+**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to a WorkItem, `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
 
 **Release conditions.**
 
@@ -146,7 +146,7 @@ Status of this section: proposed.
 
 **Disk pressure.** The runner reports free space and usage per owner in its heartbeat. Below a low watermark it stops advertising `mkosi` and `vm` capacity, so no new large work lands on it, and evicts in this order: caches by least recent use, review worktrees, then build outputs (`_build`) of work items with no running attempt. It never deletes a work item's worktree while the item is open. The source is small, and a worktree with unpushed commits would lose work. If the runner is still below the watermark after eviction, it reports `disk-pressure` and the orchestrator stops leasing to it.
 
-**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository defines, `KATL_DEV_CACHE`. Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, seeded from the shared one by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
+**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, seeded from the shared one by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
 
@@ -218,7 +218,7 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 - Release tags and publication stay with the Release action and Approvals, as today. No worker can publish.
 - Secret scanning push protection is never bypassed; a worker that hits it stops and reports.
 
-**Isolation.** Workers keep today's rules: no `sudo`, `scripts/hermetic` for tests, clean-up only through the trusted scripts. The runner enforces the boundary with a bwrap sandbox per attempt.
+**Isolation.** Workers get no `sudo` and run no clean-up; the target repository's commands run in the sandbox profiles of [target-repository.md](target-repository.md#how-a-command-runs), and VM clean-up runs only through `journeys.clean` from the trusted checkout. The runner enforces the boundary with a bwrap sandbox per attempt.
 
 ## Open questions
 
@@ -251,7 +251,7 @@ Fine-grained tokens and App installation tokens are scoped to repositories and p
 
 The runner runs the checks on code the agent just wrote, with the runner's own access to credentials, state and the network.
 
-**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through `katl-check`, which is the target repository's quiet check command and no client of the runner; an earlier form of this proposal ran them in the check sandbox through a socket, which an agent that may run its own code no longer needs. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
+**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through the focused check, which is the target repository's quiet check command ([target-repository.md](target-repository.md#the-focused-check)) and no client of the runner; an earlier form of this proposal ran them in the check sandbox through a socket, which an agent that may run its own code no longer needs. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
 
 ### 4. bubblewrap cannot restrict the network to one destination
 
@@ -317,7 +317,7 @@ A P0 placed as a new lease waits for a slot that no waiting step on that runner 
 
 That is an instruction-level control on one harness.
 
-**Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The restriction and the recording then share one chokepoint that no harness can bypass.
+**Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The allowlist is the `tools` list and the way into a VM is the `exec` prefix that the target's `journeys.up` returns ([target-repository.md](target-repository.md#journeys)). The restriction and the recording then share one chokepoint that no harness can bypass.
 
 ### 8. An attempt cannot add a tool or a dependency
 
