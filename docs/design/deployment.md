@@ -27,7 +27,7 @@ One Deployment with a single replica and the `Recreate` strategy, because the st
 
 **Store.** The SQLite file sits on a `ceph-block` volume. volsync backs it up hourly and restores it when the volume is recreated ([Store and backup](#store-and-backup)).
 
-**Secrets.** One ExternalSecret supplies the GitHub App private key and webhook secret, the maintainer token and one token per runner.
+**Secrets.** One ExternalSecret supplies the orchestrator App's private key and webhook secret, the runner App's private key, from which the control plane mints runners' push tokens ([runner.md](runner.md#pushes-and-fencing)), the maintainer token and one token per runner.
 
 **Network policy.** Ingress from the external gateway to the webhook port only, and from the internal gateway to the API port ([Transport and routes](#transport-and-routes)). Egress to the GitHub API and nothing else: the control plane never calls a model, so a policy without a model endpoint enforces that rule of the design at the network.
 
@@ -80,7 +80,7 @@ These rules hold for every request:
 
 **The client.** `watch` and `logs` read by cursor and poll. The MCP server is the CLI speaking MCP on its standard input and output as one more client of the API, so the control plane serves one gRPC API and no MCP endpoint ([human-interface.md](human-interface.md)).
 
-**Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost ([runner.md](runner.md#review-findings), finding 1). The client does not work from there. Decisions and Approvals are on GitHub and notifications reach the phone, and whether the maintainer can answer from GitHub is for [#64](https://github.com/katl-dev/orchestrator/issues/64).
+**Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost, and what it pushed meanwhile stays on its attempt refs ([runner.md](runner.md#pushes-and-fencing)). The client does not work from there. Decisions and Approvals are on GitHub and notifications reach the phone, and whether the maintainer can answer from GitHub is for [#64](https://github.com/katl-dev/orchestrator/issues/64).
 
 ## Store and backup
 
