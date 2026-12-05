@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -69,7 +70,10 @@ func (st *ghState) comment(n int, author, body string) {
 
 // fakeGitHub answers kindling's GitHub requests from a state file, so
 // reconcile runs against a GitHub whose writes can be observed and can fail.
-type fakeGitHub struct{ file string }
+type fakeGitHub struct {
+	file   string
+	origin string // the repository whose branches GitHub reports
+}
 
 func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
@@ -97,6 +101,15 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
 
+	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
+		vars := body["variables"].(map[string]any)
+		if _, ok := vars["ref"]; !ok { // the resync's issue list, which no test answers
+			http.Error(w, "unexpected issue list", http.StatusNotFound)
+			return
+		}
+		out(map[string]any{"data": g.observe(st, vars)})
+		return
+	}
 	if r.Method != "GET" {
 		st.Writes = append(st.Writes, r.Method+" "+route)
 		fail := len(st.Writes) == st.FailAt
@@ -171,6 +184,57 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// observe answers github.Client.Observe's query in GraphQL's terms.
+func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
+	actor := func(login string) map[string]any { return map[string]any{"__typename": "User", "login": login} }
+	comments := func(n int) map[string]any {
+		nodes := []map[string]any{}
+		for _, c := range st.Comments[n] {
+			nodes = append(nodes, map[string]any{
+				"fullDatabaseId": strconv.FormatInt(c.ID, 10), "author": actor(c.User.Login),
+				"body": c.Body, "url": c.HTMLURL, "createdAt": c.CreatedAt,
+			})
+		}
+		return map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+	}
+	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
+
+	i := st.Issue
+	repo := map[string]any{
+		"issue": map[string]any{
+			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
+			"state": strings.ToUpper(i.State), "author": actor(i.User.Login), "labels": labels(i.Labels),
+			"issueDependenciesSummary": map[string]any{"blockedBy": 0},
+			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
+			"comments":                 comments(i.Number),
+		},
+		"ref": nil,
+	}
+	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
+	if out, err := cmd.Output(); err == nil {
+		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}
+	}
+	prs := []map[string]any{}
+	if p := st.PR; p != nil && p.Head.Ref == vars["branch"] {
+		state := strings.ToUpper(p.State)
+		if p.Merged {
+			state = "MERGED"
+		}
+		mergeable := "UNKNOWN"
+		if p.Mergeable != nil {
+			mergeable = map[bool]string{true: "MERGEABLE", false: "CONFLICTING"}[*p.Mergeable]
+		}
+		prs = append(prs, map[string]any{
+			"number": p.Number, "id": "PR_70", "state": state, "isDraft": p.Draft, "merged": p.Merged,
+			"mergedAt": p.MergedAt, "headRefName": p.Head.Ref, "headRefOid": p.Head.SHA, "url": p.HTMLURL,
+			"mergeable": mergeable, "mergeStateStatus": strings.ToUpper(p.MergeableState),
+			"headRepositoryOwner": map[string]any{"login": "o"}, "labels": labels(p.Labels), "comments": comments(p.Number),
+		})
+	}
+	repo["pullRequests"] = map[string]any{"nodes": prs}
+	return map[string]any{"repository": repo}
+}
+
 type fixture struct {
 	t    *testing.T
 	s    *Kindling
@@ -188,7 +252,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("GH_HOST", "")
 	t.Setenv("GH_TOKEN", "test")
-	gh, err := github.New("o/r", fakeGitHub{file: f.file})
+	gh, err := github.New("o/r", fakeGitHub{file: f.file, origin: repo.origin})
 	if err != nil {
 		t.Fatal(err)
 	}

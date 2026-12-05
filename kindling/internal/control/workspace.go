@@ -173,17 +173,6 @@ func (w *workspace) changes(ctx context.Context, base, head string, paths []stri
 	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
 }
 
-// remoteHead returns the commit branch points at on GitHub, or "" when the
-// branch does not exist.
-func (w *workspace) remoteHead(ctx context.Context, branch string) (string, error) {
-	out, err := w.git(ctx, w.mirror(), nil, "ls-remote", "origin", "refs/heads/"+branch)
-	if err != nil {
-		return "", err
-	}
-	sha, _, _ := strings.Cut(out, "\t")
-	return sha, nil
-}
-
 // diff returns the change from base to HEAD in dir.
 func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) {
 	return w.git(ctx, dir, nil, "diff", base+"...HEAD")

@@ -172,7 +172,7 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 // resync queues every selected issue. The queue deduplicates, so a resync
 // during a burst of job completions adds no work.
 func (s *Kindling) resync(ctx context.Context) {
-	issues, err := s.gh.OpenIssues(ctx, s.cfg.Issues.Labels)
+	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
 	if err != nil {
 		s.log.Error("list issues", "err", err)
 		return
@@ -198,15 +198,16 @@ func (s *Kindling) resync(ctx context.Context) {
 		if !selected[i.Number] {
 			continue
 		}
-		var blockers []github.Issue
-		if i.Dependencies.BlockedBy > 0 {
+		// A design issue that joined the list was not read with its blockers.
+		blockers, read := blockersOf[i.Number]
+		if i.Dependencies.BlockedBy > 0 && !read {
 			if blockers, err = s.openBlockers(ctx, i.Number); err != nil {
 				s.log.Error("list blockers", "issue", i.Number, "err", err)
 			}
-			for _, b := range blockers {
-				if b.HasLabel(s.cfg.Issues.DesignLabel) && !slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == b.Number }) {
-					issues = append(issues, b)
-				}
+		}
+		for _, b := range blockers {
+			if b.HasLabel(s.cfg.Issues.DesignLabel) && !slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == b.Number }) {
+				issues = append(issues, b)
 			}
 		}
 		if idleUntilUnblocked(i, withPR[i.Number]) {
@@ -410,38 +411,25 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 // observe reads everything derive needs from GitHub.
 func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	var o observed
-	var err error
-	if o.issue, err = s.gh.Issue(ctx, n); err != nil {
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if err != nil {
 		return o, err
 	}
+	o.issue, o.branchHead = v.Issue, v.BranchHead
 	o.author = config.RoleImplementer
 	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
 		o.author = config.RoleDesigner
 	}
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
+	if o.ledger, err = readLedger(v.Comments, s.self); err != nil {
 		return o, err
 	}
-	if o.ledger, err = readLedger(comments, s.self); err != nil {
-		return o, err
-	}
-	if o.plan, err = latestPlan(comments, s.self); err != nil {
+	if o.plan, err = latestPlan(v.Comments, s.self); err != nil {
 		return o, err
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
-	if o.branchHead, err = s.ws.remoteHead(ctx, branchName(n)); err != nil {
-		return o, err
-	}
-	pr, err := s.gh.PRForBranch(ctx, branchName(n))
-	if err != nil {
-		return o, err
-	}
+	pr := v.PR
 	if pr == nil || !pr.Merged {
-		blockers, err := s.openBlockers(ctx, n)
-		if err != nil {
-			return o, err
-		}
-		for _, b := range blockers {
+		for _, b := range v.Blockers {
 			o.blockedBy = append(o.blockedBy, b.Number)
 		}
 	}
@@ -453,12 +441,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, nil
 	}
 
-	// The list endpoint omits mergeability; reading the PR alone has it.
-	if full, err := s.gh.PR(ctx, pr.Number); err != nil {
-		return o, err
-	} else {
-		o.conflict = full.Conflicts()
-	}
+	o.conflict = pr.Conflicts()
 	if pr.State == "open" {
 		if o.behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
 			return o, err
@@ -473,10 +456,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		}
 
 	}
-	prComments, err := s.gh.Comments(ctx, pr.Number)
-	if err != nil {
-		return o, err
-	}
+	prComments := v.PRComments
 	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
 		return o, err
 	}
