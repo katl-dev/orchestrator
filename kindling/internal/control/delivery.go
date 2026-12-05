@@ -459,9 +459,11 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		files = map[string]string{"pr.patch": patch}
 		if act.escalated {
 			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
-			return s.deliver(ctx, o, delivery{
-				work: work, expected: from, profile: profile, brief: brief,
-				conflicted: conflicted, files: files, baseEnv: env,
+			return s.withSlot(ctx, n, func() error {
+				return s.deliver(ctx, o, delivery{
+					work: work, expected: from, profile: profile, brief: brief,
+					conflicted: conflicted, files: files, baseEnv: env,
+				})
 			})
 		}
 	}
@@ -490,12 +492,16 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		if err != nil {
 			return err
 		}
-		rec, err := s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
-			markers, err := conflictMarkers(work, conflicted)
-			if err != nil || len(markers) == 0 {
-				return err == nil, "", err
-			}
-			return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
+		var rec Attempt
+		err = s.withSlot(ctx, n, func() (err error) {
+			rec, err = s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
+				markers, err := conflictMarkers(work, conflicted)
+				if err != nil || len(markers) == 0 {
+					return err == nil, "", err
+				}
+				return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
+			})
+			return err
 		})
 		rec.From = from
 		if err == nil && rec.Outcome == outcomeDone {
@@ -531,8 +537,12 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		if err != nil {
 			return record(err)
 		}
-		rec, err := s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
-			return s.checkWork(ctx, n, env, work, nil)
+		var rec Attempt
+		err = s.withSlot(ctx, n, func() (err error) {
+			rec, err = s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
+				return s.checkWork(ctx, n, env, work, nil)
+			})
+			return err
 		})
 		rec.From = rebased
 		if err == nil && rec.Outcome != outcomeDone {
