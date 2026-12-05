@@ -344,7 +344,7 @@ Each finding is a problem found in review, followed by a proposed resolution. Th
 
 The measurements so far cover one account, with Claude models priced at list.
 
-**Proposed.** Configuration declares each account as a pool: its harness, its reset schedule, its allowance, and any model inside it with a separate limit. A profile draws on the pool of its harness. The step-down order gains one step before lowering concurrency: move a role to the next profile in its list that draws on a pool with headroom, which the role lists from [roles.md](roles.md#review-findings) make possible. Prices live in the model table of [agent-layer.md](agent-layer.md#configuration) and nowhere else.
+**Proposed.** Configuration declares each account as a pool: its harness, its reset schedule, its allowance, and any model inside it with a separate limit. A profile draws on the pool of its harness. The step-down order gains one step before lowering concurrency: move a role to the next profile in its list that draws on a pool with headroom, which the role lists of [roles.md](roles.md#profiles) make possible; a role that must differ in family from the author steps only to a profile of another family, and otherwise waits ([roles.md](roles.md#reading-a-list)). Prices live in the model table of [agent-layer.md](agent-layer.md#configuration) and nowhere else.
 
 ### 2. The two open questions gate the design and were not scheduled
 

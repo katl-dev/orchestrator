@@ -76,7 +76,7 @@ Team A and Team B become lanes: scheduling partitions defined in config, with no
 
 Lanes never interrupt work: a running task always finishes, and the next task a lane starts is a P0 if one is ready, otherwise the next ready task from the plan. The caps above are starting values to tune against dollars per PR. The Budget controller can lower them all at once when the weekly limit runs ahead of the week.
 
-A lane names roles, never models: the profile behind each role is set once in the role templates ([roles.md](roles.md)). A harness is a runner label derived from the adapters a runner has signed in, so a lane does not select it.
+A lane names roles, never models: the profiles behind each role are set once, in the configuration that binds each role to its list ([roles.md](roles.md#profiles)). A harness is a runner label derived from the adapters a runner has signed in, so a lane does not select it.
 
 ## Failure handling
 
