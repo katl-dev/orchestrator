@@ -150,14 +150,21 @@ The agent layer's loader takes the registered harness capabilities and reports i
 "sonnet-model-id" = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5, cache_write_long = 4 }
 "sol-model-id"    = { input = 2, output = 15, cache_read = 0.2, cache_write = 0, cache_write_long = 0 }
 
-[roles.reviewer-risky]
-profiles = ["codex/sol/high"]
+[families]
+"opus-model-id"   = "anthropic"
+"sonnet-model-id" = "anthropic"
+"sol-model-id"    = "openai"
+
+[roles.reviewer]
+profiles = ["claude/opus/medium", "codex/sol/medium"]   # must differ in family from the author
 
 [roles.debugger]
-profiles = ["claude/sonnet/high", "claude/opus/medium"]   # escalation order
+profiles = ["claude/sonnet/high", "claude/opus/medium", "codex/sol/high"]   # escalation order
 ```
 
-A role's profile list replaces the tiers in `policy.toml` and the per-role Codex defaults, and its order expresses escalation. A rule that two roles must not share a model family, such as an implementer and its reviewer, is a check on this file.
+A role's profile list replaces the tiers in `policy.toml` and the per-role Codex defaults, and its order expresses escalation and pool step-down. [roles.md](roles.md#profiles) gives each role's list and how it is read.
+
+Proposed: the `families` table maps each model ID to its model family, and a model a role references without one is a start-up error. The family belongs to the model and not to the harness, since one harness can drive models of several families. A role whose template requires it to differ in family from the work it judges must list profiles from at least two families, or start-up fails and names the role and the one family it lists. Which roles that covers, and the check at dispatch, are in [roles.md](roles.md#independence).
 
 ### Instructions
 
