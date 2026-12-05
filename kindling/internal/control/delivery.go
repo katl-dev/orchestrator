@@ -476,6 +476,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	}
 	// Once a model has run, every way out records it, so its spend counts.
 	var recs []Attempt
+	var rebased string
 	record := func(err error) error {
 		if ctx.Err() != nil {
 			return err // shutting down; the next run starts over from GitHub
@@ -521,24 +522,39 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		if rec.Outcome != outcomeDone {
 			return record(err)
 		}
-	}
-	rebased, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
-	if err != nil {
-		return record(err)
+		rebased = rec.Head
+	} else {
+		rebased, err = s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+		if err != nil {
+			return record(err)
+		}
 	}
 
 	passed, report, err := s.checkWork(ctx, n, env, work, nil)
 	if err != nil {
 		return record(err)
 	}
+	fixerWrote := false
 	if !passed {
 		fixBrief, err := s.rebaseFixBrief(ctx, o, clean, report)
 		if err != nil {
 			return record(err)
 		}
+		before, err := s.ws.worktreeTree(ctx, work)
+		if err != nil {
+			return record(err)
+		}
 		var rec Attempt
+		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
 			rec, err = s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
+				// Only changes between the model's start and end count as
+				// its work. Either check can also change the worktree.
+				after, err := s.ws.worktreeTree(ctx, work)
+				if err != nil {
+					return false, "", err
+				}
+				fixerChanged = before != after
 				return s.checkWork(ctx, n, env, work, nil)
 			})
 			return err
@@ -551,6 +567,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		if err != nil {
 			return record(err)
 		}
+		fixerWrote = rec.Outcome == outcomeDone && fixerChanged
 	}
 	// What the fix commands or the fixer changed belongs to the PR's last
 	// commit, whose message the merge takes.
@@ -558,24 +575,22 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return record(err)
 	}
-	// The writer is the last model that changed the pushed commit. A fixer
-	// whose work left the rebased commit as it was wrote nothing.
-	writer := ""
-	for _, r := range recs {
-		if r.Outcome == outcomeDone && (r.Role == config.RoleResolver || head != rebased) {
-			writer = r.Profile
-		}
+	rebase := Attempt{Role: "kindling", Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}
+	headAttempt := &rebase
+	if !clean {
+		headAttempt = &recs[0]
 	}
-	// A repeat finds the branch already moved and fails the lease.
-	if err := s.push(ctx, n, work, from, writer); err != nil {
+	if fixerWrote && head != rebased {
+		headAttempt = &recs[len(recs)-1]
+	}
+	// A repeat pushing a different commit finds the branch already moved and
+	// fails the lease. Record the writer of this exact commit before pushing.
+	if err := s.push(ctx, n, work, from, head, headAttempt.Profile); err != nil {
 		return record(err)
 	}
+	headAttempt.Head = head
 	if clean {
-		recs = append([]Attempt{{Role: "kindling", Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}}, recs...)
-	}
-	// The last step that changed the tree produced the pushed head.
-	if head != rebased {
-		recs[len(recs)-1].Head = head
+		recs = append([]Attempt{rebase}, recs...)
 	}
 	// The ledger records the rebase before the review moves, so a crash in
 	// between leaves a head whose author is still known and whose review is
@@ -823,7 +838,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		return s.appendAttempt(ctx, n, rec)
 	}
-	if err := s.push(ctx, n, d.work, d.expected, d.profile); err != nil {
+	if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
 		return fail(err)
 	}
 	// The ledger names the pushed head before the pull request exists, so a
@@ -1134,7 +1149,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		if fixed, err = s.ws.amend(ctx, work); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
-			if err = s.push(ctx, n, work, head, rec.Profile); err == nil {
+			if err = s.push(ctx, n, work, head, fixed, rec.Profile); err == nil {
 				rec.Head = fixed
 			}
 		}

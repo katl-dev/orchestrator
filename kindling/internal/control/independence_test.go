@@ -2,12 +2,20 @@ package control
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 // independenceConfig declares families that do not follow harness boundaries.
@@ -72,42 +80,186 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 	}
 }
 
-// A crash between pushing a model's revision and recording its attempt leaves
-// the writer known, while a head someone else pushed has none.
+// Refusing GitHub requests as soon as the remote ref moves prevents delivery
+// from recording anything after the push. The exposed head must already have
+// its writer, even if delivery stops before it records the completed attempt.
 func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	f := newFixture(t)
 	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.fakeDelivery(deliveryHarness{
+		"c": "printf 'revised\n' > revision.txt",
+	})
 	old := f.approvedPR(write(t, "file.txt"))
 	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
 
 	ctx := context.Background()
-	if err := f.s.ws.sync(ctx); err != nil {
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
 		t.Fatal(err)
 	}
 	work, err := f.s.ws.checkout(ctx, 7, old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, "revision.txt")(work)
-	head, err := f.s.ws.commit(ctx, work, "revise")
+
+	interrupted := errors.New("delivery interrupted after the push")
+	var exposed string
+	normal := f.s.gh
+	f.s.gh, err = github.New(f.s.cfg.Repo, fakeGitHub{
+		file: f.file, origin: f.repo.origin,
+		beforeRequest: func() error {
+			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			if head == old {
+				return nil
+			}
+			exposed = head
+			return interrupted
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.push(ctx, 7, work, old, "two/c/low"); err != nil {
-		t.Fatal(err)
+	err = f.s.deliver(ctx, o, delivery{work: work, expected: old, profile: "two/c/low"})
+	if !errors.Is(err, interrupted) || exposed == "" {
+		t.Fatalf("delivery returned %v with exposed head %q, want interruption after push", err, exposed)
 	}
-	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
-
-	if job, profile := judged(f); job != "review" || profile != "one/b/low" {
-		t.Errorf("started %s on %s, want review on one/b/low", job, profile)
+	if got := f.repo.run(f.repo.origin, "show", exposed+":revision.txt"); got != "revised" {
+		t.Errorf("pushed revision.txt = %q, want revised", got)
 	}
 	l, err := readLedger(f.state().Comments[7], "me")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := l.writer(exposed); got == nil || *got != "two/c/low" {
+		t.Fatalf("ledger at push = %+v, want writer two/c/low for %s", l, exposed)
+	}
 	if got := l.writer("pushed by the maintainer"); got != nil {
 		t.Errorf("writer of an unrecorded head = %q", *got)
 	}
+
+	f.s.gh = normal
+	f.edit(func(st *ghState) { st.PR.Head.SHA = exposed })
+	if job, profile := judged(f); job != "review" || profile != "one/b/low" {
+		t.Errorf("started %s on %s, want review on one/b/low", job, profile)
+	}
+}
+
+// The first check modifies a tracked file and fails once. A successful fixer
+// that leaves the files alone must not take credit for that change, while a
+// successful fixer that adds a file becomes the writer.
+func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name, fix, writer, rechecker string
+	}{
+		{"fixer leaves files alone", ":", "two/c/low", "one/b/low"},
+		{"fixer adds a file", "printf 'repair\n' > repair.txt", "two/d/low", "one/a/low"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+			f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.fakeDelivery(deliveryHarness{
+				"c": "printf 'resolved\n' > a.txt",
+				"d": tc.fix,
+			})
+			f.s.cfg.Slots = 1
+			f.s.cfg.Commands.Fix = [][]string{{"bash", "-ec", "printf 'generated\n' > b.txt"}}
+			f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+			f.approvedPR(write(t, "a.txt"))
+			f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+
+			ctx := context.Background()
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+				t.Fatal(err)
+			}
+			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			if got := f.repo.run(f.repo.origin, "show", head+":b.txt"); got != "generated" {
+				t.Errorf("pushed b.txt = %q, want generated", got)
+			}
+			l, err := readLedger(f.state().Comments[7], "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != outcomeDone {
+				t.Fatalf("last attempt = %+v, want a successful fixer", last)
+			}
+			if actual := l.writer(head); actual == nil || *actual != tc.writer {
+				t.Errorf("ledger = %+v, want writer %s for %s", l, tc.writer, head)
+			}
+			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			if job, profile := judged(f); job != "recheck" || profile != tc.rechecker {
+				t.Errorf("started %s on %s, want recheck on %s", job, profile, tc.rechecker)
+			}
+		})
+	}
+}
+
+// deliveryHarness runs deterministic edits instead of calling a model.
+type deliveryHarness map[string]string
+
+func (deliveryHarness) Name() string                     { return "two" }
+func (deliveryHarness) Capabilities() agent.Capabilities { return agent.Capabilities{} }
+
+func (h deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	script, ok := h[spec.Profile.Model]
+	if !ok {
+		return agent.Launch{}, fmt.Errorf("no fake attempt for %s", spec.Profile)
+	}
+	return agent.Launch{Argv: []string{"bash", "-ec", script + "\nprintf 'done\\n'"}}, nil
+}
+
+func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		return err
+	}
+	if string(out) != "done\n" {
+		return fmt.Errorf("fake attempt did not finish: %q", out)
+	}
+	if err := emit(agent.Event{
+		Kind: agent.EventResult, Result: json.RawMessage("{\"status\":\"done\",\"commit_subject\":\"Revise the change\"}"),
+	}); err != nil {
+		return err
+	}
+	return emit(agent.Event{Kind: agent.EventEnd})
+}
+
+// Keep delivery on the real Git and ledger paths. The subprocess stubs give
+// its commands the check shell's tools without evaluating Nix or needing
+// namespaces.
+func (f *fixture) fakeDelivery(h deliveryHarness) {
+	f.t.Helper()
+	f.s.harnesses = map[string]agent.Harness{h.Name(): h}
+	f.s.tracker = new(tracker.Server)
+	f.s.cfg.Limits.AttemptTimeout.Duration = time.Minute
+	f.s.cfg.Commands.Check = []string{"bash", "-ec", ":"}
+
+	bin := f.t.TempDir()
+	path := os.Getenv("PATH")
+	quotedPath, err := json.Marshal(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	nix := fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n{\"variables\":{\"PATH\":{\"type\":\"exported\",\"value\":%s}}}\nEOF\n", quotedPath)
+	bwrap := "#!/bin/sh\n" +
+		"while [ \"$#\" -gt 0 ]; do\n" +
+		"  case \"$1\" in\n" +
+		"    --bind|--ro-bind) if [ \"$3\" = /work ]; then work=$2; fi; shift 3;;\n" +
+		"    --) shift; cd \"$work\" && exec \"$@\"; exit 1;;\n" +
+		"    *) shift;;\n" +
+		"  esac\n" +
+		"done\nexit 1\n"
+	for name, script := range map[string]string{"nix": nix, "bwrap": bwrap} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 }
 
 // An author whose model alias is gone holds the issue once, and nothing judges
