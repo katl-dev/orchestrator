@@ -38,7 +38,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 - An attempt that stops returns a handover, and one that a limit stops is asked for it in one short resumed turn where the harness can resume; otherwise the handover is built without a model call, from the round reports and, where the harness exposes it, the last compaction summary. The work an unfinished attempt wrote is kept on its attempt ref ([delivery.md](delivery.md#handing-over)).
 - The orchestrator dispatches the next attempt per the WorkItem rules: the same session where it can be resumed, else a fresh one with the handover, then a stronger profile or a debugger, then triage.
 
-This way spend goes on the work itself. What remains as overhead is each attempt's startup, files re-read by a fresh attempt, and attempts that fail; [budget.md](budget.md) measures that share.
+This way spend goes on the work itself. What remains as overhead is each attempt's startup, files re-read by a fresh attempt, and attempts that fail; [budget.md](budget.md) measures that share. Its [proposed definitions](budget.md#startup-and-reload-tokens) measure startup, the context reloaded after a resume or a compaction, and failed attempts, and say why re-read files cannot be told apart from work.
 
 **Running an attempt.**
 

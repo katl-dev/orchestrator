@@ -33,7 +33,7 @@ One Deployment with a single replica and the `Recreate` strategy, because the st
 
 **Routes.** An HTTPRoute on the external listener for `POST` on the webhook path, to the webhook port. A GRPCRoute on the internal gateway for the API, to the API port.
 
-**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md).
+**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md). Proposed in [budget.md](budget.md#exposure): the metrics are served on a third listener, which no gateway routes to and which the network policy opens to the cluster's scraper and its Grafana operator alone. The dashboard's definition lives in this repository, is carried by the image and is served on that listener, so it always matches the gauges of the running build. `home-ops` holds only the scrape and the `GrafanaDashboard` resource that points at it; whether the operator can load it that way under the cluster's policies is an open question there.
 
 ## Runners
 
