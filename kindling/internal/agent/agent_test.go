@@ -213,3 +213,49 @@ func TestWebToolsFollowSpec(t *testing.T) {
 		}
 	}
 }
+
+// An attempt reaches the tracker only if every harness is told about it, on a
+// fresh launch and a resumed one. Rejects an adapter that declares the server
+// only when it starts a session, or that declares it when none is set.
+func TestMCPServerFollowsSpec(t *testing.T) {
+	server := &MCPServer{Name: "tracker", URL: "http://127.0.0.1:9/mcp", Token: "secret"}
+	for _, set := range []bool{false, true} {
+		for _, resume := range []string{"", "session"} {
+			s := Spec{Resume: resume, LaunchHostDir: t.TempDir()}
+			if set {
+				s.MCP = server
+			}
+
+			claude, err := (&Claude{}).Prepare(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.Index(claude.Argv, "--mcp-config")
+			if (i >= 0) != set {
+				t.Errorf("claude set=%v resume=%q: %q", set, resume, claude.Argv)
+			} else if set {
+				want := `{"mcpServers":{"tracker":{"headers":{"Authorization":"Bearer secret"},"type":"http","url":"http://127.0.0.1:9/mcp"}}}`
+				if claude.Argv[i+1] != want {
+					t.Errorf("claude mcp config = %s", claude.Argv[i+1])
+				}
+			}
+
+			codex, err := (&Codex{}).Prepare(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			url := slices.Contains(codex.Argv, `mcp_servers.tracker.url="http://127.0.0.1:9/mcp"`)
+			tokenVar := slices.Contains(codex.Argv, `mcp_servers.tracker.bearer_token_env_var="KINDLING_TRACKER_TOKEN"`)
+			env := slices.Contains(codex.Env, "KINDLING_TRACKER_TOKEN=secret")
+			if url != set || tokenVar != set || env != set {
+				t.Errorf("codex set=%v resume=%q: url=%v var=%v env=%v argv=%q", set, resume, url, tokenVar, env, codex.Argv)
+			}
+			if strings.Contains(strings.Join(codex.Argv, " "), "secret") {
+				t.Errorf("codex argv carries the token: %q", codex.Argv)
+			}
+			if codex.Argv[len(codex.Argv)-1] != "-" {
+				t.Errorf("codex prompt marker not last: %q", codex.Argv)
+			}
+		}
+	}
+}

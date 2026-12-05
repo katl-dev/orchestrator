@@ -36,10 +36,13 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	return b.String(), nil
 }
 
+// trusts reports whether text by login may reach a model.
+func (s *Kindling) trusts(login string) bool { return slices.Contains(s.authors, login) }
+
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.
 func (s *Kindling) admitted(c github.Comment) bool {
-	return slices.Contains(s.authors, c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
+	return s.trusts(c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
 }
 
 // writePRComments adds what admitted authors said on the pull request, which

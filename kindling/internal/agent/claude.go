@@ -50,6 +50,16 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 		"--exclude-dynamic-system-prompt-sections",
 		"--append-system-prompt", s.Instructions,
 	}
+	if s.MCP != nil {
+		cfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{s.MCP.Name: map[string]any{
+			"type": "http", "url": s.MCP.URL,
+			"headers": map[string]string{"Authorization": "Bearer " + s.MCP.Token},
+		}}})
+		if err != nil {
+			return Launch{}, err
+		}
+		argv = append(argv, "--mcp-config", string(cfg))
+	}
 	if s.Resume != "" {
 		argv = append(argv, "--resume", s.Resume)
 	}

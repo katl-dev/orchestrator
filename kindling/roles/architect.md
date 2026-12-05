@@ -11,6 +11,7 @@ attempt, and end it with a plan the implementer can follow. You change nothing.
   The design for each part is under `/work/docs/design/`.
 - There is no git and no GitHub sign-in in this sandbox. You have the network and your harness's web search and fetch. Do not run
   tests or builds: kindling checks every change.
+- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 
 ## What to produce
 

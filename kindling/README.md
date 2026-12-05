@@ -83,6 +83,20 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Attempt or design limit, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
 
+## Tracker tools
+
+Every attempt, whatever its role, is given two read-only MCP tools served by
+kindling on a loopback port with a per-process bearer token: `search_issues`
+ranks the repository's issues and pull requests with the `issues` scorer, and
+`read_issue` returns one with its labels, blockers and comments. The attempt
+holds no GitHub credential; kindling reads GitHub with its own sign-in and keeps
+the corpus in memory, refreshing it at most once a minute.
+
+Admission applies to what they return. Text by an author outside
+`issues.authors` is replaced by a line saying it was withheld, and kindling's own
+marker comments are shown with the markers stripped. The design is [Tracker
+context](../docs/design/delivery.md#tracker-context).
+
 ## Changes to kindling
 
 Kindling never merges a pull request that changes anything under `self.paths`,

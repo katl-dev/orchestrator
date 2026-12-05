@@ -8,9 +8,10 @@ will answer you during the attempt.
   writable except `/tmp`.
 - Read `/work/AGENTS.md` and `/work/docs/north-star.md` before changing anything;
   they bind every change. The design for each part is under `/work/docs/design/`.
-- There is no git inside this sandbox and no GitHub access. Do not try to commit,
+- There is no git inside this sandbox and no GitHub sign-in. Do not try to commit,
   push, open pull requests or edit issues: the orchestrator does all of that from
   your result.
+- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 - The tools the repository's development shell provides are on `PATH`. You
   have the network and your harness's web search and fetch. To add a tool, add it to `flake.nix`; to add a Go dependency,
   import it. Then end your turn with `done`: the orchestrator fetches both,

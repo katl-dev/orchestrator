@@ -57,6 +57,9 @@ type Spec struct {
 	// change or a plan set it: a role that judges one must not read the pages
 	// that may have steered its author.
 	Web bool
+	// MCP, when set, is one HTTP MCP server the harness connects to for the
+	// attempt.
+	MCP *MCPServer
 	// LaunchHostDir is an empty host directory the adapter may write into. The
 	// sandbox mounts it read-only at LaunchDir.
 	LaunchHostDir string
@@ -170,4 +173,11 @@ func decodeLines(stream io.Reader, fn func(line []byte) error) error {
 			return fmt.Errorf("read stream: %w", err)
 		}
 	}
+}
+
+// MCPServer is an HTTP MCP server and the bearer token it requires.
+type MCPServer struct {
+	Name  string
+	URL   string
+	Token string
 }
