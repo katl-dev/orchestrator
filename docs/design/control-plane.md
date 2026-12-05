@@ -20,20 +20,20 @@ The orchestrator works with nine resource kinds. None of them is a Kubernetes ob
 | Runner | Machine name, labels, slots, health, held sessions, last heartbeat | Runner controller | The runner registering |
 | Budget | Allowance used per account and per separately limited model, spend rate, throttle level, per-PR caps | Budget controller | Orchestrator start |
 
-Every phase change is an event row with a timestamp and the cause. That log replaces the checkpoint files and gives dollars per PR by summing Attempt usage per WorkItem.
+Every phase change is an event row with a timestamp and the cause. That log replaces the checkpoint files. Dollars per PR is the sum of Attempt usage per WorkItem, which the proposed ledger keeps on each issue ([Recovery after losing the store](#recovery-after-losing-the-store)).
 
-**Where state lives.** Each kind of state sits where it can already be recovered, so the orchestrator's own database holds as little as possible.
+**Where state lives.** Each kind of state sits where it can already be recovered, so the orchestrator's own database holds as little as possible. The table and the recovery claim below state the proposal in [Recovery after losing the store](#recovery-after-losing-the-store), which is not yet agreed; so does its keeping plans and reviews on GitHub, from review findings 2 and 4.
 
 | Class | State | Source of truth | After losing the orchestrator |
 | --- | --- | --- | --- |
 | Rebuilt from GitHub | WorkItems (issues, labels, milestones, blocked-by links), PRs, reviews, merge state, Lane config in the repo | GitHub and the repo | Full resync from GitHub |
-| Rebuilt from runners | Attempts, sessions, worktrees, what is running now | Each runner's `runner.db` | Runners reconnect and report their running units; the orchestrator waits a grace period before expiring any lease |
-| Orchestrator only | Usage history, event log, budget calibration, per-round reports | Orchestrator SQLite | Restored from backup; loss costs metrics, not work |
-| Written to GitHub as it happens | Decisions and Approvals | GitHub comments with a machine-readable marker, or labels | Recovered by the resync |
+| Rebuilt from runners | Attempts, sessions, worktrees, what is running now, results not yet acknowledged, round reports of open work items | Each runner's `runner.db` and `reports/` | Runners reconnect and report their running units and unacknowledged results; a WorkItem with an open ledger line no runner reports dispatches nothing until its lease grace period has passed |
+| Orchestrator only | Event log, budget calibration, measures that no ledger holds | Orchestrator SQLite | Restored from backup; loss costs measures, never work or a limit |
+| Written to GitHub as it happens | Decisions and Approvals, plans and reviews, each issue's attempt ledger | GitHub comments and reviews with a machine-readable marker, or labels | Recovered by the resync |
 
 **Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume, backed up by Litestream to object storage or by volsync snapshots. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
 
-A lost orchestrator comes back as a fresh pod with an empty database, resyncs from GitHub, takes the runners' reports, and loses only usage history since the last backup.
+A lost orchestrator comes back as a fresh pod with an empty database, resyncs from GitHub, takes the runners' reports, and loses only the event log and measures since the last backup. Every limit on work holds where it stood, by the sources in [Recovery after losing the store](#recovery-after-losing-the-store).
 
 ## Controllers
 
@@ -80,13 +80,114 @@ Every step is idempotent and keyed, so the orchestrator can crash, restart or re
 
 | Failure | Handling |
 | --- | --- |
-| Orchestrator pod restarts | Rebuilds from SQLite if it survived, otherwise from an empty database resynced from GitHub; runners re-register their running attempts within a grace period, so nothing restarts |
+| Orchestrator pod restarts | Rebuilds from SQLite if it survived, otherwise from an empty database resynced from GitHub, with counters, leases and spend read from the ledgers under the proposed recovery design; runners re-register their running attempts within a grace period, so nothing restarts |
 | Runner sleeps or goes offline | After a grace period set by priority, the attempt is rescheduled from the last push and last round's report; a runner that returns first resumes its own session |
 | Worker crashes or times out | Attempt marked failed; WorkItem retries once, then starts a debugger |
 | Duplicate GitHub event | Ignored: steps carry an idempotency key (WorkItem, phase, PR head) |
 | PR ejected from the queue | Merge controller hands it back to the WorkItem controller with the reason |
 | Worker reaches an attempt limit | Hand-back, then a fresh attempt, a stronger model or an Approval, per the WorkItem rules |
 | No rule matches an event | Decision with a default and a deadline |
+
+## Recovery after losing the store
+
+Status of this section: proposed. It depends on review findings [2](#2-outbound-side-effects-are-not-idempotent-as-described) and [4](#4-rewriting-review-findings-in-place-destroys-the-review-history), which keep plans and reviews on GitHub as the App's marked comments and reviews, and it amends how both resolve a repeat.
+
+**Requirement.** Losing the store costs measures and never a limit on work. Whether the control plane comes back from an empty database or from a backup of any age, the attempt limits, the debugger escalation, the review rounds before a plan, the per-PR spend cap, each pool's pacing and the lease fence hold where they stood. A result is applied once and only while its lease is current, and a maintainer's decision stays made.
+
+A field that a controller decides from therefore lives where principle 5 puts work. It is derived from GitHub by a stated function, written to GitHub before anything depends on it, or kept by the runner that produced it until GitHub holds it. The store may cache any of these, but no controller acts on a cached value that its source would not give, and the store is the source only of what feeds a measure.
+
+| Considered | Outcome |
+| --- | --- |
+| Keep the counters in the store, replicated by Litestream or held by CloudNativePG | Rejected as the source. A limit would then last only as long as the backup, and a restore from a backup minutes old already lets an item spend past its cap or apply a result whose lease was superseded. Which backup the store gets is [#22](https://github.com/katl-dev/orchestrator/issues/22), and with this design it decides only how many measures a loss costs. |
+| Rebuild the counters from the results runners keep | Rejected as the source. A runner that is asleep or gone when the store comes back takes its attempts out of every sum, and runners release reports when a work item closes, so a week's usage cannot be summed from them. Used for the gap between an attempt ending and GitHub recording it. |
+| Count what GitHub already holds: reviews, plan comments, attempt refs | Rejected as the source. A failed attempt may leave nothing, a lease leaves nothing, spend leaves nothing, and the Re-checker's verdict is posted nowhere. |
+| Labels such as `attempts/3` | Rejected. Any account with triage rights changes them, and they cannot carry usage. |
+| A ledger on each issue, written by the App, with a line for every lease from the moment it is granted | Chosen for attempts, leases, verdicts and usage. |
+
+### The ledger
+
+The App keeps a ledger on each issue it works on: one line per attempt charged to the issue. A line holds the attempt's ID, its generation, role and profile, the head it worked on, the commit it pushed if any, its state and outcome, its verdict if the role returns one, the times it was granted and ended on the control plane's clock, and its tokens by kind. The profile names the harness, model and effort, so the line says what ran and how much it read and wrote, and never a price. The record is the comment's marker and the visible table is rendered from it, so the maintainer reads on the issue what each attempt used. The target repository is public, so the ledger also holds no text from a result, no prompt and no runner name.
+
+**Spend is priced when it is read.** A sum of spend prices each line's tokens from the model table in [agent-layer.md](agent-layer.md#configuration), which stays the one place prices live. A change to a price therefore reprices earlier lines too, which moves an item's spend against its cap and a pool's list-price proxy, and which the weekly calibration absorbs.
+
+**A line is written before its lease is granted.** The control plane writes the line in state `open`, with a generation one more than the highest in the item's ledger, and only then grants the lease in a sync answer. No attempt runs without a line, and the generation needs no store to stay increasing. When a lease expires the line becomes `expired`, which counts as a failed attempt. When a result arrives the line becomes `ended`, with the outcome, verdict and usage the result reports, replacing an `open` or `expired` line.
+
+**The ledger is the lease fence.** A result that moves the pull request's branch is applied only while its line is the item's latest among the roles that write the branch. A later grant therefore fences an earlier lease whether or not the store remembers it, and a superseded result is recorded for its usage, acknowledged and not applied; its commit stays on its attempt ref as the salvage copy. The fencing rule's other half, where a runner pushes, is [#17](https://github.com/katl-dev/orchestrator/issues/17)'s.
+
+**Writes repeat safely and never interleave.** A line is keyed by its attempt ID and moves only forward, from `open` to `expired` to `ended`, and a write keeps the more advanced state of each line, so a repeated or late write is a no-op. Every ledger write goes through one ledger writer keyed by issue, which the work queue hands to one worker at a time. Controllers hand it lines and requeue until it reports them written. Each write reads the issue's ledger from GitHub rather than the resync cache, merges, and is confirmed from the body GitHub returns. When one ledger comment nears GitHub's limit for a body, the writer starts another, and the ledger is the union of the App's ledger comments on the issue, so a duplicate comment left by a repeat is also harmless.
+
+**Who may change it.** The ledger is read as the App's only while the App is the last editor of each of its comments, the rule for admitted text in [delivery.md](delivery.md#what-a-model-may-read). This needs the last editor of a comment, which [#65](https://github.com/katl-dev/orchestrator/issues/65) must establish along with the editors of an issue's title and body; until then the rule fails closed, as admission already does. Only an account with write access to the repository can edit or delete the App's comment, so a change to the ledger is the maintainer's to resolve. A ledger comment someone else edited holds its item, which starts no further attempt, notifies the maintainer, and still counts toward the pool sums as it reads. The maintainer resets an item's counters through the API, and the writer records the reset as a line; counters count from the latest reset, and the pool sums ignore it.
+
+**What each line is charged to.** Every attempt is charged to the issues it served, and an attempt on a pull request to its WorkItem's issue. A batched ask is charged to each of its items in an equal share. An attempt that serves no issue, which today is the Release controller's until [#64](https://github.com/katl-dev/orchestrator/issues/64) gives a release its record on GitHub, is charged to one issue the App opens for the purpose and keeps closed.
+
+### Results and repeats
+
+**Acknowledgement is the commit point.** A runner keeps an ended attempt's result and reports it in every sync until the control plane acknowledges it ([deployment.md](deployment.md#transport-and-routes)). The control plane acknowledges a result only after its line is `ended` and, if the result is current, after every GitHub write it causes is made. A store lost before then hears the result again and repeats those writes, so a result is neither lost between the runner and GitHub nor applied twice.
+
+**A repeated create finds its marker without the store.** Findings 2 and 4 resolve a repeated create from an intent written to the store, which a loss takes with it. So every create a result causes, such as a follow-up issue or a review, first looks for its marker among the objects the App created since the attempt's line was granted, a time the ledger keeps. The store's intent then only saves that lookup when the store survives.
+
+**Dispatch waits only for open lines.** A runner that is asleep when the store comes back would make its item look idle, but its line is `open`. After a start, an item with an `open` line that no runner has reported starts nothing until that item's lease grace period has passed since the start, and the line then becomes `expired`. An item with no `open` line dispatches at once, so a routine restart delays only items whose runner is away.
+
+### Phase is a projection
+
+One pure function computes a WorkItem's phase from GitHub, the ledger and the runners' reports. The store may cache its value, and no controller acts on a phase the function would not give. It orders events by the ledger's generations and by the heads that plans and reviews name, never by comparing clocks.
+
+The **review in force** for a head is the App's latest review of it, or of an earlier head that the latest Re-checker line for this head says holds. A **current plan** is the latest plan, when the head it names is still the pull request's head, or when it names none and no pull request exists.
+
+The first rule that holds gives the phase:
+
+1. The issue is closed: done.
+2. Its latest pull request merged: done, unless the issue was reopened after the merge, which makes it ready again from the default branch.
+3. Its latest pull request was closed without merging and the issue is open: ready again from the default branch.
+4. The ledger has an `open` line, or a runner reports a result for the item not yet acknowledged: that attempt's role is at work.
+5. A Decision or Approval on the issue or pull request is unanswered: waiting for the answer.
+6. The target repository's queue reports the pull request: queued.
+7. A current plan exists: to implement if its latest review approves, to plan again if that review asks for changes, and to review the plan if it has none.
+8. The review in force has the `design` verdict, or reviewer lines asking for changes since the latest Architect line reach the lane's limit: to plan, from the rejected head.
+9. The review in force asks for changes, or a required check failed on the head that no Journey judge line for the head calls a flake or the environment: to fix.
+10. The review in force approves and the head's required checks passed: ready to merge.
+11. A pull request exists: waiting for its checks or its review.
+12. Otherwise: ready, to plan or to implement by the item's risk class.
+
+The phase says what kind of step is next, and the ledger and configuration say which: whether "to fix" starts the implementer again, a debugger, the debugger's next profile or the Architect. Because every attempt has a line from its grant and a result is acknowledged only once GitHub shows its effects, no step's effect is invisible to the function.
+
+### Fields and their sources
+
+**WorkItem fields.**
+
+| Field | Source after loss | How |
+| --- | --- | --- |
+| Admission, lane and order | GitHub | The Scope controller's admission rule over the issue, its labels, milestone and blocked-by links |
+| Phase | GitHub, ledger and runners | The projection above |
+| Brief | Rendered at each dispatch | From admitted text, the plan and the hand-back; never read back as state |
+| Plan and its review | GitHub | The App's plan comment, which names the head it was made from, and the plan review comments on the issue |
+| Pull request, head and stack position | GitHub | The pull request whose head branch is the WorkItem's branch name; its base branch gives the stack position |
+| Review in force, reviewer's profile | GitHub and ledger | As defined above; the review's marker names the reviewer attempt, and that attempt's line names the profile |
+| Verdicts posted nowhere: Re-checker, Journey judge | Ledger | The line's verdict, with the head it judged |
+| Profile that wrote the head | Ledger | The line whose commit is the head |
+| Reviews asking for changes since the last plan | Ledger | Reviewer lines with that verdict and a generation above the latest Architect line's |
+| Attempts by role and outcome, failed fixes, Architect attempts | Ledger | Lines counted by role and outcome since the latest reset, and since the line the rule counts from |
+| Spend so far | Ledger and configuration | The item's lines since the latest reset, priced from the model table |
+| Spend cap | Configuration and GitHub | The lane's cap for the item's risk class, raised by budget Approvals answered on the issue |
+| Open Decision or Approval | GitHub | Its marked comment and the answer to it |
+| Lease and its generation | Ledger and runners | The `open` line, and the runner's report of it in its next sync |
+| Result not yet acknowledged | Runner | Reported in every sync until acknowledged |
+| Hand-back and round reports | Runner | Kept until the item closes and every result is acknowledged ([runner.md](runner.md#disk-lifecycle)). The control plane asks every runner for the files of an attempt it lacks, and the one holding them uploads them again under the same key. If that runner is gone, the next attempt starts from the pull request and the ledger, as after losing a runner. |
+
+**Budget fields.**
+
+| Field | Source after loss | How |
+| --- | --- | --- |
+| Usage of each pool, and of each model with its own limit, in the current window | Ledgers | The lines that ended inside the window, found by listing the repository's issue comments updated since the window began. A ledger written in the window was updated in it, so the listing misses none. Where a runner can read plan usage from a harness ([#3](https://github.com/katl-dev/orchestrator/issues/3)), that reading replaces the sum. |
+| Spend rate | Ledgers | The same lines over a trailing period |
+| Throttle level | Derived | Recomputed from usage against the pacing target |
+| Per-PR caps | Configuration and GitHub | As the WorkItem's spend cap |
+| Pools, allowances and resets | Configuration | Read at start |
+| Calibration of the list-price proxy | Store only | Until the next plan usage reading after a loss, the proxy runs uncalibrated |
+
+**The maintainer's writes.** A write the maintainer makes through the API takes effect only once it is on GitHub or in configuration, so a store loss cannot undo it. An answer, a scope change, a lane move, a cap raise and a counter reset each have a GitHub form. Pausing a lane has none, and [#64](https://github.com/katl-dev/orchestrator/issues/64), which settles how the maintainer steers, gives it one.
+
+**What the store alone holds.** The event log, the calibration and the measures no ledger holds, such as compactions per attempt and check wait. Losing them since the last backup costs measures, which is all the backup must protect.
 
 ## Open questions
 
@@ -96,19 +197,13 @@ Every step is idempotent and keyed, so the orchestrator can crash, restart or re
 
 ## Review findings
 
-Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
+Each finding is a problem found in review, followed by a proposed resolution. Unless a finding says otherwise, its proposal is not yet agreed and is not reflected in the text above.
 
 ### 1. A resync from GitHub does not restore a WorkItem
 
 A WorkItem holds its phase, attempt count, spend so far and cap, and none of those is on GitHub. After the store is lost, the round limit, the debugger escalation and the per-PR spend cap all restart from zero, so the protections against a runaway item disappear in exactly the case the recovery story covers. Usage since the last backup is lost with them, and the Budget controller paces from it.
 
-**Proposed.** Make both kinds of state derivable, so that the store is a cache of them.
-
-- *Phase is a projection.* It is computed by one pure function from what GitHub already holds: the issue's state and labels, the linked PR and its head, the review verdict and the queue label. The store may cache the result, but no controller reads a phase that the function would not produce.
-- *Counters come from a ledger on the issue.* The orchestrator keeps one comment on each admitted issue and rewrites it when an attempt ends: one line per attempt with its role, profile, outcome and token usage. Attempt count, rounds, spend and the week's usage are sums over ledgers, so a resync restores them, and the maintainer can read what an issue cost on the issue.
-- *Runners cover the gap.* A runner keeps an attempt's result until the orchestrator acknowledges that the ledger holds it, and reports unacknowledged results when it reconnects.
-
-What then remains only in the store is the event log's detail and the budget calibration, for which "loss costs metrics, not work" is true.
+**Taken up** in [Recovery after losing the store](#recovery-after-losing-the-store), which is part of the text above and is itself proposed. It keeps this finding's projection, ledger and acknowledgement, and adds a ledger line from each lease's grant that serves as the lease fence, a single ledger writer, the source of every WorkItem and Budget field, and the rule for the maintainer's writes.
 
 ### 2. Outbound side effects are not idempotent as described
 
@@ -121,7 +216,7 @@ The idempotency key (WorkItem, phase, PR head) deduplicates inbound events. Open
 | Labels, milestone, assignee | Already set semantics |
 | Pull request | The branch name is a function of the WorkItem, and GitHub allows one open PR per head and base, so create becomes find-or-create by branch |
 | Status, findings, evidence, ledger | One comment per kind per issue or PR, found by its marker and rewritten in place, never appended |
-| Follow-up issue | The body carries a marker holding a key derived from the WorkItem and the finding. The intent is written to the store before the call; on restart, an intent without a recorded result is resolved by listing the issues the App created since then and matching the key |
+| Follow-up issue | The body carries a marker holding a key derived from the WorkItem and the finding. The intent is written to the store before the call; on restart, an intent without a recorded result is resolved by listing the issues the App created since then and matching the key. Without the store, the lookup runs from the attempt's grant in the ledger ([Recovery after losing the store](#results-and-repeats)) |
 
 A marker is trusted only in an object the App itself authored, so nobody else can forge one and no signature is needed.
 

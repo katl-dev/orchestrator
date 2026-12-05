@@ -25,7 +25,7 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
 
-**Store.** The SQLite file sits on a `ceph-block` volume. Its backup is either volsync snapshots or Litestream to a `ceph-bucket` claim; both exist in the cluster. A backup kept in the same Ceph cluster does not survive losing that cluster, so the choice depends on whether the usage history must.
+**Store.** The SQLite file sits on a `ceph-block` volume. Its backup is either volsync snapshots or Litestream to a `ceph-bucket` claim; both exist in the cluster. A backup kept in the same Ceph cluster does not survive losing that cluster, so the choice depends on whether the event log and the measures must.
 
 **Secrets.** One ExternalSecret supplies the GitHub App private key and webhook secret, the maintainer token and one token per runner.
 
@@ -82,7 +82,7 @@ These rules hold for every request:
 
 ## Proposed answers
 
-- **Backup.** If the recovery proposal in [control-plane.md](control-plane.md#review-findings) is adopted, the store holds little that cannot be rebuilt, so volsync snapshots, which the cluster already uses, are enough and no copy needs to leave the cluster. SQLite stays.
+- **Backup.** If the recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store) is adopted, the store holds only the event log, the budget calibration and some measures, and no limit on work depends on it, so volsync snapshots, which the cluster already uses, are enough and no copy needs to leave the cluster. SQLite stays.
 
 ## Open questions
 
