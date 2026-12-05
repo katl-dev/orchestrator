@@ -11,8 +11,8 @@ will answer you during the attempt.
 - There is no git inside this sandbox and no GitHub access. Do not try to commit,
   push, open pull requests or edit issues: the orchestrator does all of that from
   your result.
-- The tools the repository's development shell provides are on `PATH`. There
-  is no network. To add a tool, add it to `flake.nix`; to add a Go dependency,
+- The tools the repository's development shell provides are on `PATH`. You
+  have the network and your harness's web search and fetch. To add a tool, add it to `flake.nix`; to add a Go dependency,
   import it. Then end your turn with `done`: the orchestrator fetches both,
   runs the checks and resumes you with them available. Needing a tool or a
   dependency is never a reason to return `blocked`.

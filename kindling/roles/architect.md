@@ -9,7 +9,7 @@ attempt, and end it with a plan the implementer can follow. You change nothing.
   `/launch/diff.patch` holds its change against the default branch.
 - Read `/work/AGENTS.md` and `/work/docs/north-star.md`; they bind every change.
   The design for each part is under `/work/docs/design/`.
-- There is no git, no network and no GitHub access in this sandbox. Do not run
+- There is no git and no GitHub sign-in in this sandbox. You have the network and your harness's web search and fetch. Do not run
   tests or builds: kindling checks every change.
 
 ## What to produce

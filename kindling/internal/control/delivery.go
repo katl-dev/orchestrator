@@ -161,15 +161,16 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleDesigner:    implementerSchema,
 		config.RoleTriager:     triagerSchema,
 	}[role]
+	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer || role == config.RoleDesigner
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
 		Instructions: s.cfg.Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
+		Web: writes || role == config.RoleArchitect,
 	})
 	if err != nil {
 		return agentRun{}, err
 	}
-	writes := role == config.RoleImplementer || role == config.RoleResolver || role == config.RoleFixer || role == config.RoleDesigner
 	box := s.box(env, work, writes, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)

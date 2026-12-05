@@ -53,6 +53,10 @@ type Spec struct {
 	Brief        string // per-job text, placed last
 	ResultSchema json.RawMessage
 	Resume       string // session to continue; empty starts a new one
+	// Web turns on the harness's web search and fetch. Only roles that write a
+	// change or a plan set it: a role that judges one must not read the pages
+	// that may have steered its author.
+	Web bool
 	// LaunchHostDir is an empty host directory the adapter may write into. The
 	// sandbox mounts it read-only at LaunchDir.
 	LaunchHostDir string
