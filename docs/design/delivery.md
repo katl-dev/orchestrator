@@ -1,6 +1,6 @@
 # Delivery
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 ## Delivery loop
 

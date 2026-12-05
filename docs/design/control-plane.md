@@ -1,6 +1,6 @@
 # Control plane
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 The control plane is the part that runs in Kubernetes: the resources, the store, the controllers that reconcile them, and the lanes that partition scheduling.
 

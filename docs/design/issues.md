@@ -1,6 +1,6 @@
 # Issues: states, blocking and intake
 
-Status: proposal; kindling implements steps 1 and 2 of the [implementation plan](#implementation-plan) · Part of [katl-orchestrator](../north-star.md)
+Status: proposal; kindling implements steps 1 and 2 of the [implementation plan](#implementation-plan) · Part of [seter](../north-star.md)
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
@@ -468,7 +468,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 
 - `issues/`: the issue snapshot, the scorer, intake, the batch report, the dependency graph with its cycle check, and the parent and design-closure report.
 - `queue/`: the pull-request world, merge simulation, enqueueing, stacks, watching, the plan and the pull-request state labels.
-- A command that exposes both to a person and to katl's scripts. Its name waits for [#5](https://github.com/katl-dev/orchestrator/issues/5).
+- A command that exposes both to a person and to katl's scripts: subcommands of `seter`, each named when its slice lands ([human-interface.md](human-interface.md#commands)).
 
 Kindling imports these packages and nothing in them imports kindling. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because kindling does so as the maintainer with their `gh` sign-in and the orchestrator through its App, and because the control loop must make each write repeatable in its own way. The command is the third caller. This is a place where an interface is accepted, since the GitHub access is substituted.
 
@@ -626,7 +626,7 @@ When no open issue carries `kindling/stuck`, the rule and the label are deleted.
 - **Does kindling stay at stop-and-print, or move towards a tool that rebuilds and restarts itself under a supervisor?** The first is proposed as the first step, and the second is sketched in [A supervised rebuild](#a-supervised-rebuild). Its trust gate is decided, since the maintainer merges every change to kindling; what is open is whether the supervisor is built, and when.
 - **Will the maintainer set up the scratch repository and its tokens?** It is optional and done once, and without it #65 stops with a statement that asks for it. #65 matters first, since it blocks #66 and #67.
 - **Does the orchestrator's runner narrow the network of a judging role?** Authoring roles have the whole network there too, by the maintainer's decision. A reviewer or a triager needs only the model API, and whether a proxy is built for them alone is decided with the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
-- **How katl obtains this repository's command**, given that Nix cannot open a repository in the SHA-256 object format: a flake input over GitHub's archive, a Go module, or a published binary pinned by hash. It must be established before the first cut-over.
+- **How katl obtains `seter`**, which carries these commands and the standalone attempt ([human-interface.md](human-interface.md#commands)), given that Nix cannot open a repository in the SHA-256 object format: a flake input over GitHub's archive, a Go module, or a published binary pinned by hash. It must be established before the first cut-over.
 - **Do `prune-runs`, `ci-cost` and `cache` move?** They serve katl's own workflows and nothing in the orchestrator calls them. Proposed: they move last, so that `katl-queue` can be deleted whole. It is decided with the orchestrator's queue work and not before.
 - Are the scorer's floors of 0.20 and 0.40, tuned on katl's issues, right for a repository of this size?
 - Is thirty issues from one spike a bound anyone would accept in practice, or should a result name at most one further spike? The measure of issues per spike decides it.

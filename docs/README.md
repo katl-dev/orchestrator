@@ -1,6 +1,6 @@
 # Documentation
 
-Start with the [north star](north-star.md): what katl-orchestrator is for and the principles every part keeps.
+Start with the [north star](north-star.md): what seter is for and the principles every part keeps.
 
 Each major part has its own design in [design/](design/), listed in the north star. A design carries its own status, open questions and review findings, and can change without the north star changing.
 

@@ -1,6 +1,6 @@
 # Agent Guidelines
 
-katl-orchestrator replaces the long-lived agent team that develops `katl-dev/katl` with control loops in code, calling a model only for bounded jobs that need judgment. It is a control plane that runs in Kubernetes, runners on local machines, and an agent layer that drives existing harnesses behind one interface.
+seter (pronounced *SAY-ter*) replaces the long-lived agent team that develops `katl-dev/katl` with control loops in code, calling a model only for bounded jobs that need judgment. It is a control plane that runs in Kubernetes, runners on local machines, and an agent layer that drives existing harnesses behind one interface.
 
 Read [docs/north-star.md](docs/north-star.md) before changing anything; its principles bind every change. Each part has a design under [docs/design/](docs/design/).
 
@@ -15,6 +15,8 @@ nix develop path:. -c scripts/check
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.
+
+The orchestrator builds three commands, each a thin `main` under `cmd/<name>/`: `seter`, the maintainer's CLI, which also serves MCP as `seter mcp` and holds the commands that need no control plane (`seter attempt` and the commands that replace `katl-queue`); `seter-control-plane`, the only command in the image `ghcr.io/katl-dev/seter-control-plane`; and `seter-runner`, the runner on each local machine. The names, and the identities that carry the project's name, are fixed in [docs/design/human-interface.md](docs/design/human-interface.md#names). Add a command or rename one only by changing that design first. The repository, the Go module, the schema package `orchestrator.v1` and the `katl_orchestrator_` metric prefix keep their current names until the rename that design proposes.
 
 Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling`; `scripts/check` covers its tests. Kindling is not a throwaway and is not frozen: what it has was enough to start on the orchestrator, and it is improved as running it shows what is missing. Each such lesson is recorded in the design it bears on, which is how it reaches the orchestrator (see Documentation). Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
 

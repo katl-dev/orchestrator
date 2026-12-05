@@ -1,6 +1,6 @@
 # Runner
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 A runner is a node-level control loop on each local machine, like a kubelet: the orchestrator decides what should run, and the runner makes it so locally. It pulls work by lease, like a CI runner, so the orchestrator never needs to reach into a laptop.
 
@@ -63,7 +63,7 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 **Disk layout.** Worktrees belong to work items, not to slots or agents, and every worker starts from a fixed folder for its role.
 
 ```
-~/.local/share/katl-runner/          # KATL_RUNNER_ROOT
+~/.local/share/seter-runner/         # SETER_RUNNER_ROOT
 ├── mirror/katl.git                  # bare mirror; every worktree comes from it
 ├── trusted/main/                    # read-only worktree at origin/main; trusted scripts run here
 ├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
@@ -74,16 +74,16 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 │   └── context-pack.json            # files, dependencies, commands for the worker
 ├── review/<pr>-<sha>/               # shared read-only worktree per PR head
 └── state/runner.db                  # leases, attempts, session index, worktree index
-~/.cache/katl-runner/                # go-build, gomod, mkosi, vmtest images; safe to delete
+~/.cache/seter-runner/               # go-build, gomod, mkosi, vmtest images; safe to delete
 ```
 
 - Workers launch in `roles/<harness>/<role>/` with the worktree made available as an extra directory, so the launch folder and instructions match across attempts and the startup prefix is shared. Sessions collect per role, and a resume starts from the same folder.
 - The runner owns the lifecycle: fetches the mirror, creates or rebuilds worktrees from the pushed branch, locks one active attempt per work item, releases everything a work item owns when it closes ([Disk lifecycle](#disk-lifecycle)), and runs `vmtest-clean` from `trusted/main`. Workers never create or delete worktrees.
 - When the role instructions change on main, the runner has each adapter regenerate its role folders: one prefix rewrite per role, instead of every agent reading AGENTS.md and the 23 KB README.
 
-**Supervision.** Each attempt runs as its own transient systemd unit, started with `systemd-run --user` and named `katl-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
+**Supervision.** The runner is the `seter-runner` command, run by the user systemd unit `seter-runner.service` ([human-interface.md](human-interface.md#commands)). Each attempt runs as its own transient systemd unit, started with `systemd-run --user` and named `seter-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
 
-- On start, the runner lists `katl-attempt-*` units and adopts them, then renews their leases before they expire.
+- On start, the runner lists `seter-attempt-*` units and adopts them, then renews their leases before they expire.
 - Output goes to files in the work item's `reports/` (the harness's raw stream and logs), not to a pipe, so the restarted runner picks up where it left off.
 - Units carry resource limits (`CPUQuota`, `MemoryMax`, `TasksMax`) and a runtime limit, so one attempt cannot starve the machine or the other slots.
 - Lingering is enabled for the runner's user, so units survive logout.
@@ -132,7 +132,7 @@ Status of this section: proposed.
 
 **Evidence.** On the agent team's host, 264 worktrees held 523G. 298G of that was gate builds, each worktree's starting from an empty mkosi cache. Another 40G was Go caches duplicated per worktree. Logs, scratch files and abandoned directories also collected under `~/.local/state/katl-dev`. Nothing owned removal, so removal happened only when someone noticed the disk filling.
 
-**Ownership is derived from the layout.** Every directory under `KATL_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to a WorkItem, `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through `vmtest-clean` from `trusted/main`.
+**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to a WorkItem, `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through `vmtest-clean` from `trusted/main`.
 
 **Release conditions.**
 
@@ -146,7 +146,7 @@ Status of this section: proposed.
 
 **Disk pressure.** The runner reports free space and usage per owner in its heartbeat. Below a low watermark it stops advertising `mkosi` and `vm` capacity, so no new large work lands on it, and evicts in this order: caches by least recent use, review worktrees, then build outputs (`_build`) of work items with no running attempt. It never deletes a work item's worktree while the item is open. The source is small, and a worktree with unpushed commits would lose work. If the runner is still below the watermark after eviction, it reports `disk-pressure` and the orchestrator stops leasing to it.
 
-**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository defines, `KATL_DEV_CACHE`. Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, seeded from the shared one by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `KATL_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
+**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository defines, `KATL_DEV_CACHE`. Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, seeded from the shared one by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
 

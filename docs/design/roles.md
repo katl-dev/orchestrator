@@ -1,6 +1,6 @@
 # Roles
 
-Status: draft · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 A role is the kind of job an attempt does; a worker is one attempt in a role.
 

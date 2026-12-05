@@ -1,6 +1,6 @@
 # Deployment
 
-Status: proposal · Part of [katl-orchestrator](../north-star.md)
+Status: proposal · Part of [seter](../north-star.md)
 
 The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. The API skeleton described under [Transport and routes](#transport-and-routes) is implemented. The deployment and the rest of the API are proposed.
 
@@ -23,7 +23,7 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 ## Workload
 
-One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
+One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). It runs the image `ghcr.io/katl-dev/seter-control-plane`, whose only command is `seter-control-plane` ([human-interface.md](human-interface.md#commands)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
 
 **Store.** The SQLite file sits on a `ceph-block` volume. volsync backs it up hourly and restores it when the volume is recreated ([Store and backup](#store-and-backup)).
 

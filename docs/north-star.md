@@ -1,14 +1,14 @@
-# katl-orchestrator: north star
+# seter: north star
 
 Status: draft · Owner: @Chris
 
-This document says what katl-orchestrator is for and which properties every part of it must keep. It does not describe mechanisms: each major part has its own design under [design/](design/), and those may change without this document changing.
+This document says what seter is for and which properties every part of it must keep. It does not describe mechanisms: each major part has its own design under [design/](design/), and those may change without this document changing.
 
 ## Why
 
 The katl agent team is a tree of long-lived agents that run a control loop as model turns: they wait, route, relay and retry by spending tokens. The measurements in [background/2026-11-29-agent-team.md](background/2026-11-29-agent-team.md) attribute a large share of the spend to that topology and not to the work, and show that model and effort policy drifts when agents are trusted to apply it to their children.
 
-katl-orchestrator moves the control loop into code. Controllers wait, route, retry and apply policy; a model is called only for a job that needs judgment, as one bounded attempt with an explicit configuration and a structured result.
+seter moves the control loop into code. Controllers wait, route, retry and apply policy; a model is called only for a job that needs judgment, as one bounded attempt with an explicit configuration and a structured result.
 
 ## Goals
 
@@ -90,7 +90,7 @@ Only runners call models. The control plane never holds a model credential, and 
 
 | Decision | Status |
 | --- | --- |
-| The project is named katl-orchestrator and lives in `katl-dev/orchestrator`, separate from `katl-dev/katl` | Decided |
+| The project is named seter ([#61](https://github.com/katl-dev/orchestrator/pull/61)) and lives in its own repository, separate from `katl-dev/katl` | Decided; its commands are settled and renaming `katl-dev/orchestrator` to `katl-dev/seter` is proposed in [design/human-interface.md](design/human-interface.md#names) |
 | Written in Go | Decided |
 | The control plane runs in the maintainer's home cluster (`home-ops`) | Decided |
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
