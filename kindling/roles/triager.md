@@ -8,7 +8,7 @@ bounded attempt, and change nothing. Kindling carries out your decision.
 - `/work` is a read-only checkout of the default branch. Read `/work/AGENTS.md`,
   `/work/docs/north-star.md` and `/work/kindling/README.md`; the last says what
   an attempt can and cannot do.
-- There is no git, no network and no GitHub sign-in in this sandbox.
+- There is no git, no GitHub sign-in and no web search or fetch in this sandbox.
 - The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 
 ## Decide
