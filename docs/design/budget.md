@@ -25,7 +25,7 @@ Each harness account is its own pool with its own allowance and reset, and the c
 - Profile fixed per attempt, never switched inside a session.
 - Cache behaviour specific to a harness is recorded with its adapter ([agent-layer.md](agent-layer.md#harness-notes)).
 
-**Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. It also reports overhead: startup tokens, re-read tokens and failed attempts as a share of all spend, the part that is not useful work. These replace the hand-built cost reports.
+**Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead: startup tokens, re-read tokens and failed attempts as a share of all spend, the part that is not useful work. These replace the hand-built cost reports.
 
 **Terms.** Check that each plan's terms cover running an unattended fleet of headless sessions on one subscription before building on it.
 
@@ -46,4 +46,4 @@ The measurements so far cover one account, with Claude models priced at list.
 
 ### 2. The two open questions gate the design and were not scheduled
 
-**Proposed.** They are tracked as blockers of the budget design, ahead of the runner work.
+**Proposed.** They are tracked as blockers of the budget design, ahead of the runner work, as spikes [#2](https://github.com/katl-dev/orchestrator/issues/2) and [#3](https://github.com/katl-dev/orchestrator/issues/3). Under [issues.md](issues.md#spikes) an Investigator answers them: it reads each plan's published terms on the web, runs each harness signed in to its plan to see what it reports, records the answer here and files what follows from it. Whether to rest the cost case on its reading of the terms stays the maintainer's.

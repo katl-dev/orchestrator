@@ -50,6 +50,7 @@ type Spec struct {
 	Dirs         []Dir           // worktree and report folders, each read-only or read-write
 	Access       Access          // ReadOnly or Write
 	ResultSchema json.RawMessage // JSON Schema the result must satisfy
+	Web          bool            // the harness's own web search and fetch are on; off unless the role template asks
 	Resume       *Session        // reference from the previous End event, nil starts a fresh session
 }
 
@@ -109,6 +110,8 @@ The [harness notes](#harness-notes) record the capabilities verified for each ad
 
 A compaction counter, such as the count of Claude Code `system/compact_boundary` records, is an effective stop for runaway attempts on a harness that has it. It is available as a capability, but it cannot be the limit the design depends on. The limits every attempt has are those the runner can enforce on any harness: a spend cap from priced usage, a runtime limit on the unit, and a round limit in the delivery loop. Stopping an attempt is always the runner stopping the unit, never the harness agreeing to stop.
 
+The runtime limit and the spend cap apply to each turn as well as to the attempt, because an agent that builds, tests and fixes inside one turn can circle there ([delivery.md](delivery.md#handing-over)). Nothing finer is observed inside a turn: the events carry no tool calls, and counting test runs or repeated errors would need each adapter to recognise them. A turn stopped by a limit ends without a result, so where the harness can resume, the runner resumes the session once, under a short runtime limit, with a fixed brief that asks only for the handover.
+
 ### Configuration
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
@@ -147,7 +150,7 @@ Behaviour specific to one harness is recorded here, with its adapter, and nowher
 
 The adapter uses print mode with verbose streaming JSON. The runner supplies the absolute sandbox path to the CLI, launches it from one fixed folder per role and passes the worktree and report folders as extra directories. The role instructions extend the system prompt and the brief arrives on stdin. Disabling Git instructions and excluding dynamic sections from the system prompt helps preserve the shared prefix. [CLI reference](https://code.claude.com/docs/en/cli-reference), [headless mode](https://code.claude.com/docs/en/headless).
 
-The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed attempts. These built-in tools can return unadmitted text through the model API. [Delivery admission rules](delivery.md#what-a-model-may-read)
+The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed attempts, which is established behaviour. These built-in tools return text nobody admitted through the model API. Proposed: when `Spec.Web` is set, which a role template does for a role that writes a change, the list includes them ([delivery.md](delivery.md#equipped-attempts)).
 
 | Capability | Claude Code adapter |
 | --- | --- |
@@ -167,7 +170,7 @@ On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CON
 
 The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
 
-The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts. This disables the provider-side web search tool, including its page retrieval actions. [Delivery admission rules](delivery.md#what-a-model-may-read)
+The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts. This disables the provider-side web search tool, including its page retrieval actions, and is established behaviour. Proposed: when `Spec.Web` is set the adapter enables it instead; the setting that does so is to be confirmed against the configuration reference when the adapter is changed ([delivery.md](delivery.md#equipped-attempts)).
 
 | Capability | Codex adapter |
 | --- | --- |
@@ -188,11 +191,12 @@ The agent layer is usable without the control plane: a command takes a profile, 
 
 ## Testing
 
-One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
+One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools; once `Spec.Web` exists it checks both settings. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
 
 ## Open questions
 
 - Does the Agent Client Protocol carry effort, usage, resume and structured results well enough to replace the per-harness adapters?
 - Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
 - Can runners read plan usage reliably from each harness, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
-- Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account.
+- Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account. The north star now states this, and with the network in the attempt it is an accepted risk.
+- Which Codex setting turns provider-side web search on for one launch, and does a resumed launch honour it?
