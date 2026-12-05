@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package orchestrator.v1;
+
+option go_package = "github.com/katl-dev/orchestrator/api/v1;apiv1";
+
+service API {
+  // Ping confirms that the caller can reach and authenticate to the API.
+  rpc Ping(PingRequest) returns (PingResponse);
+}
+
+message PingRequest {}
+
+message PingResponse {
+  // The authenticated runner's name, or empty for the maintainer.
+  string runner_name = 1;
+}

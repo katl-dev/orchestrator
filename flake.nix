@@ -22,6 +22,9 @@
             golangci-lint
             lychee
             nixfmt
+            protobuf
+            protoc-gen-go
+            protoc-gen-go-grpc
           ];
         };
       });
