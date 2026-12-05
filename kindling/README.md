@@ -94,6 +94,18 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
 
+### Which issue takes a slot
+
+When more issues need a slot than are free, the next job goes to the issue that
+comes first by: a pull request or a ledger entry (started work finishes before
+new work starts); a label in `issues.priority_labels`, highest first (an issue
+with none comes after one with any); the number of open selected issues that
+wait on it, directly or through other issues; and then the lower issue number.
+The order applies whenever a slot is taken, not to the order issues were
+queued, and `kindling status` lists the issues with a step to take in it. It
+never starts a blocked or held issue, and a step that needs no slot, such as a
+merge, runs as soon as it is reached.
+
 ## Tracker tools
 
 Every attempt, whatever its role, is given two read-only MCP tools served by

@@ -49,6 +49,10 @@ type Kindling struct {
 	status  map[int]IssueState // the last decision per issue, for the API
 	waiting map[int]bool       // issues that found no free slot
 	idle    string             // the idle summary last logged, or "" while there is work
+
+	// rankMu guards ranks alone, so the queue can rank while mu is held.
+	rankMu sync.Mutex
+	ranks  map[int]rankKey // the order issues take slots in, as last resynced
 }
 
 type job struct {
@@ -68,18 +72,19 @@ type IssueState struct {
 }
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
-	return &Kindling{
+	s := &Kindling{
 		cfg:       cfg,
 		gh:        gh,
 		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
 		harnesses: harnesses,
 		log:       log,
-		queue:     newQueue(),
 		slots:     make(chan struct{}, cfg.Slots),
 		running:   map[int]*job{},
 		status:    map[int]IssueState{},
 		waiting:   map[int]bool{},
 	}
+	s.queue = newQueue(s.before)
+	return s
 }
 
 // SocketPath returns where kindling for stateDir serves its API. A Unix socket
@@ -183,13 +188,14 @@ func (s *Kindling) resync(ctx context.Context) {
 		return
 	}
 	selected := map[int]bool{}
-	queued := false
 	withPR := map[int]bool{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
 			withPR[n] = true
 		}
 	}
+	var chosen, ready []github.Issue
+	blockedBy := map[int][]int{}
 	// The list grows while it is walked: a design issue blocking a selected
 	// issue joins it, and may itself be blocked by another design.
 	for k := 0; k < len(issues); k++ {
@@ -210,13 +216,22 @@ func (s *Kindling) resync(ctx context.Context) {
 				issues = append(issues, b)
 			}
 		}
+		chosen = append(chosen, i)
+		for _, b := range blockers {
+			blockedBy[i.Number] = append(blockedBy[i.Number], b.Number)
+		}
 		if idleUntilUnblocked(i, withPR[i.Number]) {
 			s.setBlocked(i, blockers)
 			continue
 		}
-		s.queue.add(i.Number)
-		queued = true
+		ready = append(ready, i)
 	}
+	// Ranked before anything is queued, so the queue never orders by stale keys.
+	s.setRanks(rankKeys(chosen, withPR, blockedBy, s.cfg.Issues.PriorityLabels))
+	for _, i := range ready {
+		s.queue.add(i.Number)
+	}
+	queued := len(ready) > 0
 	s.finishUnselected(selected)
 	// The main loop checks for idleness only after reconciling, so a resync
 	// that queues nothing, as when every issue is blocked, checks here.
@@ -302,6 +317,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	if o.pr != nil || len(o.ledger.Attempts) > 0 {
+		s.markStarted(n)
+	}
 	if err := s.showMaintainerMerge(ctx, o); err != nil {
 		return err
 	}
@@ -362,14 +380,28 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
 
-// start runs a job if a slot is free. Otherwise the issue waits for the next
-// slot to free, which requeues every waiting issue.
+// start runs a job if a slot is free and no queued issue ranks ahead of this
+// one. An issue that finds no slot waits for the next one to free, which
+// requeues every waiting issue; the queue hands them out by rank, so the best
+// of them takes the slot. An issue that finds a slot while a better one is
+// queued, which happens when that one was requeued by the job that freed the
+// slot, goes back to the queue behind it.
 func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
 	n := o.issue.Number
+
+	// The slot is tried under mu, which a finishing job also holds while it frees
+	// its slot and takes the waiting issues, so an issue cannot record itself as
+	// waiting after the wake-up that would have requeued it.
+	s.mu.Lock()
 	select {
 	case s.slots <- struct{}{}:
+		if s.queue.anyBefore(n) {
+			<-s.slots
+			s.mu.Unlock()
+			s.queue.add(n)
+			return nil
+		}
 	default:
-		s.mu.Lock()
 		already := s.waiting[n]
 		s.waiting[n] = true
 		s.mu.Unlock()
@@ -379,7 +411,6 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		return nil
 	}
 	j := &job{Kind: kind, Started: time.Now()}
-	s.mu.Lock()
 	s.running[n] = j
 	s.mu.Unlock()
 	s.setStatus(o, act, j)
@@ -389,12 +420,11 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
-		<-s.slots
 		s.mu.Lock()
+		<-s.slots
 		delete(s.running, n)
 		waiting := s.waiting
 		s.waiting = map[int]bool{}
-		s.mu.Unlock()
 		if err == nil {
 			s.queue.add(n)
 		}
@@ -404,6 +434,7 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		for w := range waiting {
 			s.queue.add(w)
 		}
+		s.mu.Unlock()
 	}()
 	return nil
 }
@@ -678,7 +709,16 @@ func (s *Kindling) snapshot() Status {
 		}
 		st.Issues = append(st.Issues, is)
 	}
-	sort.Slice(st.Issues, func(i, j int) bool { return st.Issues[i].Number < st.Issues[j].Number })
+	// Issues with a step to take come first, in the order they take slots; the
+	// rest follow by number.
+	idle := func(is IssueState) bool { return is.Action == actNone.String() || is.Action == actWait.String() }
+	sort.Slice(st.Issues, func(i, j int) bool {
+		a, b := st.Issues[i], st.Issues[j]
+		if idle(a) || idle(b) {
+			return !idle(a) || (idle(b) && a.Number < b.Number)
+		}
+		return s.before(a.Number, b.Number)
+	})
 	return st
 }
 
@@ -714,16 +754,19 @@ func (s *Kindling) serve() (*http.Server, error) {
 	return srv, nil
 }
 
-// queue is a set of issue numbers in arrival order: adding a queued issue again
-// does nothing.
+// queue is a set of issue numbers handed out best first by before: adding a
+// queued issue again does nothing.
 type queue struct {
-	mu    sync.Mutex
-	items []int
-	set   map[int]bool
-	ready chan struct{}
+	mu     sync.Mutex
+	items  []int
+	set    map[int]bool
+	ready  chan struct{}
+	before func(a, b int) bool
 }
 
-func newQueue() *queue { return &queue{set: map[int]bool{}, ready: make(chan struct{}, 1)} }
+func newQueue(before func(a, b int) bool) *queue {
+	return &queue{set: map[int]bool{}, ready: make(chan struct{}, 1), before: before}
+}
 
 func (q *queue) add(n int) {
 	q.mu.Lock()
@@ -745,12 +788,25 @@ func (q *queue) len() int {
 	return len(q.items)
 }
 
+// anyBefore reports whether a queued issue ranks ahead of n.
+func (q *queue) anyBefore(n int) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.items, func(m int) bool { return q.before(m, n) })
+}
+
 func (q *queue) get(ctx context.Context) (int, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
-			n := q.items[0]
-			q.items = q.items[1:]
+			best := 0
+			for i := range q.items {
+				if q.before(q.items[i], q.items[best]) {
+					best = i
+				}
+			}
+			n := q.items[best]
+			q.items = slices.Delete(q.items, best, best+1)
 			delete(q.set, n)
 			q.mu.Unlock()
 			return n, true
