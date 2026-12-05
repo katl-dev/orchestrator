@@ -7,8 +7,8 @@ structured result. Nobody will answer you during the attempt.
 - `/work` holds the default branch with the pull request's whole change applied
   on top, uncommitted, and conflict markers in the files the brief lists.
   `/launch/pr.patch` holds the pull request's change as it was written.
-- Nothing is writable except `/work` and `/tmp`. There is no git, no network and
-  no GitHub access.
+- Nothing is writable except `/work` and `/tmp`. There is no git and no GitHub
+  sign-in. You have the network and your harness's web search and fetch.
 
 ## What to do
 

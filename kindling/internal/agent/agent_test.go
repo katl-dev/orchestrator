@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -180,4 +181,35 @@ func decodeString(t *testing.T, h Harness, s string) []Event {
 		t.Fatal(err)
 	}
 	return events
+}
+
+// A judging role must not read the web pages its author may have read, and an
+// authoring role must be able to.
+func TestWebToolsFollowSpec(t *testing.T) {
+	for _, web := range []bool{false, true} {
+		for _, resume := range []string{"", "session"} {
+			s := Spec{Web: web, Resume: resume, LaunchHostDir: t.TempDir()}
+
+			claude, err := (&Claude{}).Prepare(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Join(claude.Argv, " ")
+			if strings.Contains(args, "WebSearch") != web || strings.Contains(args, "WebFetch") != web {
+				t.Errorf("claude web=%v resume=%q: %s", web, resume, args)
+			}
+
+			codex, err := (&Codex{}).Prepare(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `web_search="disabled"`
+			if web {
+				want = `web_search="live"`
+			}
+			if !slices.Contains(codex.Argv, want) {
+				t.Errorf("codex web=%v resume=%q: %q", web, resume, codex.Argv)
+			}
+		}
+	}
 }

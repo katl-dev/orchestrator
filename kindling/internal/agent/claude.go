@@ -27,6 +27,10 @@ func (c *Claude) Capabilities() Capabilities {
 
 func (c *Claude) Prepare(s Spec) (Launch, error) {
 	configDir := path.Join(HomeDir, ".claude")
+	tools := "Bash,Edit,Glob,Grep,Read,Write"
+	if s.Web {
+		tools += ",WebFetch,WebSearch"
+	}
 	argv := []string{
 		c.Bin, "-p",
 		"--output-format", "stream-json", "--verbose",
@@ -40,7 +44,7 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 		// Every tool's definition is part of the prompt each turn pays for,
 		// so an attempt gets only the tools a role uses. The sandbox, not
 		// this list, decides what an attempt may change.
-		"--tools", "Bash,Edit,Glob,Grep,Read,Write",
+		"--tools", tools,
 		// Keeps the system prompt identical across attempts, so one
 		// attempt's cached prefix serves the next while it is warm.
 		"--exclude-dynamic-system-prompt-sections",

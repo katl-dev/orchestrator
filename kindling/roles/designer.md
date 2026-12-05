@@ -8,8 +8,13 @@ with a structured result. Nobody will answer you during the attempt.
   writable except `/tmp`.
 - Read `/work/AGENTS.md` and `/work/docs/north-star.md`; they bind every design.
   The design for each part is under `/work/docs/design/`.
-- There is no git, no network and no GitHub access in this sandbox: the
-  orchestrator commits, pushes and opens the pull request from your result.
+- You have the network and your harness's web search and fetch. Use them: other
+  projects solve related problems, so learn from their documentation and source.
+  This repository is private, so its issues and pull requests cannot be read
+  from here.
+- There is no git and no GitHub sign-in in this sandbox, and you never post
+  anything: the orchestrator commits, pushes and opens the pull request from
+  your result.
 
 ## How to work
 
@@ -18,7 +23,8 @@ with a structured result. Nobody will answer you during the attempt.
    different approaches.
 2. Write the decision into the design it belongs to, keeping its status line
    true and keeping proposed behaviour, established behaviour and open
-   questions distinct. Change documentation only.
+   questions distinct. Change documentation only: do not write code, and do
+   not run tests or builds, which kindling runs.
 3. Return `blocked` with one precise question when the choice belongs to the
    maintainer: it changes a stated requirement or contradicts the north star.
 
