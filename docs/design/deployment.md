@@ -25,7 +25,7 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
 
-**Store.** The SQLite file sits on a `ceph-block` volume. Its backup is either volsync snapshots or Litestream to a `ceph-bucket` claim; both exist in the cluster. A backup kept in the same Ceph cluster does not survive losing that cluster, so the choice depends on whether the event log and the measures must.
+**Store.** The SQLite file sits on a `ceph-block` volume. volsync backs it up hourly and restores it when the volume is recreated ([Store and backup](#store-and-backup)).
 
 **Secrets.** One ExternalSecret supplies the GitHub App private key and webhook secret, the maintainer token and one token per runner.
 
@@ -82,12 +82,38 @@ These rules hold for every request:
 
 **Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost ([runner.md](runner.md#review-findings), finding 1). The client does not work from there. Decisions and Approvals are on GitHub and notifications reach the phone, and whether the maintainer can answer from GitHub is for [#64](https://github.com/katl-dev/orchestrator/issues/64).
 
-## Proposed answers
+## Store and backup
 
-- **Backup.** If the recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store) is adopted, the store holds only the event log, the budget calibration and some measures, and no limit on work depends on it, so volsync snapshots, which the cluster already uses, are enough and no copy needs to leave the cluster. SQLite stays.
+Status of this section: proposed. It rests on [Recovery after losing the store](control-plane.md#recovery-after-losing-the-store), which is itself proposed. [What reopens it](#what-reopens-it) says what changes if that design is not adopted. The store itself is built: `controlplane.Open` opens one SQLite file in WAL mode through `modernc.org/sqlite` and creates missing tables. It does not check the file on open, which step 2 of the restore procedure proposes.
+
+**Requirement.** Under the recovery design, no limit on work, lease, result or maintainer's decision depends on the store. A control plane that comes back from a backup of any age, or from an empty database, holds every limit where it stood. The store alone holds the event log, the step checkpoints, the calibration of the list-price proxy and the attempt rows that feed compactions per attempt and the startup and reload shares ([budget.md](budget.md#after-losing-the-store)). So the backup protects measures and history and nothing else. It has to settle how much of them a loss may cost, what it costs to keep them, and how the control plane comes back.
+
+**Decision.** The store stays one SQLite file on a `ceph-block` volume. volsync backs it up every hour, using the cluster's existing convention with `copyMethod: Snapshot`, so each backup is taken from a Ceph snapshot of the whole volume. The same convention restores it: the volume claim names volsync's ReplicationDestination as its data source, so when a volume is created where none exists, volsync fills it from the latest backup before the pod starts. No copy is required to leave the Ceph cluster. The backup goes wherever the cluster's volsync convention sends every other app's backup. If that destination is outside the cluster, the store gets an off-cluster copy for free, but this design does not ask for one.
+
+**Consistency.** A Ceph snapshot captures the database and its `-wal` file at the same instant, because both are on the same volume. A restored volume is therefore what a power cut would have left. SQLite in WAL mode recovers from that state on its own when it next opens the file. At most it loses transactions that were not yet durable, and those fall within the loss window anyway. No pause, `VACUUM INTO` or backup API call is needed before the snapshot.
+
+| Considered | Outcome |
+| --- | --- |
+| volsync on the cluster's convention, hourly, from a Ceph snapshot | Chosen. The cluster already runs it for its other apps, so it adds no workload, bucket or credential, and it restores through the volume claim with no step in this repository. |
+| Litestream to a `ceph-bucket` claim, or to a bucket outside the cluster | Rejected. It narrows the loss window from an hour to seconds, and all that buys is an hour of measures. It costs a sidecar, an init container to restore, a bucket and its credential. It also controls the database's checkpoints, so the store package would have to defer to it. A copy in a `ceph-bucket` also does not survive losing Ceph, so once the window stops mattering it has no advantage over volsync. |
+| A copy that must leave the Ceph cluster | Not required. Losing Ceph loses the cluster's other state too. For this store it costs the history of measures and the calibration. Dollars per merged PR, the failed-attempt share and every limit come back whole from the ledgers on GitHub, and the metrics store keeps the history of the gauges for as long as it survives. |
+| CloudNativePG, already running in the cluster | Rejected. Its managed backup and point-in-time recovery protect data that, under this design, no longer needs that much protection. It would add a database cluster with its own backup to object storage, a network dependency at start, a second SQL dialect, and a new driver in place of the store package's SQLite. It is worth reopening only if the store needs several writers, which one replica with the `Recreate` strategy rules out, or needs analytics that SQLite cannot serve. |
+
+**Loss window.** A loss may cost the store-only state written since the last completed backup: up to one hour, plus the time a backup takes, of event log, step checkpoints and attempt rows, and the calibration if one ran in that hour. Losing the Ceph cluster, or losing the backup along with the volume, costs all of the store-only state, and that loss is accepted too. Neither loss costs work, a limit or a maintainer's decision. A lost calibration leaves the proxy uncalibrated until the next plan usage reading. A lost step checkpoint makes a step run again, which every step is safe to do.
+
+**Restore procedure.** Proposed, both for the control plane and for the manifests in `home-ops`.
+
+1. When a volume is lost or deleted, Flux recreates it from the manifests and volsync fills it from the latest backup before the pod is scheduled. If the repository holds no backup yet, as on the first deployment, the volume starts empty. To restore an older backup, the maintainer does the same with the destination pointed at an earlier snapshot. Nothing in the control plane tells the two cases apart.
+2. On start, the control plane opens the file and runs SQLite's quick check. If the file is missing, it creates an empty one. If the file fails the check, or SQLite cannot open it as a database, the control plane renames it aside with a fixed suffix, replacing any earlier one, and starts from an empty database. It logs that it did so and notifies the maintainer. Because the suffix is fixed, a repeat neither fills the volume nor loses the latest bad copy. The control plane does not wait for the maintainer: under the recovery design an empty store is as safe as a restored one, and the copy kept aside is there for them to inspect when they choose.
+3. From there, the start is the one in [control-plane.md](control-plane.md#recovery-after-losing-the-store), whether the database was restored, empty or survived. The control plane resyncs from GitHub and takes the runners' syncs. It holds items with an `open` or unsettled line until a runner reports them or the lease grace period passes. No controller acts on a cached value that its source would not give, so the age of the backup changes only which measures are missing.
+4. When the app is first deployed, the maintainer restores the latest backup once into a scratch claim through a second ReplicationDestination and opens it. That way the first real restore is not the first test of the convention for this app.
+
+### What reopens it
+
+- **The recovery design is not adopted.** The store would then be the source of attempt counts, spend and the lease fence. A restore from a backup only minutes old would let an item spend past its cap or apply a superseded result, and no backup window would be small enough to prevent that. The choice then reopens together with that design; switching to Litestream would not fix it.
+- **The store becomes the source of anything a controller decides from.** The recovery design forbids this. A change that breaks the rule changes this section in the same change.
+- **The store needs several writers or heavy analytics.** CloudNativePG becomes the candidate, as above.
 
 ## Open questions
 
-- volsync or Litestream for the store's backup, and does a copy need to leave the cluster?
 - Which namespace, and does the app-template HelmRelease fit, or does the orchestrator ship its own manifests?
-- Is the SQLite decision still right given that the cluster already runs CloudNativePG? The single-writer argument is unchanged; what Postgres would add is managed backup and no volume.

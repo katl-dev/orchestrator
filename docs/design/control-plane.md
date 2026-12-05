@@ -31,7 +31,7 @@ Every phase change is an event row with a timestamp and the cause. That log repl
 | Orchestrator only | Event log, budget calibration, measures that no ledger holds | Orchestrator SQLite | Restored from backup; loss costs measures, never work or a limit |
 | Written to GitHub as it happens | Decisions and Approvals, plans and reviews, each issue's attempt ledger | GitHub comments and reviews with a machine-readable marker, or labels | Recovered by the resync |
 
-**Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume, backed up by Litestream to object storage or by volsync snapshots. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
+**Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume. The proposal in [deployment.md](deployment.md#store-and-backup) backs it up hourly with volsync and states the restore procedure and the accepted loss window. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
 
 A lost orchestrator comes back as a fresh pod with an empty database, resyncs from GitHub, takes the runners' reports, and loses only the event log and measures since the last backup. Every limit on work holds where it stood, by the sources in [Recovery after losing the store](#recovery-after-losing-the-store).
 
@@ -102,7 +102,7 @@ A field that a controller decides from therefore lives where principle 5 puts wo
 
 | Considered | Outcome |
 | --- | --- |
-| Keep the counters in the store, replicated by Litestream or held by CloudNativePG | Rejected as the source. A limit would then last only as long as the backup, and a restore from a backup minutes old already lets an item spend past its cap or apply a result whose lease was superseded. Which backup the store gets is [#22](https://github.com/katl-dev/orchestrator/issues/22), and with this design it decides only how many measures a loss costs. |
+| Keep the counters in the store, replicated by Litestream or held by CloudNativePG | Rejected as the source. A limit would then last only as long as the backup, and a restore from a backup minutes old already lets an item spend past its cap or apply a result whose lease was superseded. With this design, the store's backup ([deployment.md](deployment.md#store-and-backup)) decides only how many measures a loss costs. |
 | Rebuild the counters from the results runners keep | Rejected as the source. A runner that is asleep or gone when the store comes back takes its attempts out of every sum, and runners release reports when a work item closes, so a week's usage cannot be summed from them. Used for the gap between an attempt ending and GitHub recording it. |
 | Count what GitHub already holds: reviews, plan comments, attempt refs | Rejected as the source. A failed attempt may leave nothing, a lease leaves nothing, spend leaves nothing, and the Re-checker's verdict is posted nowhere. |
 | Labels such as `attempts/3` | Rejected. Any account with triage rights changes them, and they cannot carry usage. |
