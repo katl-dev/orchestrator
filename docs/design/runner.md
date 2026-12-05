@@ -28,7 +28,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 **Local loop.** The runner reconciles its leases against the agent processes it runs, every few seconds and on every process event:
 
 - Lease held, no process: start the attempt, or resume its session.
-- Process running, lease lost: stop it and push what it has.
+- Process running, lease lost: stop it and push what it has to its own attempt ref, which moves nothing anyone reads ([Pushes and fencing](#pushes-and-fencing)).
 - Process ended: classify the exit (done, failed, compaction limit, spend limit, timeout) and report it. The orchestrator decides what runs next.
 - Usage over the attempt's spend cap, read from the output stream: stop the process with reason spend limit.
 
@@ -45,14 +45,14 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 1. Create or reuse the worktree for the WorkItem, using `scripts/worktree-clean` rules.
 2. Launch the worker through the adapter for the Attempt's profile: the adapter turns the role, brief and folders into a command, and the runner executes it in the sandbox ([agent-layer.md](agent-layer.md#interface)).
 3. Send events, logs and usage to the orchestrator in batches; keep the session ID and transcript locally.
-4. Push to the branch early and often, so the PR always holds enough to continue elsewhere.
+4. Push each passing round to the attempt ref and report its commit, so the control plane moves the PR's branch to it and the PR always holds enough to continue elsewhere ([Pushes and fencing](#pushes-and-fencing)).
 5. Return the structured result and release the slot.
 
 **Session affinity.** A harness that can resume keeps its session on the machine that ran it, so a fix round can resume only there. The scheduler prefers the runner that holds the session. If it is lost or busy past a short wait, the orchestrator starts a fresh attempt from the PR and the last result.
 
 **Recovery.** Losing a runner loses its session, warm cache and uncommitted changes, whatever the orchestrator stores. The runner keeps that loss to one round:
 
-- It pushes after each passing round, not only at the end, so a replacement starts from the branch.
+- It pushes after each passing round, not only at the end, so a replacement starts from the branch the control plane moved to that round.
 - After each round it sends the orchestrator the small files a replacement needs: the latest failure report, the last compaction summary and the hypotheses ruled out. They are a few KB each and live in the orchestrator's history. The runner also keeps them until the work item is released ([Disk lifecycle](#disk-lifecycle)), so a control plane that lost its store can ask for them again ([control-plane.md](control-plane.md#recovery-after-losing-the-store)).
 - A lease that stops renewing gets a grace period by priority before reassignment: a few minutes for a P0, 30 to 60 minutes for plan work, set per lane. A laptop that sleeps and wakes inside the grace period resumes its own session.
 - The scheduler avoids placing P0s on runners labelled `laptop`.
@@ -138,7 +138,7 @@ Status of this section: proposed.
 
 | Owner | Released when | Kept until then |
 | --- | --- | --- |
-| Work item | It closes, its branch or attempt ref holds every commit the runner made, and the control plane has acknowledged every result of its attempts | Worktree, reports, build outputs |
+| Work item | It closes, and the control plane has acknowledged every result of its attempts; a runner reports a commit only after pushing it to its attempt ref ([Pushes and fencing](#pushes-and-fencing)) | Worktree, reports, build outputs |
 | Review worktree | The PR's head moves or the PR closes | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
@@ -150,10 +150,71 @@ Status of this section: proposed.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
 
+## Pushes and fencing
+
+Status of this section: proposed. It takes up [review findings 1 and 2](#review-findings) and rests on the ledger of [control-plane.md](control-plane.md#the-ledger), which is itself proposed and supplies the generations and the fence on results. Kindling's established behaviour is different and stays so: it is one process that holds every lock, and it pushes a pull request's branch itself, with the maintainer's sign-in and `--force-with-lease` against the head it expects. With no second writer it needs no fence, and nothing in this section applies to it.
+
+**Requirement.** Only a WorkItem's current lease changes what its pull request shows, whatever any runner's clock says and whether or not the store survived. A runner that lost its lease keeps its work, and that work changes nothing anyone reads. No credential a runner holds can write the default branch, a release branch, a tag or a WorkItem's branch. The control plane can tell, from what it recorded, which heads a runner produced under a lease, because the delivery design admits a head's diff and CI logs only then ([delivery.md](delivery.md#what-a-model-may-read)).
+
+**Generations.** A lease's generation is its ledger line's: one more than the highest in the item's ledger, written to GitHub before the lease is granted ([control-plane.md](control-plane.md#the-ledger)). The runner receives it with the lease and reports it in every sync. Nothing pushes without a lease, so a job that writes the branch without a model, such as a clean rebase, is leased like an attempt and gets a line with no usage, whose role counts toward no attempt limit.
+
+**Attempt refs.** Each lease has one ref, `refs/katl/attempts/<issue>/<generation>`. It lies outside `refs/heads` and `refs/tags`, so it is no branch, opens no pull request and starts no workflow. A runner pushes only to the refs of generations it was granted, and it may do so at any time, including after it lost the lease: that is where a late runner's work lands. The first push creates the ref and fails if it exists. Later pushes use `--force-with-lease` against the commit the runner last pushed there, so a passing round or a salvage replaces the ref's value. A repeat is detected by the ref already holding the commit, which makes it a no-op.
+
+**The push rule.** The runner pushes, and only after GitHub accepted the push does it report the generation, the commit, the head that commit replaces (the head its lease started from, or its own commit the branch was last moved to) and whether it is a passing round or a salvage. The report rides in every sync until acknowledged. The ledger writer for the item's issue, the one worker that writes its lines ([control-plane.md](control-plane.md#the-ledger)), then:
+
+1. Records the commit on the line, read from GitHub and not the cache, so the line names a commit before any branch shows it.
+2. For a passing round whose line is `open` and the latest among the item's lines whose roles write the branch, moves the branch in one GraphQL `updateRefs` call: the expected value is the replaced head (all zeros when the branch must not exist yet), the new value is the commit, and the update may be a non-fast-forward, as a rebase needs. A branch already at the commit is a repeat and counts as moved.
+3. Otherwise moves nothing. The commit is the salvage copy.
+4. Acknowledges the report, saying whether the branch moved, which tells the runner the head its next round replaces.
+
+Whether a line is `open` is the control plane's decision on its own clock, made when it expires the line; the runner's view of its lease never enters the rule. Because one worker per issue writes the lines and moves the branch, a move never interleaves with an expiry or a grant for the same item, and the expected head stops any writer the ledger does not know of.
+
+A failed compare means an account with the ruleset's bypass, in practice the maintainer, moved the branch. The control plane does not retry: it tells the runner to stop the attempt, settles the result that follows as `fenced`, and the next attempt starts from the new head with the stopped attempt's commit applied. A maintainer who pushes to a branch under work costs that attempt.
+
+**Salvage.** The next attempt applies, uncommitted, the commit recorded on the latest of the item's lines that write the branch, when the branch does not already contain it ([delivery.md](delivery.md#handing-over)). It is taken from the line and fetched by its hash, never from whatever the ref holds now, so a ref overwritten later does not change what the next attempt receives. Earlier generations' refs stay until the item closes but are not applied. When the item is closed and none of its lines is `open` or `ended`, the control plane deletes its attempt refs, and it deletes them again after settling a late runner's report for the closed item, which may have pushed one anew. Deleting a ref that is already gone is a no-op, so a repeat costs nothing. No runner needs a ref after that: a result for a settled line is acknowledged and never applied.
+
+**The push token.** Two GitHub Apps are installed on the target repository, and the control plane holds both private keys:
+
+| App | Permissions | Used by |
+| --- | --- | --- |
+| Orchestrator | Issues, pull requests, contents, checks and the rest of what the controllers do | The control plane, which moves branches and merges |
+| Runner | Contents write and metadata read, nothing else | Runners, for pushes to attempt refs |
+
+The control plane mints a runner App installation token narrowed to the target repository and to contents write, and hands it to a runner in a sync answer when the runner reports something to push, with its time left as a duration, as for a lease. A runner holds at most one, asks for the next before it runs out, and keeps it in memory: never on disk, never in the mirror's configuration and never in a sandbox, and it hands it to `git` for one push through a credential helper. A push that GitHub rejects for an expired token waits for the next sync. The token is not bound to a lease, because GitHub cannot bind it to anything narrower than the App and the repository, and a runner that lost its lease needs it to push its salvage. What confines it is the ruleset.
+
+**Protecting branches and tags.** The target repository carries two rulesets, which the maintainer creates once:
+
+- *Confinement*: every branch and every tag; creation, update and deletion restricted; the bypass list holds the orchestrator App, the repository administrator role and any other automation that writes branches, and never the runner App. A runner token can then write only refs outside `refs/heads` and `refs/tags`.
+- *The default and release branches*: a pull request with the required checks, no force push and no deletion, as the target repository already requires. The orchestrator App is not on its bypass list either, so the control plane, too, changes them only by merging a pull request that passed.
+
+The control plane reads the target repository's rulesets at start and on every resync and mints no runner token while the confinement ruleset is missing, not active, or lists the runner App. A runner then cannot push, its rounds wait, and the maintainer is notified: a misconfigured repository is theirs to fix, and failing closed costs time and not branches.
+
+**What the runner token can still do.** Contents write cannot be narrowed further. Beyond attempt refs it can edit draft or mutable releases, send a repository dispatch event and overwrite another lease's attempt ref. The target-repository contract ([control-plane.md](control-plane.md#review-findings), proposal 3) therefore requires immutable releases and no workflow that publishes or acts with authority on `repository_dispatch`. An overwritten attempt ref changes no line, so it can spoil a salvage copy and admit nothing. The token never enters the sandbox, so reaching it takes a compromised runner host, which also holds that runner's harness sign-ins; it is the host's trust, not the agent's.
+
+**Which account pushed a head.** The admission rule's case "a runner pushed the head under a lease" is read from the ledger, not from GitHub's record of the pusher: a head is a runner's when its hash is the commit a ledger line records. The commit reached that line through the runner's authenticated sync ([deployment.md](deployment.md#transport-and-routes)), and its hash names its content, so the rule needs no runner identity on GitHub and no attempt ref's current value. GitHub's pusher field is needed only to admit a head that the maintainer pushed, which [#65](https://github.com/katl-dev/orchestrator/issues/65) establishes; the repository activity listing, which names the actor of each push and force push to a ref, is the candidate. Until then such a head is not admitted, as the rule already fails closed.
+
+**Two runners, one branch.** Runner A holds generation 4 of item *n* and its laptop sleeps.
+
+1. The grace period passes on the control plane's clock. The ledger writer marks line 4 `expired`, writes line 5 `open` with the branch's head *H*, and the lease goes to runner B.
+2. B pushes `refs/katl/attempts/n/5` and reports a passing round replacing *H*. Line 5 is open and the latest, so the branch moves from *H* to B's commit.
+3. A wakes. Its token may still be valid, since a token lasts an hour, so it may push before it syncs; it can only push to `refs/katl/attempts/n/4`, which nobody reads. A round it reports finds line 4 not `open`, and nothing moves.
+4. A's next sync tells it to stop attempt 4. It stops the process, pushes the salvage to its ref and reports the result. Line 4 records its usage and is settled `fenced`, and the report is acknowledged.
+
+The branch holds only B's work, A's work stays on its ref until the item closes, and the attempt counts as failed. The outcome is the same if A reports before any line 5 exists, because line 4 is no longer open, and if the store was lost in between, because the generations and states are on GitHub. Had A woken inside the grace period, its sync would have renewed line 4 and it would have carried on.
+
+| Considered | Outcome |
+| --- | --- |
+| Runners push the pull request's branch with `--force-with-lease` against the head they expect | Rejected as the fence, kept as the compare. A compare stops a writer that did not see the current head, not a stale lease: runner B granted at head *H* has not pushed yet, a woken A pushes over *H* and succeeds, and B's push then fails. Kindling is safe with it only because it is the one writer. |
+| The runner declines to push once it believes its lease ran out | Rejected. It rests on the runner's clock, and a laptop that slept cannot know for how long. |
+| Revoke a runner's token when its lease expires | Rejected. The fence would need the store to remember the tokens it minted, so after a loss it would hold only once they expired an hour later, and a runner that lost its lease could not push its salvage. |
+| One App, its runner tokens narrowed to contents write | Rejected. A ruleset's bypass names an App, not a token, and the orchestrator App must move branches and merge, so its runner tokens could write any WorkItem's branch. The second App costs one registration and one key. |
+| A deploy key or fine-grained token per runner | Rejected. Each is a standing secret on a laptop that the maintainer creates and rotates, and a runner's identity on GitHub adds nothing the authenticated sync does not already give. |
+| Attempt refs as branches under a prefix that the confinement ruleset excludes | The fallback if GitHub refuses pushes outside branches and tags. Its costs are push workflows on every round, which the target-repository contract would have to make ignore the prefix, and the refs in the branch list. |
+
 ## Credentials and isolation
 
 - Harness sign-ins stay on the runners. The orchestrator never holds them and never sees prompts beyond the brief it wrote.
-- GitHub: a GitHub App for the orchestrator (issues, PRs, labels, webhooks); runners push with a narrower token scoped to branches.
+- GitHub: a GitHub App for the orchestrator (issues, PRs, labels, webhooks, moving branches); runners push with a short-lived token of a second App that a ruleset confines to attempt refs, and hold no standing GitHub credential ([Pushes and fencing](#pushes-and-fencing)).
 - Release tags and publication stay with the Release action and Approvals, as today. No worker can publish.
 - Secret scanning push protection is never bypassed; a worker that hits it stops and reports.
 
@@ -164,10 +225,11 @@ Status of this section: proposed.
 - How long should a fix round wait for the runner that holds the session before starting fresh?
 - What are the cache limit and the low watermark, and are they per runner or a share of the filesystem?
 - Are runners ever pods? The design assumes local machines, and the home cluster has no sandboxed runtime ([deployment.md](deployment.md)).
+- [Pushes and fencing](#pushes-and-fencing) assumes three GitHub behaviours that no experiment has confirmed: that an installation token may push a ref outside `refs/heads` and `refs/tags` and that such a push starts no workflow; that `updateRefs` moves a branch to a commit reachable only from such a ref; and that a branch the orchestrator App moves this way runs the pull request's workflows as a push would. The first has a fallback in that section; the others have none, and are checked on a private repository with both Apps installed before the runner pushes.
 
 ## Review findings
 
-Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
+Each finding is a problem found in review, followed by a proposed resolution. Unless a finding says it was taken up, its proposal is not yet agreed and is not reflected in the text above.
 
 ### 1. A runner whose lease has expired can still write to the branch
 
@@ -175,11 +237,15 @@ A sleeping laptop loses its lease, the attempt is rescheduled elsewhere, and the
 
 **Proposed.** Runners never push to the PR branch. Each lease carries a generation that increases per WorkItem, and a runner pushes only to its own attempt ref, named by WorkItem and generation. The control plane moves the PR branch to an attempt's commit through the GitHub API, and only for the current generation. The fence is then enforced in the one place that knows which lease is current, a late runner's push lands on a ref nobody reads and serves as the salvage copy, and CI runs when the PR branch moves and not on every intermediate push. The cost is attempt refs to delete when the WorkItem closes.
 
+**Taken up** in [Pushes and fencing](#pushes-and-fencing), which is part of the text above and is itself proposed. The generation is the ledger line's, the branch moves only for an `open` line that is the latest, with the expected head as a compare, and the outcome for two runners on one branch is stated there.
+
 ### 2. GitHub has no token scoped to branches
 
 Fine-grained tokens and App installation tokens are scoped to repositories and permissions, and the credentials section relies on "a narrower token scoped to branches".
 
 **Proposed.** The orchestrator mints a short-lived installation token for each lease, limited to the target repository and to writing contents, and hands it over with the lease; the runner holds no standing GitHub credential. Repository rulesets, with the App outside their bypass lists, keep it off the default and release branches. With proposal 1, a runner's token is only ever used on attempt refs. It could still write another WorkItem's branch if the runner itself misbehaved; the agent cannot, because the token never enters the sandbox. A second App for runners, confined by ruleset to attempt refs, closes that if it is wanted.
+
+**Taken up** in [Pushes and fencing](#pushes-and-fencing), with the second App required rather than optional: a ruleset's bypass names an App and not a token, so only a separate App keeps a runner's token off every branch. The token is minted per runner on demand rather than per lease, because a runner that lost its lease still pushes its salvage.
 
 ### 3. The Check step runs agent-written code outside the agent's sandbox
 

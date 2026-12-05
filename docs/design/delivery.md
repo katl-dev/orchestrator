@@ -135,7 +135,7 @@ Counting test runs or repeated errors inside a turn was considered and rejected:
 
 **When a limit stops the turn** there is no result. Where the harness can resume, the runner resumes the session once with a fixed brief that asks for the handover and nothing else, under a short runtime limit; the context that holds what was tried is still there, and this is the one way to get it out. Where it cannot resume, or that turn fails, the handover is built without a model from the round reports and the outcome, and says that it is mechanical.
 
-**The work is kept.** A stop must not discard what the attempt wrote. When an attempt ends without a commit on the branch, the runner records the worktree's state as a commit on a ref that belongs to the work item and that no pull request reads, and the next attempt starts with that state applied to its worktree and uncommitted, beside the handover that describes it. The next agent may keep or revert any of it. Writing the ref is a replacement and so safe to repeat; an attempt that ends with a commit on the branch deletes it. In the orchestrator the ref is the attempt ref of [runner.md](runner.md#review-findings) proposal 1, which is pushed. Kindling keeps it in its local mirror, so losing the machine loses the partial work but nothing merged.
+**The work is kept.** A stop must not discard what the attempt wrote. When an attempt ends without a commit on the branch, the runner records the worktree's state as a commit on a ref that belongs to the work item and that no pull request reads, and the next attempt starts with that state applied to its worktree and uncommitted, beside the handover that describes it. The next agent may keep or revert any of it. Writing the ref is a replacement and so safe to repeat; an attempt that ends with a commit on the branch deletes it. In the orchestrator the ref is the lease's attempt ref ([runner.md](runner.md#pushes-and-fencing)), one per generation and pushed. Instead of a deletion, the next attempt applies the commit the latest line records only when the branch does not already contain it, and the refs are deleted when the item closes. Kindling keeps it in its local mirror, so losing the machine loses the partial work but nothing merged.
 
 **What code does next** depends on why the attempt ended, and takes no model call until the last row. Every row spends one of the issue's attempts, so no path repeats without bound.
 
@@ -314,7 +314,7 @@ Agents work inside their worktree and return a structured result; the runner and
 | --- | --- | --- |
 | Branch and worktree setup | Agent | Runner, on lease |
 | Commit | Agent | Runner, with the message from the result |
-| Push, force-push with lease | Agent | Runner, with a token for the attempt |
+| Push, force-push with lease | Agent | Runner, to the lease's attempt ref with a runner App token; the control plane moves the branch ([runner.md](runner.md#pushes-and-fencing)) |
 | Clean rebase | Agent | Runner; a conflict becomes a short rebase job |
 | Checks, gates, journeys | Agent | Runner, with compact reports |
 | Open or update the PR | Agent | Control plane, from the result; the agent writes only the summary |
@@ -354,7 +354,7 @@ Text is **admitted** by the rule for its kind, and only admitted text reaches a 
 | Issue title and body | A trusted account wrote it and no other account has edited it since; or, for any author, an account on the maintainer's list applied the lane's readiness label after the last edit to the title and to the body. A label the App applied never vouches. |
 | Comment, review comment or review body | A trusted account wrote it and no other account has edited it since |
 | Pull request title and body | The App opened the pull request for a WorkItem, and so wrote them |
-| Diff, check report, CI log and journey evidence of a head | A runner pushed the head under a lease, or an account on the maintainer's list did |
+| Diff, check report, CI log and journey evidence of a head | A runner pushed the head under a lease, which the head's hash being the commit on a ledger line establishes ([runner.md](runner.md#pushes-and-fencing)), or an account on the maintainer's list pushed it |
 | Repository content on the default branch | Always: it was merged through review |
 | Label and milestone names, branch names, logins, titles of other issues | Never as text. A brief refers to an object by number or by a name the configuration gives it. |
 
@@ -426,7 +426,7 @@ Automation in the target repository that acts on the text of a comment or a comm
 
 - Commit granularity: one commit per plan step, squashed at merge, or kept?
 - Does GitHub credit a `Co-authored-by` line, or honour `skip-checks`, outside the paragraph git parses as trailers? If it does, the commit message constructor also refuses those lines anywhere in the body.
-- Which API fields establish the last editor of an issue's title separately from its body, and the account behind a push? The admission rule fails closed until both are confirmed.
+- Which API fields establish the last editor of an issue's title separately from its body, and the account behind a push? The admission rule fails closed until both are confirmed. The pusher is needed only for a head the maintainer pushed, since a runner's head is recognised from the ledger ([runner.md](runner.md#pushes-and-fencing)).
 - Which text does the merge put on the default branch? The validated commit message is safe there; a message GitHub composes from the pull request's title and body would carry rewritten text into history.
 - An agent can read the model credential ([runner.md](runner.md#review-findings), finding 5), and a result or a commit is public once posted. No rule about text closes this, and with the network in the attempt it is an accepted risk ([Equipped attempts](#equipped-attempts)).
 - What are the turn's runtime and spend limits for an implementer, and how short is the turn that asks a stopped session for its handover? Proposed starting values are 30 minutes, no spend limit in kindling, and 5 minutes; the measures decide.
