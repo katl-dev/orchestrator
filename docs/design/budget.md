@@ -315,7 +315,7 @@ The attempt rows give the rest. A3 and A5 report neither loads nor compactions a
 | `n` and the primary issue of a batched ask | Decisions and batched asks | [#37](https://github.com/katl-dev/orchestrator/issues/37) |
 | A record on GitHub for attempts that serve no issue | Release design | [#64](https://github.com/katl-dev/orchestrator/issues/64) |
 | The scrape, the listener's network policy and the dashboard resource | The cluster repository | [#33](https://github.com/katl-dev/orchestrator/issues/33) |
-| How many attempt rows a store loss costs | Store backup | [#22](https://github.com/katl-dev/orchestrator/issues/22) |
+| How many attempt rows a store loss costs | Store backup | None. [deployment.md](deployment.md#store-and-backup) proposes an hourly volsync backup, which loses the rows of up to the last hour, or all of them if the Ceph cluster is lost |
 
 Dollars per merged PR from live data needs the rows for #28, #29, #31, #27, #32 and the ledger writer. The context shares need the agent-layer row as well. The price table's owner is also the subject of [#23](https://github.com/katl-dev/orchestrator/issues/23), which this section does not change beyond the added rate. The Budget controller ([#39](https://github.com/katl-dev/orchestrator/issues/39)) and the API and CLI ([#40](https://github.com/katl-dev/orchestrator/issues/40)) read what #34 builds and supply nothing to it.
 
