@@ -68,7 +68,7 @@ flowchart LR
   client --> cp
 ```
 
-Only runners call models. The control plane never holds a model credential, and a harness never holds a GitHub credential.
+Only runners call models. The control plane never holds a model credential, and a harness never holds a GitHub credential that writes.
 
 ## Designs
 
@@ -106,7 +106,7 @@ Only runners call models. The control plane never holds a model credential, and 
 
 - **Rules can't cover the odd cases the LLM leads handled.** Mitigation: Decision as the fallback for anything unclassified, and a weekly review of Decisions to promote common ones to rules.
 - **An unattended cycle ships or amplifies a mistake nobody saw.** A wrong release goes out, or work the orchestrator raises for itself grows without limit. Mitigation: a release ships on recorded evidence from gates and journeys, self-raised work is bounded by budget, and what cannot be undone stays an escalation.
-- **An agent with the network leaks its model sign-in or is steered by what it reads.** Both are accepted with principle 10 and neither is contained. Mitigation: a leaked sign-in acts on nothing but the model account and is revoked by signing in again; what a steered agent can cause is a typed result, checked offline from what is committed and reviewed by roles that have no web access.
+- **An agent with the network leaks its model sign-in or is steered by what it reads.** Both are accepted with principle 10 and neither is contained. Mitigation: a leaked sign-in acts on nothing but the model account and is revoked by signing in again; what a steered agent can cause is a typed result, checked offline from what is committed. A code change is also reviewed by roles that have no web access; a design is not reviewed, so a steered or wrong design merges unread and is found when later work stops on it.
 - **It's a system to maintain.** Mitigation: the first migration phase alone pays off; each later phase stands on its own and can be the last.
 - **Session affinity ties fix rounds to laptops.** Mitigation: push early, keep the PR complete, fall back to a fresh attempt.
 - **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated lane compares dollars per PR and merge rate, not just spend.

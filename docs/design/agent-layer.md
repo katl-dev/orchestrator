@@ -140,7 +140,7 @@ A role's profile list replaces the tiers in `policy.toml` and the per-role Codex
 
 ### Instructions
 
-Role instructions are written once, harness-neutral, in the target repository, as `dev/agents/roles/*.md` are today. The adapter decides how its harness receives them: an instruction file in the launch folder, a prompt prefix or a flag. Commands an agent may call (`katl-check`, `katl-context`) are plain executables on `PATH`, which every harness can run and which add nothing to the request prefix.
+Role instructions are written once, harness-neutral, in the target repository, as `dev/agents/roles/*.md` are today. The adapter decides how its harness receives them: an instruction file in the launch folder, a prompt prefix or a flag. Commands an agent may call, such as `katl-check`, are plain executables on `PATH`, which every harness can run and which add nothing to the request prefix. The tracker tools are the exception: an MCP server the adapter declares to its harness, served from outside the sandbox ([delivery.md](delivery.md#tracker-context)).
 
 ### Harness notes
 
@@ -158,7 +158,7 @@ The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed atte
 | Compaction events | Yes. Each `system/compact_boundary` record increments the attempt's count. The record provides metadata, so the event's summary is empty and the runner can use reports for the hand-back. |
 | Native structured result | Yes. `--json-schema` requests validation in print mode, and the adapter reads `structured_output` from a successful terminal result. |
 | Streaming usage | Partial. Input and cache counts stream once per assistant message ID, and output counts arrive with the terminal result. The runner applies the between-rounds spend check and uses the runtime limit within a round. |
-| Read-only access | No. The runner enforces read-only access through sandbox mounts. Both access modes include Bash for repository commands such as `katl-check` and `katl-context`. |
+| Read-only access | No. The runner enforces read-only access through sandbox mounts. Both access modes include Bash for repository commands such as `katl-check`, and the tracker tools ([delivery.md](delivery.md#tracker-context)). |
 | Subagent control | Yes. The shared tool list excludes delegation tools. |
 | Effort | `--effort` selects `low`, `medium`, `high`, `xhigh` or `max` for the session. Available levels depend on the model. The CLI also accepts `ultracode`, which enables dynamic workflows, so the adapter excludes it from single-attempt profiles. |
 
