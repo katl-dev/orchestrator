@@ -56,7 +56,8 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	}
 
 	// Both modes need Bash to invoke repository commands. The runner's
-	// mounts enforce filesystem access, and the tool list excludes delegation.
+	// mounts enforce filesystem access. The tool list excludes delegation
+	// and provider-side web search and fetch.
 	argv := []string{
 		h.executable, "--print", "--output-format", "stream-json", "--verbose",
 		"--model", spec.ModelID, "--effort", spec.Profile.Effort,
