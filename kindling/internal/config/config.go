@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
@@ -109,8 +111,8 @@ type RoleSpec struct {
 	Paths []string `toml:"paths"`
 }
 
-// The roles kindling runs. The reviewer must be able to differ in model family
-// from whoever wrote the change or the plan.
+// The roles kindling runs. The reviewer and the rechecker must be able to
+// differ in model family from whoever wrote the head.
 const (
 	RoleImplementer = "implementer"
 	RoleReviewer    = "reviewer"
@@ -191,9 +193,18 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")
 	}
-	for alias, m := range c.Models {
-		if m.ID == "" || m.Family == "" {
-			return fmt.Errorf("model %s needs an id and a family", alias)
+	// A model has one family, whichever alias names it; otherwise it could
+	// judge its own work.
+	aliasOf := map[string]string{} // the first alias seen for each model ID
+	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
+		m := c.Models[alias]
+		if m.ID == "" {
+			return fmt.Errorf("model %s needs an id", alias)
+		}
+		if first, ok := aliasOf[m.ID]; !ok {
+			aliasOf[m.ID] = alias
+		} else if other := c.Models[first].Family; other != m.Family {
+			return fmt.Errorf("models %s and %s share the id %q and declare the families %q and %q", first, alias, m.ID, other, m.Family)
 		}
 		if m.Price == (agent.Price{}) {
 			return fmt.Errorf("model %s has no price", alias)
@@ -201,11 +212,18 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	}
 	for _, role := range roles {
 		r, ok := c.Roles[role]
+		if ok && len(r.Profiles) == 0 {
+			// A role the independence rule covers says so itself.
+			if err := shared.CheckIndependence(role, nil); err != nil {
+				return err
+			}
+		}
 		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
 			return fmt.Errorf("role %s needs instructions and at least one profile", role)
 		}
 	}
-	for name, r := range c.Roles {
+	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
+		r := c.Roles[name]
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
@@ -221,21 +239,33 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 			if h := c.Harnesses[p.Harness]; h.Bin == "" || h.Auth == "" {
 				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs bin and auth", name, s, p.Harness)
 			}
-			if _, ok := c.Models[p.ModelAlias()]; !ok {
+			m, ok := c.Models[p.ModelAlias()]
+			if !ok {
 				return fmt.Errorf("role %s: profile %s: no model %q in [models]", name, s, p.ModelAlias())
+			}
+			if strings.TrimSpace(m.Family) == "" {
+				return fmt.Errorf("role %s: profile %s: model %q has no family", name, s, m.ID)
 			}
 			if !slices.Contains(cp.Efforts, p.Effort) {
 				return fmt.Errorf("role %s: profile %s: %s does not support effort %q", name, s, p.Harness, p.Effort)
 			}
 		}
 	}
-	families := map[string]bool{}
-	for _, s := range c.Roles[RoleReviewer].Profiles {
-		p, _ := agent.ParseProfile(s)
-		families[c.Models[p.ModelAlias()].Family] = true
+	// Models no role references need a family too.
+	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
+		if strings.TrimSpace(c.Models[alias].Family) == "" {
+			return fmt.Errorf("model %s needs a family", alias)
+		}
 	}
-	if len(families) < 2 {
-		return fmt.Errorf("role reviewer must list profiles from at least two model families, so one always differs from the author's")
+	for _, role := range roles {
+		var families []string
+		for _, s := range c.Roles[role].Profiles {
+			_, m := c.Profile(s)
+			families = append(families, m.Family)
+		}
+		if err := shared.CheckIndependence(role, families); err != nil {
+			return err
+		}
 	}
 	return nil
 }

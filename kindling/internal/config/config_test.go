@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
@@ -39,10 +40,29 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
-		{"unknown effort", `"codex/sol/medium", "claude/opus/high"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
-		{"unknown model alias", `"codex/sol/medium", "claude/opus/high"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
-		{"unknown harness", `"codex/sol/medium", "claude/opus/high"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
-		{"one reviewer family", `["codex/sol/medium", "claude/opus/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, "two model families"},
+		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
+		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
+		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
+		{"one reviewer family", `["claude/opus/medium", "codex/astra/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, "two model families"},
+		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
+		{
+			"blank family", "id = \"gpt-6.2-astra\"\nfamily = \"openai\"", "id = \"gpt-6.2-astra\"\nfamily = \" \"",
+			`role designer: profile codex/astra/high: model "gpt-6.2-astra" has no family`,
+		},
+		{
+			"empty rechecker list",
+			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"codex/sol/low\"]",
+			"so the list must span two families.\nprofiles = []",
+			`role "rechecker" must list profiles from at least two model families, and lists no families`,
+		},
+		// The fixer binds the same list, so the match starts at the rechecker's
+		// own comment.
+		{
+			"one rechecker family",
+			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"codex/sol/low\"]",
+			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"claude/haiku/low\"]",
+			`role "rechecker"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,6 +81,31 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 				t.Errorf("err = %v, want one mentioning %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// The example binds each role kindling runs as the committed role
+// configuration does.
+func TestExampleMatchesCommittedRoles(t *testing.T) {
+	c, err := Load("../../kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := shared.LoadConfig("../../../agent/roles.toml", map[string]shared.Capabilities{
+		"claude": {Efforts: caps["claude"].Efforts},
+		"codex":  {Efforts: caps["codex"].Efforts},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range roles {
+		var want []string
+		for _, p := range committed.Roles[role] {
+			want = append(want, p.String())
+		}
+		if got := c.Roles[role].Profiles; !slices.Equal(got, want) {
+			t.Errorf("%s = %q, want %q", role, got, want)
+		}
 	}
 }
 

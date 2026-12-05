@@ -9,11 +9,14 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Config contains model aliases, prices and role bindings validated by LoadConfig.
+// Config contains model aliases, prices, families and role bindings validated by LoadConfig.
 type Config struct {
-	Models map[string]string    // model IDs by "harness/alias"
-	Prices map[string]Price     // prices by model ID
-	Roles  map[string][]Profile // profiles by role in escalation order
+	Models map[string]string // model IDs by "harness/alias"
+	Prices map[string]Price  // prices by model ID
+	// Families holds model families by model ID. A family belongs to the
+	// model, not to the harness that drives it.
+	Families map[string]string
+	Roles    map[string][]Profile // profiles by role in escalation order
 }
 
 // Price is the cost in dollars per million tokens of each kind.
@@ -30,9 +33,10 @@ type Price struct {
 // capabilities map contains the capabilities of each registered harness.
 func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, error) {
 	var file struct {
-		Models map[string]string `toml:"models"`
-		Prices map[string]Price  `toml:"prices"`
-		Roles  map[string]struct {
+		Models   map[string]string `toml:"models"`
+		Prices   map[string]Price  `toml:"prices"`
+		Families map[string]string `toml:"families"`
+		Roles    map[string]struct {
 			Profiles []string `toml:"profiles"`
 		} `toml:"roles"`
 	}
@@ -49,11 +53,14 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 	}
 
 	config := &Config{
-		Models: file.Models,
-		Prices: file.Prices,
-		Roles:  make(map[string][]Profile, len(file.Roles)),
+		Models:   file.Models,
+		Prices:   file.Prices,
+		Families: file.Families,
+		Roles:    make(map[string][]Profile, len(file.Roles)),
 	}
-	for role, binding := range file.Roles {
+	for _, role := range slices.Sorted(maps.Keys(file.Roles)) {
+		binding := file.Roles[role]
+		families := make([]string, 0, len(binding.Profiles))
 		profiles := make([]Profile, 0, len(binding.Profiles))
 		for _, text := range binding.Profiles {
 			profile, err := ParseProfile(text)
@@ -79,7 +86,15 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			if !slices.Contains(caps.Efforts, profile.Effort) {
 				return nil, fmt.Errorf("%s: role %q profile %q: unsupported effort %q", path, role, text, profile.Effort)
 			}
+			family := file.Families[id]
+			if strings.TrimSpace(family) == "" {
+				return nil, fmt.Errorf("%s: role %q profile %q: model %q has no family", path, role, text, id)
+			}
+			families = append(families, family)
 			profiles = append(profiles, profile)
+		}
+		if err := CheckIndependence(role, families); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		config.Roles[role] = profiles
 	}

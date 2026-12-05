@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -30,11 +31,14 @@ import (
 )
 
 type Kindling struct {
-	cfg       *config.Config
-	gh        *github.Client
-	ws        *workspace
-	harnesses map[string]agent.Harness
-	log       *slog.Logger
+	// review and recheck are the jobs that judge a head, run with the profile
+	// reconcile chose. They are fields so that tests can observe that choice.
+	review, recheck func(ctx context.Context, o observed, profile string) error
+	cfg             *config.Config
+	gh              *github.Client
+	ws              *workspace
+	harnesses       map[string]agent.Harness
+	log             *slog.Logger
 
 	self          string   // the gh user kindling acts as
 	authors       []string // whose text may reach a model
@@ -93,6 +97,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		waiting:   map[int]bool{},
 	}
 	s.queue = newQueue(s.before)
+	s.review, s.recheck = s.reviewJob, s.recheckJob
 	return s
 }
 
@@ -430,17 +435,41 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actImplement:
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
-		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.reviewJob(ctx, o) })
+		previous := ""
+		if o.review != nil {
+			previous = o.review.Profile
+		}
+		profile, err := s.independentProfile(o, config.RoleReviewer, previous)
+		if err != nil {
+			return s.refuse(ctx, o, config.RoleReviewer, err)
+		}
+		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.review(ctx, o, profile) })
 	case actFix:
 		return s.start(ctx, o, act, "fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
 		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
 	case actRecheck:
-		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheckJob(ctx, o) })
+		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
+		if err != nil {
+			return s.refuse(ctx, o, config.RoleRechecker, err)
+		}
+		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
 	case actPlan:
 		return s.start(ctx, o, act, "plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
+}
+
+// independentProfile picks the profile of a role that judges the pull request's
+// head and must differ in family from whoever wrote it.
+func (s *Kindling) independentProfile(o observed, role, previous string) (string, error) {
+	return shared.SelectIndependent(s.cfg.Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
+}
+
+// refuse hands over an issue whose head role may not judge. A repeat is
+// detected by handOver, and the label it adds stops later reconciles.
+func (s *Kindling) refuse(ctx context.Context, o observed, role string, problem error) error {
+	return s.handOver(ctx, o, fixedStatement(causeIndependence, role, o.pr.Head.SHA, problem.Error()))
 }
 
 // start runs a job that holds a slot throughout, if a slot is free and no
@@ -768,6 +797,34 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
+	return s.editLedger(ctx, n, func(l *Ledger) { l.Attempts = append(l.Attempts, a) })
+}
+
+// push replaces expected on the issue's branch with dir's HEAD. writer is the
+// profile whose model wrote that commit, or empty when no model did. It is
+// recorded first: a crash after the push must not leave the head looking like
+// one no model wrote. A repeat sets the same record again, and a record of a
+// commit that was never pushed is never read.
+func (s *Kindling) push(ctx context.Context, n int, dir, expected, writer string) error {
+	if writer != "" {
+		head, err := s.ws.git(ctx, dir, nil, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		if err := s.editLedger(ctx, n, func(l *Ledger) {
+			if l.Writers == nil {
+				l.Writers = map[string]string{}
+			}
+			l.Writers[head] = writer
+		}); err != nil {
+			return err
+		}
+	}
+	return s.ws.push(ctx, dir, branchName(n), expected)
+}
+
+// editLedger rewrites the issue's ledger comment with edit applied.
+func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) error {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return err
@@ -776,7 +833,7 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	if err != nil {
 		return err
 	}
-	l.Attempts = append(l.Attempts, a)
+	edit(&l)
 	body, err := renderLedger(l)
 	if err != nil {
 		return err

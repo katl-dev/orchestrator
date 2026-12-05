@@ -178,6 +178,8 @@ const (
 	causeBudget  = "budget"
 	causeUpgrade = "upgrade"
 	causeManual  = "manual"
+	// causeIndependence: no profile may judge a head under the family rule.
+	causeIndependence = "independence"
 )
 
 const categoryInstallation = "installation"
@@ -217,6 +219,20 @@ func (l Ledger) triages() int {
 
 type Ledger struct {
 	Attempts []Attempt `json:"attempts"`
+	// Writers holds, by commit, the profile whose model wrote each head
+	// kindling pushed. It is recorded before the push, so that no such head is
+	// ever visible without its writer.
+	Writers map[string]string `json:"writers,omitempty"`
+}
+
+// writes reports whether role's attempts change the worktree, and so can be
+// the writer of a head.
+func writes(role string) bool {
+	switch role {
+	case config.RoleImplementer, config.RoleDesigner, config.RoleResolver, config.RoleFixer:
+		return true
+	}
+	return false
 }
 
 // current returns the attempts since the issue's allowance was last granted
@@ -419,6 +435,33 @@ func (l Ledger) author(head, role string) *Attempt {
 		}
 	}
 	return nil
+}
+
+// writer returns the profile whose model wrote head, or nil when none did, as
+// for the maintainer's push or a rebase without a model. Unlike author, it does
+// not follow rewrites: a resolver or fixer that produced head is its writer,
+// and the roles that judge head must differ in family from it. A head with no
+// record in Writers is read from the attempt entries.
+func (l Ledger) writer(head string) *string {
+	if p, ok := l.Writers[head]; ok {
+		return &p
+	}
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if a := l.Attempts[i]; a.Head == head && a.Outcome == outcomeDone && writes(a.Role) {
+			return &a.Profile
+		}
+	}
+	return nil
+}
+
+// lastProfile returns the profile of the role's latest attempt, or empty.
+func (l Ledger) lastProfile(role string) string {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if l.Attempts[i].Role == role {
+			return l.Attempts[i].Profile
+		}
+	}
+	return ""
 }
 
 // authorStarted identifies the attempt that wrote head's change; it is zero
