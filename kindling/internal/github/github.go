@@ -29,8 +29,13 @@ type Issue struct {
 	User   User    `json:"user"`
 	Labels []Label `json:"labels"`
 	// Set when the issue is a pull request; the issues API returns both.
-	PullRequest  *struct{}    `json:"pull_request"`
+	PullRequest  *IssuePR     `json:"pull_request"`
 	Dependencies Dependencies `json:"issue_dependencies_summary"`
+}
+
+// IssuePR is what the issues API says of a pull request.
+type IssuePR struct {
+	MergedAt *string `json:"merged_at"`
 }
 
 type Dependencies struct {
@@ -183,6 +188,16 @@ func (c *Client) OpenIssues(ctx context.Context, labels []string) ([]Issue, erro
 	return issues, nil
 }
 
+// Items lists issues and pull requests in every state, those updated at or
+// after since when it is not zero.
+func (c *Client) Items(ctx context.Context, since time.Time) ([]Issue, error) {
+	path := "repos/" + c.Repo + "/issues?state=all&per_page=100"
+	if !since.IsZero() {
+		path += "&since=" + since.UTC().Format(time.RFC3339)
+	}
+	return list[Issue](ctx, c, path)
+}
+
 func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), nil)
 	if err != nil {
@@ -236,6 +251,11 @@ func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
 // BlockedBy lists the issues GitHub records as blocking issue n.
 func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
 	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
+}
+
+// Blocking lists the issues that issue n blocks, as GitHub records them.
+func (c *Client) Blocking(ctx context.Context, n int) ([]Issue, error) {
+	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocking?per_page=100", c.Repo, n))
 }
 
 // AddBlockedBy records that the issue with ID blocker blocks issue n. GitHub

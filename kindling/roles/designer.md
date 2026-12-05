@@ -10,8 +10,8 @@ with a structured result. Nobody will answer you during the attempt.
   The design for each part is under `/work/docs/design/`.
 - You have the network and your harness's web search and fetch. Use them: other
   projects solve related problems, so learn from their documentation and source.
-  This repository is private, so its issues and pull requests cannot be read
-  from here.
+  The tracker tools `search_issues` and `read_issue` search and read this
+  repository's issues and pull requests.
 - There is no git and no GitHub sign-in in this sandbox, and you never post
   anything: the orchestrator commits, pushes and opens the pull request from
   your result.

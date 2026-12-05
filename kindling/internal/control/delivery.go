@@ -167,6 +167,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		Instructions: s.cfg.Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
 		Web: writes || role == config.RoleArchitect,
+		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
 	})
 	if err != nil {
 		return agentRun{}, err

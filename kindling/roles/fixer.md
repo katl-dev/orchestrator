@@ -7,6 +7,7 @@ you during the attempt.
 
 - `/work` holds the rebased pull request. Nothing is writable except `/work`
   and `/tmp`. There is no git and no GitHub sign-in. You have the network and your harness's web search and fetch.
+- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 - The tools the repository's development shell provides are on `PATH`.
 
 ## What to do

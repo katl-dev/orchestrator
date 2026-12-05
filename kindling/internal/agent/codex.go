@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 )
 
 // Codex drives `codex exec` with a JSON event stream.
@@ -59,9 +60,20 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 		"-", // read the prompt from stdin
 	)
 	home := path.Join(HomeDir, ".codex")
+	env := []string{"CODEX_HOME=" + home}
+	if s.MCP != nil {
+		// The token travels in the environment so that it is not in the
+		// process list.
+		const tokenVar = "KINDLING_TRACKER_TOKEN"
+		prefix := "mcp_servers." + s.MCP.Name
+		argv = slices.Insert(argv, len(argv)-1,
+			"-c", prefix+`.url="`+s.MCP.URL+`"`,
+			"-c", prefix+`.bearer_token_env_var="`+tokenVar+`"`)
+		env = append(env, tokenVar+"="+s.MCP.Token)
+	}
 	return Launch{
 		Argv:  argv,
-		Env:   []string{"CODEX_HOME=" + home},
+		Env:   env,
 		Stdin: []byte(prompt),
 		Needs: Needs{
 			Mounts:  []Mount{{Host: c.Home, Sandbox: home, Write: true}},

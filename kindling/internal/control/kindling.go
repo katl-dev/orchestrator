@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
 type Kindling struct {
@@ -38,6 +39,7 @@ type Kindling struct {
 	self          string   // the gh user kindling acts as
 	authors       []string // whose text may reach a model
 	defaultBranch string
+	tracker       *tracker.Server
 
 	queue *queue
 	slots chan struct{}
@@ -129,6 +131,14 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = srv.Close() }()
+
+	// Attempts reach the tracker through the shared network namespace, so it
+	// listens on TCP loopback and not on a socket.
+	s.tracker, err = tracker.Start(s.gh, s.trusts, s.log)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.tracker.Close() }()
 
 	go s.resyncLoop(ctx)
 	for {

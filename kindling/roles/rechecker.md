@@ -8,8 +8,9 @@ You change nothing.
 - `/work` is a read-only checkout of the rebased head. The brief lists the
   patches in `/launch`: the change as reviewed, the change now, and the
   interdiff between them.
-- There is no git, no network and no GitHub access. Do not run tests or
+- There is no git, no network and no GitHub sign-in. Do not run tests or
   builds: the new head has passed the repository's checks.
+- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 
 ## What to decide
 
