@@ -98,7 +98,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writeAgreedPlan(&b, o.plan)
 	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
-		if li := o.ledger.lastImplementer(); li != nil && li.Outcome != outcomeDone {
+		if li := o.ledger.lastAuthor(o.authorRole()); li != nil && li.Outcome != outcomeDone {
 			fmt.Fprintf(&b, "\n## Hand-back from the previous attempt\n\n%s\n", handback)
 		}
 	}
@@ -297,4 +297,23 @@ build on the way. Decide whether the review still holds for the new head.
 `, o.pr.Number, shortSHA(o.review.Head), shortSHA(o.pr.Head.SHA), shortSHA(o.review.Head), o.review.Verdict)
 	writeReview(&b, o.review)
 	return b.String(), nil
+}
+
+// checkFixBrief asks the fixer to make a change that fails the checks pass
+// them, without changing what it says.
+func (s *Kindling) checkFixBrief(ctx context.Context, o observed, failure string) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	return text + fmt.Sprintf(`
+# Task
+
+/work holds the change that resolves this issue, and it fails the checks:
+
+%s
+
+Make the smallest change that makes the checks pass, such as repairing a
+broken link or a malformed table. Keep what the change decides and says.
+`, failure), nil
 }

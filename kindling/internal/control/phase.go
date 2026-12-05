@@ -26,6 +26,9 @@ const (
 // GitHub on each reconcile.
 type observed struct {
 	issue github.Issue
+	// author is the role that writes the issue's change: the designer for a
+	// design issue, otherwise the implementer. Empty means the implementer.
+	author string
 	// pr is the branch's open pull request, else its merged one, else nil. A
 	// pull request closed without merging is ignored, so the next attempt
 	// opens a new one.
@@ -69,10 +72,11 @@ const (
 	actRecheck                      // judge whether the review of a mechanically rebased head still holds
 	actTriage                       // run the triager on a stop it may decide
 	actUnblock                      // carry out the triager's decision
+	actFix                          // run the fixer on a design PR head whose CI failed
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck", "triage", "unblock"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "design", "review-plan", "recheck", "triage", "unblock", "fix"}[k]
 }
 
 type action struct {
@@ -84,6 +88,19 @@ type action struct {
 	escalated bool
 	statement *Statement // actEscalate: what to tell the maintainer
 }
+
+// authorRole is the role whose attempts write the issue's change, are limited,
+// escalated and resumed.
+func (o observed) authorRole() string {
+	if o.author == "" {
+		return config.RoleImplementer
+	}
+	return o.author
+}
+
+// design reports whether the issue is a design issue, whose change merges
+// without a review once it is green.
+func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
 
 // reasonActionNeeded is the status of a held issue, which waits on the
 // maintainer although kindling does nothing with it.
@@ -205,7 +222,7 @@ func step(o observed, limits config.Limits) action {
 	}
 
 	if o.pr == nil {
-		if li := o.ledger.lastImplementer(); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
+		if li := o.ledger.lastAuthor(o.authorRole()); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
 		}
 		if len(o.blockedBy) > 0 {
@@ -222,6 +239,9 @@ func step(o observed, limits config.Limits) action {
 		// once it no longer applies to the base.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
 	case o.ci == ciFailure:
+		if o.design() {
+			return fixChecks(o, limits, head)
+		}
 		fix := &fixInput{head: head, ci: o.ciFailed, asked: o.asked}
 		if reviewed && o.review.Verdict != outcomeApprove {
 			fix.review = o.review
@@ -231,12 +251,13 @@ func step(o observed, limits config.Limits) action {
 		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
 	case o.asked:
 		return implement(o, limits, &fixInput{head: head, asked: true}, "the maintainer asked for changes")
-	case !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head):
+	// A design change is not reviewed, whatever review the PR holds.
+	case !o.design() && !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head):
 		// A cheap check that the rebase kept the change replaces a full review.
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
-	case !reviewed:
+	case !o.design() && !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
-	case o.review.Verdict != outcomeApprove:
+	case !o.design() && o.review.Verdict != outcomeApprove:
 		return fixReview(o, limits, head)
 	case o.ci != ciSuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
@@ -247,6 +268,9 @@ func step(o observed, limits config.Limits) action {
 		// CI test exactly what the merge will produce; that run is the merge
 		// check, and a failure of it is fixed like any CI failure.
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
+	}
+	if o.design() {
+		return action{kind: actMerge, reason: "design change, green and up to date"}
 	}
 	return action{kind: actMerge, reason: "approved, green and up to date"}
 }
@@ -287,16 +311,16 @@ func design(o observed, limits config.Limits, reason string) action {
 	return action{kind: actDesign, reason: reason}
 }
 
-// rebase first leaves a conflict to the resolver, which costs no implementer
-// attempt. A conflict it could not resolve goes to the implementer, so that
-// rebase counts against the implementer's attempts.
+// rebase first leaves a conflict to the resolver, which costs no author
+// attempt. A conflict it could not resolve goes to the author, so that rebase
+// counts against the author's attempts.
 func rebase(o observed, limits config.Limits, reason string) action {
 	if !o.ledger.resolverGaveUp(o.pr.Head.SHA) {
 		return action{kind: actRebase, reason: reason}
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
-		reason = fmt.Sprintf("%s after %d implementer attempts", reason, n)
+	if n := o.ledger.currentAttempts(o.authorRole()); n >= limits.Attempts {
+		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
 		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actRebase, reason: reason, escalated: true}
@@ -311,25 +335,25 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.currentAttempts(config.RoleImplementer); n >= limits.Attempts {
-		last := o.ledger.lastImplementer()
-		reason = fmt.Sprintf("%d implementer attempts; the last ended %s", n, last.Outcome)
+	if n := o.ledger.currentAttempts(o.authorRole()); n >= limits.Attempts {
+		last := o.ledger.lastAuthor(o.authorRole())
+		reason = fmt.Sprintf("%d %s attempts; the last ended %s", n, o.authorRole(), last.Outcome)
 		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actImplement, reason: reason, fix: fix}
 }
 
-// chooseImplementer picks the profile for the next implementer attempt and the
-// session to resume, if any. Each failed attempt in a row escalates one step
+// chooseAuthor picks the profile for the next attempt of the authoring role and
+// the session to resume, if any. Each failed attempt in a row escalates one step
 // along the role's profiles. A fix round after a successful attempt resumes
 // that attempt's session when its harness can, so its cache is still warm.
-func chooseImplementer(l Ledger, profiles []string, canResume func(profile string) bool) (profile, resume string) {
+func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profile string) bool) (profile, resume string) {
 	cur := l.current()
 	failures := 0
 	var last *Attempt
 	for i := len(cur) - 1; i >= 0; i-- {
 		a := &cur[i]
-		if a.Role != config.RoleImplementer {
+		if !authored(*a, role) {
 			continue
 		}
 		if last == nil {
@@ -379,4 +403,15 @@ func escalate(l Ledger, role string, profiles []string) string {
 		failures++
 	}
 	return profiles[min(failures, len(profiles)-1)]
+}
+
+// fixChecks sends a design head that fails CI to the fixer, never back to the
+// designer. A failure the fixer already left unfixed on this head, or too many
+// fixer attempts, goes to the maintainer.
+func fixChecks(o observed, limits config.Limits, head string) action {
+	if n := o.ledger.currentAttempts(config.RoleFixer); n >= limits.Attempts || o.ledger.fixerFailed(head) {
+		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", shortSHA(head), n)
+		return escalation(causeBudget, reason, reason)
+	}
+	return action{kind: actFix, reason: "CI failed on design head " + shortSHA(head), fix: &fixInput{head: head, ci: o.ciFailed}}
 }

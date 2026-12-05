@@ -58,8 +58,18 @@ none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
 links set the order. Label an issue `kindling/skip` to keep kindling off it.
 
 An open `issues.design_label` issue (`kind/design`) that blocks a selected issue
-is worked on too. The designer writes it in place of the implementer, and it is
-checked, reviewed and merged like any change.
+is worked on too. The designer writes it in place of the implementer: its
+attempts are limited by `limits.attempts`, escalated and resumed like the
+implementer's, and the ledger records them as `designer` (older ledgers that
+recorded them as `implementer` still count). A design change is not reviewed,
+and a review already on its pull request is ignored: once it is green and up to
+date, kindling merges it, unless it changes kindling's own paths. A failed check
+or CI run goes to the fixer, once, and never back to the designer; a fix that
+does not pass ends the attempt, or makes the issue Action needed. A role's
+`paths` in the configuration are git globs its change may touch, and the
+designer's example limits it to documentation. Kindling checks the worktree
+before the checks run, and a change outside them fails the round with a report
+naming the paths, which goes back to the designer.
 
 ## What it does with an issue
 
@@ -72,9 +82,9 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | No pull request on `kindling/issue-<n>` | Implement: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. A clean rebase that passes is pushed by kindling and keeps the review. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. A clean rebase that passed the checks keeps its review. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model, compares the change as reviewed with the change now and carries the review over if the rebase kept the change; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
-| CI failing on the head | Implement a fix, with the failing job's log in the brief |
+| CI failing on the head | Implement a fix, with the failing job's log in the brief. On a design issue the fixer fixes it instead, once, and a failure it leaves goes to Action needed |
 | CI running | Wait |
-| Head not reviewed | Review, by the PR's previous reviewer while its model family still differs from the author's, otherwise by the first reviewer profile whose family does. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
+| Head not reviewed, on an issue other than a design issue | Review, by the PR's previous reviewer while its model family still differs from the author's, otherwise by the first reviewer profile whose family does. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times since the last plan, or the reviewer returns `design` | The architect reads the change and the latest review and posts a plan on the issue. A reviewer from the other model family reviews the plan, and a rejected plan is revised, up to `limits.designs` architect attempts. The implementer then fixes the head following the agreed plan, and later reviews hold the change to it |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |

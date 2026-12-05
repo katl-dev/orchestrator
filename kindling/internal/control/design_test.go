@@ -1,0 +1,231 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func designed(outcome, head string) Attempt {
+	return Attempt{Role: config.RoleDesigner, Profile: "claude/fable/medium", Outcome: outcome, Head: head}
+}
+
+func fixed(outcome, from, head string) Attempt {
+	return Attempt{Role: config.RoleFixer, Profile: "claude/sonnet/low", Outcome: outcome, From: from, Head: head}
+}
+
+// designPR is a design issue's open PR head h1, with the given CI state and
+// ledger, and a rejecting review that must be ignored.
+func designPR(ci ciState, ledger ...Attempt) observed {
+	return observed{
+		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false), ci: ci,
+		review:   &Review{Head: "h1", Verdict: outcomeChanges},
+		ledger:   Ledger{Attempts: ledger},
+		ciFailed: []github.Job{{Name: "docs", Conclusion: "failure"}},
+	}
+}
+
+// A ledger that counts designer attempts as the implementer's, or not at all,
+// leaves a design issue unlimited; counting only entries named designer
+// strands the issues whose designer attempts were recorded as implementer's.
+func TestDesignerAttemptsAreLimited(t *testing.T) {
+	limits := config.Limits{Attempts: 3}
+	for name, role := range map[string]string{"designer": config.RoleDesigner, "legacy implementer": config.RoleImplementer} {
+		t.Run(name, func(t *testing.T) {
+			a := Attempt{Role: role, Outcome: outcomeChecksFailed}
+			o := observed{author: config.RoleDesigner, issue: openIssue(), ledger: Ledger{Attempts: []Attempt{a, a, a}}}
+			act := derive(o, limits)
+			if act.kind != actEscalate || !strings.Contains(act.reason, "3 designer attempts") {
+				t.Errorf("after 3 attempts: %v %q, want escalation naming designer attempts", act.kind, act.reason)
+			}
+			o.ledger.Attempts = o.ledger.Attempts[:2]
+			if act := derive(o, limits); act.kind != actImplement {
+				t.Errorf("after 2 attempts: %v, want another attempt", act.kind)
+			}
+		})
+	}
+
+	// The implementer's attempts on an ordinary issue are not the designer's.
+	o := observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, ""), designed(outcomeChecksFailed, "")}}}
+	if act := derive(o, limits); act.kind != actImplement {
+		t.Errorf("designer entries limited an ordinary issue: %v", act.kind)
+	}
+}
+
+// A design issue's author is its designer: its done attempt wrote the head,
+// whichever name the ledger recorded it under, and it resumes that session.
+func TestDesignerIsTheAuthor(t *testing.T) {
+	profiles := []string{"claude/fable/medium"}
+	for _, role := range []string{config.RoleDesigner, config.RoleImplementer} {
+		a := Attempt{Role: role, Outcome: outcomeDone, Head: "h1", Profile: profiles[0], Session: "s1"}
+		l := Ledger{Attempts: []Attempt{a}}
+		if got := l.author("h1", config.RoleDesigner); got == nil {
+			t.Errorf("%s entry is not the designer's authorship", role)
+		}
+		if _, resume := chooseAuthor(l, config.RoleDesigner, profiles, func(string) bool { return true }); resume != "s1" {
+			t.Errorf("%s entry: resume %q, want s1", role, resume)
+		}
+	}
+	// A design issue's reviewer-side question: an implementer's work on an
+	// ordinary issue is never attributed to a designer.
+	l := Ledger{Attempts: []Attempt{designed(outcomeDone, "h1")}}
+	if l.author("h1", config.RoleImplementer) != nil {
+		t.Error("a designer entry was taken as the implementer's authorship")
+	}
+}
+
+// Wrong implementation: running the reviewer on a design change, or acting on
+// the review the PR already holds, instead of merging a green head.
+func TestDesignChangeIsNotReviewed(t *testing.T) {
+	o := designPR(ciSuccess, designed(outcomeDone, "h1"))
+	if act := derive(o, testLimits); act.kind != actMerge {
+		t.Errorf("green design PR with a rejecting review: %v %q, want merge", act.kind, act.reason)
+	}
+
+	o.review = nil
+	if act := derive(o, testLimits); act.kind != actMerge {
+		t.Errorf("green design PR with no review: %v, want merge", act.kind)
+	}
+
+	// kindling's own paths still win.
+	o.own = []string{"kindling/README.md"}
+	if act := derive(o, testLimits); act.kind != actAskMerge {
+		t.Errorf("design PR changing kindling: %v, want the maintainer asked", act.kind)
+	}
+
+	// A head behind the base is rebased, not reviewed.
+	o = designPR(ciSuccess, designed(outcomeDone, "h1"))
+	o.behind = true
+	if act := derive(o, testLimits); act.kind != actRebase {
+		t.Errorf("behind design PR: %v, want rebase", act.kind)
+	}
+}
+
+// Regression for the rule above being applied to every issue.
+func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
+	o := designPR(ciSuccess, impl(outcomeDone, "h1", 1))
+	o.author, o.review = "", nil
+	if act := derive(o, testLimits); act.kind != actReview {
+		t.Errorf("green unreviewed ordinary PR: %v, want review", act.kind)
+	}
+}
+
+// Wrong implementation: resuming the designer for a failed CI run, as for an
+// ordinary issue, or fixing without bound.
+func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
+	o := designPR(ciFailure, designed(outcomeDone, "h1"))
+	act := derive(o, testLimits)
+	if act.kind != actFix || act.fix == nil || act.fix.head != "h1" || len(act.fix.ci) != 1 {
+		t.Fatalf("CI failure on a design PR: %+v, want the fixer on h1 with the failing job", act)
+	}
+
+	// The fixer's pushed fix is a rebase-like rewrite: the designer still
+	// authored the head, and a second failure is fixed once more.
+	o = designPR(ciFailure, designed(outcomeDone, "h1"), fixed(outcomeDone, "h1", "h2"))
+	o.pr = openPR("h2", false)
+	if act := derive(o, testLimits); act.kind != actFix {
+		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
+	}
+
+	// A fixer that left the head failing the checks ends in Action needed,
+	// never the designer.
+	o = designPR(ciFailure, designed(outcomeDone, "h1"), fixed(outcomeChecksFailed, "h1", ""))
+	if act := derive(o, testLimits); act.kind != actEscalate {
+		t.Errorf("after the fixer failed: %v, want escalation", act.kind)
+	}
+
+	// The loop is bounded by the attempt limit.
+	o = designPR(ciFailure, designed(outcomeDone, "h1"),
+		fixed(outcomeDone, "h1", "h2"), fixed(outcomeDone, "h2", "h3"), fixed(outcomeDone, "h3", "h4"))
+	o.pr = openPR("h4", false)
+	if act := derive(o, testLimits); act.kind != actEscalate {
+		t.Errorf("after %d fixer attempts: %v, want escalation", testLimits.Attempts, act.kind)
+	}
+
+	// The maintainer's request for changes still goes to the designer.
+	o = designPR(ciSuccess, designed(outcomeDone, "h1"))
+	o.asked = true
+	if act := derive(o, testLimits); act.kind != actImplement {
+		t.Errorf("maintainer asked for changes: %v, want the designer", act.kind)
+	}
+}
+
+// Wrong implementation: handing a failed round to the designer for ever, or
+// resuming it after a mechanical failure, because rounds has no way out.
+func TestRoundsGiveUp(t *testing.T) {
+	calls := 0
+	res, err := rounds{
+		max: 3,
+		attempt: func(brief, resume string) (agentRun, error) {
+			calls++
+			return agentRun{result: json.RawMessage(`{"status":"done"}`), session: "s"}, nil
+		},
+		check:     func() (bool, string, error) { return false, "link broken", nil },
+		giveUp:    func() string { return "the fixer could not make the checks pass" },
+		canResume: true,
+	}.run("brief", "")
+	if err != nil || calls != 1 || res.outcome != outcomeChecksFailed || !strings.Contains(res.detail, "fixer") {
+		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.outcome, res.detail, err)
+	}
+}
+
+// Wrong implementation: checking paths after the commit, or letting a
+// designer's change to a .go file pass because the checks pass. The check runs
+// on the uncommitted worktree, so untracked files count.
+func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
+	r := newGitRepo(t)
+	r.commit("main", map[string]string{"docs/a.md": "a\n", "main.go": "package main\n"}, "files")
+	r.fetch()
+	ctx := context.Background()
+	work, err := r.ws.checkout(ctx, 1, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string) {
+		t.Helper()
+		p := filepath.Join(work, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Kindling{ws: r.ws, cfg: &config.Config{Roles: map[string]config.RoleSpec{
+		config.RoleDesigner:    {Paths: []string{"docs/**", "AGENTS.md", "**/*.md"}},
+		config.RoleImplementer: {},
+	}}}
+
+	write("docs/new/b.md")
+	write("README.md")
+	write("AGENTS.md")
+	write("pkg/notes.md")
+	if report, err := s.outsidePaths(ctx, work, config.RoleDesigner); err != nil || report != "" {
+		t.Fatalf("documentation paths: %q, %v; want none outside", report, err)
+	}
+
+	write("main.go")
+	write("pkg/new.go")
+	report, err := s.outsidePaths(ctx, work, config.RoleDesigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"main.go", "pkg/new.go"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report does not name %s:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "notes.md") || strings.Contains(report, "b.md") {
+		t.Errorf("report names a permitted path:\n%s", report)
+	}
+
+	if report, err := s.outsidePaths(ctx, work, config.RoleImplementer); err != nil || report != "" {
+		t.Errorf("a role with no paths is limited: %q, %v", report, err)
+	}
+}

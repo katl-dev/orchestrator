@@ -315,14 +315,14 @@ func TestChooseImplementer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, r := chooseImplementer(Ledger{Attempts: tt.ledger}, profiles, always)
+			p, r := chooseAuthor(Ledger{Attempts: tt.ledger}, config.RoleImplementer, profiles, always)
 			if p != tt.wantProfile || r != tt.wantResume {
 				t.Errorf("got (%s, %q), want (%s, %q)", p, r, tt.wantProfile, tt.wantResume)
 			}
 		})
 	}
 
-	_, r := chooseImplementer(Ledger{Attempts: []Attempt{withSession(impl(outcomeDone, "h1", 1), "s1")}}, profiles, func(string) bool { return false })
+	_, r := chooseAuthor(Ledger{Attempts: []Attempt{withSession(impl(outcomeDone, "h1", 1), "s1")}}, config.RoleImplementer, profiles, func(string) bool { return false })
 	if r != "" {
 		t.Errorf("resumed %q on a harness without resume", r)
 	}
@@ -338,10 +338,10 @@ func TestAuthorFollowsCleanRebases(t *testing.T) {
 		{Role: "kindling", Outcome: outcomeRebased, From: "h1", Head: "h2"},
 		{Role: "kindling", Outcome: outcomeRebased, From: "h2", Head: "h3"},
 	}}
-	if a := l.author("h3"); a == nil || a.Profile != "codex/sol/medium" {
+	if a := l.author("h3", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h3) = %+v, want the codex attempt", a)
 	}
-	if a := l.author("unknown"); a != nil {
+	if a := l.author("unknown", config.RoleImplementer); a != nil {
 		t.Errorf("author(unknown) = %+v", a)
 	}
 }
@@ -530,7 +530,7 @@ func TestAuthorFollowsResolvedRebases(t *testing.T) {
 		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeDone, Head: "h1"},
 		{Role: config.RoleResolver, Profile: "claude/haiku/low", Outcome: outcomeDone, From: "h1", Head: "h2"},
 	}}
-	if a := l.author("h2"); a == nil || a.Profile != "codex/sol/medium" {
+	if a := l.author("h2", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h2) = %+v, want the codex implementer", a)
 	}
 }
@@ -544,7 +544,7 @@ func TestAuthorFollowsFixedRebases(t *testing.T) {
 		// A failed fix pushed nothing, so it names no head.
 		{Role: config.RoleFixer, Profile: "claude/sonnet/medium", Outcome: outcomeChecksFailed, From: "h3"},
 	}}
-	if a := l.author("h3"); a == nil || a.Profile != "codex/sol/medium" {
+	if a := l.author("h3", config.RoleImplementer); a == nil || a.Profile != "codex/sol/medium" {
 		t.Errorf("author(h3) = %+v, want the codex implementer", a)
 	}
 	if !l.rebasedTo("h3") || l.rebasedTo("h1") {
