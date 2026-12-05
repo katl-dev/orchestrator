@@ -42,7 +42,6 @@ type Kindling struct {
 	tracker       *tracker.Server
 
 	queue *queue
-	slots chan struct{}
 
 	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
 	drainOnce sync.Once
@@ -53,6 +52,8 @@ type Kindling struct {
 	running  map[int]*job       // runtime state: jobs in flight, lost on restart
 	status   map[int]IssueState // the last decision per issue, for the API
 	waiting  map[int]bool       // issues that found no free slot
+	held     int                // slots held by agent attempts, at most cfg.Slots
+	claims   []*claim           // running jobs waiting for a slot
 	idle     string             // the idle summary last logged, or "" while there is work
 
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
@@ -86,7 +87,6 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
 		harnesses: harnesses,
 		log:       log,
-		slots:     make(chan struct{}, cfg.Slots),
 		drained:   make(chan struct{}),
 		running:   map[int]*job{},
 		status:    map[int]IssueState{},
@@ -434,7 +434,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actFix:
 		return s.start(ctx, o, act, "fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
-		return s.start(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
+		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
 	case actRecheck:
 		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheckJob(ctx, o) })
 	case actPlan:
@@ -443,13 +443,23 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
 
-// start runs a job if a slot is free and no queued issue ranks ahead of this
-// one. An issue that finds no slot waits for the next one to free, which
-// requeues every waiting issue; the queue hands them out by rank, so the best
-// of them takes the slot. An issue that finds a slot while a better one is
-// queued, which happens when that one was requeued by the job that freed the
-// slot, goes back to the queue behind it.
+// start runs a job that holds a slot throughout, if a slot is free and no
+// queued issue ranks ahead of this one. An issue that finds no slot waits for
+// the next one to free, which requeues every waiting issue; the queue hands
+// them out by rank, so the best of them takes the slot. An issue that finds a
+// slot while a better one is queued, which happens when that one was requeued
+// by the job that freed the slot, goes back to the queue behind it.
 func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+	return s.launch(ctx, o, act, kind, true, run)
+}
+
+// startFree runs a job that holds no slot; it takes one only around the agent
+// attempts it makes, through withSlot.
+func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+	return s.launch(ctx, o, act, kind, false, run)
+}
+
+func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context) error) error {
 	n := o.issue.Number
 
 	// The slot is tried under mu, which a finishing job also holds while it frees
@@ -460,22 +470,24 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		s.mu.Unlock()
 		return nil
 	}
-	select {
-	case s.slots <- struct{}{}:
+	if slot {
+		// A running job waiting for a slot is started work and is granted the
+		// next free one before any issue waiting to start.
+		if s.held >= s.cfg.Slots || len(s.claims) > 0 {
+			already := s.waiting[n]
+			s.waiting[n] = true
+			s.mu.Unlock()
+			if !already {
+				s.log.Info("no free slot", "issue", n, "job", kind)
+			}
+			return nil
+		}
 		if s.queue.anyBefore(n) {
-			<-s.slots
 			s.mu.Unlock()
 			s.queue.add(n)
 			return nil
 		}
-	default:
-		already := s.waiting[n]
-		s.waiting[n] = true
-		s.mu.Unlock()
-		if !already {
-			s.log.Info("no free slot", "issue", n, "job", kind)
-		}
-		return nil
+		s.held++
 	}
 	j := &job{Kind: kind, Started: time.Now()}
 	s.running[n] = j
@@ -490,14 +502,15 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
 		s.mu.Lock()
-		<-s.slots
+		defer s.mu.Unlock()
 		delete(s.running, n)
-		waiting := s.waiting
-		s.waiting = map[int]bool{}
+		if slot {
+			s.held--
+			s.grantLocked()
+		}
 		// A draining kindling takes no further step, so nothing is requeued;
 		// the next run reads the issue's state from GitHub.
 		if s.draining {
-			s.mu.Unlock()
 			return
 		}
 		if err == nil {
@@ -506,12 +519,79 @@ func (s *Kindling) start(ctx context.Context, o observed, act action, kind strin
 		// A failed job leaves its issue to the next resync, so a persistent
 		// failure such as a broken flake retries once per poll interval
 		// instead of in a loop.
-		for w := range waiting {
-			s.queue.add(w)
-		}
-		s.mu.Unlock()
+		s.requeueWaitingLocked()
 	}()
 	return nil
+}
+
+// claim is a running job's wait for a slot.
+type claim struct {
+	n       int
+	granted chan struct{} // closed, under mu, when the slot is the job's
+}
+
+// withSlot runs fn, one agent attempt of the job for issue n, holding a slot.
+// The job holds no slot while it waits, so it cannot deadlock against jobs
+// that hold one, and it waits even while draining, because a running job
+// finishes. The slot is given up when fn returns.
+func (s *Kindling) withSlot(ctx context.Context, n int, fn func() error) error {
+	c := &claim{n: n, granted: make(chan struct{})}
+	s.mu.Lock()
+	s.claims = append(s.claims, c)
+	s.grantLocked()
+	s.mu.Unlock()
+
+	select {
+	case <-c.granted:
+	case <-ctx.Done():
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		select {
+		case <-c.granted: // granted as the hard stop arrived
+			s.held--
+			s.grantLocked()
+		default:
+			s.claims = slices.DeleteFunc(s.claims, func(o *claim) bool { return o == c })
+		}
+		return ctx.Err()
+	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.held--
+		s.grantLocked()
+		if !s.draining {
+			s.requeueWaitingLocked()
+		}
+	}()
+	return fn()
+}
+
+// grantLocked gives free slots to waiting claims, best rank first. It runs
+// wherever a slot is freed or a claim is added, so a free slot and a waiting
+// claim never coexist, which is also why a queued issue cannot take a slot a
+// claim waits for. Lock order: mu, then the queue's lock, then rankMu.
+func (s *Kindling) grantLocked() {
+	for s.held < s.cfg.Slots && len(s.claims) > 0 {
+		best := 0
+		for i, c := range s.claims {
+			if s.before(c.n, s.claims[best].n) {
+				best = i
+			}
+		}
+		c := s.claims[best]
+		s.claims = slices.Delete(s.claims, best, best+1)
+		s.held++
+		close(c.granted)
+	}
+}
+
+// requeueWaitingLocked hands the issues that found no slot back to the queue.
+func (s *Kindling) requeueWaitingLocked() {
+	for w := range s.waiting {
+		s.queue.add(w)
+	}
+	s.waiting = map[int]bool{}
 }
 
 // observe reads everything derive needs from GitHub.
@@ -776,7 +856,7 @@ type Status struct {
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: len(s.running), Draining: s.draining}
+	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining}
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
 			is.Job = j

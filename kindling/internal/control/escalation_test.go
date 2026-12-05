@@ -260,7 +260,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
-	f.s.slots = make(chan struct{}) // no slot is ever free, so no job starts
+	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 
 	// Whatever a test does, kindling never removes the maintainer's label.
 	t.Cleanup(func() {

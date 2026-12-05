@@ -115,6 +115,18 @@ queued, and `kindling status` lists the issues with a step to take in it. It
 never starts a blocked or held issue, and a step that needs no slot, such as a
 merge, runs as soon as it is reached.
 
+### What a slot limits
+
+`slots` limits how many agent attempts run at once, and nothing else. A job
+holds a slot only while an agent runs: the planner, implementer, designer,
+reviewer, fixer, resolver, rechecker or triager. A rebase is a job that holds
+no slot while it rebases, runs the fix commands and runs the check, so a rebase
+that applies cleanly and passes never takes one; it waits for a slot only for
+the resolver or the fixer, and gives it up when that attempt ends. A job that
+waits for a slot partway through gets the next free one before any issue
+waiting to start, and waiting jobs are served in the order above. `kindling
+status` lists a running rebase, and `slots_used` counts held slots only.
+
 ## Tracker tools
 
 Every attempt, whatever its role, is given two read-only MCP tools served by

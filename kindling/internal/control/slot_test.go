@@ -1,0 +1,237 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func slotFixture(slots int) *Kindling {
+	return New(&config.Config{Slots: slots}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// holdSlot starts an agent job on issue n that holds its slot until the returned
+// function is called, and returns once it is running.
+func holdSlot(t *testing.T, s *Kindling, n int) (finish func()) {
+	t.Helper()
+	gate, started := make(chan struct{}), make(chan struct{})
+	o := observed{issue: github.Issue{Number: n}}
+	err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error {
+		close(started)
+		<-gate
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	return func() { close(gate) }
+}
+
+func startSlotless(t *testing.T, ctx context.Context, s *Kindling, n int, run func(context.Context) error) {
+	t.Helper()
+	o := observed{issue: github.Issue{Number: n}}
+	if err := s.startFree(ctx, o, action{kind: actRebase}, "rebase", run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func (s *Kindling) heldSlots() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held
+}
+
+func (s *Kindling) claimCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.claims)
+}
+
+// A rebase that took a slot for its git work would never start while agents hold
+// every slot; and one that took no slot but did not run as a tracked job would
+// not be in status or awaited by the drain.
+func TestSlotlessJobRunsWithEverySlotHeldAndIsNotCounted(t *testing.T) {
+	s := slotFixture(2)
+	holdSlot(t, s, 1)
+	holdSlot(t, s, 2)
+
+	release, ran := make(chan struct{}), make(chan struct{})
+	startSlotless(t, context.Background(), s, 3, func(context.Context) error {
+		close(ran)
+		<-release
+		return nil
+	})
+	<-ran
+
+	st := s.snapshot()
+	if st.SlotsUsed != 2 {
+		t.Errorf("slots used %d while a slotless job runs beside two agent jobs, want 2", st.SlotsUsed)
+	}
+	s.mu.Lock()
+	tracked := s.running[3] != nil && s.running[3].Kind == "rebase"
+	s.mu.Unlock()
+	if !tracked {
+		t.Error("the slotless job is not tracked in running")
+	}
+
+	close(release)
+	eventually(t, "the slotless job to end", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.running[3] == nil })
+}
+
+// SlotsUsed that counted running jobs would report 1 here.
+func TestSlotsUsedExcludesSlotlessJob(t *testing.T) {
+	s := slotFixture(2)
+	release, ran := make(chan struct{}), make(chan struct{})
+	startSlotless(t, context.Background(), s, 1, func(context.Context) error {
+		close(ran)
+		<-release
+		return nil
+	})
+	<-ran
+	defer close(release)
+
+	if got := s.snapshot().SlotsUsed; got != 0 {
+		t.Errorf("slots used %d with only a slotless job running, want 0", got)
+	}
+}
+
+// A job that held its slot from the start, or never gave it back, fails the
+// held counts; one that ran its attempt without waiting fails the blocked check.
+func TestJobWaitsForSlotOnlyAroundItsAgentAttempt(t *testing.T) {
+	s := slotFixture(1)
+	freeHolder := holdSlot(t, s, 1)
+
+	attempt, inAttempt, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	startSlotless(t, context.Background(), s, 2, func(ctx context.Context) error {
+		err := s.withSlot(ctx, 2, func() error {
+			close(inAttempt)
+			<-attempt
+			return nil
+		})
+		done <- err
+		return err
+	})
+
+	eventually(t, "the job to wait for a slot", func() bool { return s.claimCount() == 1 })
+	select {
+	case <-inAttempt:
+		t.Fatal("the attempt ran with no free slot")
+	default:
+	}
+	if got := s.heldSlots(); got != 1 {
+		t.Errorf("held %d while the job waits, want only the holder's 1", got)
+	}
+
+	freeHolder()
+	<-inAttempt
+	if got := s.heldSlots(); got != 1 {
+		t.Errorf("held %d during the attempt, want 1", got)
+	}
+
+	close(attempt)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the job's slot to be freed", func() bool { return s.heldSlots() == 0 })
+}
+
+// A freed slot taken by whichever of the queued issue and the waiting job comes
+// first would let the new issue start ahead of work already under way, and a
+// slot given by arrival order would pass the worse-ranked claim.
+func TestWaitingJobTakesFreedSlotAheadOfQueuedIssueAndByRank(t *testing.T) {
+	s := slotFixture(1)
+	// Issue 2 outranks 5 and 7; 1 is the best of all but not started.
+	s.setRanks(map[int]rankKey{
+		1: {number: 1, priority: 0},
+		5: {number: 5, started: true, priority: 3},
+		2: {number: 2, started: true, priority: 3},
+		7: {number: 7, priority: 9},
+	})
+	freeHolder := holdSlot(t, s, 7)
+
+	granted := make(chan int, 2)
+	for i, n := range []int{5, 2} { // the worse one asks first
+		startSlotless(t, context.Background(), s, n, func(ctx context.Context) error {
+			return s.withSlot(ctx, n, func() error {
+				granted <- n
+				<-make(chan struct{}) // holds the slot until the test ends
+				return nil
+			})
+		})
+		eventually(t, "the claim", func() bool { return s.claimCount() == i+1 })
+	}
+
+	// A new issue asks while the slot is held: it must wait, not queue ahead.
+	o := observed{issue: github.Issue{Number: 1}}
+	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	freeHolder()
+	if first := <-granted; first != 2 {
+		t.Fatalf("slot went to %d, want the better-ranked claim 2", first)
+	}
+	// 1 asks again, as the queue would hand it out after the slot freed.
+	if err := s.start(context.Background(), o, action{kind: actImplement}, "implement", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	startedNew := s.running[1] != nil
+	s.mu.Unlock()
+	if startedNew {
+		t.Error("a queued issue took the slot a waiting job was owed")
+	}
+	if got := s.heldSlots(); got != 1 {
+		t.Errorf("held %d, want the granted claim's 1", got)
+	}
+}
+
+// A waiter that kept waiting after the hard stop would hang finish, and one that
+// ran its attempt anyway would act after the stop.
+func TestHardStopUnblocksWaitingJob(t *testing.T) {
+	s := slotFixture(1)
+	holdSlot(t, s, 1)
+
+	ctx, kill := context.WithCancel(context.Background())
+	ran := false
+	result := make(chan error, 1)
+	startSlotless(t, ctx, s, 2, func(ctx context.Context) error {
+		err := s.withSlot(ctx, 2, func() error { ran = true; return nil })
+		result <- err
+		return err
+	})
+	eventually(t, "the job to wait", func() bool { return s.claimCount() == 1 })
+
+	kill()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("waiter returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting job was not released by the hard stop")
+	}
+	if ran {
+		t.Error("the attempt ran after the hard stop")
+	}
+	if s.claimCount() != 0 || s.heldSlots() != 1 {
+		t.Errorf("claims %d held %d, want 0 and the holder's 1", s.claimCount(), s.heldSlots())
+	}
+}
