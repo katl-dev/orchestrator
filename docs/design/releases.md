@@ -1,6 +1,6 @@
 # Releases: the autonomous cycle
 
-Status: proposal; nothing of it is built · Part of [katl-orchestrator](../north-star.md)
+Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
 This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
 
@@ -20,7 +20,7 @@ The requirement is stated independently of the earlier designs.
 
 ## What exists
 
-Nothing here is built. Before this design, [human-interface.md](human-interface.md) gated candidate and final publication, security advisories, scope changes after a cut, milestone merges and budget raises behind Approvals; [control-plane.md](control-plane.md) created a Release by maintainer approval and ended its admission rule after a cut in a Decision or the maintainer; [budget.md](budget.md) ended its step-down in an Approval to pause a lane; and no role planned a release.
+Before this design, [human-interface.md](human-interface.md) gated candidate and final publication, security advisories, scope changes after a cut, milestone merges and budget raises behind Approvals; [control-plane.md](control-plane.md) created a Release by maintainer approval and ended its admission rule after a cut in a Decision or the maintainer; [budget.md](budget.md) ended its step-down in an Approval to pause a lane; and no role planned a release.
 
 `katl-dev/katl` releases with `scripts/katl-release` ([its reference](https://github.com/katl-dev/katl/blob/main/cmd/katl-release/README.md) and [release procedure](https://github.com/katl-dev/katl/blob/main/docs/development/releases.md), read 5 December 2026). Its state machine decides each step of a candidate and a final from Git and GitHub and refuses rather than guesses; versions are calendar versions with `-rc.N` candidates on a `release/<version>` branch; every release build repeats the VM regression suite and qualifies the bytes it publishes; and a final waits for a reviewer in the `release` deployment environment. Its agent team's [release role](https://github.com/katl-dev/katl/blob/main/dev/agents/roles/release.md) requires the maintainer's explicit approval of every candidate, final and advisory, and after a cut admits only a shipped defect that causes data loss, an unreachable node, a wrong-target operation or a misleading security outcome; a defect in the notes, the candidate or the Release run; and a journey gap in a shipping change. This design keeps the tooling and the admission rule and replaces the approvals.
 
@@ -293,7 +293,7 @@ The CLI reaches the control plane only from a network that reaches the internal 
 
 ## Outside issues
 
-**Decided here: an issue from an account that is not trusted waits for the maintainer's readiness label, and no role reads it first.** The quarantined role that [delivery.md](delivery.md#untrusted-text) describes is not built.
+**Decided here: an issue from an account that is not trusted waits for the maintainer's readiness label, and no role reads it first.** The quarantined role that [delivery.md](delivery.md#untrusted-text) describes is proposed.
 
 - Trust is the maintainer's to give (test 3). A quarantined role could sort and prioritise an outside issue by fixed-set answers, but no answer of its could admit the issue's text, so nothing could be worked from it without the maintainer either way. It would order the maintainer's reading and not remove it.
 - An outsider can file without limit, so a model call per outside issue is spend that an outsider controls, and a role steered by the text it reads could make every outside issue look urgent, which would turn its answers into notifications the maintainer learns to ignore.

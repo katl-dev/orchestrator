@@ -45,7 +45,7 @@ Reviews that do not converge, after the lane's limit of rounds or a `design` ver
 
 ## Equipped attempts
 
-Status of this section: the rule is decided by the maintainer; the mechanism is proposed. Kindling's attempts already have the whole network, because their harness needs it and nothing filters it; what is not yet built is listed in the [implementation plan](issues.md#implementation-plan).
+Status of this section: the rule is decided by the maintainer; the mechanism is proposed. Kindling's attempts already have the whole network, because their harness needs it and nothing filters it.
 
 **Decided.** Every role that writes a change (the implementers, the debugger, the planner, the designer, the investigator, the resolver and the fixer) has the network and its harness's web search and fetch, in kindling and in the orchestrator, including when the target is `katl-dev/katl`. It may fetch a module, read documentation and source on the web, download a program to `/tmp` and run it, and run any experiment that answers a question about its change. This is principle 10 of the [north star](../north-star.md), and it replaces the rule that only a spike's investigation could look outside the repository.
 

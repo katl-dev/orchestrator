@@ -114,7 +114,7 @@ The runtime limit and the spend cap apply to each turn as well as to the attempt
 
 ### Usage for the measures
 
-Status: the price table half is built with [budget.md](budget.md#measures): the `cache_write_long` rate, its start-up error, and pricing of the three write kinds. The split of Usage, Load events and the request usage capability are proposed. The tables above describe the adapters as built: one cache-write count and no event that marks a request. The budget measures need three additions, each harness-neutral.
+Status: proposed, with [budget.md](budget.md#measures). The tables above describe the adapters as they are: one cache-write count and no event that marks a request. The budget measures need three additions, each harness-neutral.
 
 **Cache writes by retention.** A Usage event carries three cache-write counts in place of one: `short` for the provider's standard retention, `long` for an extended one, and `unstated` for writes whose retention the stream did not give. Each write token is in exactly one. Where a stream reports writes more than once or in more than one form, the adapter reconciles them by the rule in [budget.md](budget.md#cache-writes-by-retention), so that a token given with its retention by one record and without it by another is counted once. The `prices` table gains `cache_write_long`; `cache_write` remains the rate for `short`. A model with a `cache_write` rate that omits `cache_write_long` is a start-up error, and `unstated` writes are priced at the higher of the two.
 
@@ -135,7 +135,7 @@ The runner reports whether loads and compactions were observed as two booleans t
 
 ### Plan usage
 
-Status: proposed; nothing is built. [budget.md](budget.md#plan-usage) records the source for each harness, the reading's fields, and what the Budget controller does with it.
+Status: proposed. [budget.md](budget.md#plan-usage) records the source for each harness, the reading's fields, and what the Budget controller does with it.
 
 **Plan usage** is a declared capability. An adapter that has it adds two pure translations in the shape of `Prepare` and `Decode`. The first returns the `Launch` of a probe that runs in the sandbox with the harness's `Needs` and no worktree, role or brief. The second decodes the probe's output into a reading: rows of window (`session`, `weekly` or `other`), scope as the vendor's label, percent used and reset time. A probe makes no model request.
 

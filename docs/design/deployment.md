@@ -2,7 +2,7 @@
 
 Status: proposal · Part of [seter](../north-star.md)
 
-The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. The API skeleton described under [Transport and routes](#transport-and-routes) is implemented. The deployment and the rest of the API are proposed.
+The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. [#33](https://github.com/katl-dev/orchestrator/issues/33) tracks the cluster resources.
 
 ## What the cluster provides
 
@@ -84,7 +84,7 @@ These rules hold for every request:
 
 ## Store and backup
 
-Status of this section: proposed. It rests on [Recovery after losing the store](control-plane.md#recovery-after-losing-the-store), which is itself proposed. [What reopens it](#what-reopens-it) says what changes if that design is not adopted. The store itself is built: `controlplane.Open` opens one SQLite file in WAL mode through `modernc.org/sqlite` and creates missing tables. It does not check the file on open, which step 2 of the restore procedure proposes.
+Status of this section: proposed. It rests on [Recovery after losing the store](control-plane.md#recovery-after-losing-the-store), which is itself proposed. [What reopens it](#what-reopens-it) says what changes if that design is not adopted.
 
 **Requirement.** Under the recovery design, no limit on work, lease, result or maintainer's decision depends on the store. A control plane that comes back from a backup of any age, or from an empty database, holds every limit where it stood. The store alone holds the event log, the step checkpoints, the calibration of the list-price proxy and the attempt rows that feed compactions per attempt and the startup and reload shares ([budget.md](budget.md#after-losing-the-store)). So the backup protects measures and history and nothing else. It has to settle how much of them a loss may cost, what it costs to keep them, and how the control plane comes back.
 

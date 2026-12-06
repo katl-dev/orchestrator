@@ -1,6 +1,6 @@
 # Issues: states, blocking and intake
 
-Status: proposal; kindling implements steps 1 and 2 of the [implementation plan](#implementation-plan) · Part of [seter](../north-star.md)
+Status: proposal, partly implemented by kindling; the [implementation plan](#implementation-plan) says which steps · Part of [seter](../north-star.md)
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
@@ -591,7 +591,7 @@ When the maintainer removes the label the condition is evaluated again. A binary
 
 ### A supervised rebuild
 
-This is a sketch of the second direction, recorded so that the first step does not close it off. Nothing in it is built now, and whether it is built at all is an [open question](#open-questions).
+This is a sketch of the second direction, recorded so that the first step does not close it off. Whether it is built at all is an [open question](#open-questions).
 
 A systemd user unit supervises kindling, and the division of work is that kindling never replaces itself.
 

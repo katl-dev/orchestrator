@@ -31,7 +31,7 @@ Each harness account is its own pool with its own allowance and reset, and the c
 
 ## Plan usage
 
-Status of this section: proposed. Nothing is built. The sources below come from each vendor's published documentation and source code, read on 2026-12-05. None has been observed on the maintainer's accounts yet: [issues.md](issues.md#spikes) gives that observation to an Investigator, and [Still to verify](#still-to-verify) lists what it must confirm. This section answers [#3](https://github.com/katl-dev/orchestrator/issues/3).
+Status of this section: proposed. The sources below come from each vendor's published documentation and source code, read on 2026-12-05. None has been observed on the maintainer's accounts yet: [issues.md](issues.md#spikes) gives that observation to an Investigator, and [Still to verify](#still-to-verify) lists what it must confirm. This section answers [#3](https://github.com/katl-dev/orchestrator/issues/3).
 
 ### Requirement
 
@@ -102,7 +102,7 @@ These are the Investigator's checks for [#3](https://github.com/katl-dev/orchest
 
 ## Measures
 
-Status of this section: partly built. Built, and exercised only by the fixture of the [worked example](#worked-example): `agent.Price` with `cache_write_long` and its start-up check, `agent.Tokens` and the pricing of them, and in `measures` and `deploy/grafana` the function, the gauges, the handler for `/metrics` and `/grafana/measures.json`, and the dashboard. Not built: `agent.Usage` still has one cache-write count, there are no Load events, no producer of any record exists, nothing caches lines or triggers a recompute, no binary opens the listener, and the API has only `Ping`. The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. It rests on the ledger of [control-plane.md](control-plane.md#recovery-after-losing-the-store), which is itself proposed, and amends it where [that design says so](control-plane.md#amendments-from-the-budget-measures).
+Status of this section: partly implemented, see [#34](https://github.com/katl-dev/orchestrator/issues/34). The section defines the measures it exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. It rests on the ledger of [control-plane.md](control-plane.md#recovery-after-losing-the-store), which is itself proposed, and amends it where [that design says so](control-plane.md#amendments-from-the-budget-measures).
 
 ### Requirement
 
