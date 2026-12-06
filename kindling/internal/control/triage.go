@@ -40,9 +40,9 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	}
 
 	rec := Attempt{
-		Role: config.RoleTriager, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		Role: config.RoleTriager, Profile: profile, Outcome: run.outcome, Detail: run.detail, EnvID: env.ID, Started: started,
 	}
+	rec.addRun(run)
 	if run.outcome == "" {
 		var t Triage
 		if err := json.Unmarshal(run.result, &t); err != nil {

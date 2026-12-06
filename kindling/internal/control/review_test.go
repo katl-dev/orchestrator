@@ -22,6 +22,7 @@ import (
 // first run and 5 after the second.
 type scriptedReviewer struct {
 	results []string
+	usage   [][]agent.Usage
 
 	mu    sync.Mutex
 	specs []agent.Spec
@@ -49,9 +50,19 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 	if _, err := fmt.Sscan(string(out), &run); err != nil {
 		return fmt.Errorf("fake run did not report its number: %q", out)
 	}
+	if err := emit(agent.Event{Kind: agent.EventSession, Session: "s1"}); err != nil {
+		return err
+	}
+	usage := []agent.Usage{{Input: int64(3 + 2*run)}}
+	if h.usage != nil {
+		usage = h.usage[run]
+	}
+	for _, u := range usage {
+		if err := emit(agent.Event{Kind: agent.EventUsage, Usage: u}); err != nil {
+			return err
+		}
+	}
 	for _, e := range []agent.Event{
-		{Kind: agent.EventSession, Session: "s1"},
-		{Kind: agent.EventUsage, Usage: agent.Usage{Input: int64(3 + 2*run)}},
 		{Kind: agent.EventResult, Result: []byte(h.results[run])},
 		{Kind: agent.EventEnd},
 	} {
@@ -157,14 +168,21 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 
 	t.Run("repaired", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{ungrounded, repaired}}
+		h := &scriptedReviewer{
+			results: []string{ungrounded, repaired},
+			usage: [][]agent.Usage{
+				{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
+				{{Input: 5}},
+			},
+		}
 		f, _ := reviewFixture(t, h, false, "")
+		f.s.cfg.Models["two/free"] = config.Model{ID: "free"}
 		if err := f.runReview(); err != nil {
 			t.Fatal(err)
 		}
 
 		if len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" {
-			t.Fatalf("runs = %d, resumes %q then %q, want a fresh run and then s1", len(h.specs), h.specs[0].Resume, h.specs[len(h.specs)-1].Resume)
+			t.Fatalf("runs = %+v, want a fresh run and then s1", h.specs)
 		}
 		if !strings.Contains(h.specs[1].Brief, "findings[0].ground") {
 			t.Errorf("repair brief does not name findings[0].ground:\n%s", h.specs[1].Brief)
@@ -180,6 +198,17 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 		// 3 tokens for the first run and 2 more for the resumed one, at $1 a token.
 		if math.Abs(attempts[0].Cost-5) > 1e-9 {
 			t.Errorf("cost = %v, want 5", attempts[0].Cost)
+		}
+		wantUsage := []modelUsage{
+			{Tokens: agent.Usage{Model: "free", CacheRead: 9}},
+			{Tokens: agent.Usage{Model: "m", Input: 5}, Price: agent.Price{Input: 1e6}},
+		}
+		if got := attempts[0].Usage; !slices.Equal(got, wantUsage) {
+			t.Errorf("usage = %+v, want %+v", got, wantUsage)
+		}
+		wantBaseline := []agent.Usage{{Model: "free", CacheRead: 9}, {Model: "m", Input: 5}}
+		if got := attempts[0].SessionUsage; !slices.Equal(got, wantBaseline) {
+			t.Errorf("session usage = %+v, want %+v", got, wantBaseline)
 		}
 	})
 
@@ -201,6 +230,53 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
 	})
+}
+
+// Rewriting the issue's ledger after a rate change must keep the old row's
+// rate and charge and apply the new rate to the new row.
+func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
+	approved := reviewResultJSON(outcomeApprove)
+	h := &scriptedReviewer{
+		results: []string{approved, approved},
+		usage:   [][]agent.Usage{{{Input: 3}}, {{Input: 3}}},
+	}
+	f, _ := reviewFixture(t, h, false, "")
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	model := f.s.cfg.Models["two/c"]
+	model.Price.Input = 2e6
+	f.s.cfg.Models["two/c"] = model
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "" {
+		t.Fatalf("runs = %+v, want two fresh runs", h.specs)
+	}
+
+	attempts := f.reviewerAttempts()
+	if len(attempts) != 2 {
+		t.Fatalf("reviewer ledger entries = %+v, want two", attempts)
+	}
+	first := modelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}
+	second := modelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 2e6}}
+	if attempts[0].Cost != 3 || !slices.Equal(attempts[0].Usage, []modelUsage{first}) ||
+		attempts[1].Cost != 6 || !slices.Equal(attempts[1].Usage, []modelUsage{second}) {
+		t.Errorf("reviewer ledger entries = %+v, want charges of $3 and $6 with their applied rates", attempts)
+	}
+	var ledgers []string
+	for _, comment := range f.state().Comments[7] {
+		if comment.User.Login == "me" && strings.Contains(comment.Body, markerPrefix(kindLedger)) {
+			ledgers = append(ledgers, comment.Body)
+		}
+	}
+	if len(ledgers) != 1 ||
+		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $3.00 |") ||
+		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $6.00 |") ||
+		!strings.Contains(ledgers[0], "Total: $9.00") {
+		t.Errorf("posted ledger comments = %q, want one with both rows and a $9.00 total", ledgers)
+	}
 }
 
 // A first review has no earlier review, so its blocking findings stay wherever

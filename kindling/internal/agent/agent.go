@@ -144,10 +144,10 @@ func (u Usage) Sub(v Usage) Usage {
 
 // Price is dollars per million tokens of each kind.
 type Price struct {
-	Input      float64 `toml:"input"`
-	Output     float64 `toml:"output"`
-	CacheRead  float64 `toml:"cache_read"`
-	CacheWrite float64 `toml:"cache_write"`
+	Input      float64 `toml:"input" json:"input"`
+	Output     float64 `toml:"output" json:"output"`
+	CacheRead  float64 `toml:"cache_read" json:"cache_read"`
+	CacheWrite float64 `toml:"cache_write" json:"cache_write"`
 }
 
 func (p Price) Cost(u Usage) float64 {

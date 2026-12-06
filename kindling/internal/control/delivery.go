@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,13 +167,39 @@ type reviewerResult struct {
 
 // agentRun is one harness process, already classified.
 type agentRun struct {
-	outcome string // "" when it ended with a valid result, else failed or timeout
-	detail  string
-	session string
-	result  json.RawMessage
-	usage   []agent.Usage // cumulative for the session
-	cost    float64       // of this run alone
-	other   []string      // models used besides the profile's
+	outcome      string // "" when it ended with a valid result, else failed or timeout
+	detail       string
+	session      string // reported by the harness
+	resume       string // session requested for this run, if any
+	result       json.RawMessage
+	sessionUsage []agent.Usage // cumulative for the session
+	usage        []modelUsage  // priced deltas for this run
+	cost         float64       // of this run alone
+	other        []string      // models used besides the profile's
+}
+
+// addRun accumulates the runs billed to one ledger line. Its baseline follows
+// the latest session, while its usage and cost include every run on the line.
+func (a *Attempt) addRun(run agentRun) {
+	a.Session, a.SessionUsage = run.session, run.sessionUsage
+	if a.Session == "" {
+		a.Session = run.resume
+	}
+	a.Cost += run.cost
+	for _, model := range run.other {
+		if !slices.Contains(a.OtherModels, model) {
+			a.OtherModels = append(a.OtherModels, model)
+		}
+	}
+	for _, u := range run.usage {
+		i := slices.IndexFunc(a.Usage, func(entry modelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
+		if i < 0 {
+			a.Usage = append(a.Usage, u)
+			continue
+		}
+		// The configuration is fixed across all runs of this attempt.
+		addTokens(&a.Usage[i].Tokens, u.Tokens)
+	}
 }
 
 // runAgent runs one harness process in a sandbox and waits for it. baseline is
@@ -242,7 +270,8 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	runErr := cmd.Run()
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
-	run := agentRun{}
+	run := agentRun{resume: resume}
+	reported := map[string]agent.Usage{}
 	var ended, failed bool
 	var message string
 	if _, err := stream.Seek(0, 0); err != nil {
@@ -256,7 +285,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 			if e.Usage.Model == "" {
 				e.Usage.Model = model.ID
 			}
-			run.usage = append(run.usage, e.Usage)
+			reported[e.Usage.Model] = e.Usage
 		case agent.EventResult:
 			run.result = e.Result
 		case agent.EventEnd:
@@ -266,7 +295,18 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	}); err != nil {
 		return agentRun{}, err
 	}
-	run.cost, run.other = s.price(run.usage, baseline, model.ID)
+	cumulative := map[string]agent.Usage{}
+	if resume != "" && (run.session == "" || run.session == resume) {
+		for _, u := range baseline {
+			cumulative[u.Model] = u
+		}
+	}
+	run.usage, run.cost, run.other = s.price(reported, cumulative, model.ID)
+	// A resumed report can omit models last seen in an earlier turn.
+	maps.Copy(cumulative, reported)
+	for _, model := range slices.Sorted(maps.Keys(cumulative)) {
+		run.sessionUsage = append(run.sessionUsage, cumulative[model])
+	}
 
 	switch {
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
@@ -286,26 +326,26 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 
 // price prices usage beyond baseline. A model other than the profile's is a
 // policy violation, recorded and priced at its own rate when configured.
-func (s *Kindling) price(usage, baseline []agent.Usage, profileModel string) (float64, []string) {
+func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel string) ([]modelUsage, float64, []string) {
+	var entries []modelUsage
 	var cost float64
 	var other []string
-	for _, u := range usage {
-		for _, b := range baseline {
-			if b.Model == u.Model {
-				u = u.Sub(b)
-			}
+	for _, model := range slices.Sorted(maps.Keys(usage)) {
+		entry := modelUsage{Tokens: usage[model].Sub(baseline[model])}
+		if model != profileModel {
+			other = append(other, model)
 		}
-		if u.Model != profileModel {
-			other = append(other, u.Model)
-		}
-		price, ok := s.cfg.Price(u.Model)
+		price, ok := s.cfg.Price(model)
 		if !ok {
 			price, _ = s.cfg.Price(profileModel)
-			s.log.Warn("no price for model; priced as the profile's", "model", u.Model, "profile_model", profileModel)
+			entry.FallbackModel = profileModel
+			s.log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
 		}
-		cost += price.Cost(u)
+		entry.Price = price
+		cost += price.Cost(entry.Tokens)
+		entries = append(entries, entry)
 	}
-	return cost, other
+	return entries, cost, other
 }
 
 // box returns the sandbox shared by every command on a work item: the commit's
@@ -374,37 +414,32 @@ type rounds struct {
 }
 
 type roundsResult struct {
-	outcome string
-	detail  string
-	rounds  int
-	run     agentRun // the last run
-	result  implementerResult
-	cost    float64
-	report  string // the last failing check report
+	record Attempt
+	result implementerResult
+	report string // the last failing check report
 }
 
 func (r rounds) run(brief, resume string) (roundsResult, error) {
 	var res roundsResult
 	var prevReport string
 	firstBrief := brief
-	for res.rounds = 1; ; res.rounds++ {
+	for res.record.Rounds = 1; ; res.record.Rounds++ {
 		run, err := r.attempt(brief, resume)
 		if err != nil {
 			return res, err
 		}
-		res.run = run
-		res.cost += run.cost
+		res.record.addRun(run)
 		if run.outcome != "" {
-			res.outcome, res.detail = run.outcome, run.detail
+			res.record.Outcome, res.record.Detail = run.outcome, run.detail
 			return res, nil
 		}
 		res.result = implementerResult{}
 		if err := json.Unmarshal(run.result, &res.result); err != nil {
-			res.outcome, res.detail = outcomeFailed, "result does not match the schema: "+err.Error()
+			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
 		}
 		if res.result.Status == "blocked" {
-			res.outcome, res.detail = outcomeBlocked, res.result.Question
+			res.record.Outcome, res.record.Detail = outcomeBlocked, res.result.Question
 			return res, nil
 		}
 
@@ -427,16 +462,16 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 		res.report = report
 		switch {
 		case passed:
-			res.outcome = outcomeDone
+			res.record.Outcome = outcomeDone
 			return res, nil
 		case r.giveUp != nil && r.giveUp() != "":
-			res.outcome, res.detail = outcomeChecksFailed, r.giveUp()
+			res.record.Outcome, res.record.Detail = outcomeChecksFailed, r.giveUp()
 			return res, nil
 		case report == prevReport:
-			res.outcome, res.detail = outcomeNoProgress, "the same check failure twice in a row"
+			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same check failure twice in a row"
 			return res, nil
-		case res.rounds >= r.max:
-			res.outcome, res.detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.rounds)
+		case res.record.Rounds >= r.max:
+			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
 			return res, nil
 		}
 		prevReport = report
@@ -721,13 +756,10 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 		}
 	}
 	res, err := r.run(brief, "")
-	if res.outcome == outcomeBlocked {
-		res.outcome = outcomeNotMechanical
-	}
-	rec := Attempt{
-		Role: role, Profile: profile, Session: res.run.session, Outcome: res.outcome, Detail: res.detail,
-		Rounds: res.rounds, EnvID: env.ID, Cost: res.cost, Started: started,
-		SessionUsage: res.run.usage, OtherModels: res.run.other,
+	rec := res.record
+	rec.Role, rec.Profile, rec.EnvID, rec.Started = role, profile, env.ID, started
+	if rec.Outcome == outcomeBlocked {
+		rec.Outcome = outcomeNotMechanical
 	}
 	if err != nil {
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
@@ -884,7 +916,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		max: s.cfg.Limits.Rounds,
 		attempt: func(brief, resume string) (agentRun, error) {
 			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
-			baseline = run.usage
+			baseline = run.sessionUsage
 			return run, err
 		},
 		check: func() (bool, string, error) {
@@ -943,11 +975,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
-	rec := Attempt{
-		Role: o.authorRole(), Profile: d.profile, Session: res.run.session,
-		Outcome: res.outcome, Detail: res.detail, Rounds: res.rounds, EnvID: env.ID,
-		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other,
-	}
+	rec := res.record
+	rec.Role, rec.Profile, rec.EnvID, rec.Started = o.authorRole(), d.profile, env.ID, started
 	// Once a model has run, every way out records the attempt, so its spend
 	// counts and the attempt limit holds even when kindling's own step fails.
 	fail := func(err error) error {
@@ -960,7 +989,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err != nil {
 		return fail(err)
 	}
-	if res.outcome != outcomeDone {
+	if rec.Outcome != outcomeDone {
 		s.writeHandback(n, res)
 		return s.appendAttempt(ctx, n, rec)
 	}
@@ -1038,9 +1067,9 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	}
 
 	rec := Attempt{
-		Role: config.RoleReviewer, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		Role: config.RoleReviewer, Profile: profile, Head: head, EnvID: env.ID, Started: started,
 	}
+	rec.addRun(run)
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run agentRun) ([]string, error) {
@@ -1064,7 +1093,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		rec.Outcome, rec.Detail = outcomeFailed, "result refused, and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 	} else if len(problems) > 0 {
 		// One repair turn in the same session, priced against the first run's usage.
-		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, repairBrief(problems), run.session, run.usage, files)
+		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, repairBrief(problems), run.session, run.sessionUsage, files)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -1072,12 +1101,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 			return errors.Join(err, s.appendAttempt(ctx, n, rec))
 		}
-		rec.Cost += repair.cost
-		rec.SessionUsage = repair.usage
-		rec.OtherModels = append(rec.OtherModels, repair.other...)
-		if repair.session != "" {
-			rec.Session = repair.session
-		}
+		rec.addRun(repair)
 		if problems, err = read(repair); err != nil {
 			return err
 		} else if len(problems) > 0 {
@@ -1136,9 +1160,9 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	}
 
 	rec := Attempt{
-		Role: config.RolePlanner, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		Role: config.RolePlanner, Profile: profile, Outcome: run.outcome, Detail: run.detail, EnvID: env.ID, Started: started,
 	}
+	rec.addRun(run)
 	var result plannerResult
 	if run.outcome == "" {
 		switch err := json.Unmarshal(run.result, &result); {
@@ -1198,8 +1222,8 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 
-	rec.Session, rec.Outcome, rec.Detail = run.session, run.outcome, run.detail
-	rec.Cost, rec.SessionUsage, rec.OtherModels = run.cost, run.usage, run.other
+	rec.Outcome, rec.Detail = run.outcome, run.detail
+	rec.addRun(run)
 	var result recheckerResult
 	if run.outcome == "" {
 		if err := json.Unmarshal(run.result, &result); err != nil {
@@ -1276,7 +1300,7 @@ func (s *Kindling) canResume(profile string) bool {
 // writeHandback keeps what a failed attempt learned for the next one. It lives
 // on this machine only: losing it costs the next attempt context, not work.
 func (s *Kindling) writeHandback(n int, res roundsResult) {
-	text := fmt.Sprintf("The previous attempt ended %s after %d rounds: %s\n", res.outcome, res.rounds, res.detail)
+	text := fmt.Sprintf("The previous attempt ended %s after %d rounds: %s\n", res.record.Outcome, res.record.Rounds, res.record.Detail)
 	if res.result.Summary != "" {
 		text += "\nIts summary: " + res.result.Summary + "\n"
 	}
