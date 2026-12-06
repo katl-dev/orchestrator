@@ -98,8 +98,8 @@ No pull request closes its issue. Each says `Refs #N`, and kindling closes the
 issue after the merge, once the drafts in force are filed, exactly as it does for
 a design. The implementer's and the fixer's results carry follow-ups in the same
 `drafts` field: work outside the issue's Done-when that the change showed is
-needed, and what the change cannot show before it merges. A result may carry at
-most `limits.author_followups` (3) of them, checked at the end of the turn like
+needed, and what the change cannot show before it merges. The set in force may hold at
+most `limits.author_followups` (3) of them, a fixer's counted with the set it adds to, checked at the end of the turn like
 the designer's, and a fixer's may not reuse a key already in force. An
 implementer attempt that returns follow-ups posts them on the issue before its
 push, and a fixer whose rebase fix is pushed does the same; an attempt with none

@@ -368,6 +368,9 @@ type rounds struct {
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
 	giveUp func() string
+	// refusalRound grants one round beyond max when validate refuses a result, so
+	// a result that only needs its drafts corrected does not lose its work.
+	refusalRound bool
 }
 
 type roundsResult struct {
@@ -410,6 +413,10 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 		if r.validate != nil {
 			if report, err = r.validate(res.result); err != nil {
 				return res, err
+			}
+			if report != "" && r.refusalRound {
+				r.refusalRound = false
+				r.max++
 			}
 		}
 		if report == "" {
@@ -708,6 +715,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	// join those in force, so a key in force may not be reused.
 	keeps := role == config.RoleFixer && !o.design()
 	if keeps {
+		r.refusalRound = true
 		r.validate = func(res implementerResult) (string, error) {
 			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.cfg.Limits.AuthorFollowUps, o.followUps)
 		}

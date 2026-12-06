@@ -108,7 +108,12 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 	refused := func(why string) string {
 		return fmt.Sprintf("Your result's drafts cannot be filed: %s. Correct the drafts and end your turn with the result again.", why)
 	}
-	if len(drafts) > limit {
+	// A result with no drafts adds nothing, so a set already over the cap does
+	// not refuse it.
+	if len(drafts) > 0 && len(kept)+len(drafts) > limit {
+		if len(kept) > 0 {
+			return refused(fmt.Sprintf("%d in force and %d returned make %d drafts; the limit is %d for the whole set", len(kept), len(drafts), len(kept)+len(drafts), limit)), nil
+		}
 		return refused(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), limit)), nil
 	}
 	if _, err := s.checkDrafts(ctx, n, drafts); err != nil {
@@ -193,7 +198,7 @@ func writeDrafts(b *strings.Builder, drafts []draft, note string) {
 
 const (
 	replaceDraftsNote = "Your result's drafts replace these whole. Return each one that still applies, with its key unchanged."
-	addDraftsNote     = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key."
+	addDraftsNote     = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
 	reviewDraftsNote  = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
 )
 
