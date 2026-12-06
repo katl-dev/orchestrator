@@ -121,6 +121,24 @@ sub-issue of its blocking parent that kindling will never work. Kindling puts th
 issues it files under their parents, as [Filing](#filing) says. The
 rules are in [issues.md](../docs/design/issues.md#sub-issues).
 
+### Epics
+
+An issue of type Epic is never planned, implemented or designed, whatever its
+labels and also when it has no sub-issues, and it stays open until it has some.
+The type decides, never the label: an epic gets `kind/epic` and loses its other
+`kind/*` labels, an issue labelled `kind/epic` with no type gets the type Epic
+once, and `kind/epic` on an issue of another type is removed. Setting a type
+needs push access; when GitHub does not set it, kindling logs an error naming
+that access. An epic's body states a `**Done when:**`, and one of its
+sub-issues, blocked by the others, is its acceptance task, marked with an
+`**Accepts:** #<epic>` line. Kindling reports and never repairs an epic with an
+open pull request from kindling, an epic closed while a sub-issue is open, an
+issue that is not an epic and has sub-issues, an open epic with no Done-when and
+an open epic with sub-issues and no acceptance task. `kindling status` lists
+them after the table and groups open issues under their nearest epic, marking an
+epic with no sub-issues as empty. The rules are in
+[issues.md](../docs/design/issues.md#epics).
+
 ### Which issue takes a slot
 
 When more issues need a slot than are free, the next job goes to the issue that

@@ -210,14 +210,17 @@ func TestParentMustBeAnEpic(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 21, Title: "A task", Body: "Just a task"})
 	f.add(github.Issue{Number: 22, Title: "A closed epic", Body: "Done", State: "closed", Type: &github.IssueType{Name: typeEpic}})
-	byDraft, byNumber, closed := tableDraft(), leaseDraft(), budgetDraft()
+	f.add(github.Issue{Number: 23, Title: "A labelled epic", Body: "Done", Labels: []github.Label{{Name: labelEpic}}})
+	byDraft, byNumber, closed, labelled := tableDraft(), leaseDraft(), budgetDraft(), tableDraft()
 	byDraft.ParentDraft = 1
 	byNumber.Parent = 21
 	closed.Parent = 22
+	labelled.Parent = 23
 	for name, drafts := range map[string][]draft{
 		"a task draft":   {leaseDraft(), byDraft},
 		"an open task":   {byNumber},
 		"a closed epic":  {closed},
+		"a label only":   {labelled},
 		"a later draft":  {func() draft { d := leaseDraft(); d.ParentDraft = 2; return d }(), tableDraft()},
 		"both parents":   {func() draft { d := leaseDraft(); d.Parent, d.ParentDraft = 20, 1; return d }()},
 		"a missing epic": {func() draft { d := leaseDraft(); d.Parent = 99; return d }()},
@@ -447,7 +450,6 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 			f := newFiling(t)
 			f.addEpic(20)
 			f.add(github.Issue{Number: 21, Title: d.Title, Body: d.Body, Type: &github.IssueType{Name: typeEpic}})
-			f.add(github.Issue{Number: 22, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: labelEpic}}})
 			d.Parent = parent
 
 			got := f.mustFile(d)

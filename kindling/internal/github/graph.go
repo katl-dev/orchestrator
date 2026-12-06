@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state stateReason subIssuesSummary { total } parent { number } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number title state stateReason issueType { name } subIssuesSummary { total } parent { number } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
@@ -58,7 +58,8 @@ type gqlIssue struct {
 	Parent *struct {
 		Number int `json:"number"`
 	} `json:"parent"`
-	Author *gqlActor `json:"author"`
+	Type   *IssueType `json:"issueType"`
+	Author *gqlActor  `json:"author"`
 	Labels struct {
 		Nodes []Label `json:"nodes"`
 	} `json:"labels"`
@@ -83,6 +84,7 @@ func (g gqlIssue) issue() (Issue, error) {
 		User: g.Author.user(), Labels: g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
 		SubIssues:    SubIssuesSummary{Total: g.SubIssues.Total},
+		Type:         g.Type,
 	}
 	if g.Parent != nil {
 		i.Parent = g.Parent.Number

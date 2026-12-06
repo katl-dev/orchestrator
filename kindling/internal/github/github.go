@@ -411,6 +411,18 @@ func (c *Client) RemoveLabel(ctx context.Context, n int, label string) error {
 	return err
 }
 
+// SetIssueType sets issue n's type and returns the issue GitHub answers with.
+// GitHub drops a type it will not set without an error, so a caller checks the
+// returned issue's Type.
+func (c *Client) SetIssueType(ctx context.Context, n int, typ string) (Issue, error) {
+	out, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"type": typ})
+	if err != nil {
+		return Issue{}, err
+	}
+	var i Issue
+	return i, json.Unmarshal(out, &i)
+}
+
 // Behind reports whether head lacks commits that base has, so that merging
 // it would combine it with changes its CI never saw.
 func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {

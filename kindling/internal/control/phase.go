@@ -148,6 +148,8 @@ func derive(o observed, limits config.Limits) action {
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	case o.issue.SubIssues.Total > 0:
 		return parent(o)
+	case isEpic(o.issue):
+		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
 	case o.issue.HasLabel(labelStuck):
 		return upgrade(o, limits)
 	}
