@@ -1,6 +1,6 @@
 # Issues: states, blocking and intake
 
-Status: proposal; kindling implements steps 1 and 2 of the [implementation plan](#implementation-plan) · Part of [seter](../north-star.md)
+Status: proposal; kindling implements steps 1, 2, 8 and 9 of the [implementation plan](#implementation-plan) · Part of [seter](../north-star.md)
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
@@ -29,7 +29,7 @@ Kindling at the default branch has two labels, `kindling/skip` and `kindling/stu
 
 A change in review at the time of writing adds a triager that decides what unblocks a stopped issue, a designer that writes design issues which block selected work, a refresh of the development shell after each implementer turn, and one rewritten comment that says what blocks the issue. Review of that change found the defects this design settles; each is named where it is settled.
 
-Everything from here on is proposed unless it says otherwise, apart from what steps 1 and 2 of the [implementation plan](#implementation-plan) cover, which kindling does. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
+Everything from here on is proposed unless it says otherwise, apart from what steps 1, 2, 8 and 9 of the [implementation plan](#implementation-plan) cover, which kindling does. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
 
 ## Labels
 
@@ -431,7 +431,7 @@ Every step of grooming looks for its own earlier effect before it acts, so a cra
 
 | Write | How a repeat is detected |
 | --- | --- |
-| Filing a follow-up | The filed issue's origin marker names the spike, the investigation that asked and the follow-up's position. It is searched for among open and closed issues before anything is filed |
+| Filing a follow-up | The filed issue's origin marker names the spike, and the key the Investigator gave the follow-up. It is searched for among open and closed issues before anything is filed |
 | Posting a draft on the issue it duplicates | The comment carries the same key in its marker |
 | A blocked-by link | The blockers are read first, and adding one that exists changes nothing |
 | The `groomed` entry | Written only if the ledger does not end with it |
@@ -464,6 +464,15 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 - A crash between filing and linking is resolved by the origin marker in the filed issue's body, which names the issue it was filed for and the triage or investigation that asked. The search covers closed issues as well as open ones, so an issue that was filed and quickly closed is found and not filed again.
 - The corpus holds admitted open issues, closed bugs, and every closed issue filed for the same issue. A draft that strongly matches one of the last asks for something already delivered that did not unblock the issue, so intake refuses it and the decision that carried it is invalid.
 - An issue the control loop filed is not triaged, a filed spike raises no further spike, and the triage budget and the follow-up cap bound how many issues one issue can cause to be filed.
+
+**In kindling.** One operation, `fileDrafts` in `control/file.go`, files every issue kindling opens, triage's included, from a source issue and a batch of drafts. A draft has a title, a body in this repository's form, a kind (`task`, `design`, `spike` or `epic`), `area/*` labels, a parent, and what it waits on and what waits on it.
+
+- **Identity.** A draft's key is the source and a key the drafting role gives it, a slug that does not change when the role runs again. The key is in the filed issue's origin marker. An issue kindling authored whose marker decodes to the same source and key stands for the draft, open or closed, and nothing is compared or filed. A marker in an issue any other account wrote is not read. Triage's key is `triage-<the triage entry's start in Unix nanoseconds>`; a marker triage wrote before keys existed carries the start and yields the same key.
+- **Duplicates.** `issues.Duplicate` compares the draft with the admitted issues that are open or closed within the last 30 days, of the same epic-ness (an epic only with epics), without the source and the draft's parent, and with the issues filed for the earlier drafts of the batch in place of those the batch filed before. A repeated pass therefore compares each draft with the corpus the first pass had. Issues under the draft's parent are compared first. Kindling takes the default `duplicate` for every strong match and runs no decision: the matched issue stands for the draft, gets the blocked-by links the draft needed, and gets one comment under a marker holding the draft's key that gives the draft's title and Done-when. The decision run of steps 2 to 4 stays proposed for the orchestrator. The share of filed drafts later closed as duplicates, and of matches later reopened as separate issues, decides whether kindling needs it. A match is visible, since the comment says what the draft asked, and the source waits on the matched issue.
+- **Parents.** A draft names an open epic, or an earlier draft of the batch that is an epic, or none. A draft that names none is a sub-issue of the source's parent when the source has one. An epic is filed with the issue type `Epic` and `kind/epic`. An issue filed for a draft that already has another parent keeps it, because someone moved it, and a matched issue's parent is never changed.
+- **Links.** Drafts are filed in order, put under their parents, then linked. A link with a closed issue at either end blocks nothing and is dropped, and so is one from an issue to itself. Before a link is added, the blocker's open blockers and the links the batch added earlier are walked with `issues.Reaches`; a link that would close a cycle is refused. No link is removed. Every parent and link is read back before the batch counts as filed, since an accepted write is not proof.
+- **Bounds and refusals.** A batch over `limits.filed_drafts`, a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason; any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue by its key, the comment by its marker, the parent and the links by reading GitHub.
+- **Triage.** `unblock` files a `task` or `design` through the operation with one draft that blocks the source. When the issue that stands for it is closed, which happens only when it matched a closed issue, the decision is refused and the source becomes Action needed.
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
 
@@ -502,8 +511,8 @@ Kindling imports these packages and nothing in them imports kindling. Each packa
 
 | Slice | From `katl-queue` | Needed by |
 | --- | --- | --- |
-| 1a. Scoring and the duplicate decision | `issuescore`, and from `issueintake` the corpus and the validation of `duplicate` and `distinct` decisions | Kindling now, for triage and spikes; later the Scope controller and every role that files a follow-up |
-| 1b. The rest of intake | The recurrence and audit decisions of `issueintake`, `issuereport`, `issuegithub`, and the command | The agent team in katl, once its intake is cut over; this repository has no bug kind yet |
+| 1a. Scoring and the strong match | `issuescore` | Kindling now, for triage and spikes; later the Scope controller and every role that files a follow-up |
+| 1b. The rest of intake | From `issueintake` the corpus and the validation of `duplicate` and `distinct` decisions, then the recurrence and audit decisions, `issuereport`, `issuegithub`, and the command | The agent team in katl, once its intake is cut over; this repository has no bug kind yet |
 | 2. Issue graph | `parents`, `parentsquery`, and the dependency reading in `plan` | The graph-wide cycle check, the status comment and next-issue order; the Scope controller |
 | 3. Pull-request state | `world`, `blocked`, `why`, `plan`, the review records | The Review and Merge controllers |
 | 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | The Merge controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)); kindling, which today acts as its own merge queue |
@@ -511,7 +520,7 @@ Kindling imports these packages and nothing in them imports kindling. Each packa
 
 Kindling builds slice 1a now. **Decided:** code from a later slice may be copied in earlier, into kindling or the orchestrator, when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 1b to 5 as wholes, and every cut-over in katl, are built with the orchestrator. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move and in which order.
 
-Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the open-match decision read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
+Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the strong match read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
 
 **katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. When the last slice is cut over, `cmd/katl-queue` is deleted. How katl obtains this repository's command is an [open question](#open-questions), because this repository uses Git's SHA-256 object format.
 
@@ -757,7 +766,7 @@ This builds [Why an attempt stops](#why-an-attempt-stops) and [Handing over](del
 
 ### 5. The architectural review: scout and reviewer (kindling-now)
 
-This builds [Architectural review](delivery.md#architectural-review). Filing an `issue` decision and the related merged changes in the scout's brief wait for intake and are added in step 9; until then an `issue` decision is posted and recorded in the code, and nothing is filed.
+This builds [Architectural review](delivery.md#architectural-review). Filing an `issue` decision and the related merged changes in the scout's brief wait for the filing operation and are added in step 9; until then an `issue` decision is posted and recorded in the code, and nothing is filed.
 
 - `config/config.go`: `RoleScout = "scout"` and `RoleArchitecture = "architecture"`, added to `roles`. The example gives the scout `roles/scout.md` and `["claude/haiku/low", "codex/luna/low"]`, and the reviewer `roles/architecture.md` and `["claude/opus/medium", "codex/sol/medium"]`. Loading fails when either has `web`, or when the reviewer lists one model family. `Config.Architecture` (`[architecture]`) with `Code []string` (glob patterns of code, `["**/*.go"]` in the example), `Tests []string` (patterns left out of it, `["**/*_test.go"]`), `Docs []string` (`["docs/**", "**/*.md"]`), `MinAdded int` (`min_added`, default 1) and `Marker string` (`marker`, default `Deliberate duplication:`). `Limits.ArchitectureRounds int` (`architecture_rounds`, default 2).
 - `control/workspace.go`: `added(ctx, base, head string, code, tests []string) (int, error)`, the lines `git diff --numstat base...head` reports as added in paths that match `code` and not `tests`; `addedLines(ctx, base, head string) (map[string][]Span, error)`, the added line ranges per path; `marked(ctx, dir, marker string) ([]Mark, error)`, each place in the tree where a line holds the marker, as `Mark{Path string, Line int, Text string}`; `excerpt(dir string, r Range) (string, error)`.
@@ -831,77 +840,28 @@ This is the proposed first step of [Rebuilding kindling](#rebuilding-kindling). 
 - When `triages()` has reached the limit, or the issue is one kindling filed, `triageJob` runs with `final` set: the brief says only `maintainer` may be returned, and any other action, or a failed run, becomes `fixedStatement("budget", ...)` with the evidence.
 - Tests must reject: an implementation in which two deferrals allow more than eight author attempts with the default limits; one that triages an issue kindling filed with any action but `maintainer`.
 
-### 8. `issues/`: scoring and the duplicate decision (kindling-now)
+### 8. `issues/`: the duplicate and the cycle (kindling-now)
 
-The source is `cmd/katl-queue/issuescore.go` and the parts of `issueintake.go` named in slice 1a, at `katl-dev/katl` commit `bd9e9acf`, with their tests. An attempt cannot read another repository, so the change that starts this step is the maintainer's: it copies those files, unchanged, into `issues/` at the repository root. The step's issue then makes them a package:
+`issues/score.go` is `cmd/katl-queue/issuescore.go` at `katl-dev/katl` commit `bd9e9acf`, with its tests, in a package that reads and writes nothing outside memory. The step adds two functions to it, with tests:
 
 ```go
-package issues
-
-type Text struct{ Title, Body string }
-
-type Issue struct {
-    Text
-    Number int
-    Closed bool
-    Bug    bool // its kind is one the configuration counts as a bug
-    For    int  // the issue it was filed for, from its origin marker; 0 otherwise
-}
-
-type Config struct {
-    Kinds        []string // labels a draft's kind may be
-    BugKinds     []string
-    RequiredLine string  // a draft's body must contain it, such as "Done when"
-    MatchFloor   float64 // 0.20
-    StrongFloor  float64 // 0.40
-}
-
-type Match struct {
-    Number    int
-    Score     float64
-    Identical bool
-    Strong    bool
-}
-
-type Draft struct {
-    Text
-    Kind string
-    For  int
-}
-
-type Decision struct {
-    Number int
-    Choice string // duplicate or distinct
-    Reason string // required for distinct
-}
-
-type Outcome struct {
-    File    bool    // file the draft; Reasons go into its body
-    Use     int     // the open issue that stands for the draft, or 0
-    Refused string  // why the draft may not be filed
-    Pending []Match // strong open matches that still need a decision
-    Reasons []Decision
-}
-
-func NewIntake(cfg Config, corpus []Issue) *Intake
-func (in *Intake) Rank(t Text, limit int) []Match
-func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error)
+func Duplicate(text Text, corpus map[int]Text, near func(number int) bool) (Match, bool)
+func Reaches[K comparable](from, target K, blockers func(K) ([]K, error)) (bool, error)
 ```
 
-- `NewIntake` builds the corpus from the open issues, the closed bugs and the closed issues with a non-zero `For`. `Decide` returns `Refused` for a draft of an unknown kind, one without the required line, or one that strongly matches a closed issue whose `For` equals the draft's; `Use` for a draft identical to an open issue or decided `duplicate` (the strongest such match); `Pending` when a strong open match has no decision; an error when a decision names an issue that is no strong match; and `File` otherwise. The package reads and writes nothing outside memory.
-- `AGENTS.md` records the package and that `scripts/check` covers its tests, and its "State of the repository" stops saying the orchestrator has no packages.
-- The moved tests keep their expectations. New tests must reject: an implementation that files on an undecided strong match; one that files a draft repeating a closed issue filed for the same issue.
+- `Duplicate` builds a `Scorer` over the corpus and ranks the text. A match is a result for which `Match.Strong()` holds. When any strong match satisfies `near`, the strongest of those is returned; otherwise the strongest strong match overall, in `Rank`'s order. No model decides a strong match.
+- `Reaches` reports whether target is from, or blocks it directly or through other issues, as `blockers` lists them. It reads each issue once, so a cycle that does not pass through target ends the walk, and it returns an error from `blockers`. A link recording that from blocks target closes a cycle exactly when it is true.
+- Tests must reject: an implementation that takes the strongest match overall when a weaker strong match is near; one that takes a score between the floors as a match; one that misses an identical text whose cosine is below the floor; one that follows only direct blockers, that does not end on a cycle away from the target, or that drops an error from `blockers`.
 
-### 9. Kindling files through intake (kindling-now)
+### 9. Kindling files through one operation (kindling-now)
 
-- `github/github.go`: `Issues(ctx, state string) ([]Issue, error)` for `all`; `ensureBlockerIssue` searches open and closed issues for the origin marker.
-- `config/config.go`: `Issues.Kinds []string` and `Issues.RequiredLine string`, passed to `issues.Config` with the two floors.
-- `control/triage.go`: `intake(ctx) (*issues.Intake, error)` builds the corpus from admitted issues, reading `For` from each origin marker. `triageBrief` lists the fifteen issues `Rank` puts nearest to the need, each with number, title and first paragraph, in place of every open issue.
-- `unblock`, for `task` and `design`: `Decide` with the decisions of the ledger's `decided` entry, if any. `Refused` writes `refused` (step 7). `Pending` starts `decideJob`, which resumes the triager's session, or runs it afresh where it cannot, with the matches in the brief and the schema `{decisions: [{issue, choice, reason}]}`, and always writes one entry by the triager with `outcomeDecided = "decided"` and `Attempt.Decisions []issues.Decision`: the model's when valid, otherwise `duplicate` of the strongest match. `Use` posts the draft on that issue under a marker of kind `kindDraft` keyed by the origin and links it; `File` files with the reasons in the body.
-- The origin marker becomes `origin{For int, Started time.Time, Index int}`. `Index` is 0 for triage.
-- `archReviewJob` (step 5), for each instance that decides `issue`: `Decide` on a draft built from the instance, of kind `kind/task`, with `origin{For: n, Started: entry.Started, Index: i + 1}`; `File` files it and `Use` posts the draft on the issue that stands for it. The comment on the pull request names the issue, and the issue is not linked as a blocker. A `Pending` outcome is decided by `decideJob` on the architecture reviewer's session.
-- `github/github.go`: `Files(ctx, pr int) ([]string, error)`, the paths a pull request changed. The scout's brief lists the five closed issues `Rank` puts nearest to the issue whose pull request merged, each with its number, title and those paths.
-- Tests must reject: an implementation that files a second issue when the first was filed and closed; one that files on `Pending` when the decision run failed; one that files an `issue` instance twice when the review job ran again after a crash.
+- `github/github.go`: an `Issue` carries its parent's URL, `closed_at` and type; `ParentOf` reads the parent's number when it is in this repository; `AddSubIssue`; `CreateIssue` takes an issue type; `IsNotFound`.
+- `config/config.go`: `Limits.FiledDrafts` (`filed_drafts`, 20).
+- `control/file.go`: `fileDrafts(ctx, source int, note string, drafts []draft) ([]standing, error)`, as "In kindling" under [Filing an issue](#filing-an-issue) says. A `draft` holds a key, title, body, kind, areas, a parent by number or by earlier draft, `After`, `BlockedBy` and `Blocks`; a `standing` is the issue that stands for it and whether it matched. A `refusal` error means no retry can carry the batch out.
+- The origin marker is `origin{For int, Key string, Started time.Time}`, and `key()` returns `Key` or the key triage derives from `Started`. A comment on a matched issue carries a marker of kind `kindDraft` holding the origin.
+- `control/triage.go`: `unblock`, for `task` and `design`, calls `fileDrafts` with one draft that blocks the source and carries the source's `area/*` labels. The link `unblock` once added itself is the one the operation made and read back. `existing`, `retry` and `maintainer` are unchanged.
+- `archReviewJob` (step 5), for each instance that decides `issue`: `fileDrafts` with one draft of kind `task`, keyed `arch-<the entry's start in Unix nanoseconds>-<i + 1>`; it is not linked as a blocker. The scout's brief lists the five closed issues the scorer puts nearest to the issue whose pull request merged, each with its number, title and the paths its pull request changed (`github/github.go`: `Files(ctx, pr int) ([]string, error)`).
+- Tests must reject: an implementation that files a second issue when the first was filed and closed, or in a repeated pass after any write failed; one that parents or links only in the pass that created the issue; one that reports the batch filed before a link or parent is read back; one that compares a draft with every closed issue or with issues of an outsider; one that files an `issue` instance twice when the review job ran again after a crash.
 
 ### 10. The documentation-only check (kindling-now)
 
@@ -931,6 +891,7 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error)
   }
 
   type Followup struct {
+      Key    string `json:"key"`    // a slug that stays the same when the Investigator runs again
       Kind   string `json:"kind"`   // task, design or spike
       Title  string `json:"title"`  // one line, at most 120 characters
       Body   string `json:"body"`   // at most 4,000 characters, containing the required line
@@ -949,10 +910,10 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error)
 
 ### 12. Spikes: grooming and closing (kindling-now)
 
-- `control/record.go`: `outcomeGroomed = "groomed"`; `Attempt.Filed []int`, the issue each follow-up became, in order; marker kind `kindClosing = "closing"`.
+- `control/record.go`: `outcomeGroomed = "groomed"`; `Attempt.Filed []int`, the issue each follow-up stands for in `fileDrafts`'s order; marker kind `kindClosing = "closing"`.
 - `observe`, for a spike: the merged pull request counts only when its head is the `Head` of the last investigator `done` entry in `sinceRelease`; otherwise it is treated as absent, so a released spike is investigated again.
 - `derive`, for an open spike with that merged pull request: the entry is `inconclusive` with no follow-ups: `actEscalate` with `fixedStatement("spike", ...)`, whose steps are to add what the report says would settle it and remove the label, or to close the spike; otherwise `actGroom`.
-- New file `control/groom.go`: `groom(ctx, o observed) error` takes the steps of [Grooming](#grooming) inline, as `unblock` does: for each follow-up, `Decide` and file or use, with `origin{For: n, Started: entry.Started, Index: i + 1}`, the kind's label and the spike's `area/` labels (a `Pending` outcome starts `decideJob` on the investigator's session and returns); link by `After`; read `Blocking` again and link each dependant to the follow-ups whose `Blocks` name it, and to all of them when it is not in `Dependants`, skipping a follow-up that is the dependant itself; read every dependant's `BlockedBy` back and return an error when a link is missing; write `groomed`; upsert the closing comment by `kindClosing`; `CloseIssue`. A `Refused` draft or a link that `existingBlocker` refuses becomes `fixedStatement("spike", ...)` with the fact.
+- New file `control/groom.go`: `groom(ctx, o observed) error` takes the steps of [Grooming](#grooming) inline, as `unblock` does: `fileDrafts` with one draft per follow-up, keyed by the key the Investigator gave it and carrying the kind, the spike's `area/` labels and `After`; the dependants read again from `Blocking` are the drafts' `Blocks`, each dependant for the follow-ups whose `Blocks` name it and for all of them when it is not in `Dependants`, and the operation drops the link of a follow-up that is the dependant itself and reads every link back; write `groomed`; upsert the closing comment by `kindClosing`; `CloseIssue`. A `refusal` from the operation becomes `fixedStatement("spike", ...)` with the fact.
 - `github/github.go`: `CloseIssue(ctx, n int) error`.
 - Tests must reject: an implementation that closes the spike before a dependant's link is observed; one that files a follow-up twice when it crashed after filing; one that leaves a dependant linked after the brief was built with no blocker but the spike; one that closes an `inconclusive` spike that has no follow-ups.
 
@@ -972,7 +933,51 @@ Kindling ranks the issues that need a slot by started work (a pull request or a 
 13. **Equipped attempts, the inner loop and the architectural review in the runner and the controllers** (seter-later). The agent sandbox gives authoring roles the network without a proxy, and `Spec.Web` joins the agent layer's interface with a conformance check for both settings. The runner enforces the turn's spend limit and the compaction limit, asks a stopped session for its handover, and keeps partial work on the attempt ref, which is pushed. The target repository's contract gains the quiet focused check. The Scout and the Architecture reviewer become roles with their templates, the Review controller applies the trigger, the skip and the rounds limit, the scout's misses are attributed by the age of a site's lines, and the measures of [delivery.md](delivery.md#the-inner-loop) and of the architectural review are reported with the budget's. These are designed in [delivery.md](delivery.md), [runner.md](runner.md#review-findings) and [agent-layer.md](agent-layer.md).
 14. **The status comment and the dependency rules** (seter-later). The projected comment replaces kindling's `blocked` comment; an open blocker makes an issue wait with or without a pull request; the cycle walk before a link and at resync, on `issues/` slice 2.
 15. **Design issues beyond step 12a** (seter-later). The `settled` result and the protected sections. Each is small and can be brought forward if a design issue shows the gap.
-16. **`issues/`, slice 1b**, with the command, recorded in `AGENTS.md` and run by `scripts/check` (seter-later). It carries the recurrence decision that opens an audit on a third bug of one class, which must be in place before the orchestrator works katl's bugs ([delivery.md](delivery.md#what-this-does-not-catch)).
+16. **`issues/`, slice 1b**, with the command, recorded in `AGENTS.md` and run by `scripts/check` (seter-later). It carries the recurrence decision that opens an audit on a third bug of one class, which must be in place before the orchestrator works katl's bugs ([delivery.md](delivery.md#what-this-does-not-catch)), and the decision run of [Filing an issue](#filing-an-issue), steps 2 to 4, as a package API over the parts of `issueintake.go` named in slice 1a, copied unchanged from `katl-dev/katl` commit `bd9e9acf` with their tests:
+
+    ```go
+    type Issue struct {
+        Text
+        Number int
+        Closed bool
+        Bug    bool // its kind is one the configuration counts as a bug
+        For    int  // the issue it was filed for, from its origin marker; 0 otherwise
+    }
+
+    type Config struct {
+        Kinds        []string // labels a draft's kind may be
+        BugKinds     []string
+        RequiredLine string  // a draft's body must contain it, such as "Done when"
+        MatchFloor   float64 // 0.20
+        StrongFloor  float64 // 0.40
+    }
+
+    type Draft struct {
+        Text
+        Kind string
+        For  int
+    }
+
+    type Decision struct {
+        Number int
+        Choice string // duplicate or distinct
+        Reason string // required for distinct
+    }
+
+    type Outcome struct {
+        File    bool    // file the draft; Reasons go into its body
+        Use     int     // the open issue that stands for the draft, or 0
+        Refused string  // why the draft may not be filed
+        Pending []Match // strong open matches that still need a decision
+        Reasons []Decision
+    }
+
+    func NewIntake(cfg Config, corpus []Issue) *Intake
+    func (in *Intake) Rank(t Text, limit int) []Match
+    func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error)
+    ```
+
+    `NewIntake` builds the corpus from the open issues, the closed bugs and the closed issues with a non-zero `For`. `Decide` returns `Refused` for a draft of an unknown kind, one without the required line, or one that strongly matches a closed issue whose `For` equals the draft's; `Use` for a draft identical to an open issue or decided `duplicate` (the strongest such match); `Pending` when a strong open match has no decision; an error when a decision names an issue that is no strong match; and `File` otherwise. Where a draft is `Pending`, a decision job resumes the drafting role's session, or runs it afresh where it cannot, with the matches in the brief and the schema `{decisions: [{issue, choice, reason}]}`, and records the model's decisions when valid and otherwise `duplicate` of the strongest match. The orchestrator takes this over `fileDrafts`'s default only if kindling's measures say it must.
 17. **Cut katl's intake over**, as a change in `katl-dev/katl`, once the open question on obtaining the command is answered (seter-later).
 18. **`issues/`, slice 2**, and its cut-over in katl (seter-later).
 19. **`queue/`, slices 3 and 4**, each with its cut-over, designed with the Merge controller (seter-later).

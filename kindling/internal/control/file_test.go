@@ -1,0 +1,678 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+const note = "_Opened by a test._"
+
+// newFiling is a fixture for filing from issue 7, which has an ID so that
+// issues can be linked to it.
+func newFiling(t *testing.T, labels ...string) *fixture {
+	t.Helper()
+	f := newFixture(t, labels...)
+	f.s.cfg.Limits.FiledDrafts = 20
+	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design"}
+	f.edit(func(st *ghState) { st.Issue.ID = 7000 })
+	return f
+}
+
+// add puts an issue into the tracker, authored by kindling and open unless it
+// says otherwise.
+func (f *fixture) add(i github.Issue) {
+	f.t.Helper()
+	f.edit(func(st *ghState) {
+		if i.ID == 0 {
+			i.ID = int64(i.Number) * 1000
+		}
+		if i.State == "" {
+			i.State = "open"
+		}
+		if i.User.Login == "" {
+			i.User.Login = "me"
+		}
+		if st.Others == nil {
+			st.Others = map[int]otherIssue{}
+		}
+		st.Others[i.Number] = otherIssue{Issue: i}
+	})
+}
+
+func (f *fixture) addEpic(n int) {
+	f.add(github.Issue{Number: n, Title: fmt.Sprintf("Epic %d about unrelated things", n), Body: "Group of work number " + strconv.Itoa(n), Type: &github.IssueType{Name: typeEpic}})
+}
+
+// fileDrafts files drafts from issue 7.
+func (f *fixture) fileDrafts(drafts ...draft) ([]standing, error) {
+	return f.s.fileDrafts(context.Background(), 7, note, drafts)
+}
+
+func (f *fixture) mustFile(drafts ...draft) []standing {
+	f.t.Helper()
+	got, err := f.fileDrafts(drafts...)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got
+}
+
+// created returns the issues a test opened, by number.
+func (f *fixture) created() []github.Issue {
+	var found []github.Issue
+	for _, i := range f.state().all() {
+		if i.Number >= 100 {
+			found = append(found, i)
+		}
+	}
+	return found
+}
+
+func (f *fixture) writes(route string) int {
+	n := 0
+	for _, w := range f.state().Writes {
+		if w == route {
+			n++
+		}
+	}
+	return n
+}
+
+// commentsOn returns the comments on issue n that hold text.
+func (f *fixture) commentsOn(n int, text string) []string {
+	var found []string
+	for _, c := range f.state().Comments[n] {
+		if strings.Contains(c.Body, text) {
+			found = append(found, c.Body)
+		}
+	}
+	return found
+}
+
+func isRefusal(err error) bool {
+	var r refusal
+	return errors.As(err, &r)
+}
+
+func formBody(what, done string) string {
+	return what + "\n\n**Done when:** " + done + "\n\n**Design:** docs/design/issues.md\n"
+}
+
+// The three drafts below share no words, so none matches another.
+func leaseDraft() draft {
+	return draft{
+		Key: "lease-parser", Title: "Parse the lease file", Kind: draftTask,
+		Body: formBody("Read leases from disk and reject malformed entries before scheduling.", "the lease parser rejects a truncated entry."),
+	}
+}
+
+func tableDraft() draft {
+	return draft{
+		Key: "status-table", Title: "Render the status table", Kind: draftTask,
+		Body: formBody("Print attempts as columns in the terminal with a width limit.", "the table fits eighty columns."),
+	}
+}
+
+func budgetDraft() draft {
+	return draft{
+		Key: "retry-budget", Title: "Bound the retry budget", Kind: draftTask,
+		Body: formBody("Stop retrying a failed upload once the budget is spent.", "an exhausted budget ends the retries."),
+	}
+}
+
+func (f *fixture) parentOf(n int) int { return f.s.gh.ParentOf(f.state().view(n)) }
+
+// Filing under the named parents: an implementation that files every draft
+// under the source's parent leaves the second and third elsewhere, and one that
+// labels an epic without setting its type leaves Type empty.
+func TestFiledUnderNamedParent(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	f.addEpic(30)
+	f.edit(func(st *ghState) { st.Parent = 30 })
+	epic := draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+	second, third := leaseDraft(), tableDraft()
+	second.ParentDraft, third.Parent = 1, 20
+
+	got := f.mustFile(epic, second, third)
+
+	e, a, b := got[0].Issue, got[1].Issue, got[2].Issue
+	st := f.state().view(e.Number)
+	if st.Type == nil || st.Type.Name != typeEpic || !st.HasLabel(labelEpic) {
+		t.Errorf("epic %+v", st)
+	}
+	if f.parentOf(e.Number) != 30 || f.parentOf(a.Number) != e.Number || f.parentOf(b.Number) != 20 {
+		t.Errorf("parents of %d, %d, %d: %d, %d, %d", e.Number, a.Number, b.Number, f.parentOf(e.Number), f.parentOf(a.Number), f.parentOf(b.Number))
+	}
+}
+
+// A draft that names no parent goes under the source's parent, and has none when
+// the source has none.
+func TestFiledUnderSourceParent(t *testing.T) {
+	for name, parent := range map[string]int{"with a parent": 30, "without": 0} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.addEpic(30)
+			f.edit(func(st *ghState) { st.Parent = parent })
+
+			got := f.mustFile(leaseDraft())
+
+			if p := f.parentOf(got[0].Issue.Number); p != parent {
+				t.Errorf("parent = %d, want %d", p, parent)
+			}
+			if got := f.writes("POST issues/30/sub_issues"); got != min(parent, 1) {
+				t.Errorf("%d sub-issue writes", got)
+			}
+		})
+	}
+}
+
+// An epic draft carries the epic type and label, a task the task labels with
+// its areas, and none carries a state label.
+func TestDraftLabels(t *testing.T) {
+	f := newFiling(t)
+	design, spike := tableDraft(), budgetDraft()
+	design.Kind, design.Areas = draftDesign, []string{"area/x"}
+	spike.Kind = draftSpike
+	task := leaseDraft()
+	task.Areas = []string{"area/y", "area/x"}
+
+	got := f.mustFile(task, design, spike)
+
+	for k, want := range [][]string{
+		{"area/x", "area/y", "kind/task", "kindling"},
+		{"area/x", "kind/design"},
+		{"kind/spike"},
+	} {
+		var labels []string
+		for _, l := range f.state().view(got[k].Issue.Number).Labels {
+			labels = append(labels, l.Name)
+		}
+		slices.Sort(labels)
+		if !slices.Equal(labels, want) {
+			t.Errorf("draft %d labels %q, want %q", k+1, labels, want)
+		}
+	}
+}
+
+// Anything but an open epic is refused, with no write: an implementation that
+// accepts any issue as a parent files under a task.
+func TestParentMustBeAnEpic(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 21, Title: "A task", Body: "Just a task"})
+	f.add(github.Issue{Number: 22, Title: "A closed epic", Body: "Done", State: "closed", Type: &github.IssueType{Name: typeEpic}})
+	byDraft, byNumber, closed := tableDraft(), leaseDraft(), budgetDraft()
+	byDraft.ParentDraft = 1
+	byNumber.Parent = 21
+	closed.Parent = 22
+	for name, drafts := range map[string][]draft{
+		"a task draft":   {leaseDraft(), byDraft},
+		"an open task":   {byNumber},
+		"a closed epic":  {closed},
+		"a later draft":  {func() draft { d := leaseDraft(); d.ParentDraft = 2; return d }(), tableDraft()},
+		"both parents":   {func() draft { d := leaseDraft(); d.Parent, d.ParentDraft = 20, 1; return d }()},
+		"a missing epic": {func() draft { d := leaseDraft(); d.Parent = 99; return d }()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.fileDrafts(drafts...)
+			if !isRefusal(err) || len(f.state().Writes) != 0 {
+				t.Errorf("err = %v, writes %q", err, f.state().Writes)
+			}
+		})
+	}
+}
+
+func TestDraftFieldsAreChecked(t *testing.T) {
+	f := newFiling(t)
+	for name, change := range map[string]func(*draft){
+		"empty key":       func(d *draft) { d.Key = "" },
+		"upper-case key":  func(d *draft) { d.Key = "Lease" },
+		"hyphen at start": func(d *draft) { d.Key = "-lease" },
+		"long key":        func(d *draft) { d.Key = strings.Repeat("a", 65) },
+		"two lines":       func(d *draft) { d.Title = "one\ntwo" },
+		"empty title":     func(d *draft) { d.Title = " " },
+		"empty body":      func(d *draft) { d.Body = "\n" },
+		"unknown kind":    func(d *draft) { d.Kind = "bug" },
+		"not an area":     func(d *draft) { d.Areas = []string{"kind/task"} },
+		"later after":     func(d *draft) { d.After = []int{1} },
+		"closed blocker":  func(d *draft) { d.BlockedBy = []int{50} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.add(github.Issue{Number: 50, State: "closed", Title: "gone", Body: "gone"})
+			d := leaseDraft()
+			change(&d)
+			if _, err := f.fileDrafts(d); !isRefusal(err) || len(f.state().Writes) != 0 {
+				t.Errorf("err = %v, writes %q", err, f.state().Writes)
+			}
+		})
+	}
+	t.Run("a repeated key", func(t *testing.T) {
+		a, b := leaseDraft(), tableDraft()
+		b.Key = a.Key
+		if _, err := f.fileDrafts(a, b); !isRefusal(err) || len(f.state().Writes) != 0 {
+			t.Errorf("err = %v, writes %q", err, f.state().Writes)
+		}
+	})
+}
+
+// A failure at any write, whether or not it took effect, and a repeat end with
+// one issue per draft carrying every label, parent and link. An implementation
+// that looks only at open issues or at titles, or that parents and links only
+// in the pass that created the issue, leaves one of them out.
+func TestFilingSurvivesARestart(t *testing.T) {
+	batch := func() []draft {
+		a, b, c := leaseDraft(), tableDraft(), budgetDraft()
+		a.Areas, a.Blocks = []string{"area/a"}, []int{40}
+		b.Areas, b.After, b.Blocks = []string{"area/b"}, []int{1}, []int{40}
+		c.Areas, c.After, c.Blocks, c.BlockedBy = []string{"area/c"}, []int{2}, []int{41}, []int{42}
+		return []draft{a, b, c}
+	}
+	setup := func(t *testing.T) *fixture {
+		f := newFiling(t)
+		f.addEpic(30)
+		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Wait for the first drafts"})
+		f.add(github.Issue{Number: 41, Title: "Forty-one", Body: "Wait for the last draft"})
+		f.add(github.Issue{Number: 42, Title: "Forty-two", Body: "Blocks the last draft"})
+		f.edit(func(st *ghState) { st.Parent = 30 })
+		return f
+	}
+	clean := setup(t)
+	clean.mustFile(batch()...)
+	total := len(clean.state().Writes)
+	if total != 3+3+6 {
+		t.Fatalf("a clean pass made %d writes: %q", total, clean.state().Writes)
+	}
+
+	for at := 1; at <= total; at++ {
+		for _, lost := range []bool{false, true} {
+			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
+				f := setup(t)
+				f.edit(func(st *ghState) { st.FailAt, st.Lost = at, lost })
+				if _, err := f.fileDrafts(batch()...); err == nil {
+					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
+				}
+				got := f.mustFile(batch()...)
+				written := len(f.state().Writes)
+				f.mustFile(batch()...)
+
+				st := f.state()
+				if len(st.Writes) != written {
+					t.Errorf("a third pass wrote %q", st.Writes[written:])
+				}
+				if len(f.created()) != 3 {
+					t.Fatalf("%d issues filed: %+v", len(f.created()), f.created())
+				}
+				for k, area := range []string{"area/a", "area/b", "area/c"} {
+					i := st.view(got[k].Issue.Number)
+					if !i.HasLabel(area) || !i.HasLabel(labelTask) || f.parentOf(i.Number) != 30 {
+						t.Errorf("draft %d: labels %v, parent %d", k+1, i.Labels, f.parentOf(i.Number))
+					}
+				}
+				a, b, c := got[0].Issue.Number, got[1].Issue.Number, got[2].Issue.Number
+				for waiting, blockers := range map[int][]int{40: {a, b}, 41: {c}, b: {a}, c: {b, 42}} {
+					if got := slices.Sorted(slices.Values(st.Edges[waiting])); !slices.Equal(got, slices.Sorted(slices.Values(blockers))) {
+						t.Errorf("#%d blocked by %v, want %v", waiting, got, blockers)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestDuplicateIsNotFiled(t *testing.T) {
+	existing := leaseDraft()
+	existing.Title = "Parse the lease file"
+	for name, tt := range map[string]struct {
+		closedFor time.Duration // 0 for an open match
+		linked    bool
+	}{
+		"an open issue":                {0, true},
+		"an issue closed ten days ago": {10 * 24 * time.Hour, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			i := github.Issue{Number: 50, Title: existing.Title, Body: existing.Body}
+			if tt.closedFor > 0 {
+				closed := time.Now().Add(-tt.closedFor)
+				i.State, i.ClosedAt = "closed", &closed
+			}
+			f.add(i)
+			f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
+			d := leaseDraft()
+			d.Blocks = []int{40}
+
+			first := f.mustFile(d)
+			written := len(f.state().Writes)
+			second := f.mustFile(d)
+
+			st := f.state()
+			if f.writes("POST issues") != 0 || !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 {
+				t.Errorf("standing %+v then %+v, writes %q", first[0], second[0], st.Writes)
+			}
+			if len(st.Writes) != written {
+				t.Errorf("the second pass wrote %q", st.Writes[written:])
+			}
+			comments := f.commentsOn(50, "the lease parser rejects a truncated entry.")
+			if len(comments) != 1 || strings.Contains(comments[0], "**Design:**") {
+				t.Errorf("comments %q", comments)
+			}
+			if blocked := slices.Equal(st.Edges[40], []int{50}); blocked != tt.linked {
+				t.Errorf("#40 blocked by %v, want linked = %v", st.Edges[40], tt.linked)
+			}
+		})
+	}
+
+	t.Run("an earlier draft", func(t *testing.T) {
+		f := newFiling(t)
+		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
+		first, again := leaseDraft(), leaseDraft()
+		again.Key, again.Blocks = "lease-parser-again", []int{40}
+
+		f.mustFile(first, again)
+		got := f.mustFile(first, again)
+
+		st := f.state()
+		if f.writes("POST issues") != 1 || got[0].Matched || !got[1].Matched || got[1].Issue.Number != got[0].Issue.Number {
+			t.Errorf("standing %+v, writes %q", got, st.Writes)
+		}
+		if comments := f.commentsOn(got[0].Issue.Number, "lease-parser-again"); len(comments) != 0 {
+			t.Errorf("the filed issue was also commented on by key: %q", comments)
+		}
+		if n := len(f.commentsOn(got[0].Issue.Number, "A draft of #7 repeats this issue")); n != 1 {
+			t.Errorf("%d comments", n)
+		}
+		if !slices.Equal(st.Edges[40], []int{got[0].Issue.Number}) {
+			t.Errorf("#40 blocked by %v", st.Edges[40])
+		}
+	})
+}
+
+// Only recent closed issues count: an implementation that compares with every
+// closed issue refuses to file again what was fixed long ago.
+func TestOldClosedIssueIsNoMatch(t *testing.T) {
+	f := newFiling(t)
+	d := leaseDraft()
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", ClosedAt: &old})
+
+	got := f.mustFile(d)
+
+	if got[0].Matched || f.writes("POST issues") != 1 {
+		t.Errorf("standing %+v, writes %q", got[0], f.state().Writes)
+	}
+}
+
+// Two issues repeat the draft, the weaker under the draft's parent: that one
+// matches. An implementation that ignores the parent takes the better score.
+func TestSameParentComparedFirst(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(20)
+	stale := draft{
+		Key: "stale", Title: "Reject a stale head after a rebase", Kind: draftTask,
+		Body: formBody("the checker reads the ledger and rejects a stale head after a rebase of internal/control/phase.go", "a stale head is rejected."),
+	}
+	f.add(github.Issue{Number: 51, Title: stale.Title, Body: stale.Body})
+	f.add(github.Issue{Number: 52, Title: "Reject a stale head", Body: "checker ledger head rebase sandbox timeout budget scheduler network harness retries"})
+	f.add(github.Issue{Number: 53, Title: "Other", Body: "render the status line in the terminal"})
+	f.edit(func(st *ghState) { st.Parents = map[int]int{52: 20} })
+	stale.Parent = 20
+
+	got := f.mustFile(stale)
+
+	if !got[0].Matched || got[0].Issue.Number != 52 {
+		t.Errorf("standing %+v", got[0])
+	}
+	stale.Parent = 0
+	f.edit(func(st *ghState) { st.Writes = nil })
+	if got := f.mustFile(stale); got[0].Issue.Number != 51 {
+		t.Errorf("without a parent: standing %+v", got[0])
+	}
+}
+
+// An epic is compared only with epics and a task only with what is not one: an
+// implementation that compares across them matches the task to the epic.
+func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
+	d := leaseDraft()
+	for name, parent := range map[string]int{"under the epic": 21, "under another": 20, "with none": 0} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.addEpic(20)
+			f.add(github.Issue{Number: 21, Title: d.Title, Body: d.Body, Type: &github.IssueType{Name: typeEpic}})
+			f.add(github.Issue{Number: 22, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: labelEpic}}})
+			d.Parent = parent
+
+			got := f.mustFile(d)
+
+			if got[0].Matched || f.writes("POST issues") != 1 {
+				t.Errorf("standing %+v", got[0])
+			}
+		})
+	}
+}
+
+// A draft whose key is on an issue kindling opened files nothing, whatever the
+// issue's state: an implementation that reads only open issues files it again,
+// and one that trusts any author's marker lets an outsider suppress filing.
+func TestKeyAlreadyFiled(t *testing.T) {
+	marker, err := encodeMarker(kindOrigin, origin{For: 7, Key: "lease-parser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := leaseDraft()
+	for name, tt := range map[string]struct {
+		author string
+		state  string
+		filed  bool
+	}{
+		"closed":                  {"me", "closed", false},
+		"open":                    {"me", "open", false},
+		"by another login":        {"someone", "open", true},
+		"by another login closed": {"someone", "closed", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.add(github.Issue{Number: 60, Title: "Something else", Body: "Different words entirely.\n\n" + marker, State: tt.state, User: github.User{Login: tt.author}})
+
+			got := f.mustFile(d)
+
+			if filed := f.writes("POST issues") == 1; filed != tt.filed || (!tt.filed && (got[0].Matched || got[0].Issue.Number != 60)) {
+				t.Errorf("standing %+v, writes %q", got[0], f.state().Writes)
+			}
+			if len(f.state().Comments[60]) != 0 {
+				t.Errorf("comments on #60: %v", f.state().Comments[60])
+			}
+		})
+	}
+	t.Run("another source", func(t *testing.T) {
+		f := newFiling(t)
+		other, _ := encodeMarker(kindOrigin, origin{For: 8, Key: "lease-parser"})
+		f.add(github.Issue{Number: 60, Title: "Something else", Body: "Different words.\n\n" + other})
+		if got := f.mustFile(d); f.writes("POST issues") != 1 || got[0].Matched {
+			t.Errorf("standing %+v", got[0])
+		}
+	})
+}
+
+func (f *fixture) triaged(started time.Time, action, title, body string) Attempt {
+	return Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Started: started, Triage: &Triage{Action: action, Title: title, Body: body, Reason: "needs it"}}
+}
+
+var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)
+
+// Triage filed with a marker that has no key. A replay of the same triage entry
+// finds that issue, though it is closed: an implementation that ignores markers
+// from before keys files it again.
+func TestTriageReplayFindsAnOldFiling(t *testing.T) {
+	f := newFiling(t)
+	old, err := encodeMarker(kindOrigin, struct {
+		For     int       `json:"for"`
+		Started time.Time `json:"started"`
+	}{7, triageStart})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := leaseDraft()
+	f.add(github.Issue{Number: 60, Title: d.Title, Body: d.Body + "\n\n" + old, State: "closed"})
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+
+	f.must()
+
+	st := f.state()
+	if f.writes("POST issues") != 0 || len(f.statements()) != 1 || !st.Issue.HasLabel(labelActionNeeded) || len(st.Edges[7]) != 0 {
+		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
+	}
+	if !strings.Contains(f.statements()[0], "#60") || !strings.Contains(f.statements()[0], "closed") {
+		t.Errorf("statement %q", f.statements()[0])
+	}
+}
+
+// An accepted write is not a link or a parent, so the batch is not reported as
+// filed, and triage records nothing.
+func TestReportedOnlyAfterReadBack(t *testing.T) {
+	t.Run("links", func(t *testing.T) {
+		f := newFiling(t)
+		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits"})
+		f.edit(func(st *ghState) { st.HideEdges = 40 })
+		d := leaseDraft()
+		d.Blocks = []int{40}
+		_, err := f.fileDrafts(d)
+		if err == nil || isRefusal(err) || len(f.state().Hidden[40]) != 1 {
+			t.Errorf("err = %v, hidden %v", err, f.state().Hidden)
+		}
+	})
+	t.Run("parents", func(t *testing.T) {
+		f := newFiling(t)
+		f.addEpic(30)
+		f.edit(func(st *ghState) { st.Parent, st.HideParent = 30, 30 })
+		_, err := f.fileDrafts(leaseDraft())
+		if err == nil || isRefusal(err) || f.writes("POST issues/30/sub_issues") != 1 {
+			t.Errorf("err = %v, writes %q", err, f.state().Writes)
+		}
+	})
+	t.Run("triage", func(t *testing.T) {
+		f := newFiling(t)
+		f.edit(func(st *ghState) { st.HideEdges = 7 })
+		d := leaseDraft()
+		f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+		if err := f.reconcile(); err == nil {
+			t.Fatal("reconcile reported the filing")
+		}
+		if slices.Contains(strings.Fields(f.outcomes()), outcomeDeferred) || len(f.state().Edges[7]) != 0 {
+			t.Errorf("ledger %q, edges %v", f.outcomes(), f.state().Edges)
+		}
+	})
+}
+
+// The bound is checked before any write: an implementation that checks it while
+// filing opens the drafts up to it first.
+func TestBatchOverTheBound(t *testing.T) {
+	f := newFiling(t)
+	f.s.cfg.Limits.FiledDrafts = 2
+	batch := []draft{leaseDraft(), tableDraft(), budgetDraft()}
+
+	if _, err := f.fileDrafts(batch...); !isRefusal(err) || len(f.state().Writes) != 0 {
+		t.Errorf("err = %v, writes %q", err, f.state().Writes)
+	}
+	if got := f.mustFile(batch[:2]...); len(got) != 2 || len(f.created()) != 2 {
+		t.Errorf("a batch at the bound: %d standing, %d filed", len(got), len(f.created()))
+	}
+}
+
+// A triage whose issue would close a cycle through two issues makes the source
+// Action needed and is not linked: an implementation that checks only direct
+// blockers links 7 to 40.
+func TestCycleMakesSourceActionNeeded(t *testing.T) {
+	f := newFiling(t)
+	d := leaseDraft()
+	f.add(github.Issue{Number: 40, Title: d.Title, Body: d.Body})
+	f.add(github.Issue{Number: 41, Title: "Forty-one", Body: "Between"})
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{40: {41}, 41: {7}} })
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+
+	f.must()
+
+	st := f.state()
+	if len(st.Edges[7]) != 0 || !st.Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "cycle") {
+		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
+	}
+	if f.writes("POST issues") != 0 {
+		t.Errorf("writes %q", st.Writes)
+	}
+}
+
+// GitHub can accept the first link without showing it to the next walk.
+func TestCycleThroughAnUnseenWrite(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 8, Title: "Eight", Body: "Between"})
+	f.edit(func(st *ghState) { st.HideEdges = 100 })
+	d := leaseDraft()
+	d.BlockedBy, d.Blocks = []int{8}, []int{8}
+
+	_, err := f.fileDrafts(d)
+
+	st := f.state()
+	if !isRefusal(err) || !slices.Equal(st.Hidden[100], []int{8}) || len(st.Edges[8]) != 0 {
+		t.Errorf("err = %v, hidden %v, edges %v", err, st.Hidden, st.Edges)
+	}
+}
+
+// An open blocker with the number of a local issue but another ID cannot be
+// assumed to have that issue's dependencies, or none.
+func TestEdgeWithAnUncheckableBlocker(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 8, Title: "Eight", Body: "Blocked from elsewhere"})
+	f.add(github.Issue{Number: 9, Title: "Nine", Body: "Local"})
+	f.edit(func(st *ghState) {
+		st.ForeignBlockers = map[int][]github.Issue{8: {{Number: 9, ID: 98765, State: "open"}}}
+	})
+	d := leaseDraft()
+	d.BlockedBy = []int{8}
+
+	_, err := f.fileDrafts(d)
+
+	if !isRefusal(err) || !strings.Contains(err.Error(), "#9 (issue ID 98765)") || f.writes("POST issues/100/dependencies/blocked_by") != 0 {
+		t.Errorf("err = %v, writes %q", err, f.state().Writes)
+	}
+}
+
+// Triage opens its blocker through the operation: an implementation that still
+// opens it itself has no key, no parent and no duplicate check.
+func TestTriageFilesThroughTheOperation(t *testing.T) {
+	f := newFiling(t, "area/x")
+	f.addEpic(30)
+	f.edit(func(st *ghState) { st.Parent = 30 })
+	d := leaseDraft()
+	f.record(f.triaged(triageStart, triageTask, d.Title, d.Body))
+
+	f.must()
+
+	made := f.created()
+	if len(made) != 1 {
+		t.Fatalf("%d issues filed", len(made))
+	}
+	o, err := f.s.originOf(made[0])
+	if err != nil || o == nil || o.For != 7 || o.key() != fmt.Sprintf("triage-%d", triageStart.UnixNano()) {
+		t.Errorf("origin %+v, %v", o, err)
+	}
+	i := f.state().view(made[0].Number)
+	if !i.HasLabel(labelTask) || !i.HasLabel("area/x") || f.parentOf(i.Number) != 30 || !slices.Equal(f.state().Edges[7], []int{i.Number}) {
+		t.Errorf("labels %v, parent %d, edges %v", i.Labels, f.parentOf(i.Number), f.state().Edges)
+	}
+
+	// A second triage that asks for the same work is a duplicate of the issue.
+	f.record(append(f.ledger(), f.triaged(triageStart.Add(time.Hour), triageTask, d.Title, d.Body))...)
+	f.must()
+
+	if len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{made[0].Number}) {
+		t.Errorf("issues filed %d, edges %v, writes %q", len(f.created()), f.state().Edges, f.state().Writes)
+	}
+}

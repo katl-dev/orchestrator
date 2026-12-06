@@ -73,6 +73,8 @@ type Limits struct {
 	// Triages is how many times a blocked issue is triaged before it is
 	// stuck; zero hands every blocked issue to the maintainer.
 	Triages int `toml:"triages"`
+	// FiledDrafts is the most drafts one filing may hold.
+	FiledDrafts int `toml:"filed_drafts"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -141,7 +143,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20},
 		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
@@ -181,7 +183,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 {
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.FiledDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	for _, p := range c.Self.Paths {

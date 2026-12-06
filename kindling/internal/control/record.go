@@ -29,7 +29,8 @@ const (
 	kindReview    = "review"
 	kindPlan      = "plan"
 	kindBlocked   = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
-	kindOrigin    = "origin"    // in the body of an issue triage opened
+	kindOrigin    = "origin"    // in the body of an issue kindling filed from a draft
+	kindDraft     = "draft"     // in the comment on an issue that a draft repeats
 	kindStatement = "statement" // each comment saying what the maintainer must do
 	kindReady     = "ready"     // a pull request comment asking the maintainer to merge
 	// kindClosing marks the comment with which kindling closes an issue it

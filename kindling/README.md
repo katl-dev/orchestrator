@@ -117,8 +117,8 @@ dropped; with the marker, the sub-issue counts once the issues its requirements
 moved to are closed. A parent held by `kindling/skip` or `kindling/action-needed`
 is left alone. An issue blocked by a parent waits until it closes, and a parent's
 blockers hold its sub-issues; the status of a waiting issue names an open
-sub-issue of its blocking parent that kindling will never work. Kindling writes
-no sub-issue link yet, since no path splits an issue or files its parts. The
+sub-issue of its blocking parent that kindling will never work. Kindling puts the
+issues it files under their parents, as [Filing](#filing) says. The
 rules are in [issues.md](../docs/design/issues.md#sub-issues).
 
 ### Which issue takes a slot
@@ -202,14 +202,47 @@ the build caches visible.
 
 The triager reads why an issue stopped and decides what unblocks it: try again,
 wait for an open issue, open a task or a design issue, or hand it to you.
-Kindling carries the decision out: it opens the issue and records it as
-blocking this one. The issue waits, and continues with a fresh attempt
+Kindling carries the decision out: it files the issue through the filing
+operation below, which records it as blocking this one, and uses an issue the
+request repeats instead of opening another. The issue waits, and continues with a fresh attempt
 allowance when the blocker closes. One comment on the issue says what blocks
 it. An issue is triaged at most `limits.triages` times between your releases,
 and an issue triage opened is not triaged itself.
 
+### Filing
+
+Every issue kindling opens goes through one operation, triage's included. A
+draft has a title, a body in this repository's form, a kind (task, design,
+spike or epic), `area/*` labels, a parent, and what it waits on and what waits
+on it.
+
+Each draft has a key that its drafting role gives it, and the filed issue carries
+it in a hidden marker. A draft whose key is already on an issue kindling opened,
+open or closed, files nothing, so a repeated pass files each draft once. A draft
+that repeats an admitted issue, open or closed within the last 30 days, or an
+earlier draft of the same batch, is not filed: that issue stands for it, gets the
+links the draft needed, and gets one comment giving the draft's Done-when.
+Kindling takes every strong match as a duplicate and asks no model, so a wrong
+match shows as that comment on an issue the source now waits for. Issues under
+the draft's parent are compared first, and an epic is compared only with epics.
+
+A draft may name an open epic, or an earlier epic draft, as its parent. One that
+names none becomes a sub-issue of the source's parent when the source has one. An
+epic is filed with the issue type Epic. A filed issue that someone moved to
+another parent keeps it. Drafts are filed in order, then linked as blocked by what
+they wait on; no link is removed, and a link that would close a cycle makes the
+source Action needed. Every parent and link is read back before the batch counts
+as filed, since an accepted write is not proof, and a pass that stops partway is
+repeated safely.
+
+A batch over `limits.filed_drafts` (20), a malformed draft, and a parent or link
+that is not an open issue of the right kind are refused before anything is
+filed, and the source becomes Action needed with the reason. When the issue that
+stands for triage's request is closed, it unblocks nothing, and the source
+becomes Action needed too.
+
 [docs/design/issues.md](../docs/design/issues.md) describes these states. Of its
-implementation plan kindling has steps 1 and 2; the typed need, intake and the
+implementation plan kindling has steps 1, 2, 8 and 9; the typed need and the
 rest are not implemented.
 
 ## Known gaps

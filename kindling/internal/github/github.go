@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,8 +75,35 @@ type Issue struct {
 	// SubIssues counts the issue's sub-issues; an issue with any is a parent.
 	SubIssues SubIssuesSummary `json:"sub_issues_summary"`
 	// Parent is the number of the issue's parent, 0 for none. Only GraphQL
-	// reads set it.
+	// reads set it; ParentOf reads either.
 	Parent int `json:"-"`
+	// ParentURL is the API URL of the issue's parent, empty for none. Only REST
+	// reads set it.
+	ParentURL string     `json:"parent_issue_url"`
+	ClosedAt  *time.Time `json:"closed_at"`
+	// Type is the issue's type, nil for an issue without one.
+	Type *IssueType `json:"type"`
+}
+
+type IssueType struct {
+	Name string `json:"name"`
+}
+
+// ParentOf returns the number of i's parent, 0 for none and for a parent in
+// another repository.
+func (c *Client) ParentOf(i Issue) int {
+	if i.Parent != 0 {
+		return i.Parent
+	}
+	_, tail, ok := strings.Cut(i.ParentURL, "/repos/"+c.Repo+"/issues/")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(tail)
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 type SubIssuesSummary struct {
@@ -345,10 +374,29 @@ func (c *Client) AddBlockedBy(ctx context.Context, n int, blocker int64) error {
 	return err
 }
 
-// CreateIssue opens an issue. It is not safe to repeat by itself: a caller
-// detects a repeat by listing the open issues first.
-func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string) (Issue, error) {
-	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/issues", map[string]any{"title": title, "body": body, "labels": labels})
+// AddSubIssue makes the issue with ID child a sub-issue of parent. GitHub
+// refuses a child that already has a parent, so callers read the parent first.
+func (c *Client) AddSubIssue(ctx context.Context, parent int, child int64) error {
+	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/sub_issues", c.Repo, parent), map[string]any{"sub_issue_id": child})
+	return err
+}
+
+// IsNotFound reports whether a request failed because what it names does not
+// exist or was deleted.
+func IsNotFound(err error) bool {
+	var e *api.HTTPError
+	return errors.As(err, &e) && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone)
+}
+
+// CreateIssue opens an issue, of issue type typ when it is not empty. It is not
+// safe to repeat by itself: a caller detects a repeat by listing the issues
+// first.
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, typ string) (Issue, error) {
+	req := map[string]any{"title": title, "body": body, "labels": labels}
+	if typ != "" {
+		req["type"] = typ
+	}
+	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/issues", req)
 	if err != nil {
 		return Issue{}, err
 	}

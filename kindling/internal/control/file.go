@@ -1,0 +1,551 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// origin marks an issue kindling filed, and identifies the draft it was filed
+// for: the issue or pull request the draft came from, and the key its drafting
+// role gave it. Triage once wrote Started in place of a key; key derives the
+// key from it.
+type origin struct {
+	For     int       `json:"for"`
+	Key     string    `json:"key,omitempty"`
+	Started time.Time `json:"started,omitzero"`
+}
+
+func (o origin) key() string {
+	if o.Key != "" {
+		return o.Key
+	}
+	return fmt.Sprintf("triage-%d", o.Started.UnixNano())
+}
+
+const (
+	draftTask   = "task"
+	draftDesign = "design"
+	draftSpike  = "spike"
+	draftEpic   = "epic"
+
+	labelTask  = "kind/task"
+	labelSpike = "kind/spike"
+	labelEpic  = "kind/epic"
+
+	// typeEpic is the issue type of an epic.
+	typeEpic = "Epic"
+
+	labelDuplicate = "duplicate"
+
+	// recentlyClosed is how long a closed issue still counts as a duplicate of
+	// a draft: an older fix would otherwise stop its own regression from being
+	// filed.
+	recentlyClosed = 30 * 24 * time.Hour
+
+	maxKey = 64
+)
+
+var keyRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// draft is one issue to file.
+type draft struct {
+	Key         string   // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
+	Title       string   // one line, not empty
+	Body        string   // not empty
+	Kind        string   // task, design, spike or epic
+	Areas       []string // each area/<name>
+	Parent      int      // an open epic by number, or 0
+	ParentDraft int      // one-based index of an earlier draft of kind epic, or 0; not with Parent
+	After       []int    // one-based indexes of earlier drafts it waits on
+	BlockedBy   []int    // open issues it waits on
+	Blocks      []int    // open issues that wait on it
+}
+
+// standing is the issue that stands for a draft.
+type standing struct {
+	Issue   github.Issue
+	Matched bool // an existing issue stands for the draft; nothing was filed
+}
+
+// refusal is a step of filing that no retry can carry out. Its caller makes the
+// source issue Action needed with it.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+// isEpic reports whether i is an epic: its type says so, or it has no type and
+// carries the epic label.
+func isEpic(i github.Issue) bool {
+	if i.Type != nil {
+		return i.Type.Name == typeEpic
+	}
+	return i.HasLabel(labelEpic)
+}
+
+// openIssueByNumber returns issue n, or in problem why it is not an open issue
+// of the repository. An error means that is unknown.
+func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue, problem string, err error) {
+	if i, err = s.gh.Issue(ctx, n); github.IsNotFound(err) {
+		return i, fmt.Sprintf("#%d does not exist.", n), nil
+	} else if err != nil {
+		return i, "", err
+	}
+	if i.State != "open" || i.PullRequest != nil {
+		problem = fmt.Sprintf("#%d is not an open issue.", n)
+	}
+	return i, problem, nil
+}
+
+// originOf returns the origin of an issue kindling opened, or nil.
+func (s *Kindling) originOf(i github.Issue) (*origin, error) {
+	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.self, kindOrigin)
+}
+
+// fileDrafts files the drafts of source, and returns in draft order the issue
+// that stands for each. A draft whose key is already on an issue kindling
+// opened files nothing, and neither does one that repeats an issue: the issue it
+// repeats stands for it and gets the draft's links and its Done-when in a
+// comment. Drafts are filed in order, put under their parents and then linked,
+// and every parent and link is read back before the call returns without error.
+// No link is removed.
+//
+// A refusal means no retry can carry the batch out. Any other error is retried
+// by repeating the call, which is safe: each step looks for its own earlier
+// effect first, and the corpus each draft is compared with does not depend on
+// what an earlier pass filed.
+func (s *Kindling) fileDrafts(ctx context.Context, source int, note string, drafts []draft) ([]standing, error) {
+	if len(drafts) == 0 {
+		return nil, nil
+	}
+	external, err := s.checkDrafts(ctx, source, drafts)
+	if err != nil {
+		return nil, err
+	}
+
+	all, err := s.gh.Items(ctx, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	known := map[int]github.Issue{}
+	for _, i := range all {
+		if i.PullRequest == nil {
+			known[i.Number] = i
+		}
+	}
+	filedFor := s.filedFor(source, known)
+	batch := map[string]bool{}
+	for _, d := range drafts {
+		batch[d.Key] = true
+	}
+	// parents holds each issue's parent as the corpus groups by it. An issue
+	// filed for a draft here has the parent the draft resolved to, whether or not
+	// it has been put there yet.
+	parents := map[int]int{}
+	for n, i := range known {
+		parents[n] = s.gh.ParentOf(i)
+	}
+	sourceParent := parents[source]
+
+	stood := make([]standing, len(drafts))
+	resolved := make([]*github.Issue, len(drafts))
+	var earlier []github.Issue // the issues filed for earlier drafts
+	now := time.Now()
+	for k, d := range drafts {
+		switch {
+		case d.Parent != 0:
+			p := external[d.Parent]
+			resolved[k] = &p
+		case d.ParentDraft != 0:
+			p := stood[d.ParentDraft-1].Issue
+			resolved[k] = &p
+		case sourceParent != 0:
+			p, ok := known[sourceParent]
+			if !ok {
+				if p, _, err = s.openIssueByNumber(ctx, sourceParent); err != nil {
+					return nil, err
+				}
+			}
+			resolved[k] = &p
+		}
+		parent := 0
+		if resolved[k] != nil {
+			parent = resolved[k].Number
+		}
+
+		if i, ok := filedFor[d.Key]; ok {
+			stood[k] = standing{Issue: i}
+			parents[i.Number] = parent
+			earlier = append(earlier, i)
+			continue
+		}
+
+		corpus := map[int]issues.Text{}
+		for _, i := range all {
+			if s.comparableTo(i, d, source, parent, now) && !s.ownedByBatch(i, source, batch) {
+				corpus[i.Number] = issueText(i)
+			}
+		}
+		for _, i := range earlier {
+			if isEpic(i) == (d.Kind == draftEpic) {
+				corpus[i.Number] = issueText(i)
+			}
+		}
+		near := func(n int) bool { return parent != 0 && parents[n] == parent }
+		if m, ok := issues.Duplicate(issues.Text{Title: d.Title, Body: d.Body}, corpus, near); ok {
+			matched, ok := known[m.Number]
+			if !ok { // filed for an earlier draft of this batch
+				matched = earlier[slices.IndexFunc(earlier, func(i github.Issue) bool { return i.Number == m.Number })]
+			}
+			if err := s.commentDraft(ctx, source, d, matched); err != nil {
+				return nil, err
+			}
+			stood[k] = standing{Issue: matched, Matched: true}
+			continue
+		}
+
+		i, err := s.createDraft(ctx, source, note, d)
+		if err != nil {
+			return nil, err
+		}
+		stood[k] = standing{Issue: i}
+		parents[i.Number] = parent
+		earlier = append(earlier, i)
+	}
+
+	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
+		return nil, err
+	}
+	if err := s.linkDrafts(ctx, drafts, stood, external); err != nil {
+		return nil, err
+	}
+	return stood, nil
+}
+
+// checkDrafts refuses a batch that cannot be filed, before any write. It returns
+// the open issues the drafts name.
+func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error) {
+	if len(drafts) > s.cfg.Limits.FiledDrafts {
+		return nil, refusal(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), s.cfg.Limits.FiledDrafts))
+	}
+	external := map[int]github.Issue{}
+	read := func(what string, n int, epic bool) error {
+		i, ok := external[n]
+		if !ok {
+			var problem string
+			var err error
+			if i, problem, err = s.openIssueByNumber(ctx, n); err != nil {
+				return err
+			} else if problem != "" {
+				return refusal(what + ": " + problem)
+			}
+			external[n] = i
+		}
+		if epic && !isEpic(i) {
+			return refusal(fmt.Sprintf("%s: #%d is not an epic.", what, n))
+		}
+		return nil
+	}
+
+	keys := map[string]bool{}
+	for k, d := range drafts {
+		what := func(field string) string { return fmt.Sprintf("draft %d (%q), %s", k+1, d.Key, field) }
+		bad := func(field, format string, args ...any) error {
+			return refusal(what(field) + ": " + fmt.Sprintf(format, args...))
+		}
+		switch {
+		case !keyRE.MatchString(d.Key) || len(d.Key) > maxKey:
+			return nil, bad("key", "must be lower-case words joined by hyphens, at most %d characters", maxKey)
+		case keys[d.Key]:
+			return nil, bad("key", "is used by an earlier draft")
+		case strings.TrimSpace(d.Title) == "" || strings.ContainsFunc(d.Title, unicode.IsControl):
+			return nil, bad("title", "must be one line and not empty")
+		case strings.TrimSpace(d.Body) == "":
+			return nil, bad("body", "must not be empty")
+		case !slices.Contains([]string{draftTask, draftDesign, draftSpike, draftEpic}, d.Kind):
+			return nil, bad("kind", "%q is not task, design, spike or epic", d.Kind)
+		case d.Parent != 0 && d.ParentDraft != 0:
+			return nil, bad("parent", "names both an issue and a draft")
+		case d.ParentDraft < 0 || d.ParentDraft > k:
+			return nil, bad("parent_draft", "%d is not an earlier draft", d.ParentDraft)
+		case d.ParentDraft != 0 && drafts[d.ParentDraft-1].Kind != draftEpic:
+			return nil, bad("parent_draft", "draft %d is not an epic", d.ParentDraft)
+		}
+		keys[d.Key] = true
+		for _, a := range d.Areas {
+			name, ok := strings.CutPrefix(a, "area/")
+			if !ok || name == "" || strings.Contains(a, ",") || strings.ContainsFunc(a, unicode.IsControl) {
+				return nil, bad("areas", "%q is not an area/* label", a)
+			}
+		}
+		for _, a := range d.After {
+			if a < 1 || a > k {
+				return nil, bad("after", "%d is not an earlier draft", a)
+			}
+		}
+		if d.Parent != 0 {
+			if err := read(what("parent"), d.Parent, true); err != nil {
+				return nil, err
+			}
+		}
+		for _, n := range d.BlockedBy {
+			if err := read(what("blocked_by"), n, false); err != nil {
+				return nil, err
+			}
+		}
+		for _, n := range d.Blocks {
+			if err := read(what("blocks"), n, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return external, nil
+}
+
+// filedFor returns the issue kindling opened for each draft key of source, open
+// or closed. A marker only counts in an issue kindling itself authored. When a
+// race left two, the earlier one stands.
+func (s *Kindling) filedFor(source int, known map[int]github.Issue) map[string]github.Issue {
+	found := map[string]github.Issue{}
+	for _, i := range known {
+		if i.User.Login != s.self {
+			continue
+		}
+		// An unreadable marker cannot be one kindling wrote, and must not stop
+		// every other filing.
+		o, err := s.originOf(i)
+		if err != nil || o == nil || o.For != source {
+			continue
+		}
+		if have, ok := found[o.key()]; !ok || i.Number < have.Number {
+			found[o.key()] = i
+		}
+	}
+	return found
+}
+
+// comparableTo reports whether issue i may be compared with draft d: an admitted
+// author's, open or recently closed, of the same epic-ness, and neither the
+// source nor the draft's parent.
+func (s *Kindling) comparableTo(i github.Issue, d draft, source, parent int, now time.Time) bool {
+	switch {
+	case i.PullRequest != nil, i.Number == source, i.Number == parent:
+		return false
+	case i.User.Login != s.self && !slices.Contains(s.authors, i.User.Login):
+		return false
+	case i.State != "open" && (i.ClosedAt == nil || now.Sub(*i.ClosedAt) > recentlyClosed):
+		return false
+	}
+	return isEpic(i) == (d.Kind == draftEpic)
+}
+
+// ownedByBatch reports whether i was filed for a draft of this batch. Leaving
+// those out and adding the ones filed so far back in draft order gives a
+// repeated pass the corpus each draft had the first time.
+func (s *Kindling) ownedByBatch(i github.Issue, source int, batch map[string]bool) bool {
+	if i.User.Login != s.self {
+		return false
+	}
+	o, err := s.originOf(i)
+	return err == nil && o != nil && o.For == source && batch[o.key()]
+}
+
+func issueText(i github.Issue) issues.Text {
+	return issues.Text{Title: i.Title, Body: stripMarkers(i.Body)}
+}
+
+// commentDraft gives the issue that repeats draft d the draft's Done-when. The
+// comment is upserted under a marker holding the draft's key, so a repeat finds
+// it and writes nothing.
+func (s *Kindling) commentDraft(ctx context.Context, source int, d draft, on github.Issue) error {
+	marker, err := encodeMarker(kindDraft, origin{For: source, Key: d.Key})
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n%s\n\n%s\n", source, neutralise(oneLine(d.Title, 200)), neutralise(doneWhen(d.Body)), marker)
+	return s.gh.UpsertComment(ctx, on.Number, s.self, marker, body)
+}
+
+// doneWhen returns the text of a body from its Done-when heading up to the
+// design line, or the whole body when it has no Done-when.
+func doneWhen(body string) string {
+	_, rest, found := strings.Cut("\n"+body, "\n**Done when:**")
+	if !found {
+		return strings.TrimSpace(body)
+	}
+	rest, _, _ = strings.Cut(rest, "\n**Design:**")
+	return "**Done when:**" + strings.TrimRight(rest, " \t\n")
+}
+
+// createDraft opens the issue for d. A repeat is detected by the next pass,
+// which finds the origin marker in the issue kindling authored.
+func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft) (github.Issue, error) {
+	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.Key})
+	if err != nil {
+		return github.Issue{}, err
+	}
+	var labels []string
+	typ := ""
+	switch d.Kind {
+	case draftTask:
+		labels = append([]string{labelTask}, s.cfg.Issues.Labels...)
+	case draftDesign:
+		labels = []string{s.cfg.Issues.DesignLabel}
+	case draftSpike:
+		labels = []string{labelSpike}
+	case draftEpic:
+		labels, typ = []string{labelEpic}, typeEpic
+	}
+	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
+		return l == labelActionNeeded || l == labelStuck || l == labelDuplicate
+	})
+	slices.Sort(labels)
+	labels = slices.Compact(labels)
+	text := fmt.Sprintf("%s\n\n%s\n\n%s\n", neutralise(d.Body), note, marker)
+	return s.gh.CreateIssue(ctx, neutralise(oneLine(d.Title, 200)), text, labels, typ)
+}
+
+// putUnderParents makes each issue filed for a draft a sub-issue of the parent
+// the draft resolved to, and reads each one it added back. An issue that
+// already has a parent keeps it, since someone placed it there, and a matched
+// issue is not changed.
+func (s *Kindling) putUnderParents(ctx context.Context, stood []standing, resolved []*github.Issue, known map[int]github.Issue) error {
+	type placement struct{ child, parent int }
+	var added []placement
+	for k, st := range stood {
+		parent := resolved[k]
+		if st.Matched || parent == nil || parent.Number == st.Issue.Number {
+			continue
+		}
+		// An issue the pass created is not in known, and has no parent yet. A
+		// repeat finds the parent GitHub already records and adds nothing.
+		if listed, ok := known[st.Issue.Number]; ok && s.gh.ParentOf(listed) != 0 {
+			continue
+		}
+		if err := s.gh.AddSubIssue(ctx, parent.Number, st.Issue.ID); err != nil {
+			return err
+		}
+		added = append(added, placement{st.Issue.Number, parent.Number})
+	}
+	// An accepted write is not proof of a parent.
+	for _, p := range added {
+		i, err := s.gh.Issue(ctx, p.child)
+		if err != nil {
+			return err
+		}
+		if got := s.gh.ParentOf(i); got != p.parent {
+			return fmt.Errorf("#%d is not yet recorded as a sub-issue of #%d", p.child, p.parent)
+		}
+	}
+	return nil
+}
+
+// link records that waiting is blocked by blocker.
+type link struct{ waiting, blocker github.Issue }
+
+// linkDrafts records what each draft waits on and what waits on it, and reads
+// every link back. A link with a closed issue at either end blocks nothing and
+// is dropped, and so is one from an issue to itself, which a match can produce.
+func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []standing, external map[int]github.Issue) error {
+	var links []link
+	for k, d := range drafts {
+		this := stood[k].Issue
+		for _, a := range d.After {
+			links = append(links, link{this, stood[a-1].Issue})
+		}
+		for _, n := range d.BlockedBy {
+			links = append(links, link{this, external[n]})
+		}
+		for _, n := range d.Blocks {
+			links = append(links, link{external[n], this})
+		}
+	}
+	links = slices.DeleteFunc(links, func(l link) bool {
+		return l.waiting.Number == l.blocker.Number || l.waiting.State != "open" || l.blocker.State != "open"
+	})
+	seen := map[[2]int]bool{}
+	links = slices.DeleteFunc(links, func(l link) bool {
+		key := [2]int{l.waiting.Number, l.blocker.Number}
+		repeat := seen[key]
+		seen[key] = true
+		return repeat
+	})
+
+	prior := map[int64][]github.Issue{}
+	for _, l := range links {
+		if err := s.addLink(ctx, l, prior); err != nil {
+			return err
+		}
+		// GitHub may not show an earlier write to the next reachability walk.
+		prior[l.waiting.ID] = append(prior[l.waiting.ID], l.blocker)
+	}
+	// An accepted write is not proof of a link.
+	for _, l := range links {
+		linked, err := s.linked(ctx, l)
+		if err != nil {
+			return err
+		}
+		if !linked {
+			return fmt.Errorf("#%d is not yet recorded as blocked by #%d", l.waiting.Number, l.blocker.Number)
+		}
+	}
+	return nil
+}
+
+// linked reports whether GitHub records l. Issue IDs are compared, since a
+// blocker may be another repository's issue with the same number.
+func (s *Kindling) linked(ctx context.Context, l link) (bool, error) {
+	blockers, err := s.gh.BlockedBy(ctx, l.waiting.Number)
+	return slices.ContainsFunc(blockers, func(b github.Issue) bool { return b.ID == l.blocker.ID }), err
+}
+
+// addLink records l unless GitHub already does, which detects a repeat, and
+// refuses a link that would close a cycle.
+func (s *Kindling) addLink(ctx context.Context, l link, prior map[int64][]github.Issue) error {
+	if linked, err := s.linked(ctx, l); err != nil || linked {
+		return err
+	}
+	what := fmt.Sprintf("#%d cannot be recorded as blocked by #%d", l.waiting.Number, l.blocker.Number)
+	cycle, err := s.reaches(ctx, l.blocker, l.waiting, prior)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if cycle {
+		return refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d", what, l.blocker.Number, l.waiting.Number))
+	}
+	return s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID)
+}
+
+// reaches walks the open blockers of from, including earlier batch links.
+func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior map[int64][]github.Issue) (bool, error) {
+	byID := map[int64]github.Issue{from.ID: from}
+	return issues.Reaches(from.ID, target.ID, func(id int64) ([]int64, error) {
+		i := byID[id]
+		if id != from.ID {
+			here, err := s.gh.Issue(ctx, i.Number)
+			if err != nil && !github.IsNotFound(err) {
+				return nil, err
+			}
+			if err != nil || here.ID != id {
+				return nil, refusal(fmt.Sprintf("cannot check the open blockers of #%d (issue ID %d) in this repository", i.Number, id))
+			}
+		}
+		blockers, err := s.openBlockers(ctx, i.Number)
+		if err != nil {
+			return nil, err
+		}
+		var ids []int64
+		for _, b := range slices.Concat(blockers, prior[id]) {
+			ids = append(ids, b.ID)
+			byID[b.ID] = b
+		}
+		return ids, nil
+	})
+}
