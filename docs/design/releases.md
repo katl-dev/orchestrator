@@ -4,7 +4,7 @@ Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
 This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
 
-A target repository that configures no release tooling, as this repository does while kindling develops it, runs none of this: the Scope controller admits selected issues by rank and nothing is released.
+A target repository that configures no release tooling, as this repository does, runs none of this: the Scope controller admits selected issues by rank and nothing is released.
 
 ## Requirement
 
@@ -29,7 +29,7 @@ The requirement is stated independently of the earlier designs.
 An action needs the maintainer's authority when, and only when, one of these holds.
 
 1. **It cannot be undone from the repository.** Once it is taken, no later change, release or edit removes its effect, so the orchestrator could not correct its own mistake.
-2. **It exceeds a limit the maintainer set.** The limits are spend, attempts, the release limits of [Bounds](#bounds), the direction that the north star's protected sections and the designs' stated requirements fix, and the orchestrator's own authority: changes to kindling and to role templates.
+2. **It exceeds a limit the maintainer set.** The limits are spend, attempts, the release limits of [Bounds](#bounds), the direction that the north star's protected sections and the designs' stated requirements fix, and the orchestrator's own authority: changes to its own paths, role templates included.
 3. **It needs authority or access the orchestrator was not given.** A credential, something outside the repository, the orchestrator's own installation, and trust in text that an account not on the maintainer's list wrote.
 
 Reaching a limit escalates only where the work cannot go on within it. Where a rule can stop, defer or abandon the work instead, as it does for most of the limits in [Bounds](#bounds), the rule does, and nothing escalates.
@@ -47,7 +47,7 @@ Nothing else escalates, however consequential. Consequence is bounded by evidenc
 | Publishing a security advisory | 1 | The App updates the draft advisory that a final release resolves, as the target's tooling does, and a notification links it. The maintainer publishes it from the advisory's page, or closes it. The App never publishes one | That advisory. The release has shipped and the next cycle runs |
 | Merging a change to a protected section of the north star | 2, direction | Action needed on the pull request with the changed text quoted; removing the label approves that head ([issues.md](issues.md#design-issues)) | That pull request and what waits on its issue |
 | A choice that changes the north star or a stated requirement | 2, direction | A `maintainer` need: Action needed with the options and a recommendation ([issues.md](issues.md#the-maintainer-need)) | That issue and what waits on it |
-| Merging a change to kindling or to a role template | 2, the orchestrator's authority | The maintainer merges it ([issues.md](issues.md#changes-to-kindling-are-merged-by-the-maintainer), [roles.md](roles.md#changing-a-template)) | That pull request |
+| Merging a change to the orchestrator's own paths, role templates included | 2, the orchestrator's authority | The maintainer merges it ([issues.md](issues.md#the-maintainer-merges-them), [roles.md](roles.md#changing-a-template)) | That pull request |
 | A WorkItem at its spend cap | 2, spend | Action needed in the spend category. Removing the label releases the item, and its spend counts afresh from the release | That item |
 | Spent attempts and triages, or a mechanical cause | 2, attempts | Action needed with the triager's statement or a fixed one ([issues.md](issues.md#triage)) | That item |
 | Two releases abandoned in a row | 2, releases | Action needed on the next release's issue ([Abandoning a version](#abandoning-a-version)) | That release's cut. Work on its issues continues |
@@ -55,7 +55,7 @@ Nothing else escalates, however consequential. Consequence is bounded by evidenc
 | Waiting work that no registered runner can take | 3, installation | A notification, since no issue owns it ([human-interface.md](human-interface.md)) | That work |
 | Vouching for an issue from an account that is not trusted | 3, trust | Nothing is sent. The issue is listed as waiting ([Outside issues](#outside-issues)) | That issue |
 
-An **Approval** is an escalation that authorises one action: publishing an advisory, or merging a head that changes a protected section. Every other row is a hold on an item. Approvals and holds appear on GitHub as [Action needed](issues.md#action-needed), with four exceptions: the advisory, whose content must stay private until it is published; a change to kindling or a role template, which waits as `kindling/maintainer-merge` shows; the runner row, which has no issue; and an outside issue, which simply stays unadmitted.
+An **Approval** is an escalation that authorises one action: publishing an advisory, or merging a head that changes a protected section. Every other row is a hold on an item. Approvals and holds appear on GitHub as [Action needed](issues.md#action-needed), with four exceptions: the advisory, whose content must stay private until it is published; a change to the orchestrator's own paths, which waits as `kindling/maintainer-merge` shows; the runner row, which has no issue; and an outside issue, which simply stays unadmitted.
 
 ### What replaces each gate
 
@@ -129,7 +129,7 @@ The north star and the designs are in its checkout.
 
 **What code does with it.** It validates the result, with the agent layer's one repair turn: each issue is one of the candidates, none repeats, and their number is within capacity. It files the drafts through [intake](issues.md#filing-an-issue), which may resolve each to an existing issue. It then completes the plan without asking anyone: every issue the maintainer put in the milestone and every candidate at the top priority are added where the planner left them out, after the planner's issues and in rank order; every open blocker of a planned issue is placed before it, as a design issue or spike that blocks selected work already is ([issues.md](issues.md#design-issues)); and the plan is cut to capacity from its tail, never dropping an issue the maintainer placed or one at the top priority. Finally it sets each issue's milestone and writes the release issue's body: the order, rendered from the Issue references, and the summary under a heading. The Scope controller's plan order is that body.
 
-**Default.** When the planner stops, or its result is still invalid after repair, code plans alone: the candidates in rank order, as kindling ranks ready issues ([issues.md](issues.md)), completed and cut as above. A release never waits for a model.
+**Default.** When the planner stops, or its result is still invalid after repair, code plans alone: the candidates in rank order ([issues.md](issues.md#states)), completed and cut as above. A release never waits for a model.
 
 **Re-planning.** A comment the maintainer adds to the release issue before the cut runs the planner again with that comment in its brief, at most `release.replans` times per release (three to start). The new plan replaces the order and the issues the App placed in the milestone. An issue the maintainer placed stays, and so does one whose work has started, since a lane never interrupts work. Past the limit, the maintainer's comments reach the next release's planner.
 
