@@ -1,6 +1,6 @@
 // Package control is kindling's control loop: it observes each selected issue
-// on GitHub, derives one next step, takes it and requeues. Models are called
-// only inside jobs.
+// through GitHub and the store, derives one next step, takes it and requeues.
+// Models are called only inside jobs.
 package control
 
 import (
@@ -20,7 +20,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
@@ -36,6 +35,7 @@ type Kindling struct {
 	review, recheck func(ctx context.Context, o observed, profile string) error
 	cfg             *config.Config
 	gh              *github.Client
+	store           *issueStore
 	ws              *workspace
 	harnesses       map[string]agent.Harness
 	log             *slog.Logger
@@ -111,6 +111,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 	s := &Kindling{
 		cfg:       cfg,
 		gh:        gh,
+		store:     newIssueStore(cfg.StateDir),
 		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
 		harnesses: harnesses,
 		log:       log,
@@ -162,16 +163,16 @@ func (s *Kindling) Drain() {
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
 func (s *Kindling) Run(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(s.cfg.StateDir, "kindling.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := lockState(s.cfg.StateDir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another kindling holds %s: %w", lock.Name(), err)
+	if err := s.store.open(s.cfg.Repo); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
+		return err
 	}
 
 	if s.self, err = s.gh.Self(ctx); err != nil {
@@ -232,7 +233,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 // finish waits for the jobs in flight. After a drain they complete. After the
 // hard stop their children are killed, so they end at once, and a job that
 // ignores its context is abandoned after a grace period; the next run
-// recovers whatever a job left half done from GitHub.
+// recovers whatever a job left half done from GitHub and the store.
 func (s *Kindling) finish(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() { s.jobs.Wait(); close(done) }()
@@ -535,6 +536,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	s.mu.Unlock()
 
+	if err := s.publishPending(ctx, n); err != nil {
+		return err
+	}
 	o, err := s.observe(ctx, n)
 	if err != nil {
 		return err
@@ -716,7 +720,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 			s.grantLocked()
 		}
 		// A draining kindling takes no further step, so nothing is requeued;
-		// the next run reads the issue's state from GitHub.
+		// the next run reads the issue's state from GitHub and the store.
 		if s.draining {
 			return
 		}
@@ -801,7 +805,7 @@ func (s *Kindling) requeueWaitingLocked() {
 	s.waiting = map[int]bool{}
 }
 
-// observe reads everything derive needs from GitHub.
+// observe reads everything derive needs from GitHub and one local issue snapshot.
 func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	var o observed
 	v, err := s.gh.Observe(ctx, n, branchName(n))
@@ -813,29 +817,24 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
 		o.author = config.RoleDesigner
 	}
-	if o.ledger, err = readLedger(v.Comments, s.self); err != nil {
+	doc, err := s.store.load(n)
+	if err != nil {
 		return o, err
 	}
+	o.ledger = doc.Ledger
 	var planned *Attempt
 	o.replan, planned = o.ledger.replan()
 	switch {
 	case o.replan == nil:
-		o.plan, err = latestPlan(v.Comments, s.self)
+		o.plan = doc.latestPlan()
 	case planned != nil:
-		o.plan, err = latestPlan(v.Comments, s.self, planned.Started)
-	}
-	if err != nil {
-		return o, err
+		o.plan = doc.latestPlan(planned.Started)
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	if o.design() {
-		if o.drafts, err = s.draftsInForce(v.Comments, o.ledger); err != nil {
-			return o, err
-		}
+		o.drafts = doc.draftsInForce()
 	} else if !o.applyingPlan() {
-		if o.followUps, err = s.followUpsInForce(v.Comments, o.ledger); err != nil {
-			return o, err
-		}
+		o.followUps = doc.followUpsInForce()
 	}
 	pr := v.PR
 	if pr == nil || !pr.Merged {
@@ -860,22 +859,19 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 			return o, err
 		}
 	}
-	prComments := v.PRComments
-	reviews, err := findMarkers[Review](prComments, s.self, kindReview)
-	if err != nil {
-		return o, err
+	if pr == nil {
+		return o, nil
 	}
-	if len(reviews) > 0 {
-		o.latestReview = &reviews[len(reviews)-1]
-	}
-	if pr == nil || (pr.State != "open" && !pr.Merged) {
+	records := doc.PullRequests[pr.Number]
+	o.latestReview = records.latestReview()
+	if pr.State != "open" && !pr.Merged {
 		return o, nil
 	}
 	o.pr = pr
 	if !o.applyingPlan() {
-		for _, review := range reviews {
-			if review.PlanStarted.Equal(o.planScope()) {
-				o.reviews = append(o.reviews, review)
+		for _, review := range records.Reviews {
+			if review.Value.PlanStarted.Equal(o.planScope()) {
+				o.reviews = append(o.reviews, review.Value)
 			}
 		}
 	}
@@ -899,11 +895,8 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
 			return o, err
 		}
-
 	}
-	if err := s.observeReady(&o, prComments); err != nil {
-		return o, err
-	}
+	s.observeReady(&o, records.MergeRequests, v.PRComments)
 	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
 		return o, err
@@ -913,7 +906,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 }
 
 // observeSubIssues reads a parent's sub-issues. Only when none is open does it
-// read which closed as not planned carry a closing marker of kindling's own,
+// read which closed as not planned carry the maintainer's closing marker,
 // since only then does the parent decide, and which open issues those moved
 // their requirements to.
 func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
@@ -933,6 +926,10 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		if err != nil {
 			return err
 		}
+		comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
+			_, published := s.store.published.Load(c.ID)
+			return published
+		})
 		closing, err := findMarker[Closing](comments, s.self, kindClosing)
 		if err != nil {
 			return err
@@ -960,18 +957,13 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 // after a crash between the two writes only closes the issue. A closed issue
 // derives no further step.
 func (s *Kindling) closeParent(ctx context.Context, o observed) error {
-	marker, err := encodeMarker(kindClosing, Closing{})
-	if err != nil {
-		return err
-	}
 	var b strings.Builder
 	b.WriteString("Every sub-issue is done, so kindling closes this issue:\n\n")
 	for _, sub := range o.subIssues {
 		fmt.Fprintf(&b, "- #%d %s\n", sub.Number, neutralise(oneLine(sub.Title, 200)))
 	}
-	fmt.Fprintf(&b, "\n%s\n", marker)
 	n := o.issue.Number
-	if err := s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindClosing), b.String()); err != nil {
+	if err := s.publishClosing(ctx, n, b.String()); err != nil {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))
@@ -980,22 +972,17 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 
 // observeReady reads whether the maintainer was asked to merge the head's
 // change, and whether they have commented on the PR since.
-func (s *Kindling) observeReady(o *observed, prComments []github.Comment) error {
+func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], prComments []github.Comment) {
 	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
-	for _, c := range prComments {
-		found, err := findMarker[ready]([]github.Comment{c}, s.self, kindReady)
-		if err != nil {
-			return err
-		}
-		if found == nil || !found.Author.Equal(author) || !found.PlanStarted.Equal(o.planScope()) {
+	for _, r := range requests {
+		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) {
 			continue
 		}
 		o.ready = true
 		o.asked = slices.ContainsFunc(prComments, func(later github.Comment) bool {
-			return s.admitted(later) && later.CreatedAt.After(c.CreatedAt) && later.CreatedAt.After(author)
+			return s.admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
 		})
 	}
-	return nil
 }
 
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both
@@ -1016,7 +1003,7 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 
 // askMerge takes the PR out of draft and asks the maintainer to merge it, with
 // a new comment so that they are notified. derive calls for it only while the
-// PR holds no ready marker for the head's change, which detects a repeat. The
+// store holds no merge request for the head's change, which detects a repeat. The
 // comment names no head, so it stays true across rebases.
 func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 	if o.pr.Draft {
@@ -1024,10 +1011,7 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 			return err
 		}
 	}
-	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope()})
-	if err != nil {
-		return err
-	}
+	request := ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope()}
 	// A design change is merged unreviewed, so there is no reviewer to name.
 	approval := "not reviewed, as a design change"
 	if !o.design() && o.review != nil {
@@ -1046,12 +1030,13 @@ To accept it, squash-merge it:
 
     gh pr merge %d --repo %s --squash
 
-%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
-
-%s
-`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, merge, marker)
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, merge)
 	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
-	return s.gh.CreateComment(ctx, o.pr.Number, body)
+	return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) {
+		d.editPR(o.pr.Number, func(p *pullRequestRecords) {
+			addRecord(&p.MergeRequests, request, o.pr.Number, keyMarker(kindReady, request.key()), body)
+		})
+	})
 }
 
 func (s *Kindling) openBlockers(ctx context.Context, n int) ([]github.Issue, error) {
@@ -1087,29 +1072,14 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
-	return s.editLedger(ctx, n, func(l *Ledger) error {
+	return s.editLedger(ctx, n, func(l *Ledger) {
 		// A retry of a completed triage contributes exactly one set of credits.
 		if a.Replan != nil && slices.ContainsFunc(l.Attempts, func(prior Attempt) bool {
 			return prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
 		}) {
-			return nil
+			return
 		}
 		l.Attempts = append(l.Attempts, a)
-		if a.Triage != nil && a.Triage.replans() {
-			body, err := renderLedger(*l)
-			if err != nil {
-				return err
-			}
-			if len(body) > maxCommentBody {
-				// Count the attempt and its spend even when the decision
-				// cannot fit alongside the existing ledger entries.
-				a.Outcome = outcomeFailed
-				a.Detail = "the replan decision exceeds the space available in the issue ledger"
-				a.Triage, a.TriageTarget = nil, nil
-				*l.last() = a
-			}
-		}
-		return nil
 	})
 }
 
@@ -1120,12 +1090,11 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 // commit that was never pushed is never read.
 func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer string) error {
 	if writer != "" {
-		if err := s.editLedger(ctx, n, func(l *Ledger) error {
+		if err := s.editLedger(ctx, n, func(l *Ledger) {
 			if l.Writers == nil {
 				l.Writers = map[string]string{}
 			}
 			l.Writers[head] = writer
-			return nil
 		}); err != nil {
 			return err
 		}
@@ -1133,34 +1102,23 @@ func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer 
 	return s.ws.push(ctx, dir, branchName(n), expected, head)
 }
 
-// editLedger rewrites the issue's ledger comment with edit applied.
-func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger) error) error {
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
-		return err
-	}
-	l, err := readLedger(comments, s.self)
-	if err != nil {
-		return err
-	}
-	if err := edit(&l); err != nil {
-		return err
-	}
-	body, err := renderLedger(l)
-	if err != nil {
-		return err
-	}
-	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindLedger), body)
+// editLedger applies an edit to the latest issue document before displaying it.
+func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) error {
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		edit(&d.Ledger)
+		setDisplay(&d.LedgerDisplay, n, keyMarker(kindLedger, "ledger"), renderLedger(d.Ledger))
+	})
 }
 
-// stateBlocked keeps the issue's one comment on what triage did about it. A
-// repeat rewrites the same comment.
+// stateBlocked updates the singleton triage display at its recorded address.
 func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
 	marker, err := encodeMarker(kindBlocked, struct{}{})
 	if err != nil {
 		return err
 	}
-	return s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindBlocked), text+"\n\n"+marker+"\n")
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		setDisplay(&d.Blocked, n, marker, text)
+	})
 }
 
 // setStatus records an issue's next step and reports whether it differs from

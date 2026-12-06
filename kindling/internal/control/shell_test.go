@@ -38,10 +38,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 			}
 
 			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
-			l, err := readLedger(f.state().Comments[7], "me")
-			if err != nil {
-				t.Fatal(err)
-			}
+			l := f.document().Ledger
 			last := l.Attempts[len(l.Attempts)-1]
 			if tc.repaired {
 				if last.Role != config.RoleFixer || last.Outcome != outcomeDone {

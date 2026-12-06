@@ -3,21 +3,12 @@ package control
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// renderStatement renders the comment that tells the maintainer what to do.
-// Its marker holds the statement, so a hold whose ledger entry was lost is
-// recorded from the comment, and Raised, by which a repeat finds the comment.
-// No part is truncated.
-func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence string) (string, error) {
-	st.URL = ""
-	marker, err := encodeMarker(kindStatement, st)
-	if err != nil {
-		return "", err
-	}
+// renderStatement tells the maintainer how to release a hold.
+func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence string) string {
 	why := neutralise(st.Why)
 	if st.Category != "" {
 		why = strings.ToUpper(st.Category[:1]) + st.Category[1:] + ": " + why
@@ -42,24 +33,7 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 	if evidence != "" {
 		fmt.Fprintf(&b, "\n\n<details><summary>Evidence</summary>\n\n%s\n\n</details>", neutralise(evidence))
 	}
-	fmt.Fprintf(&b, "\n\n%s\n", marker)
-	return b.String(), nil
-}
-
-// findStatement returns the statement comment by author raised by the ledger
-// entry started at raised, or nil.
-func findStatement(comments []github.Comment, author string, raised time.Time) (*Statement, github.Comment, error) {
-	for _, c := range comments {
-		found, err := findMarker[Statement]([]github.Comment{c}, author, kindStatement)
-		if err != nil {
-			return nil, c, err
-		}
-		if found != nil && found.Raised.Equal(raised) {
-			found.URL = c.HTMLURL
-			return found, c, nil
-		}
-	}
-	return nil, github.Comment{}, nil
+	return b.String()
 }
 
 // fixedStatement fills the template for a cause from facts kindling holds. The

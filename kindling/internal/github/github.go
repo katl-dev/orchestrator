@@ -329,6 +329,15 @@ func (c *Client) CloseIssue(ctx context.Context, n int) error {
 // PRForBranch returns the open pull request whose head is branch, or else the
 // most recent closed one, or nil.
 func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
+	prs, err := c.PRsForBranch(ctx, branch)
+	if err != nil {
+		return nil, err
+	}
+	return choosePR(prs), nil
+}
+
+// PRsForBranch lists all pull requests for the branch, including closed ones.
+func (c *Client) PRsForBranch(ctx context.Context, branch string) ([]PR, error) {
 	owner, _, _ := strings.Cut(c.Repo, "/")
 	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=all&per_page=100&head=%s:%s", c.Repo, owner, branch))
 	if err != nil {
@@ -337,7 +346,7 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 	for i := range prs {
 		prs[i].Merged = prs[i].MergedAt != nil
 	}
-	return choosePR(prs), nil
+	return prs, nil
 }
 
 // choosePR returns the open pull request among a branch's, or else the most
@@ -535,29 +544,19 @@ func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 
 // CreateComment adds a comment to an issue or pull request. It is not safe to
 // repeat by itself: a caller detects a repeat by reading the comments first.
-func (c *Client) CreateComment(ctx context.Context, n int, body string) error {
-	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
-	return err
+func (c *Client) CreateComment(ctx context.Context, n int, body string) (Comment, error) {
+	out, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
+	if err != nil {
+		return Comment{}, err
+	}
+	var comment Comment
+	err = json.Unmarshal(out, &comment)
+	return comment, err
 }
 
-// UpsertComment keeps one comment per marker on an issue or pull request: it
-// rewrites the comment by author that contains marker, or creates one. A
-// repeat therefore rewrites the same comment instead of adding another.
-func (c *Client) UpsertComment(ctx context.Context, n int, author, marker, body string) error {
-	comments, err := c.Comments(ctx, n)
-	if err != nil {
-		return err
-	}
-	for _, cm := range comments {
-		if cm.User.Login == author && strings.Contains(cm.Body, marker) {
-			if cm.Body == body {
-				return nil
-			}
-			_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", c.Repo, cm.ID), map[string]any{"body": body})
-			return err
-		}
-	}
-	_, err = c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
+// UpdateComment rewrites the addressed comment. The same body is safe to retry.
+func (c *Client) UpdateComment(ctx context.Context, id int64, body string) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", c.Repo, id), map[string]any{"body": body})
 	return err
 }
 

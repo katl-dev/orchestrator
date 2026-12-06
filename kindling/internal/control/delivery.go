@@ -588,7 +588,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	var rebased string
 	record := func(err error) error {
 		if ctx.Err() != nil {
-			return err // shutting down; the next run starts over from GitHub
+			return err // shutting down; the next run starts from the store and GitHub
 		}
 		for _, r := range recs {
 			err = errors.Join(err, s.appendAttempt(ctx, n, r))
@@ -731,11 +731,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	r := *o.review
 	r.Head = head
 	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
-	body, err := renderReview(r)
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, o.pr.Number, body)
+	return s.recordReview(ctx, n, o.pr.Number, r)
 }
 
 // mechanical runs a cheap role once on work and then check, and returns its
@@ -989,7 +985,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	// counts and the attempt limit holds even when kindling's own step fails.
 	fail := func(err error) error {
 		if ctx.Err() != nil {
-			return err // shutting down; the next run starts over from GitHub
+			return err // shutting down; the next run starts from the store and GitHub
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 		return errors.Join(err, s.appendAttempt(ctx, n, rec))
@@ -1018,8 +1014,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 		head, rec.Unchanged = d.expected, true
 	}
-	// A design always records its drafts, because a missing comment is how a
-	// lost record shows; any other issue records follow-ups only when it has some.
+	// A design always records its drafts, because an absent record must differ from an empty set; any other issue records follow-ups only when it has some.
 	if o.design() || len(res.result.Drafts) > 0 {
 		if err := s.recordDrafts(ctx, n, o.authorRole(), started, res.result.Drafts); err != nil {
 			return fail(err)
@@ -1056,14 +1051,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 
 // recordDrafts posts the drafts of an attempt before its push, so that no pushed
 // head lacks them. Each attempt posts once, keyed by its Started, and a crash
-// before the push leaves a comment that no ledger entry with a head names, which
-// nothing reads.
+// before the push leaves a record that no completed attempt selects.
 func (s *Kindling) recordDrafts(ctx context.Context, n int, role string, started time.Time, drafts []draft) error {
-	comment, err := renderDrafts(role, attemptDrafts{Started: started, Drafts: drafts})
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, n, comment)
+	draftsRecord := attemptDrafts{Started: started, Drafts: drafts}
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		addRecord(&d.Drafts, draftsRecord, n, keyMarker(kindDrafts, timeKey(started)), renderDrafts(role, draftsRecord))
+	})
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -1155,23 +1148,17 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	rec.Outcome = review.Verdict
 
-	// The ledger is written first: a crash before the review comment costs a
+	// The ledger is written first: a crash before the review is recorded costs a
 	// repeated review, never an unrecorded spend.
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	body, err := renderReview(review)
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, o.pr.Number, body)
+	return s.recordReview(ctx, n, o.pr.Number, review)
 }
 
-// planJob asks the planner for an initial or replacement plan and posts it
-// on the issue. The ledger is written before the plan comment, so a
-// crash between them costs a repeated plan, never an unrecorded spend;
-// planInForce detects the lost plan by the start time of the attempt that wrote
-// it.
+// planJob asks the planner for an initial or replacement plan. The ledger
+// records the attempt before the plan itself. A stop between those records
+// costs a repeated plan, and a missing display is retried from its record.
 func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RolePlanner, s.cfg.Roles[config.RolePlanner].Profiles)
@@ -1212,25 +1199,17 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomePlanned {
 		return nil
 	}
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
-		return err
-	}
-	if existing, err := latestPlan(comments, s.self, started); err != nil || existing != nil {
-		return err
-	}
-	body, err := renderPlan(Plan{Started: started, Profile: profile, Text: result.Plan})
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, n, body)
+	plan := Plan{Started: started, Profile: profile, Text: result.Plan}
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(started)), renderPlan(plan))
+	})
 }
 
 // recheckJob asks a cheap model whether the review of a head still holds for
 // the head a mechanical rebase made from it, by comparing the change as
 // reviewed with the change now. A review that holds is carried over;
 // otherwise the ledger records why and the head gets a full review. The ledger
-// is written first, so a lost comment costs a repeated recheck.
+// is written first, so an interrupted recording can cost a repeated recheck.
 func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) error {
 	n, head, reviewed := o.issue.Number, o.pr.Head.SHA, o.review.Head
 	started := time.Now()
@@ -1279,11 +1258,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	r.Head = head
 	r.Summary = fmt.Sprintf("Carried over from %s: `%s` found that kindling's rebase onto the base kept the change. %s\n\n%s",
 		shortSHA(reviewed), profile, result.Summary, r.Summary)
-	body, err := renderReview(r)
-	if err != nil {
-		return err
-	}
-	return s.gh.CreateComment(ctx, o.pr.Number, body)
+	return s.recordReview(ctx, n, o.pr.Number, r)
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads

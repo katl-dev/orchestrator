@@ -3,7 +3,7 @@
 Kindling is a single-process orchestrator that develops a repository from its
 GitHub issues, and it is developing katl-orchestrator. It applies the
 [north star](../docs/north-star.md)'s principles in one local process, with
-none of the control plane, runners or store:
+its own local store:
 
 - The control loop is code. Models are called only to implement an issue,
   plan an issue before it is implemented, review the result, decide
@@ -15,13 +15,9 @@ none of the control plane, runners or store:
   pushes, opens pull requests and posts findings.
 - An attempt's environment comes from the commit's own development shell
   (`nix print-dev-env`), never from the host.
-- State lives on GitHub. Each issue's phase is derived from the issue, its
-  pull request, CI and kindling's comments: a ledger of attempts on the issue,
-  rewritten in place, and one comment per plan, review and designer attempt's
-  drafts, so their history stays on the issue and the pull request. The latest of each is
-  the one in force. A restart loses nothing but the attempts in flight.
-  [state.md](state.md) proposes moving this state into a local store, with
-  the comments kept for people to read.
+- GitHub supplies issues, pull requests, CI, labels and links. The local store
+  supplies Kindling's ledger, plans, reviews, drafts, holds and merge requests.
+  Kindling displays those records in comments for people to read.
 
 Nothing outside `kindling/` imports it, and it fixes no interface for the real
 packages.
@@ -33,12 +29,19 @@ From a checkout of this repository:
 ```
 nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling
 cp kindling/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
+kindling init -config kindling/kindling.toml
 kindling run -config kindling/kindling.toml
 ```
 
 The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
 change to `kindling/` takes effect only when you rebuild it.
+
+When upgrading from the comment-backed ledger, stop the old process and rebuild
+Kindling from the merged default branch. Run `kindling init -config kindling/kindling.toml`
+once with the configuration you use for `run`. It imports open issues whose
+ledger comments still carry legacy records. If initialization is interrupted,
+run `init` again. `run` requires an initialized store for the configured repository.
 
 It needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
 and each configured harness installed from Nix and signed in. It logs what it does to
@@ -56,8 +59,29 @@ finishes, including its pushes, pull requests and comments, before kindling
 exits 0. `status` keeps answering and says it is draining. A job that ends
 while draining is not requeued. A second signal exits at once: it cancels the
 jobs' context and kills each child's process group, which abandons what a crash
-would, and the next run recovers it from GitHub. Children run in their own
-process group, so a terminal's Ctrl+C reaches kindling alone.
+would, and the next run reads the store and GitHub to continue. Children run in
+their own process group, so a terminal's Ctrl+C reaches kindling alone.
+
+### Back up, restore, and move the store
+
+Back up the entire `<state_dir>/store/` directory after Kindling stops. To
+restore a backup, stop Kindling, replace the entire store directory with the
+backup, and run Kindling with the same repository configuration. A restored
+backup loses every record written since the backup, including attempt counts,
+spend, and authorship records.
+
+To move Kindling to another machine, stop Kindling on the old machine and copy
+`store/` into the configured state directory on the new one before running
+Kindling there.
+
+If you have no backup, run `kindling init`. Issues without importable legacy
+ledgers get new attempt and triage allowances, and Kindling reruns their plans
+and reviews. Holds survive through the `kindling/action-needed` label. An open
+pull request whose writer is missing from the store can get a reviewer from
+the same model family as its writer. To preserve reviewer independence, close
+those pull requests before restarting so Kindling works their issues again. If
+a merged design lost its draft records, Kindling makes the issue Action needed.
+File the work manually using the drafts displayed on the issue.
 
 Spend is reported, never enforced. Each attempt's cost, priced from the
 harness's token usage and the configured model prices, is in the `attempt
@@ -86,15 +110,15 @@ naming the paths, which goes back to the designer.
 The designer's result also carries drafts for the work the design creates, and
 for each point it leaves undecided as a design or spike issue that blocks the
 tasks depending on it. Each attempt that pushes a head posts its drafts as a
-comment on the design issue before the push, and the drafts in force are those
-of the latest designer attempt that pushed a head, so a restart reads them back
-from the issue. At the end of the turn kindling checks that the drafts can be
-filed and that the comment holds them; a report goes back to the designer within
+comment on the design issue before the push. The store keeps every set, and
+the drafts in force are those of the latest designer attempt that pushed a head.
+At the end of the turn Kindling checks that the drafts can be filed and that
+the comment holds them. A report goes back to the designer within
 its turn and nothing is pushed. After the pull request merges, kindling files
 the drafts as siblings of the design issue under its parent, never as its
 sub-issues, reads every parent and link back, posts a closing comment and only
 then closes the design issue, so the issues waiting on it start once the work
-exists. A refusal at that point, or a merged design with no comment for its
+exists. A refusal at that point, or a merged design with no stored
 drafts, makes the issue Action needed.
 
 No pull request kindling opens closes its issue. Each ends in the trailer
@@ -136,7 +160,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
-| The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer and those of the last review of the merged head), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's drafts comment is missing |
+| The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer and those of the last review of the merged head), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's draft record is missing |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |

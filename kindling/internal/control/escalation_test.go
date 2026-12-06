@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -23,11 +22,13 @@ import (
 )
 
 type ghState struct {
-	Issue    github.Issue
-	PR       *github.PR
-	Comments map[int][]github.Comment
-	Behind   int
-	Message  string
+	Issue       github.Issue
+	PR          *github.PR
+	OlderPRs    []github.PR
+	NextComment int
+	Comments    map[int][]github.Comment
+	Behind      int
+	Message     string
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
@@ -169,16 +170,16 @@ func (st *ghState) save(path string) {
 	}
 }
 
-func (st *ghState) comment(n int, author, body string) {
-	id := 1
-	for _, cs := range st.Comments {
-		id += len(cs)
-	}
-	st.Comments[n] = append(st.Comments[n], github.Comment{
+func (st *ghState) comment(n int, author, body string) github.Comment {
+	st.NextComment++
+	id := st.NextComment
+	c := github.Comment{
 		ID: int64(id), User: github.User{Login: author}, Body: body,
 		HTMLURL:   "https://gh.test/c/" + strconv.Itoa(id),
 		CreatedAt: time.Date(2026, 12, 5, 0, 0, id, 0, time.UTC),
-	})
+	}
+	st.Comments[n] = append(st.Comments[n], c)
+	return c
 }
 
 // fakeGitHub answers kindling's GitHub requests from a state file, so
@@ -360,15 +361,22 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			st.PR.Labels = nil
 		case r.Method == "POST" && parts[len(parts)-1] == "comments":
 			n, _ := strconv.Atoi(parts[1])
-			st.comment(n, "me", body["body"].(string))
+			answer = st.comment(n, "me", body["body"].(string))
 		case r.Method == "PATCH" && parts[1] == "comments":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
+			found := false
 			for _, cs := range st.Comments {
 				for i := range cs {
 					if cs[i].ID == id {
 						cs[i].Body = body["body"].(string)
+						found = true
 					}
 				}
+			}
+			if !found {
+				st.save(g.file)
+				http.Error(w, "no such comment", http.StatusNotFound)
+				return
 			}
 		case r.Method == "POST" && parts[len(parts)-1] == "labels":
 			n, _ := strconv.Atoi(parts[1])
@@ -395,6 +403,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case route == "user":
+		out(github.User{Login: "me"})
 	case route == "issues":
 		all := st.all()
 		if r.URL.Query().Get("state") == "open" {
@@ -418,9 +428,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(parts[1])
 		out(append(st.blockers(n), st.ForeignBlockers[n]...))
 	case route == "pulls":
-		prs := []github.PR{}
+		prs := append([]github.PR{}, st.OlderPRs...)
 		if p := g.pull(st); p != nil && (!st.TrackPR || r.URL.Query().Get("state") != "open" || p.State == "open") {
 			prs = append(prs, *p)
+		}
+		if head := r.URL.Query().Get("head"); head != "" {
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return "o:"+pr.Head.Ref != head })
 		}
 		out(prs)
 	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
@@ -498,7 +511,7 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	i := st.Issue
 	blockers := slices.DeleteFunc(append(slices.Clone(st.Blockers), st.blockers(i.Number)...), func(b github.Issue) bool { return b.State != "open" })
 	issue := issueNode(i, len(st.SubIssues[i.Number]), st.Parent, blockers)
-	issue["body"], issue["comments"] = i.Body, comments(i.Number)
+	issue["body"] = i.Body
 	repo := map[string]any{"issue": issue, "ref": nil}
 	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
 	if out, err := cmd.Output(); err == nil {
@@ -549,6 +562,9 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 
 	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := os.MkdirAll(f.s.store.issuesPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 
@@ -591,22 +607,30 @@ func (f *fixture) next() action {
 	return derive(o, f.s.cfg.Limits)
 }
 
-func (f *fixture) record(attempts ...Attempt) {
+func (f *fixture) seed(edit func(*issueDocument)) {
 	f.t.Helper()
-	body, err := renderLedger(Ledger{Attempts: attempts})
+	if err := f.s.store.edit(7, edit); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) document() issueDocument {
+	f.t.Helper()
+	d, err := f.s.store.load(7)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.edit(func(st *ghState) { st.comment(7, "me", body) })
+	return d
+}
+
+func (f *fixture) record(attempts ...Attempt) {
+	f.t.Helper()
+	f.seed(func(d *issueDocument) { d.Ledger.Attempts = attempts })
 }
 
 func (f *fixture) ledger() []Attempt {
 	f.t.Helper()
-	l, err := readLedger(f.state().Comments[7], "me")
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return l.Attempts
+	return f.document().Ledger.Attempts
 }
 
 func (f *fixture) statements() []string {
@@ -667,11 +691,14 @@ func (f *fixture) approvedPR(edit func(dir string)) string {
 
 func (f *fixture) approve(head string) {
 	f.t.Helper()
-	review, err := renderReview(Review{Head: head, Verdict: outcomeApprove, Profile: "codex/sol/medium"})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.edit(func(st *ghState) { st.comment(70, "me", review) })
+	f.postReview(head)
+}
+
+func (f *fixture) clearReviews() {
+	f.seed(func(d *issueDocument) {
+		delete(d.PullRequests, 70)
+	})
+	f.edit(func(st *ghState) { delete(st.Comments, 70) })
 }
 
 // requests returns the comments asking the maintainer to merge.
@@ -971,34 +998,19 @@ func TestRefusedDecisionIsHandedOver(t *testing.T) {
 func TestStatementKeepsEveryPart(t *testing.T) {
 	long := func(c string) string { return strings.Repeat(c, 3000) + "end" + c }
 	st := Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: causeNeed, Category: "access"}
-	body, err := renderStatement(st, Attempt{}, nil, long("e"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	body := renderStatement(st, Attempt{}, nil, long("e"))
 	for _, c := range []string{"s", "b", "w", "d", "e"} {
 		if !strings.Contains(body, long(c)) {
 			t.Errorf("part %q was cut", c)
 		}
 	}
-	m := markerRE.FindStringSubmatch(body)
-	raw, err := base64.StdEncoding.DecodeString(m[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got Statement
-	if err := json.Unmarshal(raw, &got); err != nil || got != st {
-		t.Errorf("marker lost the statement: %v", err)
-	}
 }
 
 func TestLedgerShowsNoProse(t *testing.T) {
-	body, err := renderLedger(Ledger{Attempts: []Attempt{
+	body := renderLedger(Ledger{Attempts: []Attempt{
 		{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "a long question"},
 		{Role: "kindling", Outcome: outcomeEscalated, Statement: &Statement{URL: "https://gh.test/c/1"}},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	table, _, _ := strings.Cut(body, "<!--")
 	if strings.Contains(table, "a long question") || !strings.Contains(table, "| escalated | [statement](https://gh.test/c/1) |") {
 		t.Errorf("table:\n%s", table)

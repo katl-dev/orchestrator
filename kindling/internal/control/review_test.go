@@ -122,14 +122,10 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 		st.Message = "Change it\n\nKindling-Refs: #7\n"
 	})
 	if earlier {
-		body, err := renderReview(Review{
+		f.seedReview(Review{
 			Head: reviewed, Verdict: outcomeChanges, Profile: earlierProfile,
 			Findings: []Finding{blockingAt("a.go", 2, groundRule, 0)},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.edit(func(st *ghState) { st.comment(70, "me", body) })
 	}
 	return f, head
 }
@@ -147,9 +143,9 @@ func (f *fixture) runReview() error {
 // postedReviews returns the reviews on the pull request, oldest first.
 func (f *fixture) postedReviews() []Review {
 	f.t.Helper()
-	reviews, err := findMarkers[Review](f.state().Comments[70], "me", kindReview)
-	if err != nil {
-		f.t.Fatal(err)
+	var reviews []Review
+	for _, r := range f.document().PullRequests[70].Reviews {
+		reviews = append(reviews, r.Value)
 	}
 	return reviews
 }

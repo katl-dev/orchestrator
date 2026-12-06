@@ -8,75 +8,75 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// attemptDrafts is the drafts of one author attempt, as the comment on its
-// issue keeps them. Started is the attempt's Started, which keys the comment to
-// the attempt's ledger entry.
+// attemptDrafts holds the drafts of one author attempt, identified by Started.
 type attemptDrafts struct {
 	Started time.Time `json:"started"`
 	Drafts  []draft   `json:"drafts"`
 }
 
-// renderDrafts renders the comment that keeps the drafts of an attempt of role.
-func renderDrafts(role string, d attemptDrafts) (string, error) {
-	marker, err := encodeMarker(kindDrafts, d)
-	if err != nil {
-		return "", err
-	}
+func renderDrafts(role string, d attemptDrafts) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling drafts** from the %s attempt of %s. Kindling files them once the pull request merges, then closes this issue.\n\n", role, d.Started.UTC().Format("2006-01-02 15:04"))
 	if len(d.Drafts) == 0 {
 		b.WriteString("The attempt creates no issues.\n")
 	}
 	for i, dr := range d.Drafts {
-		fmt.Fprintf(&b, "%d. %s: %s\n", i+1, neutralise(dr.Kind), neutralise(oneLine(dr.Title, 200)))
+		fmt.Fprintf(&b, "### %d. %s\n\n%s (key %s)\n\n%s\n\n", i+1,
+			neutralise(dr.Title), neutralise(dr.Kind), neutralise(dr.Key), neutralise(dr.Body))
+		if len(dr.Areas) != 0 {
+			fmt.Fprintf(&b, "- Areas: %s\n", neutralise(strings.Join(dr.Areas, ", ")))
+		}
+		if dr.Parent != 0 {
+			fmt.Fprintf(&b, "- Parent: #%d\n", dr.Parent)
+		}
+		if dr.ParentDraft != 0 {
+			fmt.Fprintf(&b, "- Parent draft: %d\n", dr.ParentDraft)
+		}
+		if dr.Accepts {
+			b.WriteString("- Accepts the parent epic\n")
+		}
+		if len(dr.After) != 0 {
+			fmt.Fprintf(&b, "- After drafts: %v\n", dr.After)
+		}
+		if len(dr.BlockedBy) != 0 {
+			fmt.Fprintf(&b, "- Blocked by issues: %v\n", dr.BlockedBy)
+		}
+		if len(dr.Blocks) != 0 {
+			fmt.Fprintf(&b, "- Blocks issues: %v\n", dr.Blocks)
+		}
+		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "\n%s\n", marker)
-	return b.String(), nil
+	return b.String()
 }
 
-// draftsInForce returns the drafts the design's latest designer attempt that
-// pushed a head recorded, or nil when there is no such attempt or its comment is
-// missing.
-func (s *Kindling) draftsInForce(comments []github.Comment, l Ledger) (*attemptDrafts, error) {
-	a := l.lastDesigned()
-	if a == nil {
-		return nil, nil
-	}
-	all, err := findMarkers[attemptDrafts](comments, s.self, kindDrafts)
-	if err != nil {
-		return nil, err
-	}
-	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].Started.Equal(a.Started) {
-			return &all[i], nil
+func (d issueDocument) draftsFor(started time.Time) *attemptDrafts {
+	for i := len(d.Drafts) - 1; i >= 0; i-- {
+		if d.Drafts[i].Value.Started.Equal(started) {
+			return &d.Drafts[i].Value
 		}
 	}
-	return nil, nil
+	return nil
 }
 
-// followUpsInForce returns the follow-ups of an issue that is not a design, as
-// the attempts Ledger.followUpAttempts names recorded them, joined in ledger
-// order. An attempt whose comment is missing contributes none: an implementer
-// may have had none, and posts no comment then.
-func (s *Kindling) followUpsInForce(comments []github.Comment, l Ledger) ([]draft, error) {
-	all, err := findMarkers[attemptDrafts](comments, s.self, kindDrafts)
-	if err != nil {
-		return nil, err
+func (d issueDocument) draftsInForce() *attemptDrafts {
+	if a := d.Ledger.lastDesigned(); a != nil {
+		return d.draftsFor(a.Started)
 	}
+	return nil
+}
+
+// Follow-ups are joined in ledger order. An attempt with no draft record
+// contributes none.
+func (d issueDocument) followUpsInForce() []draft {
 	var sets [][]draft
-	for _, a := range l.followUpAttempts() {
-		for i := len(all) - 1; i >= 0; i-- {
-			if all[i].Started.Equal(a.Started) {
-				sets = append(sets, all[i].Drafts)
-				break
-			}
+	for _, a := range d.Ledger.followUpAttempts() {
+		if found := d.draftsFor(a.Started); found != nil {
+			sets = append(sets, found.Drafts)
 		}
 	}
-	return joinDrafts(sets...), nil
+	return joinDrafts(sets...)
 }
 
 // joinDrafts concatenates sets of drafts into one batch. The indexes of a draft
@@ -126,12 +126,10 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 	if key, ok := reusedKey(drafts, kept); ok {
 		return refused(fmt.Sprintf("draft %q reuses the key of a draft in force", key)), nil
 	}
-	comment, err := renderDrafts(role, attemptDrafts{Drafts: drafts})
-	if err != nil {
-		return "", err
-	}
-	if len(comment) > maxCommentBody {
-		return fmt.Sprintf("Your result's drafts are %d characters once recorded, and at most %d fit in the comment that keeps the drafts. Shorten the bodies, then end your turn with the result again.", len(comment), maxCommentBody), nil
+	d := attemptDrafts{Drafts: drafts}
+	size := len(renderDrafts(role, d)) + len(keyMarker(kindDrafts, timeKey(d.Started))) + len("\n\n\n")
+	if size > maxCommentBody {
+		return fmt.Sprintf("Your result's drafts are %d characters once recorded, and at most %d fit in the comment that keeps the drafts. Shorten the bodies, then end your turn with the result again.", size, maxCommentBody), nil
 	}
 	return "", nil
 }
@@ -160,10 +158,6 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 		return err
 	}
 
-	marker, err := encodeMarker(kindClosing, Closing{})
-	if err != nil {
-		return err
-	}
 	var b strings.Builder
 	if len(stood) == 0 {
 		fmt.Fprintf(&b, "%s merged in #%d and creates no issues.", what, o.pr.Number)
@@ -177,8 +171,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "\n%s\n", marker)
-	if err := s.gh.UpsertComment(ctx, n, s.self, markerPrefix(kindClosing), b.String()); err != nil {
+	if err := s.publishClosing(ctx, n, b.String()); err != nil {
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.pr.Number, "drafts", len(stood))

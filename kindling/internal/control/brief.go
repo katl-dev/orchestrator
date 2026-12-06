@@ -40,7 +40,7 @@ func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 func (s *Kindling) trusts(login string) bool { return slices.Contains(s.authors, login) }
 
 // render is what a model may read of text by login: an admitted author's text
-// without kindling's markers, which carry state for kindling and mean nothing
+// without kindling's markers, which identify displays and mean nothing
 // to a model. A marker is stripped only after admission, so an outsider cannot
 // pass text off as kindling's.
 func (s *Kindling) render(login, text string) (string, bool) {
@@ -53,7 +53,8 @@ func (s *Kindling) render(login, text string) (string, bool) {
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.
 func (s *Kindling) admitted(c github.Comment) bool {
-	return s.trusts(c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
+	_, published := s.store.published.Load(c.ID)
+	return !published && s.trusts(c.User.Login) && !strings.Contains(c.Body, "<!-- kindling:")
 }
 
 // writePRComments adds what admitted authors said on the pull request, which
@@ -247,8 +248,7 @@ func writeReview(b *strings.Builder, r *Review) {
 	b.WriteString("\n")
 }
 
-// writePlan adds the plan the change is held to: the planner's, which is in
-// force once posted.
+// writePlan adds the recorded plan the change is held to.
 func writePlan(b *strings.Builder, p *Plan) {
 	if p != nil {
 		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
@@ -274,31 +274,18 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 		return b.String(), nil
 	}
 
-	comments, err := s.gh.Comments(ctx, o.issue.Number)
+	doc, err := s.store.load(o.issue.Number)
 	if err != nil {
 		return "", err
 	}
-	old, err := latestPlan(comments, s.self, target.PlanStarted)
-	if err != nil {
-		return "", err
-	}
+	old := doc.latestPlan(target.PlanStarted)
 	if old == nil || strings.TrimSpace(old.Text) == "" {
 		return "", fmt.Errorf("the plan selected for revision is missing from issue #%d", o.issue.Number)
 	}
 	fmt.Fprintf(&b, "\n## Prior plan for revision\n\nRevise this plan using the issue and triage guidance.\n\n%s\n", old.Text)
-	if target.PR != 0 {
-		comments, err := s.gh.Comments(ctx, target.PR)
-		if err != nil {
-			return "", err
-		}
-		review, err := findMarker[Review](comments, s.self, kindReview)
-		if err != nil {
-			return "", err
-		}
-		if review != nil {
-			b.WriteString("\n## Latest review of the prior work\n\n")
-			writeReview(&b, review)
-		}
+	if review := doc.PullRequests[target.PR].latestReview(); review != nil {
+		b.WriteString("\n## Latest review of the prior work\n\n")
+		writeReview(&b, review)
 	}
 	return b.String(), nil
 }

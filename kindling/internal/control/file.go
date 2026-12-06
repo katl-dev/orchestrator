@@ -59,7 +59,7 @@ const (
 var keyRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // draft is one issue to file. It is also a designer's result item and what the
-// comment that keeps a designer attempt's drafts stores.
+// store keeps for a designer attempt.
 type draft struct {
 	Key         string   `json:"key"`                    // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
 	Title       string   `json:"title"`                  // one line, not empty
@@ -73,8 +73,8 @@ type draft struct {
 	BlockedBy   []int    `json:"blocked_by"`             // open issues it waits on
 	Blocks      []int    `json:"blocks"`                 // open issues that wait on it
 	// Defect is one of the defect constants, set only by triage. The json:"-"
-	// tag keeps it out of a designer's result and out of the stored drafts
-	// comment, so a designer's draft can never carry it.
+	// tag keeps it out of a designer's result and out of the stored
+	// draft, so a designer's draft can never carry it.
 	Defect string `json:"-"`
 	Split  bool   `json:"-"` // an explicit triage split requires its own issue
 }
@@ -226,7 +226,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 			if m, ok := issues.Duplicate(text, open, near); ok {
 				matched := known[m.Number]
-				if err := s.commentDraft(ctx, source, d, matched); err != nil {
+				if err := s.commentDraft(ctx, home, source, d, matched); err != nil {
 					return nil, err
 				}
 				stood[k] = standing{Issue: matched, Matched: true}
@@ -243,6 +243,20 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 		stood[k] = standing{Issue: i}
 		parents[i.Number] = parent
+	}
+
+	if err := s.store.edit(home, func(d *issueDocument) {
+		if d.Filed == nil {
+			d.Filed = make(map[int]map[string]int)
+		}
+		if d.Filed[source] == nil {
+			d.Filed[source] = make(map[string]int)
+		}
+		for i, result := range stood {
+			d.Filed[source][drafts[i].Key] = result.Issue.Number
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
@@ -409,16 +423,26 @@ func issueText(i github.Issue) issues.Text {
 	return issues.Text{Title: i.Title, Body: stripMarkers(i.Body)}
 }
 
-// commentDraft gives the issue that repeats draft d the draft's Done-when. The
-// comment is upserted under a marker holding the draft's key, so a repeat finds
-// it and writes nothing.
-func (s *Kindling) commentDraft(ctx context.Context, source int, d draft, on github.Issue) error {
+// commentDraft gives the matching issue the draft's Done-when. A repeat
+// identifies the display by its destination and the source draft's marker.
+func (s *Kindling) commentDraft(ctx context.Context, home, source int, d draft, on github.Issue) error {
 	marker, err := encodeMarker(kindDraft, origin{For: source, Key: d.Key})
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n%s\n\n%s\n", source, neutralise(oneLine(d.Title, 200)), neutralise(doneWhen(d.Body)), marker)
-	return s.gh.UpsertComment(ctx, on.Number, s.self, marker, body)
+	body := fmt.Sprintf("**A draft of #%d repeats this issue:** %s\n\n%s", source, neutralise(oneLine(d.Title, 200)), neutralise(doneWhen(d.Body)))
+	return s.recordDisplay(ctx, home, func(doc *issueDocument) {
+		for i := range doc.Duplicates {
+			display := &doc.Duplicates[i]
+			if display.Destination == on.Number && display.Marker == marker {
+				if display.Body != body {
+					display.Body, display.Pending = body, true
+				}
+				return
+			}
+		}
+		doc.Duplicates = append(doc.Duplicates, display{Destination: on.Number, Marker: marker, Body: body, Pending: true})
+	})
 }
 
 // doneWhen returns the text of a body from its Done-when heading up to the
