@@ -75,9 +75,18 @@ func (w *workspace) sync(ctx context.Context) error {
 // Starting from scratch each time keeps a stopped attempt's leftovers out of
 // the next one.
 func (w *workspace) checkout(ctx context.Context, n int, rev string) (string, error) {
+	return w.checkoutAt(ctx, filepath.Join(w.issueDir(n), "src"), rev)
+}
+
+// checkoutBase is checkout into a worktree of its own, so that evaluating the
+// base's environment leaves the issue's worktree alone.
+func (w *workspace) checkoutBase(ctx context.Context, n int, rev string) (string, error) {
+	return w.checkoutAt(ctx, filepath.Join(w.issueDir(n), "base"), rev)
+}
+
+func (w *workspace) checkoutAt(ctx context.Context, dir, rev string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	dir := filepath.Join(w.issueDir(n), "src")
 	if _, err := os.Stat(dir); err == nil {
 		_, _ = w.git(ctx, w.mirror(), nil, "worktree", "remove", "--force", dir)
 		if err := os.RemoveAll(dir); err != nil {

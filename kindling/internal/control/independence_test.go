@@ -245,7 +245,7 @@ func (f *fixture) fakeDelivery(h deliveryHarness) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	nix := fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n{\"variables\":{\"PATH\":{\"type\":\"exported\",\"value\":%s}}}\nEOF\n", quotedPath)
+	nix := fmt.Sprintf("#!/bin/sh\nif [ -e \"${3#path:}/broken-shell\" ]; then echo 'error: Cannot build the shell' >&2; exit 1; fi\ncat <<'EOF'\n{\"variables\":{\"PATH\":{\"type\":\"exported\",\"value\":%s}}}\nEOF\n", quotedPath)
 	bwrap := "#!/bin/sh\n" +
 		"while [ \"$#\" -gt 0 ]; do\n" +
 		"  case \"$1\" in\n" +
