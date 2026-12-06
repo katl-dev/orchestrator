@@ -4,6 +4,8 @@ Status: draft · Part of [seter](../north-star.md)
 
 No long-lived agent survives the move; each becomes a controller, a worker or a client.
 
+The current setup keeps working at every phase of the move, so stopping halfway costs nothing but the unfinished phases.
+
 | Today | Becomes |
 | --- | --- |
 | Main (front desk, relay) | `seter` and `seter mcp`; reads on request, never woken |
