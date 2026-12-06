@@ -129,7 +129,7 @@ One package owns templates, and everything else asks it, so a field's name, type
 
 **The JSON Schema** a harness receives. The root is an object whose properties follow the declaration's order; every property is required, no other is allowed, and an `optional` or `when` entry is nullable. That is the subset of JSON Schema that every adapter's native structured result accepts, as its [harness notes](agent-layer.md#harness-notes) record. A Choice is a string with its values as an enum, an Issue reference a positive integer, a Location an object of `path` and `line`, a Commit message an object of `subject` and `body`, a Line or Prose a string, and a list an array with `maxItems` and `minItems`. A File has no property, since it is not in the document. Lengths are not in the schema, because that subset has no `maxLength`: each description states its type's rule and cap, and the constructors enforce them.
 
-**The instructions**, as `Spec.Instructions`: the body of `common.md`, then the role's body, then a short section the package renders. That section gives the fixed paths at which the runner mounts the worktree, the brief's material, the output folder and the scratch folder in every sandbox ([runner.md](runner.md#hermetic-environment)); the name of the repository's agent guidance file; and each declared file with its name, `doc` and cap. None of it depends on the job, so the role's attempts share it as a prefix. The fields are not listed there: the schema carries their descriptions, natively or, for a harness without a native structured result, stated in the prompt by the adapter ([agent-layer.md](agent-layer.md#capabilities-and-fallbacks)).
+**The instructions**, as `Spec.Instructions`: the body of `common.md`, then the role's body, then a short section the package renders. That section gives the fixed paths at which the runner mounts the worktree, the brief's material, the output folder and the scratch folder in every sandbox (`/work`, `/launch`, `/out` and `/tmp`, [runner.md](runner.md#turning-it-into-a-sandbox)); the name of the repository's agent guidance file; and each declared file with its name, `doc` and cap. None of it depends on the job, so the role's attempts share it as a prefix. The fields are not listed there: the schema carries their descriptions, natively or, for a harness without a native structured result, stated in the prompt by the adapter ([agent-layer.md](agent-layer.md#capabilities-and-fallbacks)).
 
 **The rest of the spec**: `Access`, `Web` and the output folder in `Dirs` from the declaration, and the limits after configuration's overrides.
 
@@ -174,7 +174,6 @@ A template change takes effect when an image of the control plane that holds it 
 ### Open questions
 
 - A result of an attempt granted under one template can arrive at a control plane deployed with another. Should the control plane keep the templates of its previous release by digest and validate against the one the line records, or let the attempt's result stand on the runner's validation alone?
-- The fixed paths the rendered section names are the runner's, and [runner.md](runner.md#hermetic-environment) says only that they are fixed. Kindling uses `/work` for the worktree and `/launch` for material.
 
 ## Profiles
 

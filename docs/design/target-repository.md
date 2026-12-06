@@ -34,10 +34,11 @@ The target repository keeps one TOML file, the **target configuration**, beside 
 
 ```toml
 # The environment every command and attempt runs in, declared by the commit
-# (runner.md, Hermetic environment; realisation is #45's).
+# (runner.md, Hermetic environment).
 [environment]
-shell = "default"                  # the flake's devShells.<system>.<shell>
-cache_variable = "KATL_DEV_CACHE"  # the one variable that points the repository's tools at a cache root
+shell = "default"                  # devShells.<system>.<shell> of the flake at the repository root
+systems = ["x86_64-linux"]         # Nix systems the shell is declared for; absent means every system
+cache_variable = "KATL_DEV_CACHE"  # the one variable that points the repository's tools at a cache root; set to /cache
 paths = ["/dev/kvm"]               # nothing by default; see Gates
 
 # Run with network, at the work item's commit (established in kindling).
@@ -89,7 +90,7 @@ required_section = "Acceptance criteria"
 [queue]
 ```
 
-A command is an argument list, never a shell string, and a relative program path is resolved in the checkout it runs from. Every command runs inside the development shell named by `environment.shell`, evaluated at the commit it runs from.
+A command is an argument list, never a shell string, and a relative program path is resolved in the checkout it runs from. Every command runs inside the development shell named by `environment.shell`, evaluated at the commit it runs from. The shell's exported variables are its environment and its `shellHook` is never run, so a variable the repository's tools need is set as an attribute of the shell; the flake's `flake.lock` must lock every input, because an unlocked one is an error and never resolved from the runner's machine ([runner.md](runner.md#naming-the-environment)).
 
 ## How a command runs
 
