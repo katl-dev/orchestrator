@@ -99,7 +99,7 @@ stateDiagram-v2
 
 At most two releases are open: the one in work, before its cut, and the one cut before it, on its way to a final. Cutting a release opens and plans the next, so the lanes have planned work again as soon as the cut release stops taking new scope.
 
-Each release has two records on GitHub, both written by the App: a milestone `v<version>` with a due date, and a **release issue** in that milestone. The release issue's body is the plan; its comments hold the evidence of each publishing step and a status comment; its ledger holds the attempts charged to the release ([control-plane.md](control-plane.md#the-ledger)). The maintainer steers a release on its issue.
+Each release has two records on GitHub, both written by the App: a milestone `v<version>` with a due date, and a **release issue** in that milestone. The release issue's body is the plan; its comments hold the evidence of each publishing step and a status comment; its status comment shows the attempts charged to the release, which the store keeps ([control-plane.md](control-plane.md#what-github-shows)). The maintainer steers a release on its issue.
 
 ## Planning
 
@@ -201,9 +201,9 @@ The target's release tooling decides the steps within a candidate or a final, re
 | The target's confirmation of the final | | Yes | The target's operation |
 | The release issue is not held | Yes | Yes | GitHub |
 
-**Recorded before it is used.** Before a publishing step, the Release controller posts the evidence as a comment on the release issue, under a marker keyed by the version, the step and the head, with each item and its link. The step is taken only once that comment is on GitHub, so after a store loss the evidence of a published step is read back and not recomputed. A candidate's comment also states when its final becomes due, which is the maintainer's window to hold it; GitHub notifies those watching the issue of a new comment, and nothing is pushed.
+**Recorded before it is used.** Before a publishing step, the Release controller records the evidence in the store, with each item and its link, and posts it as a comment on the release issue for people to read, under a marker keyed by the version, the step and the head. The step is taken only once both are written, so the evidence of a published step is what was recorded and is never recomputed. The comment is never read back. A candidate's comment also states when its final becomes due, which is the maintainer's window to hold it; GitHub notifies those watching the issue of a new comment, and nothing is pushed.
 
-**The target's own approval step.** katl's final publication waits for a reviewer in its `release` environment. That is the target's gate, and the orchestrator neither works around it nor treats it as its own Approval. For katl's cycle to run unattended, that environment's required reviewer gives way to a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules) that the App answers from the evidence comment, a change in `katl-dev/katl` ([#191](https://github.com/katl-dev/orchestrator/issues/191)). Until that rule is in place a katl final waits there, and the release issue's status comment says so.
+**The target's own approval step.** katl's final publication waits for a reviewer in its `release` environment. That is the target's gate, and the orchestrator neither works around it nor treats it as its own Approval. For katl's cycle to run unattended, that environment's required reviewer gives way to a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules) that the App answers from the evidence the store recorded, a change in `katl-dev/katl` ([#191](https://github.com/katl-dev/orchestrator/issues/191)). Until that rule is in place a katl final waits there, and the release issue's status comment says so.
 
 ### What a failure causes
 
@@ -275,7 +275,7 @@ The maintainer steers through GitHub, and each input is something a controller r
 | A comment on a release issue | Re-plans the release before its cut, and is read by the next release's planner |
 | Configuration: lanes, caps, cadence, soak, admission categories, priorities | Read when it changes |
 
-**A lane's issue** is one issue per lane that the App opens and keeps open, so that holding a lane has a GitHub form; the one-word hold is the same label and the same rule as everywhere else. It is the GitHub form of `katlop pause` ([control-plane.md](control-plane.md#fields-and-their-sources), the maintainer's writes).
+**A lane's issue** is one issue per lane that the App opens and keeps open, so that holding a lane has a GitHub form; the one-word hold is the same label and the same rule as everywhere else. It is the GitHub form of `katlop pause` ([control-plane.md](control-plane.md#fields-and-where-they-live), the maintainer's writes).
 
 **Whose act counts.** A label, milestone or closing counts as steering only when GitHub's record of the event names the App or an account on the maintainer's list, compared by ID as admission compares them ([delivery.md](delivery.md#what-a-model-may-read)). An act by any other account with triage rights is ignored and shown in the status comment, so nobody else steers the orchestrator. When the actor cannot be established the act is ignored, as admission fails closed.
 
@@ -283,8 +283,8 @@ The maintainer steers through GitHub, and each input is something a controller r
 
 The CLI reaches the control plane only from a network that reaches the internal gateway ([deployment.md](deployment.md#transport-and-routes)), and the maintainer needs it for nothing.
 
-- **Every escalation is answered on GitHub.** A hold or an Approval on an issue or pull request is answered by removing `kindling/action-needed`; where the statement offers a choice, the maintainer writes it in a comment first, which is admitted text and goes into the next brief ([issues.md](issues.md#action-needed)). An advisory is answered on its own page. `katlop approve` and `decide` can record a choice, as a comment from the App, and take effect only once it is on GitHub ([control-plane.md](control-plane.md#fields-and-their-sources)); the label itself is removed only by the maintainer, on GitHub.
-- **Every steering input is on GitHub**, as above, and so is every record the maintainer reads: the release issue, its plan and evidence, the status comments and the ledgers.
+- **Every escalation is answered on GitHub.** A hold or an Approval on an issue or pull request is answered by removing `kindling/action-needed`; where the statement offers a choice, the maintainer writes it in a comment first, which is admitted text and goes into the next brief ([issues.md](issues.md#action-needed)). An advisory is answered on its own page. `katlop approve` and `decide` can record a choice in the store instead, which the App posts on the issue ([control-plane.md](control-plane.md#fields-and-where-they-live)); the label itself is removed only by the maintainer, on GitHub.
+- **Every steering input is on GitHub**, as above, and so is every record the maintainer reads: the release issue, its plan and evidence, and the status comments with their attempts tables.
 - **Decisions never wait for the maintainer.** A Decision is answered by its role, or takes its default at its deadline. The maintainer may answer one through the API before then, and otherwise overrides an outcome by steering.
 
 **What an unanswered escalation does meanwhile.** Only what it holds waits, as the escalation set's last column says, and waiting costs nothing. An Approval has no deadline and no default, because one with a default would be a Decision. It is notified once, when it is opened, and stays listed by `katlop watch` and by GitHub's filter on the label until it is answered.
@@ -301,7 +301,7 @@ So the orchestrator writes nothing on an outside issue and sends no notification
 
 ## The record on GitHub
 
-The Release resource's phase is a projection, like a WorkItem's ([control-plane.md](control-plane.md#phase-is-a-projection)), computed from the milestone, the release issue, the release branch, the target's status operation and the evidence comments. The first rule that holds gives the phase:
+The Release resource's phase is kept in the store, like a WorkItem's ([control-plane.md](control-plane.md#phase)), and computed from the milestone, the release issue's state and labels, the release branch, the target's status operation, and the plan and evidence the store recorded. The first rule that holds gives the phase:
 
 1. The release issue is closed as not planned, or the version is being abandoned: abandoned, to finish the moves and closings.
 2. The final is published: done, to close the issue and the milestone and to prepare advisories.
@@ -315,17 +315,17 @@ The Release resource's phase is a projection, like a WorkItem's ([control-plane.
 
 | Write | How a repeat is detected |
 | --- | --- |
-| The release issue | Its marker holds the version, and it is searched for among open and closed issues before one is opened |
+| The release issue | The store's checkpoint names it; its marker holds the version, and after a crash or a lost response it is looked up among open and closed issues before one is opened |
 | The milestone | Found by its title |
 | Milestones on issues, moves at the cut and on abandoning | Already-set semantics |
 | The plan, as the release issue's body | Rewritten only when the rendering differs |
-| The evidence comment | Its marker holds the version, the step and the head |
+| The evidence | Recorded in the store before the step; the comment's marker holds the version, the step and the head |
 | A publishing step, a cut and a backport | The target's tooling succeeds without acting when the step is already done, which its contract requires; a backport pull request is found by its branch, a function of the finding and the release |
 | A release blocker filed from a failure | Its origin marker names the release, the step and the head |
 | A lane's issue | Its marker holds the lane's name |
 | An advisory update | It writes the fields the tooling computes, so a repeat writes the same values |
 
-An attempt for a release, the Release planner's, the Release-notes check's, and the Journey judge's on a release run, is charged to the release issue's ledger.
+An attempt for a release, the Release planner's, the Release-notes check's, and the Journey judge's on a release run, is charged to the release issue.
 
 ## The target repository's contract
 

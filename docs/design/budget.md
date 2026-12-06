@@ -6,7 +6,7 @@ The binding limit for an account is its plan allowance, shared by every runner s
 
 Each harness account is its own pool with its own allowance and reset, and the controller paces each pool separately. The sections below describe the Claude pool, which is the only one measured so far.
 
-**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by retention, model; [Cache writes by retention](#cache-writes-by-retention) defines the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
+**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by retention, model; [Cache writes by retention](#cache-writes-by-retention) defines the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Each attempt's usage is recorded on its attempt in the store and priced at the rates in force at its grant, and the controller sums it from there ([control-plane.md](control-plane.md#limits-and-spend)). Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
 
 **Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
 
@@ -72,13 +72,13 @@ A probe that fails, or whose output decodes to no rows, yields no reading. Nothi
 
 **In configuration.** Each pool lists the limits it paces, each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
 
-**Who reads, and when.** The Budget controller wants a reading of each pool at most 30 minutes old, and one at start. When the newest is older, it names the pool in the sync answer to one runner whose adapters include the pool's harness. That runner runs the probe outside its attempt slots and uploads the reading keyed by pool and observation time. The store keeps the newest reading per pool, so a repeated or late upload changes nothing. Readings live in the store alone: after a store loss the controller asks for one at start, which the recovery table in [control-plane.md](control-plane.md#recovery-after-losing-the-store) already assumes. 30 minutes is a starting value. Each Codex read reaches the vendor's backend, and half an hour is small beside a weekly window.
+**Who reads, and when.** The Budget controller wants a reading of each pool at most 30 minutes old, and one at start. When the newest is older, it names the pool in the sync answer to one runner whose adapters include the pool's harness. That runner runs the probe outside its attempt slots and uploads the reading keyed by pool and observation time. The store keeps the newest reading per pool, so a repeated or late upload changes nothing. Readings live in the store, and the controller asks for one at start, so a restore that lost the newest reading is corrected at once. 30 minutes is a starting value. Each Codex read reaches the vendor's backend, and half an hour is small beside a weekly window.
 
 ### Pacing from a reading
 
-For each configured limit, used now is the reading's figure plus the priced spend of the ledger lines that ended after the reading, converted at that limit's calibration. The **calibration** of a limit is percent of the window per list-price dollar, taken from two consecutive readings in the same window: the change in used over the priced spend of the lines that ended between them. A pair that straddles a reset, a change of `resets at`, or a pair with too little spend between them to divide by, leaves the calibration as it was. The controller keeps the last calibration per limit in the store, as it already does for the manual one.
+For each configured limit, used now is the reading's figure plus the spend of the attempts that ended after the reading, converted at that limit's calibration. The **calibration** of a limit is percent of the window per list-price dollar, taken from two consecutive readings in the same window: the change in used over the spend of the attempts that ended between them. A pair that straddles a reset, a change of `resets at`, or a pair with too little spend between them to divide by, leaves the calibration as it was. The controller keeps the last calibration per limit in the store, as it already does for the manual one.
 
-This replaces the weekly manual calibration for a pool whose harness has the capability. The manual calibration remains the fallback for a pool whose harness lacks it, and for any pool whose newest reading is older than four hours or whose limit has no matching row. Then the controller uses the last calibration with ledger sums alone, as today's design does. A reading below the one before it in the same window is accepted, because the vendor's figure is the one that binds.
+This replaces the weekly manual calibration for a pool whose harness has the capability. The manual calibration remains the fallback for a pool whose harness lacks it, and for any pool whose newest reading is older than four hours or whose limit has no matching row. Then the controller uses the last calibration with the store's sums alone, as today's design does. A reading below the one before it in the same window is accepted, because the vendor's figure is the one that binds.
 
 The proxy still prices every attempt and the measures are unchanged: dollars per merged PR stay at list price ([Measures](#measures)). Readings decide only how close each pool is to its limit.
 
@@ -93,54 +93,53 @@ The proxy still prices every attempt and the measures are unchanged: dollars per
 
 ## Measures
 
-The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. Three choices differ from the requirement as first stated and are proposed: reload tokens replace re-read tokens; the startup and reload shares are shares of the measured spend, shown with coverage; and the failed-attempt share leaves out attempts that stopped with a need, whose spend is its own class. It rests on the ledger of [control-plane.md](control-plane.md#recovery-after-losing-the-store), and amends it where [that design says so](control-plane.md#amendments-from-the-budget-measures).
+The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. Three choices differ from the requirement as first stated and are proposed: reload tokens replace re-read tokens; the startup and reload shares are shares of the measured spend, shown with coverage; and the failed-attempt share leaves out attempts that stopped with a need, whose spend is its own class. It rests on the attempt records of [control-plane.md](control-plane.md#state-in-the-store).
 
 ### Requirement
 
-The maintainer must be able to take one merged pull request, read the token counts of its attempts on the issue, multiply them by the price table by hand and arrive at the figure the dashboard shows. So every figure is a stated function of records that a named part produces and keeps, a report that arrives twice or late changes nothing, and a figure that cannot be measured for some attempts says how much of the spend it covers and never shows a silent zero.
+The maintainer must be able to take one merged pull request, read the token counts and rates of its attempts in the issue's status comment or through the API, multiply them by hand and arrive at the figure the dashboard shows. So every figure is a stated function of records that a named part produces and keeps, a report that arrives twice or late changes nothing, and a figure that cannot be measured for some attempts says how much of the spend it covers and never shows a silent zero.
 
-Four constraints come from the other designs. Nothing outside the agent layer may know which harness ran an attempt, so every input is a harness-neutral event or a declared capability. The events carry no tool calls ([agent-layer.md](agent-layer.md#limits)), so nothing that needs to know which file a model read is measurable. Limits read the ledger and never the store, so whatever a cap or the pacing decides from must be on the ledger, and what only a measure reads may be lost with the store. And prices live in the model table alone, so no record holds dollars.
+Four constraints come from the other designs. Nothing outside the agent layer may know which harness ran an attempt, so every input is a harness-neutral event or a declared capability. The events carry no tool calls ([agent-layer.md](agent-layer.md#limits)), so nothing that needs to know which file a model read is measurable. Limits and measures read the store's attempts, so what a restore loses they lose with it. And prices live in the model table, from which each attempt takes the rates in force at its grant, so a change to a price never reprices an earlier attempt.
 
 | Considered | Outcome |
 | --- | --- |
-| Counters incremented as usage arrives (`spend_total{lane,role}`), with rates and ratios computed by the dashboard | Rejected. A counter restarts with the pod, counts a replayed report twice unless it keeps its own record of what it has seen, cannot be repriced when the table changes, and attributes spend at the moment it arrives, while dollars per merged PR attributes it at the merge, to attempts that may have ended weeks earlier. |
+| Counters incremented as usage arrives (`spend_total{lane,role}`), with rates and ratios computed by the dashboard | Rejected. A counter restarts with the pod, counts a replayed report twice unless it keeps its own record of what it has seen, and attributes spend at the moment it arrives, while dollars per merged PR attributes it at the merge, to attempts that may have ended weeks earlier. |
 | Dashboard queries over the store's tables | Rejected. The dashboard would hold the formulas, in a query language, where no test in this repository reaches them, and the store's schema would become an interface of the cluster repository. |
 | One pure function from records to figures, whose output is exposed as gauges | Chosen. A repeat is a no-op because the function reads state and counts no events. The same function computes the fixture's expected values in a test, serves the API and fills the gauges. |
 
 ### Records
 
-The function reads five kinds of record. Each has one producer and one place it is kept; [Reporting contract](#reporting-contract) says how each field gets there.
+The function reads four kinds of record. Each has one producer and one place it is kept; [Reporting contract](#reporting-contract) says how each field gets there.
 
 | Record | Holds | Kept in |
 | --- | --- | --- |
-| Ledger line | One per attempt and issue it is charged to: attempt ID, generation, role, profile, lane, the number of issues `n` the attempt is shared between and which of them is primary, state, outcome, kind of need, grant and end times, tokens by model and kind, the usage sequence and whether the usage is final | GitHub, in the issue's ledger |
-| Attempt row | One per attempt: compactions and whether they were observed, load tokens by kind and whether they were observed, the sequence of the snapshot they came from | The store only |
+| Attempt record | One per attempt: attempt ID, generation, role, profile, lane, the issues it is charged to and so their number `n`, state, outcome, kind of need, grant and end times, tokens by model and kind, the rates it is priced at, the usage sequence and whether the usage is final, compactions and whether they were observed, load tokens by kind and whether they were observed | The store ([control-plane.md](control-plane.md#attempts-and-leases)) |
 | Merged pull request | Number, the issue of its WorkItem, merge time | GitHub |
 | Issue state | Open or closed | GitHub |
-| Price table | Rates by model ID | Configuration ([agent-layer.md](agent-layer.md#configuration)) |
+| Price table | Rates by model ID, from which an attempt takes its rates at its grant | Configuration ([agent-layer.md](agent-layer.md#configuration)) |
 
-**An attempt has one set of facts.** An attempt charged to several issues has a line on each. The line on the lowest-numbered issue is its **primary line**, and an attempt charged to one issue has only that. The measures read an attempt's state, outcome, times, tokens and usage sequence from its primary line, joined by attempt ID, and read from another line only what belongs to the share: the issue, its lane and `n`. An attempt therefore ends at one instant and falls in one window whichever line a figure reaches it through. Counts of attempts, tokens and compactions are taken once per attempt, from primary lines. Dollars are charged per line, each line bearing `1/n` of the attempt's spend.
+**An attempt has one set of facts.** An attempt charged to several issues is one record with one state, outcome, end time and usage, so it ends at one instant and falls in one window whichever issue a figure reaches it through. Counts of attempts, tokens and compactions are taken once per attempt. Dollars are charged per **share**, an attempt's part on one issue it is charged to, each bearing `1/n` of the attempt's spend. An attempt charged to no issue has one share, with no issue.
 
-**Role, profile and lane come from the line.** The role is the role template the attempt ran as and the profile is the one it ran on, both written at the grant. The lane is the lane the Scope controller's admission rule gave the issue when the lease was granted, written on the line at the grant, so a later label change moves no earlier spend and a rebuild needs no label history. A line on an issue that no lane selects, and every line on the issue kept for attempts that serve no issue, has the lane `none`. The lane of a merged PR is the lane on the latest line charged to it, by generation, and all of that PR's spend is reported under it.
+**Role, profile and lane come from the record.** The role is the role template the attempt ran as and the profile is the one it ran on, both written at the grant. The lane is the lane the Scope controller's admission rule gave the issue when the lease was granted, written on the record at the grant, so a later label change moves no earlier spend and a rebuild needs no label history. An attempt on an issue that no lane selects, and one that serves no issue, has the lane `none`. The lane of a merged PR is the lane of the latest attempt charged to its issue before the merge, by generation, and all of that PR's spend is reported under it.
 
-**Spend of an attempt.** For attempt `a`, `spend(a)` is the sum over its models and token kinds of tokens × rate ÷ 1,000,000, with the kinds and rates of [Cache writes by retention](#cache-writes-by-retention). It is computed when read, so a price change reprices history, as the ledger design already accepts. `spend_r` restricts a sum to attempts of role `r`.
+**Spend of an attempt.** For attempt `a`, `spend(a)` is the sum over its models and token kinds of tokens × rate ÷ 1,000,000, with the kinds of [Cache writes by retention](#cache-writes-by-retention) and the rates the attempt took at its grant ([control-plane.md](control-plane.md#limits-and-spend)), so a change to a price applies only to attempts granted after it. `spend_r` restricts a sum to attempts of role `r`.
 
 **Inexact attempts.** An attempt's spend is inexact when any of these holds, and each is counted under its reason:
 
 | Reason | Condition | Effect on `spend(a)` |
 | --- | --- | --- |
-| `missing` | The line has no usage: the lease expired before any snapshot reached the ledger | Zero, a lower bound |
-| `partial` | The line has usage that is not final: the lease expired, or the stream ended without its closing totals | The last snapshot the ledger holds, a lower bound |
-| `unpriced` | A model ID on the line has no entry in the price table | That model's tokens are left out, a lower bound; they are never priced at zero as if that were their price |
-| `retention` | The line has cache writes whose retention the harness did not state | Those tokens are priced at the higher of the model's two write rates, an upper bound |
+| `missing` | The attempt has no usage: the lease expired before any snapshot reached the store | Zero, a lower bound |
+| `partial` | The attempt has usage that is not final: the lease expired, or the stream ended without its closing totals | The last snapshot the store holds, a lower bound |
+| `unpriced` | A model ID in the attempt's usage had no entry in the price table when the attempt took its rates | That model's tokens are left out, a lower bound; they are never priced at zero as if that were their price |
+| `retention` | The attempt has cache writes whose retention the harness did not state | Those tokens are priced at the higher of the model's two write rates, an upper bound |
 
 Every dollar figure is published with the number of inexact attempts among exactly the attempts it summed, by reason. A figure whose count is zero is exact at list price.
 
 ### Classes and charges
 
-Each attempt has one **class**, which says what became of it. It is the first row that matches its primary line, so no attempt has two.
+Each attempt has one **class**, which says what became of it. It is the first row that matches its record, so no attempt has two.
 
-| Class | Primary line | Counts as failed |
+| Class | Record | Counts as failed |
 | --- | --- | --- |
 | `running` | State `open` | Not in any windowed figure: it has not ended |
 | `lost` | State `expired`: the lease ran out and no result has arrived | Yes |
@@ -150,55 +149,55 @@ Each attempt has one **class**, which says what became of it. It is the first ro
 | `stopped` | State `settled`, as `applied`, with outcome `stopped`: a valid result that carries a need | No. Its work is kept and it says what is missing ([issues.md](issues.md#why-an-attempt-stops)). It is reported as its own class, so the maintainer can add it to the failed share when judging |
 | `useful` | State `settled`, as `applied`, with outcome `done` | No |
 
-The `settled` state is an amendment to the ledger ([control-plane.md](control-plane.md#amendments-from-the-budget-measures)). Without it the ledger says that a result arrived and cannot say whether it was applied, and a crash between the two leaves that unknowable.
+The `settled` state tells a result that arrived from one whose effects were made ([control-plane.md](control-plane.md#attempts-and-leases)). A crash between the two leaves the attempt `ended` until the next pass makes the effects and settles it.
 
-Each line has one **charge**, which says what its share of spend was spent toward. It is the first row that matches:
+Each share has one **charge**, which says what it was spent toward. It is the first row that matches:
 
 | Charge | Condition |
 | --- | --- |
-| `merged` | The line's issue has a merged PR whose merge time is later than the line's grant. The line is attributed to the earliest such PR |
-| `unattributed` | The line is on the issue the App keeps for attempts that serve no issue |
+| `merged` | The share's issue has a merged PR whose merge time is later than the attempt's grant. The share is attributed to the earliest such PR |
+| `unattributed` | The share has no issue: the attempt served none |
 | `abandoned` | The issue is closed |
 | `open` | Otherwise: the issue is open and nothing granted since its last merge has merged |
 
-The order makes the charges exclusive. A line that an earlier merge already claimed stays `merged` when its issue is reopened, and only the lines granted after that merge are `open`. The merged PRs of an issue are the merged pull requests whose head branch is its WorkItem's branch, which is how [control-plane.md](control-plane.md#fields-and-their-sources) already finds an item's pull request. Grant times are the control plane's and merge times are GitHub's; the comparison tolerates the difference between the two clocks because no lease is granted on an item whose PR is queued or merging.
+The order makes the charges exclusive. A share that an earlier merge already claimed stays `merged` when its issue is reopened, and only the shares of attempts granted after that merge are `open`. The merged PRs of an issue are the merged pull requests whose head branch is its WorkItem's branch, which is how [control-plane.md](control-plane.md#fields-and-where-they-live) already finds an item's pull request. Grant times are the control plane's and merge times are GitHub's; the comparison tolerates the difference between the two clocks because no lease is granted on an item whose PR is queued or merging.
 
-**Which attempts count toward a merged PR.** All lines on the PR's issue that were granted after the issue's previous merge, or since the ledger began when there is none, and before this merge:
+**Which attempts count toward a merged PR.** The shares on the PR's issue of every attempt granted after the issue's previous merge, or since the store began when there is none, and before this merge:
 
 | Case | Counted toward the merged PR |
 | --- | --- |
-| Attempts of every role: planner, implementer, debugger, reviewers, re-checker, triager, journeys | Yes. Each is a line on the issue |
-| Failed, lost, superseded and stopped attempts | Yes, at whatever usage the ledger holds. A PR costs what was spent to get it merged |
-| Attempts on an earlier PR for the same issue that was closed without merging | Yes. Attribution reads the issue's ledger, and the closed PR is not a merge |
-| An issue reopened after a merge | Lines granted after that merge count toward its next merged PR and are `open` until there is one |
-| A batched ask shared between `n` issues | `1/n` of its spend to each, the equal share of the ledger design |
+| Attempts of every role: planner, implementer, debugger, reviewers, re-checker, triager, journeys | Yes. Each is charged to the issue |
+| Failed, lost, superseded and stopped attempts | Yes, at whatever usage the store holds. A PR costs what was spent to get it merged |
+| Attempts on an earlier PR for the same issue that was closed without merging | Yes. Attribution reads the attempts charged to the issue, and the closed PR is not a merge |
+| An issue reopened after a merge | Attempts granted after that merge count toward its next merged PR and are `open` until there is one |
+| A batched ask shared between `n` issues | `1/n` of its spend to each, the equal share of [control-plane.md](control-plane.md#attempts-and-leases) |
 | An attempt that serves no issue | No. It is `unattributed` and appears in the window's spend by charge |
 | An attempt granted on the issue after its last merge | No. It is `open`, or `abandoned` once the issue closes |
-| An issue closed without a merged PR of its own branch | Its lines are `abandoned` and count toward no PR |
+| An issue closed without a merged PR of its own branch | Its shares are `abandoned` and count toward no PR |
 
 ### Formulas
 
-A window `W` is a half-open interval of the control plane's clock. Two are computed, the trailing 7 days and the trailing 28 days, each ending now. `A(W)` is the set of attempts whose primary line ended in `W`, by its end time, which excludes `running` attempts. `P(W, l)` is the set of PRs merged in `W` whose lane is `l`. For a merged PR `p`, `L(p)` is the set of lines with charge `merged` attributed to `p`.
+A window `W` is a half-open interval of the control plane's clock. Two are computed, the trailing 7 days and the trailing 28 days, each ending now. `A(W)` is the set of attempts that ended in `W`, by their end time, which excludes `running` attempts. `P(W, l)` is the set of PRs merged in `W` whose lane is `l`. For a merged PR `p`, `L(p)` is the set of shares with charge `merged` attributed to `p`.
 
 The two cohorts differ on purpose. Dollars per merged PR is grouped by when the PR merged and reaches back to attempts of any age. Every other figure is grouped by when the attempt ended.
 
 | Measure | Numerator | Denominator | Grouping |
 | --- | --- | --- | --- |
-| Dollars of one merged PR, `cost(p)` | Sum over lines in `L(p)` of `spend(a) ÷ n` | 1 | PR, and role |
+| Dollars of one merged PR, `cost(p)` | Sum over shares in `L(p)` of `spend(a) ÷ n` | 1 | PR, and role |
 | Dollars per merged PR | Sum over `p` in `P(W, l)` of `cost_r(p)` | The number of PRs in `P(W, l)`, the same for every role | Window, lane, role |
 | Cache read to write ratio | Cache-read tokens of the attempts in `A(W)` | Their cache-write tokens of every retention | Window, role, and role with profile |
 | Compactions per attempt | Compactions of the attempts in `A(W)` whose compactions were observed | The number of those attempts | Window, role, and role with profile |
 | Failed-attempt share | `spend` of the attempts in `A(W)` of class `lost`, `superseded` or `failed` | `spend` of all attempts in `A(W)` | Window, and role |
 | Startup share | Startup dollars of the attempts in `S(W)` | `spend` of the attempts in `S(W)` | Window, and role |
 | Reload share | Reload dollars of the attempts in `R(W)`, after a resume and after a compaction | `spend` of the attempts in `R(W)` | Window, and role |
-| Spend by charge | Sum over lines whose attempt is in `A(W)` of `spend(a) ÷ n` | None; it is a sum | Window, lane, charge |
+| Spend by charge | Sum over shares whose attempt is in `A(W)` of `spend(a) ÷ n` | None; it is a sum | Window, lane, charge |
 
 Notes that the table cannot carry:
 
 - **Dollars per merged PR.** Because the denominator counts every merged PR of the lane, a role that ran on only some of them is averaged over all, and the role figures of a lane add up to the lane's dollars per merged PR. A lane with no merged PR in the window has no figure, and its spend is visible in the spend by charge.
 - **Cache ratio.** It is a ratio of token counts, not dollars. A role's figure sums the reads and the writes of all its profiles and divides once; it is never an average of per-profile ratios, and a profile with reads and no writes still adds its reads. When the summed writes are zero the ratio is undefined and no value is shown. The two sums are exposed, so the division happens after aggregation wherever it is done.
-- **Compactions.** Observed means the attempt ran on a harness with the compaction events capability and its attempt row exists. An observed attempt with none counts as a confirmed zero. The figure is shown with its coverage: observed attempts over all attempts in `A(W)` for the same grouping.
-- **Startup and reload cohorts.** `S(W)` is the attempts in `A(W)` whose loads were observed, whose attempt row exists and whose spend is exact. `R(W)` is those of `S(W)` whose compactions were also observed, because only then is "no reload after a compaction" a measurement and not an absence. Each share has one cohort for its numerator and its denominator, so an attempt is in a share once or not at all, and each is shown with its coverage: the `spend` of its cohort over the `spend` of `A(W)`. The requirement's "share of all spend" is this share together with its coverage.
+- **Compactions.** Observed means the attempt ran on a harness with the compaction events capability and its record holds the count. An observed attempt with none counts as a confirmed zero. The figure is shown with its coverage: observed attempts over all attempts in `A(W)` for the same grouping.
+- **Startup and reload cohorts.** `S(W)` is the attempts in `A(W)` whose loads were observed, whose record holds them and whose spend is exact. `R(W)` is those of `S(W)` whose compactions were also observed, because only then is "no reload after a compaction" a measurement and not an absence. Each share has one cohort for its numerator and its denominator, so an attempt is in a share once or not at all, and each is shown with its coverage: the `spend` of its cohort over the `spend` of `A(W)`. The requirement's "share of all spend" is this share together with its coverage.
 - **The shares overlap.** A failed attempt's startup is in both the failed and the startup share, so the three do not add up to a total overhead, and none is published.
 - **Spend by charge** accounts for every dollar of a window once: its charges sum to the `spend` of `A(W)`.
 
@@ -238,42 +237,37 @@ Each field has one producer. Everything travels in the runner's sync and its key
 
 | Field | Produced by | Reaches the control plane | Kept | A repeat |
 | --- | --- | --- | --- | --- |
-| Role, profile, generation, grant time | Control plane, at the grant | It originates there | Ledger line, written `open` before the lease is granted | The line is keyed by attempt ID; an equal write is a no-op |
-| Lane | Scope controller's admission rule, read at the grant | It originates there | Ledger line | As above; the lane on a line is never rewritten |
-| `n` and the primary issue | The controller that batches the ask | It originates there | Every line of the attempt | As above |
-| Tokens by model and kind | Adapter, as cumulative Usage events; the runner fills in the configured model where the stream names none | Usage snapshot | Ledger line, with its sequence | A snapshot at or below the line's sequence is dropped |
-| Usage sequence, and final or not | Runner. The sequence rises with each snapshot of an attempt and is kept in `runner.db`; the snapshot in the result is final and the highest | Usage snapshot | Ledger line | As above |
-| Compactions, and observed or not | Adapter's Compaction events, counted by the runner; observed is the harness's declared capability | Usage snapshot | Attempt row | The row is keyed by attempt ID and keeps the snapshot with the higher sequence |
-| Load tokens by kind, and observed or not | Adapter's Load events, summed by the runner; observed is the declared capability | Usage snapshot | Attempt row | As above |
-| Outcome and kind of need | Runner, from the End reason and the validated result: `done`, `stopped` with its need, or `failed` | Result upload | Ledger line, on becoming `ended` | Lines move forward only |
-| End time | Control plane's clock, when it first moves the primary line to `expired` or `ended` | It originates there | Primary line; other lines copy it | Never rewritten once set |
-| Applied or fenced | Ledger writer | It originates there | Ledger line, on becoming `settled` | `settled` is final |
+| Role, profile, generation, grant time, rates | Control plane, at the grant | It originates there | Attempt record, written in the transaction that grants the lease | The record is keyed by attempt ID; a field written once is never rewritten |
+| Lane | Scope controller's admission rule, read at the grant | It originates there | Attempt record | As above |
+| The issues it is charged to, and so `n` | The controller that batches the ask | It originates there | Attempt record | As above |
+| Tokens by model and kind | Adapter, as cumulative Usage events; the runner fills in the configured model where the stream names none | Usage snapshot | Attempt record, with its sequence | A snapshot at or below the record's sequence is dropped |
+| Usage sequence, and final or not | Runner. The sequence rises with each snapshot of an attempt and is kept in `runner.db`; the snapshot in the result is final and the highest | Usage snapshot | Attempt record | As above |
+| Compactions, and observed or not | Adapter's Compaction events, counted by the runner; observed is the harness's declared capability | Usage snapshot | Attempt record | As above |
+| Load tokens by kind, and observed or not | Adapter's Load events, summed by the runner; observed is the declared capability | Usage snapshot | Attempt record | As above |
+| Outcome and kind of need | Runner, from the End reason and the validated result: `done`, `stopped` with its need, or `failed` | Result upload | Attempt record, on becoming `ended` | States move forward only |
+| End time | Control plane's clock, when it first moves the attempt to `expired` or `ended` | It originates there | Attempt record | Never rewritten once set |
+| Applied or fenced | Control plane | It originates there | Attempt record, on becoming `settled` | `settled` is final |
 | Merged PRs and their merge times | GitHub | WorkItem controller's resync and merge webhooks | GitHub; the store caches them | Keyed by PR number |
 | Issue state | GitHub | The same resync | GitHub; the store caches it | Keyed by issue number |
-| Rates | Maintainer | Configuration read at start | Configuration | Read, never written |
+| Rates | Maintainer | Configuration read at start | Configuration, and each attempt's record from its grant | Read, never written; an attempt's rates are never rewritten |
 
-**The usage snapshot.** A snapshot is the attempt's cumulative state: tokens by model and kind, compactions, load tokens by kind, the two observed flags, the sequence, and whether it is final. Because it is cumulative, the latest one alone is enough, and the control plane keeps the one with the highest sequence and never adds two together. The runner sends a snapshot as an upload keyed by attempt and sequence when the attempt's priced usage has grown by a configured step since the last one it sent, at the end of each round, and with the result. Each sync answer names, for every attempt the runner reports, the usage sequence the ledger holds; while that is below the runner's latest, the runner sends its latest again. That is the whole acknowledgement, and it needs no memory in the control plane: after a store loss the answer is read from the ledger.
+**The usage snapshot.** A snapshot is the attempt's cumulative state: tokens by model and kind, compactions, load tokens by kind, the two observed flags, the sequence, and whether it is final. Because it is cumulative, the latest one alone is enough, and the control plane keeps the one with the highest sequence and never adds two together. The runner sends a snapshot as an upload keyed by attempt and sequence when the attempt's priced usage has grown by a configured step since the last one it sent, at the end of each round, and with the result. Each sync answer names, for every attempt the runner reports, the usage sequence the store holds; while that is below the runner's latest, the runner sends its latest again. That is the whole acknowledgement.
 
-**Usage counts once it is on the ledger.** On a snapshot the control plane updates the attempt row and hands the tokens and sequence to the ledger writer, which coalesces what is pending for an issue into one write. The per-PR cap, the pacing and the measures of dollars read tokens from ledger lines only, so the control plane never decides from usage that a store loss could take back. A snapshot that was received and not yet written is, to every limit, the same as one the runner has not yet sent, and the runner sends it again because the sync answer still names a lower sequence. When a lease expires the writer moves the line to `expired` and keeps the usage the line holds; it does not need the store's copy. What can be lost for good is the usage past the ledger's sequence of an attempt whose runner never returns, which is the loss the recovery design already accepts for a lost runner, and the line is then `partial`.
+**Usage counts once it is in the store.** On a snapshot the control plane updates the attempt record in one transaction. The per-PR cap, the pacing and the measures read the records, so a snapshot that was received and not yet recorded is, to every limit, the same as one the runner has not yet sent, and the runner sends it again because the sync answer still names a lower sequence. When a lease expires the attempt keeps the usage it holds. What can be lost for good is the usage past the store's sequence of an attempt whose runner never returns, which is the loss already accepted for a lost runner, and the attempt is then `partial`.
 
-**Merging a line.** The ledger's rule that a write keeps the more advanced state of each line gains two clauses. Between two versions in the same state, the one with the higher usage sequence supplies the tokens, whole, never kind by kind. And a field written once (role, profile, lane, `n`, the times, the settlement) is never replaced.
+**Keeping a snapshot.** The snapshot with the higher usage sequence supplies the tokens, whole, never kind by kind. A field written once (role, profile, lane, the issues charged, the rates, the times, the settlement) is never replaced.
 
-**One end time for a batched attempt.** The writer moves the primary line first and reads its end time back from the body GitHub returns. The other lines are then written with that time, and a retry reads it from the primary line again and never from the clock. Until the other lines catch up they lag in state, which the measures do not see because they read the attempt's facts from the primary line.
+**When a class becomes final.** The attempt becomes `ended` when the result arrives, and `settled` when what became of the result is known: `fenced` at once for a superseded result, and `applied` in the transaction that records the last effect of a current result, before the acknowledgement. A crash after `ended` leaves the attempt `ended` with its result recorded, and the next pass repeats the effects and then settles it. A result that arrives for a `settled` attempt is acknowledged and not applied. Until then the attempt is `pending` and in no share's numerator.
 
-**When a class becomes final.** The line becomes `ended` when the result arrives, as today, and `settled` when what became of the result is known: `fenced` at once for a superseded result, and `applied` as the last GitHub write before the acknowledgement, after every effect of a current result is made. A crash after `ended` leaves the line `ended`, the runner still holds the unacknowledged result, and the replay repeats the effects and then writes `settled`, which is a forward move and so is not swallowed as an equal write. An `ended` line that no runner reports is settled as `fenced` when the item's lease grace period has passed, and a result that arrives for a `settled` line is acknowledged and not applied. Until then the attempt is `pending` and in no share's numerator.
+### After a restore
 
-### After losing the store
-
-Dollars per merged PR, the failed-attempt share, the cache ratio and the spend by charge read only ledger lines, GitHub and configuration, so they come back whole. Compactions per attempt and the startup and reload shares lose the attempts whose rows were lost, and their coverage says so. The store caches lines, merged PRs and issue state, and the rebuild fills that cache in two reads:
-
-- **By time, for the windowed figures.** List the repository's issue comments updated since the start of the longest window and take the lines whose end time falls in the window. A line that ended in the window is in a comment updated at or after its end, so the listing misses none. It also returns later lines, which the end time filters out.
-- **By issue, for the merged PRs.** List the pull requests merged in the longest window. For each, read the whole ledger of its issue, however old its comments, and the issue's earlier merged PRs, which give the previous merge that bounds the attribution even when it is older than any window. An attempt recorded last month on an issue whose PR merged today is found this way and not by the first read.
+A restore from backup ([deployment.md](deployment.md#store-and-backup)) loses the attempts recorded after the backup was taken, and every figure loses them with it: dollars per merged PR and the spend by charge read low for the PRs and windows they fall in, and the other figures cover fewer attempts. Nothing reconstructs them ([control-plane.md](control-plane.md#what-a-restore-loses)). The gauges the metrics store already holds keep the history up to the loss.
 
 The API serves the same two windows and the PRs merged in the longer one. A figure for an older interval is not offered: the metrics store keeps the history of the gauges, which is what a trend needs.
 
 ### Exposure
 
-**Metrics.** The control plane serves the function's output in the Prometheus text format on a listener of its own, apart from the API and the webhook, that no gateway routes to ([deployment.md](deployment.md#workload)). All are gauges. They are recomputed when a cached line, PR or issue changes and at least every five minutes, since a window's edge moves without any change. A scrape reads the last computed values. The `katl_orchestrator_` prefix below is what the code registers; renaming it to `seter_` is proposed in [human-interface.md](human-interface.md#identities-that-carry-the-name).
+**Metrics.** The control plane serves the function's output in the Prometheus text format on a listener of its own, apart from the API and the webhook, that no gateway routes to ([deployment.md](deployment.md#workload)). All are gauges. They are recomputed when an attempt, a PR or an issue changes and at least every five minutes, since a window's edge moves without any change. A scrape reads the last computed values. The `katl_orchestrator_` prefix below is what the code registers; renaming it to `seter_` is proposed in [human-interface.md](human-interface.md#identities-that-carry-the-name).
 
 | Gauge | Labels | Value |
 | --- | --- | --- |
@@ -292,11 +286,11 @@ The API serves the same two windows and the PRs merged in the longer one. A figu
 
 `katl_orchestrator_inexact_attempts` always has the labels `figure`, `window`, `pr` and `reason`. `figure` is `pr_dollars`, with `pr` set and `window` empty, or `merged_pr_dollars`, `spend_dollars` or `charged_dollars`, with `window` set and `pr` empty. Each such figure has a series for every reason, zeros included.
 
-A merged PR with no lines charged to it has a zero in `katl_orchestrator_pr_dollars` and `katl_orchestrator_merged_pr_dollars` with an empty `role`, so it appears in the dashboard's tables.
+A merged PR with no attempts charged to it has a zero in `katl_orchestrator_pr_dollars` and `katl_orchestrator_merged_pr_dollars` with an empty `role`, so it appears in the dashboard's tables.
 
 Sums are exposed and ratios are not, so a panel that groups differently still divides after it adds. The `profile` label carries the profile's text, which is the form every part outside the agent layer already uses. The per-PR gauge has one series for each role of each PR merged in 28 days, which one repository and one maintainer keep to a few hundred.
 
-**API.** The budget read endpoint of [human-interface.md](human-interface.md) returns the same output: the windowed figures, and for one PR its lines with the tokens, rates and dollars of each, which is the hand check laid out.
+**API.** The budget read endpoint of [human-interface.md](human-interface.md) returns the same output: the windowed figures, and for one PR its attempts with the tokens, rates and dollars of each, which is the hand check laid out.
 
 **Dashboard.** The dashboard definition lives in this repository, at `deploy/grafana/measures.json`, because it is written against the gauge names above and must change in the same commit as they do. A test fails when it names a gauge the control plane does not register. The image carries the file and the metrics listener serves it, so the definition a cluster loads is always the one that matches the running build. The handler serves it at `/grafana/measures.json`, beside the gauges at `/metrics`, and answers nothing else. The cluster repository holds only the resource that makes Grafana load it, a `GrafanaDashboard` of the Grafana operator pointing at that URL, with the scrape and the network policy for the listener ([deployment.md](deployment.md#workload)). The dashboard has one panel per row of [Formulas](#formulas), each ratio beside its coverage and its inexact count, and a table of merged PRs with their dollars by role.
 
@@ -309,7 +303,7 @@ The fixture is one issue, #500 in lane `b`, whose pull request #510 merged at 20
 | `fixture-large` | 5 | 25 | 0.5 | 6.25 | 10 |
 | `fixture-small` | 1 | 5 | 0.1 | 1.25 | 2 |
 
-Six attempts have a line on #500. Every one ran on a single model, and its usage is final.
+Six attempts are charged to #500. Every one ran on a single model, took the fixture's rates at its grant, and its usage is final.
 
 | Attempt | Generation | Role | Profile | Granted | Ended | Outcome, settlement | Class |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -320,7 +314,7 @@ Six attempts have a line on #500. Every one ran on a single model, and its usage
 | A5 | 5 | reviewer | `fake/small/high` | 12-09 15:40 | 12-09 16:10 | `done`, `applied` | `useful` |
 | A6 | 6 | implementer | `fake/large/medium` | 12-11 09:00 | 12-11 09:20 | `done`, `applied` | `useful` |
 
-A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4 and its primary line is on #498; the other three issues are open in lane `b` and have no merged PR. A6 was granted after the merge, on the reopened issue, and resumed A4's session.
+A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4; the other three issues are open in lane `b` and have no merged PR. A6 was granted after the merge, on the reopened issue, and resumed A4's session.
 
 | Attempt | Input | Output | Cache read | Write `short` | Write `long` | `spend` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -331,7 +325,7 @@ A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4
 | A5 | 3,000 | 6,000 | 200,000 | 50,000 | 0 | (3,000×1 + 6,000×5 + 200,000×0.1 + 50,000×1.25) ÷ 10⁶ = $0.1155 |
 | A6 | 1,000 | 2,000 | 100,000 | 0 | 10,000 | (1,000×5 + 2,000×25 + 100,000×0.5 + 10,000×10) ÷ 10⁶ = $0.2050 |
 
-**Dollars of PR #510.** #500 has no earlier merge, so `L(#510)` is the lines granted before 12-10 12:00: A1 to A5. A6 is `open`.
+**Dollars of PR #510.** #500 has no earlier merge, so `L(#510)` is the shares of the attempts granted before 12-10 12:00: A1 to A5. A6 is `open`.
 
 `cost(#510)` = 0.4050 + 0.3050 + 0.0340 ÷ 4 + 3.0000 + 0.1155 = **$3.8340**
 
@@ -343,7 +337,7 @@ By role: planner $0.4050, implementer $3.3050 (A2 and A4), triager $0.0085, revi
 - Failed-attempt share: 0.3050 ÷ 4.0645 = 7.50%.
 - Cache ratio, implementer (A2, A4, A6): reads 2,200,000, writes 100,000 + 120,000 + 10,000 = 230,000, ratio 9.57. By profile: `fake/small/medium` 600,000 ÷ 100,000 = 6.00; `fake/large/medium` 1,600,000 ÷ 130,000 = 12.31.
 
-The attempt rows give the rest. A3 and A5 report neither loads nor compactions as observed; the other four report both.
+The attempt records give the rest. A3 and A5 report neither loads nor compactions as observed; the other four report both.
 
 | Attempt | Compactions | Load kind | Load input | Load cache read | Load write `short` | Load write `long` | Load dollars |
 | --- | --- | --- | --- | --- | --- | --- | --- |
