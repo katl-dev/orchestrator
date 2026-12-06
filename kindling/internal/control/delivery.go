@@ -20,7 +20,8 @@ import (
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
-	implementerSchema = json.RawMessage(`{
+	// resolverSchema is the result of a role that only resolves markers.
+	resolverSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "question"],
@@ -32,9 +33,9 @@ var (
     "question": {"type": "string"}
   }
 }`)
-	// designerSchema is the implementer's with the drafts of the issues the design
-	// creates.
-	designerSchema = json.RawMessage(`{
+	// draftingSchema is the resolver's with drafts: the issues a design creates,
+	// or the follow-ups of an implementer or a fixer.
+	draftingSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "question", "drafts"],
@@ -143,7 +144,8 @@ type implementerResult struct {
 	CommitSubject string `json:"commit_subject"`
 	CommitBody    string `json:"commit_body"`
 	Question      string `json:"question"`
-	// Drafts is the designer's: only its schema asks for it.
+	// Drafts is what the drafting schema adds: the designer's issues, or the
+	// follow-ups of an implementer or a fixer.
 	Drafts []draft `json:"drafts,omitempty"`
 }
 
@@ -188,13 +190,13 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	}
 
 	schema := map[string]json.RawMessage{
-		config.RoleImplementer: implementerSchema,
+		config.RoleImplementer: draftingSchema,
 		config.RoleReviewer:    reviewerSchema,
 		config.RolePlanner:     plannerSchema,
-		config.RoleResolver:    implementerSchema,
-		config.RoleFixer:       implementerSchema,
+		config.RoleResolver:    resolverSchema,
+		config.RoleFixer:       draftingSchema,
 		config.RoleRechecker:   recheckerSchema,
-		config.RoleDesigner:    designerSchema,
+		config.RoleDesigner:    draftingSchema,
 		config.RoleTriager:     triagerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
@@ -543,7 +545,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		var rec Attempt
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, err = s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
+			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
 				markers, err := conflictMarkers(work, conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
@@ -592,6 +594,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 	}
 	fixerWrote := false
+	var followUps []draft
 	if !passed {
 		fixBrief, err := s.rebaseFixBrief(ctx, o, clean, report)
 		if err != nil {
@@ -604,7 +607,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		var rec Attempt
 		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, err = s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
+			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
 				after, err := s.ws.worktreeTree(ctx, work)
@@ -637,8 +640,16 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if !clean {
 		headAttempt = &recs[0]
 	}
-	if fixerWrote && head != rebased {
+	fixerPushed := fixerWrote && head != rebased
+	if fixerPushed {
 		headAttempt = &recs[len(recs)-1]
+	}
+	// The fixer's follow-ups are recorded only when its change is the pushed
+	// head, so none is in force without a head that carries it.
+	if fixerPushed && len(followUps) > 0 {
+		if err := s.recordDrafts(ctx, n, config.RoleFixer, headAttempt.Started, followUps); err != nil {
+			return record(err)
+		}
 	}
 	// A repeat pushing a different commit finds the branch already moved and
 	// fails the lease. Record the writer of this exact commit before pushing.
@@ -674,17 +685,26 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 // never for the maintainer: it means the work needs the implementer.
 func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env sandbox.Env, work, brief string,
 	files map[string]string, check func() (bool, string, error),
-) (Attempt, error) {
+) (Attempt, []draft, error) {
 	n := o.issue.Number
 	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
 	started := time.Now()
-	res, err := rounds{
+	r := rounds{
 		max: 1,
 		attempt: func(brief, _ string) (agentRun, error) {
 			return s.runAgent(ctx, n, role, profile, env, work, brief, "", nil, files)
 		},
 		check: check,
-	}.run(brief, "")
+	}
+	// Only a fixer's follow-ups on an issue that is not a design are kept. They
+	// join those in force, so a key in force may not be reused.
+	keeps := role == config.RoleFixer && !o.design()
+	if keeps {
+		r.validate = func(res implementerResult) (string, error) {
+			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.cfg.Limits.AuthorFollowUps, o.followUps)
+		}
+	}
+	res, err := r.run(brief, "")
 	if res.outcome == outcomeBlocked {
 		res.outcome = outcomeNotMechanical
 	}
@@ -696,7 +716,11 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	if err != nil {
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
-	return rec, err
+	var drafts []draft
+	if keeps && rec.Outcome == outcomeDone {
+		drafts = res.result.Drafts
+	}
+	return rec, drafts, err
 }
 
 // loadEnv loads the development shell of work, and every load of a worktree's
@@ -870,7 +894,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if err != nil {
 				return false, "", err
 			}
-			rec, err := s.mechanical(ctx, o, config.RoleFixer, env, d.work, brief, nil, func() (bool, string, error) {
+			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, env, d.work, brief, nil, func() (bool, string, error) {
 				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 					return false, report, err
 				}
@@ -885,8 +909,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
 	}
+	limit := s.cfg.Limits.AuthorFollowUps
 	if o.design() {
-		r.validate = func(res implementerResult) (string, error) { return s.checkResultDrafts(ctx, n, res.Drafts) }
+		limit = s.cfg.Limits.FiledDrafts
+	}
+	r.validate = func(res implementerResult) (string, error) {
+		return s.checkResultDrafts(ctx, n, o.authorRole(), res.Drafts, limit, nil)
 	}
 	res, err := r.run(first, d.resume)
 
@@ -933,15 +961,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		return s.appendAttempt(ctx, n, rec)
 	}
-	if o.design() {
-		// The drafts are posted before the push so that no pushed designer head
-		// lacks them. Each attempt posts once, and a crash before the push leaves a
-		// comment that no ledger entry names, which nothing reads.
-		comment, err := renderDrafts(designDrafts{Started: started, Drafts: res.result.Drafts})
-		if err != nil {
-			return fail(err)
-		}
-		if err := s.gh.CreateComment(ctx, n, comment); err != nil {
+	// A design always records its drafts, because a missing comment is how a
+	// lost record shows; any other issue records follow-ups only when it has some.
+	if o.design() || len(res.result.Drafts) > 0 {
+		if err := s.recordDrafts(ctx, n, o.authorRole(), started, res.result.Drafts); err != nil {
 			return fail(err)
 		}
 	}
@@ -955,6 +978,18 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		return err
 	}
 	return s.ensurePR(ctx, o, res.result.Summary)
+}
+
+// recordDrafts posts the drafts of an attempt before its push, so that no pushed
+// head lacks them. Each attempt posts once, keyed by its Started, and a crash
+// before the push leaves a comment that no ledger entry with a head names, which
+// nothing reads.
+func (s *Kindling) recordDrafts(ctx context.Context, n int, role string, started time.Time, drafts []draft) error {
+	comment, err := renderDrafts(role, attemptDrafts{Started: started, Drafts: drafts})
+	if err != nil {
+		return err
+	}
+	return s.gh.CreateComment(ctx, n, comment)
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -1194,15 +1229,12 @@ func (s *Kindling) family(profile string) string {
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it.
-// A design issue's pull request refers to the issue without closing it, since
-// kindling closes it once the design's drafts are filed.
+// The pull request refers to the issue without closing it, since kindling closes
+// it once the drafts the change leaves are filed.
 func (s *Kindling) ensurePR(ctx context.Context, o observed, summary string) error {
 	issue := o.issue
 	title := issue.Title
-	link := fmt.Sprintf("Closes #%d.", issue.Number)
-	if o.design() {
-		link = fmt.Sprintf("Refs #%d. Kindling closes the issue once the issues this design creates are filed.", issue.Number)
-	}
+	link := fmt.Sprintf("Refs #%d. Kindling closes the issue after the merge, once the issues this change drafts are filed.", issue.Number)
 	body := fmt.Sprintf("%s\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", link, neutralise(summary))
 	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
 	if err != nil {
@@ -1298,7 +1330,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	rec, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
+	rec, _, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}

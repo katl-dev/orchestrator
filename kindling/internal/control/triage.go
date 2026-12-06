@@ -117,7 +117,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 				areas = append(areas, l.Name)
 			}
 		}
-		filed, err := s.fileDrafts(ctx, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
+		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
 			Kind: t.Action, Areas: areas, Blocks: []int{n},
 		}})

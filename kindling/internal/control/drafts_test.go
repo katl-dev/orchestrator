@@ -90,8 +90,8 @@ func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
 	return f, h
 }
 
-// runDesigner runs one designer attempt on issue 7, as reconcile does.
-func (f *fixture) runDesigner() error {
+// runAuthor runs one author attempt on issue 7, as reconcile does.
+func (f *fixture) runAuthor() error {
 	o, err := f.s.observe(context.Background(), 7)
 	if err != nil {
 		return err
@@ -99,9 +99,9 @@ func (f *fixture) runDesigner() error {
 	return f.s.implementJob(context.Background(), o, action{kind: actImplement})
 }
 
-func (f *fixture) draftComments() []designDrafts {
+func (f *fixture) draftComments() []attemptDrafts {
 	f.t.Helper()
-	found, err := findMarkers[designDrafts](f.state().Comments[7], "me", kindDrafts)
+	found, err := findMarkers[attemptDrafts](f.state().Comments[7], "me", kindDrafts)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 	want := []draft{leaseDraft(), tableDraft()}
 	f, _ := newDesign(t, designResult(t, want...))
 
-	if err := f.runDesigner(); err != nil {
+	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,7 +169,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			f.s.cfg.Limits.Rounds = tt.rounds
 			f.add(github.Issue{Number: 30, Title: "Already done", State: "closed"})
 
-			if err := f.runDesigner(); err != nil {
+			if err := f.runAuthor(); err != nil {
 				t.Fatal(err)
 			}
 
@@ -195,11 +195,11 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 		long := leaseDraft()
 		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
 
-		report, err := f.s.checkResultDrafts(context.Background(), 7, []draft{long})
+		report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{long}, 20, nil)
 		if err != nil || !strings.Contains(report, "65536") {
 			t.Errorf("report %q, err %v; want one naming 65536", report, err)
 		}
-		if report, err := f.s.checkResultDrafts(context.Background(), 7, []draft{leaseDraft()}); report != "" || err != nil {
+		if report, err := f.s.checkResultDrafts(context.Background(), 7, config.RoleDesigner, []draft{leaseDraft()}, 20, nil); report != "" || err != nil {
 			t.Errorf("fileable drafts: report %q, err %v", report, err)
 		}
 	})
@@ -220,7 +220,7 @@ func mergedDesign(f *fixture, attempts ...Attempt) {
 
 func (f *fixture) postDrafts(started time.Time, drafts ...draft) {
 	f.t.Helper()
-	body, err := renderDrafts(designDrafts{Started: started, Drafts: drafts})
+	body, err := renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: drafts})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 	f := newFiling(t)
 	design := observed{
 		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
-		drafts: &designDrafts{Drafts: []draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+		drafts: &attemptDrafts{Drafts: []draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
 	}
 	fix := &fixInput{head: "h1", asked: true}
 

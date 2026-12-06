@@ -86,9 +86,9 @@ func TestDerive(t *testing.T) {
 			want: actNone,
 		},
 		{
-			name: "merged PR needs nothing even when its review is stale",
+			name: "merged PR is filed even when its review is stale",
 			o:    observed{issue: openIssue(), pr: &github.PR{Number: 70, State: "closed", Merged: true}},
-			want: actNone,
+			want: actFileDrafts,
 		},
 		{
 			name: "kindling/action-needed holds the issue whatever else is true",
@@ -739,12 +739,12 @@ func TestActionNeededIsTerminal(t *testing.T) {
 	}
 }
 
-// Wrong implementation: treating every merged PR alike, which would leave a
-// design issue's drafts unfiled, or placing the filing case before the hold
-// cases, which would file under a label that stops everything.
-func TestMergedDesignFilesItsDrafts(t *testing.T) {
+// Wrong implementation: ending at a merged PR that is not a design's, which
+// drops its follow-ups, or placing the filing case before the hold cases, which
+// would file under a label that stops everything.
+func TestMergedPullRequestFilesItsDrafts(t *testing.T) {
 	merged := &github.PR{Number: 70, State: "closed", Merged: true}
-	drafts := &designDrafts{Drafts: []draft{{Key: "a"}, {Key: "b"}}}
+	drafts := &attemptDrafts{Drafts: []draft{{Key: "a"}, {Key: "b"}}}
 	design := func(labels ...string) observed {
 		return observed{author: config.RoleDesigner, issue: openIssue(labels...), pr: merged, drafts: drafts}
 	}
@@ -769,8 +769,14 @@ func TestMergedDesignFilesItsDrafts(t *testing.T) {
 		t.Errorf("merged design without drafts: %v %+v, want an escalation for the drafts", got.kind, got.statement)
 	}
 
+	// An implementer's merged pull request needs no comment of drafts: it may
+	// have had no follow-ups.
 	ordinary := observed{issue: openIssue(), pr: merged}
-	if got := derive(ordinary, testLimits); got.kind != actNone {
-		t.Errorf("merged implementer PR: %v, want none", got.kind)
+	if got := derive(ordinary, testLimits); got.kind != actFileDrafts {
+		t.Errorf("merged implementer PR: %v, want file-drafts", got.kind)
+	}
+	ordinary.issue = openIssue(labelActionNeeded)
+	if got := derive(ordinary, testLimits); got.kind != actRecordHold {
+		t.Errorf("merged implementer PR with the label, unrecorded: %v, want record-hold", got.kind)
 	}
 }

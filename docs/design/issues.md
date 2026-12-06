@@ -67,10 +67,10 @@ An issue's state is derived on every pass from GitHub and never stored. The firs
 
 | State | Derived from | What the orchestrator does |
 | --- | --- | --- |
-| Done | The issue is closed, or it is no spike and no design issue, and its pull request merged | Nothing |
+| Done | The issue is closed | Nothing |
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
 | Action needed | It carries `kindling/action-needed` | Nothing: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the ledger entry that records the hold |
-| Filing | A design issue whose pull request merged | Files the drafts of the designer attempt that wrote the design, reads them back, then closes the issue ([Design issues](#design-issues)) |
+| Filing | An issue whose pull request merged | Files the drafts in force (a design's, or the follow-ups of the implementer and the fixer), reads them back, then closes the issue, also when there are none ([Design issues](#design-issues), [Filing an issue](#filing-an-issue)) |
 | Parent | It has a sub-issue, open or closed, and is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
 | Epic | Its type is Epic, it has no sub-issue and it is not held | Nothing; it stays open ([Epics](#epics)) |
 | Escalating | The ledger's last entry calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
@@ -93,8 +93,7 @@ stateDiagram-v2
   Triage --> ActionNeeded: maintainer
   Working --> ActionNeeded: maintainer need
   ActionNeeded --> Working: label removed
-  Working --> Done: merged
-  Working --> Filing: a design merged
+  Working --> Filing: a pull request merged
   Filing --> Done: drafts filed and read back
   Working --> Grooming: a spike's report merged
   Grooming --> Done: follow-ups filed, dependants moved
@@ -500,11 +499,13 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 **In kindling.** One operation, `fileDrafts` in `control/file.go`, files every issue kindling opens, triage's included, from a source issue and a batch of drafts. A draft has a title, a body in this repository's form, a kind (`task`, `design`, `spike` or `epic`), `area/*` labels, a parent, and what it waits on and what waits on it.
 
 - **Identity.** A draft's key is the source and a key the drafting role gives it, a slug that does not change when the role runs again. The key is in the filed issue's origin marker. An issue kindling authored whose marker decodes to the same source and key stands for the draft, open or closed, and nothing is compared or filed. A marker in an issue any other account wrote is not read. Triage's key is `triage-<the triage entry's start in Unix nanoseconds>`; a marker triage wrote before keys existed carries the start and yields the same key.
-- **Duplicates.** `issues.Duplicate` compares the draft with the admitted issues that are open or closed within the last 30 days, of the same epic-ness (an epic only with epics), without the source and the draft's parent, and with the issues filed for the earlier drafts of the batch in place of those the batch filed before. A repeated pass therefore compares each draft with the corpus the first pass had. Issues under the draft's parent are compared first. Kindling takes the default `duplicate` for every strong match and runs no decision: the matched issue stands for the draft, gets the blocked-by links the draft needed, and gets one comment under a marker holding the draft's key that gives the draft's title and Done-when. The decision run of steps 2 to 4 stays proposed for the orchestrator. The share of filed drafts later closed as duplicates, and of matches later reopened as separate issues, decides whether kindling needs it. A match is visible, since the comment says what the draft asked, and the source waits on the matched issue.
-- **Parents.** A draft names an open epic, or an earlier draft of the batch that is an epic, or none. A draft that names none is a sub-issue of the source's parent when the source has one. An epic is filed with the issue type `Epic` and `kind/epic`. An issue filed for a draft that already has another parent keeps it, because someone moved it, and a matched issue's parent is never changed.
+- **Duplicates.** `issues.Duplicate` compares the draft with the admitted issues that are open or closed within the last 30 days, of the same epic-ness (an epic only with epics), without the source, `home` and the draft's parent, and with the issues filed for the earlier drafts of the batch in place of those the batch filed before. A repeated pass therefore compares each draft with the corpus the first pass had. Issues under the draft's parent are compared first. Kindling takes the default `duplicate` for every strong match and runs no decision: the matched issue stands for the draft, gets the blocked-by links the draft needed, and gets one comment under a marker holding the draft's key that gives the draft's title and Done-when. The decision run of steps 2 to 4 stays proposed for the orchestrator. The share of filed drafts later closed as duplicates, and of matches later reopened as separate issues, decides whether kindling needs it. A match is visible, since the comment says what the draft asked, and the source waits on the matched issue.
+- **Parents.** A draft names an open epic, or an earlier draft of the batch that is an epic, or none. A draft that names none is a sub-issue of the parent of `home` (the source, or the issue a pull request closes) when it has one. An epic is filed with the issue type `Epic` and `kind/epic`. An issue filed for a draft that already has another parent keeps it, because someone moved it, and a matched issue's parent is never changed.
 - **Links.** Drafts are filed in order, put under their parents, then linked. A link with a closed issue at either end blocks nothing and is dropped, and so is one from an issue to itself. Before a link is added, the blocker's open blockers and the links the batch added earlier are walked with `issues.Reaches`; a link that would close a cycle is refused. No link is removed. Every parent and link is read back before the batch counts as filed, since an accepted write is not proof.
 - **Bounds and refusals.** A batch over `limits.filed_drafts`, a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason; any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue by its key, the comment by its marker, the parent and the links by reading GitHub.
+- **Default parent.** `fileDrafts` takes the issue whose parent a draft without a parent goes under, `home`, apart from the source, and leaves `home` out of the duplicate corpus as it leaves out the source, so a follow-up is never matched to the issue that is closing. Triage and designs pass the issue as both.
 - **Designer.** The design issue is the source, and the drafts of the latest designer attempt that pushed a head are filed after the merge ([Design issues](#design-issues)).
+- **Follow-ups.** No pull request closes its issue: each says `Refs #n`, and kindling closes the issue after the merge through the step that files a design's drafts. The implementer's and the fixer's results carry follow-ups in the designer's `drafts` field, at most `limits.author_followups` (3), checked at the end of the turn with the intake checks, and a fixer's may not reuse a key in force. An implementer attempt that returns some, and a fixer whose rebase fix is pushed, posts them before its push under the `drafts` marker, keyed by its start. The follow-ups in force are those of the latest implementer attempt that pushed a head, followed by those of each fixer attempt that pushed a head after it, with the indexes of each set shifted past the sets before it. The source is the merged pull request and the default parent is that of the issue it closes. Nothing is filed for a pull request that closes unmerged.
 - **Triage.** `unblock` files a `task` or `design` through the operation with one draft that blocks the source. When the issue that stands for it is closed, which happens only when it matched a closed issue, the decision is refused and the source becomes Action needed.
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
@@ -589,7 +590,7 @@ To accept it, squash-merge it:
 
     gh pr merge <number> --repo <repository> --squash
 
-The merge closes #<issue>. For the change to take effect, stop kindling, then run:
+Kindling closes #<issue> after the merge, once the issues the change drafts are filed. For the change to take effect, stop kindling, then run:
 
     <the configured rebuild lines>
 
@@ -890,7 +891,7 @@ func Reaches[K comparable](from, target K, blockers func(K) ([]K, error)) (bool,
 
 - `github/github.go`: an `Issue` carries its parent's URL, `closed_at` and type; `ParentOf` reads the parent's number when it is in this repository; `AddSubIssue`; `CreateIssue` takes an issue type; `IsNotFound`.
 - `config/config.go`: `Limits.FiledDrafts` (`filed_drafts`, 20).
-- `control/file.go`: `fileDrafts(ctx, source int, note string, drafts []draft) ([]standing, error)`, as "In kindling" under [Filing an issue](#filing-an-issue) says. A `draft` holds a key, title, body, kind, areas, a parent by number or by earlier draft, `After`, `BlockedBy` and `Blocks`; a `standing` is the issue that stands for it and whether it matched. A `refusal` error means no retry can carry the batch out.
+- `control/file.go`: `fileDrafts(ctx, source, home int, note string, drafts []draft) ([]standing, error)`, as "In kindling" under [Filing an issue](#filing-an-issue) says. A `draft` holds a key, title, body, kind, areas, a parent by number or by earlier draft, `After`, `BlockedBy` and `Blocks`; a `standing` is the issue that stands for it and whether it matched. A `refusal` error means no retry can carry the batch out.
 - The origin marker is `origin{For int, Key string, Started time.Time}`, and `key()` returns `Key` or the key triage derives from `Started`. A comment on a matched issue carries a marker of kind `kindDraft` holding the origin.
 - `control/triage.go`: `unblock`, for `task` and `design`, calls `fileDrafts` with one draft that blocks the source and carries the source's `area/*` labels. The link `unblock` once added itself is the one the operation made and read back. `existing`, `retry` and `maintainer` are unchanged.
 - `archReviewJob` (step 5), for each instance that decides `issue`: `fileDrafts` with one draft of kind `task`, keyed `arch-<the entry's start in Unix nanoseconds>-<i + 1>`; it is not linked as a blocker. The scout's brief lists the five closed issues the scorer puts nearest to the issue whose pull request merged, each with its number, title and the paths its pull request changed (`github/github.go`: `Files(ctx, pr int) ([]string, error)`).

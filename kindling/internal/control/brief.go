@@ -109,7 +109,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writePlan(&b, o.plan)
 	if fix != nil {
-		writeDrafts(&b, o.drafts)
+		writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
 	}
 	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
 		if li := o.ledger.lastAuthor(o.authorRole()); li != nil && li.Outcome != outcomeDone {
@@ -137,7 +137,7 @@ branch with the pull request's whole change applied on top, uncommitted.
 Resolve the conflicts so that the result keeps everything the default branch
 changed and still does what the pull request intended.
 `, o.pr.Number)
-	writeDrafts(&b, o.drafts)
+	writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
 	if len(conflicted) > 0 {
 		b.WriteString("\nThese files hold conflict markers:\n\n")
 		for _, f := range conflicted {
@@ -258,7 +258,9 @@ func (s *Kindling) rebaseFixBrief(ctx context.Context, o observed, clean bool, r
 	if clean {
 		how = "It applied without conflicts."
 	}
-	return text + fmt.Sprintf(`
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, `
 # Task
 
 Kindling rebased pull request #%d, which implements this issue, onto the
@@ -268,7 +270,12 @@ default branch. %s /work holds the result, and it fails the checks:
 
 Make the smallest change that makes the checks pass while keeping both what
 the default branch changed and what the pull request does.
-`, o.pr.Number, how, report), nil
+`, o.pr.Number, how, report)
+	// A design's drafts are its designer's, so the fixer returns none for it.
+	if !o.design() {
+		writeDrafts(&b, o.followUps, addDraftsNote)
+	}
+	return b.String(), nil
 }
 
 func (s *Kindling) recheckBrief(ctx context.Context, o observed) (string, error) {
