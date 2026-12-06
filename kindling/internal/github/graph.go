@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number title state stateReason subIssuesSummary { total } parent { number } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
@@ -46,13 +46,20 @@ func (a *gqlActor) user() User {
 }
 
 type gqlIssue struct {
-	FullDatabaseID string    `json:"fullDatabaseId"`
-	Number         int       `json:"number"`
-	Title          string    `json:"title"`
-	Body           string    `json:"body"`
-	State          string    `json:"state"`
-	Author         *gqlActor `json:"author"`
-	Labels         struct {
+	FullDatabaseID string `json:"fullDatabaseId"`
+	Number         int    `json:"number"`
+	Title          string `json:"title"`
+	Body           string `json:"body"`
+	State          string `json:"state"`
+	StateReason    string `json:"stateReason"`
+	SubIssues      struct {
+		Total int `json:"total"`
+	} `json:"subIssuesSummary"`
+	Parent *struct {
+		Number int `json:"number"`
+	} `json:"parent"`
+	Author *gqlActor `json:"author"`
+	Labels struct {
 		Nodes []Label `json:"nodes"`
 	} `json:"labels"`
 	Dependencies struct {
@@ -70,11 +77,17 @@ func (g gqlIssue) issue() (Issue, error) {
 	if err != nil {
 		return Issue{}, fmt.Errorf("issue %d id %q: %w", g.Number, g.FullDatabaseID, err)
 	}
-	return Issue{
+	i := Issue{
 		ID: id, Number: g.Number, Title: g.Title, Body: g.Body,
-		State: strings.ToLower(g.State), User: g.Author.user(), Labels: g.Labels.Nodes,
+		State: strings.ToLower(g.State), StateReason: strings.ToLower(g.StateReason),
+		User: g.Author.user(), Labels: g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
-	}, nil
+		SubIssues:    SubIssuesSummary{Total: g.SubIssues.Total},
+	}
+	if g.Parent != nil {
+		i.Parent = g.Parent.Number
+	}
+	return i, nil
 }
 
 // openBlockers returns the open issues blocking g, reading them over REST when
@@ -188,6 +201,32 @@ func (c *Client) OpenIssueGraph(ctx context.Context, labels []string) ([]Issue, 
 		}
 		vars["after"] = page.EndCursor
 	}
+}
+
+const issueGraphQuery = `query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $n) { ` + issueFields + ` ` + blockerFields + ` }
+  }
+}`
+
+// IssueGraph reads issue n with the open issues blocking it, as
+// OpenIssueGraph reads each issue.
+func (c *Client) IssueGraph(ctx context.Context, n int) (Issue, []Issue, error) {
+	var resp struct {
+		Repository struct {
+			Issue gqlIssue `json:"issue"`
+		} `json:"repository"`
+	}
+	if err := c.query(ctx, issueGraphQuery, map[string]any{"n": n}, &resp); err != nil {
+		return Issue{}, nil, err
+	}
+	g := resp.Repository.Issue
+	i, err := g.issue()
+	if err != nil {
+		return Issue{}, nil, err
+	}
+	blockers, err := c.openBlockers(ctx, g)
+	return i, blockers, err
 }
 
 // Observation is what one request reads of an issue and of the pull requests

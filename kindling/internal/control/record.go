@@ -32,7 +32,19 @@ const (
 	kindOrigin    = "origin"    // in the body of an issue triage opened
 	kindStatement = "statement" // each comment saying what the maintainer must do
 	kindReady     = "ready"     // a pull request comment asking the maintainer to merge
+	// kindClosing marks the comment with which kindling closes an issue it
+	// accounts for. On a sub-issue closed as not planned it says the work was
+	// done elsewhere, which keeps the closure from reading as a dropped
+	// requirement; on a parent it lists the sub-issues.
+	kindClosing = "closing"
 )
+
+// Closing is the payload of a closing marker.
+type Closing struct {
+	// Moved lists the issues that carry the closed issue's requirements. The
+	// parent closes only once each is closed.
+	Moved []int `json:"moved,omitempty"`
+}
 
 // ready marks the request to merge one change. Author is the Started of the
 // attempt that wrote the head, which a rebase keeps, so a rebased head is not
@@ -180,6 +192,8 @@ const (
 	causeManual  = "manual"
 	// causeIndependence: no profile may judge a head under the family rule.
 	causeIndependence = "independence"
+	// causeParent: a sub-issue was closed without being done.
+	causeParent = "parent"
 )
 
 const categoryInstallation = "installation"

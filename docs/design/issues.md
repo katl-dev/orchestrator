@@ -69,6 +69,7 @@ An issue's state is derived on every pass from GitHub and never stored. The firs
 | Done | The issue is closed, or it is no spike and its pull request merged | Nothing |
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
 | Action needed | It carries `kindling/action-needed` | Nothing: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the ledger entry that records the hold |
+| Parent | It has a sub-issue, open or closed, and is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
 | Escalating | The ledger's last entry calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
 | Carrying out | The ledger's last entry is a triage decision | Files or finds the blocker, links it, records the outcome |
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
@@ -107,12 +108,36 @@ An open blocker makes an issue wait whether or not it has a pull request. Kindli
 | Working to Triage | The control loop, when an attempt stops or a limit is reached | The attempt's ledger entry with its need |
 | Into Action needed | The control loop, from a `maintainer` need, a triage decision, a mechanical cause or a spent triage budget; the maintainer, by adding the label | A statement comment, the label, an `escalated` ledger entry |
 | Out of Action needed | The maintainer only, by removing the label | A `released` ledger entry the control loop writes when it next sees the label gone |
+| Parent to Done | The control loop, once every sub-issue is done | A closing comment listing the sub-issues, and the issue closed as completed |
+| Parent to Action needed | The control loop, when a sub-issue was closed as a duplicate or as not planned without a closing marker | A statement comment, the label, an `escalated` ledger entry |
 | Working to Grooming | The control loop, by merging a spike's report | The merged pull request, which names the spike without closing it |
 | Grooming to Done | The control loop, once every dependant waits on what the report says it needs | A `groomed` ledger entry, a closing comment and the closed issue |
 
 **GitHub dependencies** are the only record of what an issue waits for. The control loop adds a blocked-by link when it carries out a triage decision or grooms a spike, and never removes one. Before adding a link it walks the blocker's own open blockers, and it refuses a link that would close a cycle; the decision that asked for it is then invalid. On every resync it also looks for cycles among open issues, which only hand-made links can now produce, and the lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move. Review found that the change in review detects only a direct cycle. Kindling keeps the direct check, and the walk and the resync check arrive with the orchestrator's issue graph.
 
 **The ledger** stays one comment per issue, rewritten when an attempt ends. It records each attempt with a typed outcome and the control loop's own entries: `triaged`, `deferred`, `escalated`, `released` and `groomed`. Its table shows the outcome as a fixed word and, for a stop, the kind of need and a link to the comment that states it. It no longer carries prose in a cell, which is what cut the question on #70. The full text stays in the ledger's machine-readable record.
+
+## Sub-issues
+
+A sub-issue link says what a parent consists of, not what order its parts are worked in. Blocked-by links say the order, and the two stay apart: a parent is not blocked by its sub-issues, and a sub-issue is not blocked by its parent.
+
+**A parent is never worked.** An issue with a sub-issue, open or closed, gets no planner, implementer or designer, whatever its labels. It is decided right after the Action needed cases, so a hold on a parent is recorded and released like any other, and a held parent is left alone. Its sub-issues are the work.
+
+**Closing.** While a sub-issue is open the parent waits, and its status says how many of its sub-issues are closed. When none is open, each closed sub-issue counts as completed unless it was closed as a duplicate, or as not planned without a closing marker. A closed state with no reason counts as completed, which is what issues closed before GitHub kept reasons have. If any sub-issue did not count, the parent becomes Action needed instead, naming each one with its reason, since a requirement may have been dropped. Kindling decides this once, when no sub-issue is open, so the maintainer sees every dropped part in one statement. The statement asks the maintainer to close the parent, unlink the sub-issue, or reopen or replace it. Removing the label without changing the sub-issues makes kindling escalate again, because nothing remembers a waiver.
+
+Otherwise kindling closes the parent as completed, with a comment listing its sub-issues under a `closing` marker. The comment is found by its marker, and a closed issue derives no further step, so a pass after a crash between the two writes only closes the issue. Because the parent closes as completed, a parent's own parent counts it as completed, and nested parents close from the bottom up with no further rule. A parent's own blockers do not stop it closing; they only hold its sub-issues, since all parts done is the parent's definition of done.
+
+**The closing marker.** A sub-issue that a designer accounted for in full ([Design issues](#design-issues)) is closed as not planned with a comment giving the designer's account. That comment carries a `closing` marker, written under kindling's own login, whose payload lists in `moved` the issues that carry the sub-issue's requirements. A sub-issue with such a marker counts as completed once every issue in `moved` is closed, and while one is open the parent waits for it by number. The marker is read only in a comment by kindling's own login, so another login cannot make a dropped sub-issue count. This is the contract with the change that closes a sub-issue this way, which must write the marker.
+
+**Inherited blockers.** A parent's open blockers hold each of its sub-issues, through every level, and an issue blocked by a parent waits until the parent closes. A selected issue's waiting counts its own open blockers and those of every open ancestor. A sub-issue's place in the slot order counts what waits on its parent: the parent counts as waiting on each of its open sub-issues, so whatever waits on the parent counts as waiting on them too.
+
+**What joins the list.** Sub-issues are selected by their own labels, as any issue is. A parent that blocks a selected issue joins the list, as a design issue does, and so does the open parent of a selected issue, so that each is reconciled and closed. A joined issue still has to be admitted: a parent labelled `kindling/skip`, or filed by an author outside the configured authors, is left alone, and a parent with no selected sub-issue or dependant is the maintainer's own. An issue blocked by a parent that waits on a sub-issue kindling will never work, because it lacks a selecting label or is not admitted, is shown with that sub-issue as the reason it waits.
+
+**Status.** The status lists each open parent that kindling reconciles, with how many of its sub-issues are closed as its reason.
+
+**Creating.** When the control loop splits an issue or files the parts of one, it links each part to the issue as a sub-issue, by reading the issue's sub-issues first and adding the link only when it is missing, since GitHub refuses a repeat. This applies to the designer's issue changes, to a triage `task` that files a part of the issue rather than a prerequisite, and to grooming. A prerequisite is a blocker and not a part, so it is linked as a blocker.
+
+**An issue that becomes a parent after work started.** A running job finishes and no further step is taken. An open pull request on its branch is left for the maintainer to close.
 
 ## Why an attempt stops
 

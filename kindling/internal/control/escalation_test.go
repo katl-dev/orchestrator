@@ -27,11 +27,24 @@ type ghState struct {
 	Comments map[int][]github.Comment
 	Behind   int
 	Message  string
-	Writes   []string
+	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
+	// lists each parent's sub-issues, and Others the other issues by number,
+	// with the parent and blockers each has.
+	Parent    int
+	Blockers  []github.Issue
+	SubIssues map[int][]github.Issue
+	Others    map[int]otherIssue
+	Writes    []string
 	// FailAt fails the write of that number, once. With Lost the write takes
 	// effect and only its response is lost.
 	FailAt int
 	Lost   bool
+}
+
+type otherIssue struct {
+	Issue    github.Issue
+	Parent   int
+	Blockers []github.Issue
 }
 
 func loadState(path string) *ghState {
@@ -109,11 +122,18 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
 		vars := body["variables"].(map[string]any)
-		if _, ok := vars["ref"]; !ok { // the resync's issue list, which no test answers
+		_, observing := vars["ref"]
+		n, reading := vars["n"]
+		switch {
+		case observing:
+			out(map[string]any{"data": g.observe(st, vars)})
+		case reading: // IssueGraph
+			o := st.Others[int(n.(float64))]
+			node := issueNode(o.Issue, len(st.SubIssues[o.Issue.Number]), o.Parent, o.Blockers)
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
+		default: // the resync's issue list, which no test answers
 			http.Error(w, "unexpected issue list", http.StatusNotFound)
-			return
 		}
-		out(map[string]any{"data": g.observe(st, vars)})
 		return
 	}
 	if r.Method != "GET" {
@@ -125,6 +145,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
+			st.Issue.State, st.Issue.StateReason = body["state"].(string), body["state_reason"].(string)
 		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
@@ -164,6 +186,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case route == "issues/7":
 		out(st.Issue)
+	case len(parts) == 2 && parts[0] == "issues":
+		n, _ := strconv.Atoi(parts[1])
+		out(st.Others[n].Issue)
+	case len(parts) == 3 && parts[2] == "sub_issues":
+		n, _ := strconv.Atoi(parts[1])
+		out(append([]github.Issue{}, st.SubIssues[n]...))
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Comment{}, st.Comments[n]...))
@@ -190,6 +218,28 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// issueNode renders an issue and its open blockers as GraphQL answers
+// issueFields and blockerFields.
+func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) map[string]any {
+	var parentNode any
+	if parent != 0 {
+		parentNode = map[string]any{"number": parent}
+	}
+	nodes := []any{}
+	for _, b := range blockers {
+		nodes = append(nodes, issueNode(b, b.SubIssues.Total, 0, nil))
+	}
+	return map[string]any{
+		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title,
+		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
+		"subIssuesSummary": map[string]any{"total": subIssues}, "parent": parentNode,
+		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
+		"labels":                   map[string]any{"nodes": i.Labels},
+		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
+		"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes},
+	}
+}
+
 // observe answers github.Client.Observe's query in GraphQL's terms.
 func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	actor := func(login string) map[string]any { return map[string]any{"__typename": "User", "login": login} }
@@ -206,16 +256,9 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
 	i := st.Issue
-	repo := map[string]any{
-		"issue": map[string]any{
-			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
-			"state": strings.ToUpper(i.State), "author": actor(i.User.Login), "labels": labels(i.Labels),
-			"issueDependenciesSummary": map[string]any{"blockedBy": 0},
-			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
-			"comments":                 comments(i.Number),
-		},
-		"ref": nil,
-	}
+	issue := issueNode(i, len(st.SubIssues[i.Number]), st.Parent, st.Blockers)
+	issue["body"], issue["comments"] = i.Body, comments(i.Number)
+	repo := map[string]any{"issue": issue, "ref": nil}
 	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
 	if out, err := cmd.Output(); err == nil {
 		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}

@@ -176,3 +176,33 @@ func TestOpenIssueGraph(t *testing.T) {
 		t.Errorf("#1 has no blockers but has an entry")
 	}
 }
+
+// derive reads a closed sub-issue's reason as GitHub spells it in REST, so a
+// reason left upper-case would count a dropped sub-issue as completed.
+func TestIssueGraphMapsSubIssueFields(t *testing.T) {
+	var vars map[string]any
+	c, _ := graphQLServer(t, func(v map[string]any) string {
+		vars = v
+		return `{"repository":{"issue":{"fullDatabaseId":"7","number":7,"title":"t","state":"CLOSED","stateReason":"NOT_PLANNED",
+		  "subIssuesSummary":{"total":2},"parent":{"number":9},"author":{"__typename":"User","login":"me"},
+		  "labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":1},
+		  "blockedBy":{"pageInfo":{"hasNextPage":false},"nodes":[
+		    {"fullDatabaseId":"5","number":5,"title":"open","state":"OPEN","parent":null,"labels":{"nodes":[]}},
+		    {"fullDatabaseId":"4","number":4,"title":"done","state":"CLOSED","labels":{"nodes":[]}}]}}}}`
+	}, nil)
+
+	i, blockers, err := c.IssueGraph(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if vars["n"] != float64(7) {
+		t.Errorf("variables = %v", vars)
+	}
+	if i.StateReason != "not_planned" || i.SubIssues.Total != 2 || i.Parent != 9 {
+		t.Errorf("issue = %+v, want reason not_planned, 2 sub-issues, parent 9", i)
+	}
+	if len(blockers) != 1 || blockers[0].Number != 5 || blockers[0].Parent != 0 {
+		t.Errorf("blockers = %+v, want only the open #5", blockers)
+	}
+}

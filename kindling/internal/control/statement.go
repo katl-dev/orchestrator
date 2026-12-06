@@ -70,6 +70,7 @@ func findStatement(comments []github.Comment, author string, raised time.Time) (
 //   - budget and harness: why kindling stopped
 //   - upgrade: the reason recorded for the old hold, or ""
 //   - independence: the role, the head and the configuration problem
+//   - parent: the sub-issues closed without being done
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
@@ -97,6 +98,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Blocks = fmt.Sprintf("The %s cannot start on head %s: %s.", role, shortSHA(head), facts[2])
 		st.Why = "The " + role + " must differ in model family from whoever wrote the head, and kindling never falls back to the same family."
 		st.Do = "Repair kindling's configuration, such as by restoring the model alias of the author's profile, and restart kindling."
+	case causeParent:
+		st.Summary = "a sub-issue was closed without being done"
+		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
+		st.Do = "If dropping it was right, close this issue yourself or remove the sub-issue link. Otherwise reopen the sub-issue or add one that carries its requirements."
 	case causeUpgrade:
 		st.Summary = "a hold from before the upgrade"
 		st.Category = categoryInstallation
