@@ -76,17 +76,34 @@ const hardStopGrace = 10 * time.Second
 type job struct {
 	Kind    string    `json:"kind"`
 	Started time.Time `json:"started"`
+	// Role and Profile name the agent attempt in progress, empty between
+	// attempts.
+	Role    string `json:"role,omitempty"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// noteAttempt records the agent attempt in progress for issue n's running job,
+// for status. An empty role and profile mean none is.
+func (s *Kindling) noteAttempt(n int, role, profile string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.running[n]; j != nil {
+		j.Role, j.Profile = role, profile
+	}
 }
 
 // IssueState is what the API reports for one issue.
 type IssueState struct {
-	Number  int       `json:"number"`
-	Title   string    `json:"title"`
-	Action  string    `json:"action"`
-	Reason  string    `json:"reason"`
-	Spend   float64   `json:"spend"`
-	Job     *job      `json:"job,omitempty"`
-	Epic    int       `json:"epic,omitempty"` // the nearest open epic above the issue
+	Number int     `json:"number"`
+	Title  string  `json:"title"`
+	Action string  `json:"action"`
+	Reason string  `json:"reason"`
+	Spend  float64 `json:"spend"`
+	Job    *job    `json:"job,omitempty"`
+	Epic   int     `json:"epic,omitempty"` // the nearest open epic above the issue
+	// Last is the result of the issue's latest ledger entry, LastAt when it began.
+	Last    string    `json:"last,omitempty"`
+	LastAt  time.Time `json:"last_at,omitzero"`
 	Updated time.Time `json:"updated"`
 }
 
@@ -1084,10 +1101,18 @@ func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev, seen := s.status[o.issue.Number]
+	var last string
+	var lastAt time.Time
+	if a := o.ledger.last(); a != nil {
+		last, lastAt = a.Role+" "+a.Outcome, a.Started
+		if d, _, _ := strings.Cut(strings.TrimSpace(a.Detail), "\n"); d != "" {
+			last += ": " + d
+		}
+	}
 	changed := !seen || prev.Action != act.kind.String() || prev.Reason != act.reason
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
-		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(),
+		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -1146,7 +1171,9 @@ func (s *Kindling) snapshot() Status {
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
-			is.Job = j
+			// A copy, because the job keeps changing after the lock is released.
+			c := *j
+			is.Job = &c
 		} else {
 			is.Job = nil
 		}
