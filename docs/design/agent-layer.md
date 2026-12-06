@@ -128,7 +128,7 @@ The budget measures need three additions, each harness-neutral.
 
 | | Claude Code adapter | Codex adapter |
 | --- | --- | --- |
-| Cache writes by retention | The stream gives both retentions on each assistant record and in the closing per-model totals, as kindling's recorded streams show | The stream gives one cache-write count and no retention. The adapter reports it as `short` if the provider charges one rate for a write whatever its retention, and as `unstated` otherwise |
+| Cache writes by retention | The stream gives both retentions on each assistant record and in the closing per-model totals, as recorded streams show | The stream gives one cache-write count and no retention. The adapter reports it as `short` if the provider charges one rate for a write whatever its retention, and as `unstated` otherwise |
 | Request usage | Yes. Input and cache counts arrive once per assistant message ID, which is one request | No. `turn.completed` gives thread totals only |
 
 The runner reports whether loads and compactions were observed as two booleans taken from the capabilities, so nothing past the agent layer learns which harness ran. The conformance suite gains recorded streams that reject an adapter which counts a write under two retentions, and one which marks a second request as a load.
