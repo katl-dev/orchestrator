@@ -118,10 +118,8 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 		}
 		return "", err
 	}
-	for _, d := range drafts {
-		if slices.ContainsFunc(kept, func(k draft) bool { return k.Key == d.Key }) {
-			return refused(fmt.Sprintf("draft %q reuses the key of a draft in force", d.Key)), nil
-		}
+	if key, ok := reusedKey(drafts, kept); ok {
+		return refused(fmt.Sprintf("draft %q reuses the key of a draft in force", key)), nil
 	}
 	comment, err := renderDrafts(role, attemptDrafts{Drafts: drafts})
 	if err != nil {
@@ -135,14 +133,15 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 
 // fileMerged files the drafts of a merged pull request, then closes its issue,
 // also when there is nothing to file. A design's drafts come from the design
-// issue, which stays their source; any other issue's follow-ups come from the
-// pull request. Each step finds its own earlier effect: fileDrafts finds the
+// issue, which stays their source; any other issue's follow-ups, the author's and
+// the last review of the merged head's, are filed as one batch from the pull
+// request. Each step finds its own earlier effect: fileDrafts finds the
 // issues by key and the parents and links by reading GitHub, the closing comment
 // is found by its marker, closing a closed issue changes nothing, and a closed
 // issue derives no further step.
 func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	source, drafts := o.pr.Number, o.authorDrafts()
+	source, drafts := o.pr.Number, o.mergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
 	if o.design() {
 		source = n
@@ -195,4 +194,29 @@ func writeDrafts(b *strings.Builder, drafts []draft, note string) {
 const (
 	replaceDraftsNote = "Your result's drafts replace these whole. Return each one that still applies, with its key unchanged."
 	addDraftsNote     = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key."
+	reviewDraftsNote  = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
 )
+
+// reusedKey returns the key of the first draft that has the key of a draft in
+// kept.
+func reusedKey(drafts, kept []draft) (string, bool) {
+	for _, d := range drafts {
+		if slices.ContainsFunc(kept, func(k draft) bool { return k.Key == d.Key }) {
+			return d.Key, true
+		}
+	}
+	return "", false
+}
+
+// reviewFollowUps returns the drafts of the follow-up findings of the last
+// review of the pull request's head, in finding order, and none when no review
+// is of that head. An earlier head's review is not filed, because what it asked
+// for may already be in the change.
+func reviewFollowUps(o observed) []draft {
+	for i := len(o.reviews) - 1; i >= 0; i-- {
+		if o.reviews[i].Head == o.pr.Head.SHA {
+			return followUpDrafts(o.reviews[i].Findings)
+		}
+	}
+	return nil
+}

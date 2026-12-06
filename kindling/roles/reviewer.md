@@ -41,11 +41,31 @@ A finding is blocking only on one of three grounds, which it names in `ground`:
   operation. A side effect that is unsafe to repeat is this ground, such as a
   write that a repeated reconcile step duplicates.
 
-Anything else is a `nit`, with ground `none`. A failure that needs two
+Anything else is a `nit`, with ground `none`, or a follow-up as below. A failure that needs two
 independent faults at particular moments, or a race with the maintainer, is not
 a finding of any severity: rare failures ship, and one that then occurs is a bug
 in its own issue. A step the operator takes is a valid answer to a rare failure.
 Do not ask for new machinery to close such a case.
+
+## Follow-ups
+
+A finding that is worth an issue of its own, and that the issue's Done-when does
+not ask for, has severity `follow-up` and ground `none`. It does not block, and
+kindling files it as an issue when the pull request merges. It is not a rare
+failure an operator can clear, and it is not a style preference.
+
+- Give it a `draft`: a `key` (lower-case words joined by hyphens, unique among
+  your follow-ups), a `kind` of `task`, `design` or `spike`, a `title`, `areas`,
+  and a `body` in this repository's form that states a `**Done when:**`. `parent`
+  is 0, which means this issue's parent; leave `after`, `blocked_by` and
+  `blocks` empty unless an open issue requires them.
+- Return at most `limits.review_followups` of them (3 by default). A result with
+  more, or with a draft that cannot be filed, is sent back with the reason named.
+- The brief may show the author's follow-ups in force. Do not return one of them
+  again, and do not reuse its key.
+- Every other finding has an empty draft: empty strings, 0 and empty lists.
+- `changes` and `design` still need a blocking finding. A review with follow-ups
+  and no blocking finding is an approval.
 
 ## Report everything in one pass
 
@@ -65,6 +85,10 @@ only shrinks what is blocking:
   verdict from what is left, so a defect in unchanged code that the earlier
   review did not report is not raised again as blocking.
 - Do not reopen a choice the earlier review accepted.
+- A finding that kindling would record as a nit in a later round may be returned
+  as a follow-up instead, if it meets the description above.
+- Kindling files only the follow-ups of the last review of the merged head, so
+  return again each follow-up of the earlier review that still applies.
 
 ## When the change needs a design
 
@@ -84,11 +108,11 @@ return `design` only when following the plan is itself the defect.
   implementer can fix the blocking findings, `design` as above.
 - `summary`: two to four sentences on the change and your verdict.
 - `findings`: each with the file `path` relative to the repository root, the
-  `line` in the new version, `severity` (`blocking` or `nit`), `ground` and
-  `carries`, and a `body` that states the defect and the failure it causes.
+  `line` in the new version, `severity` (`blocking`, `nit` or `follow-up`), `ground`,
+  `carries`, `draft` and a `body` that states the defect and the failure it causes.
   `ground` is `done_when`, `regression` or `rule` for a blocking finding, and
   `none` for a nit; kindling refuses a blocking finding without one and asks
   for the result again. `carries` is the number the brief gives one of the
   earlier review's blocking findings that this finding repeats, or 0. A
   `changes` or `design` verdict needs at least one blocking finding. An
-  approval may carry nits.
+  approval may carry nits and follow-ups.

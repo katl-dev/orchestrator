@@ -78,6 +78,9 @@ type Limits struct {
 	// AuthorFollowUps is the most follow-ups one implementer or fixer result may
 	// carry; zero allows none.
 	AuthorFollowUps int `toml:"author_followups"`
+	// ReviewFollowUps is the most follow-up findings one review may carry; zero
+	// allows none.
+	ReviewFollowUps int `toml:"review_followups"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -146,7 +149,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
 		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
@@ -197,6 +200,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
+	}
+	if c.Limits.ReviewFollowUps < 0 {
+		return fmt.Errorf("limits.review_followups must not be negative")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

@@ -17,6 +17,25 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
+// draftItemSchema is the schema of one draft, shared by every result that
+// carries drafts so that they cannot drift.
+const draftItemSchema = `{
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "title", "body", "kind", "areas", "parent", "after", "blocked_by", "blocks"],
+          "properties": {
+            "key": {"type": "string"},
+            "title": {"type": "string"},
+            "body": {"type": "string"},
+            "kind": {"type": "string", "enum": [KINDS]},
+            "areas": {"type": "array", "items": {"type": "string"}},
+            "parent": {"type": "integer"},
+            "after": {"type": "array", "items": {"type": "integer"}},
+            "blocked_by": {"type": "array", "items": {"type": "integer"}},
+            "blocks": {"type": "array", "items": {"type": "integer"}}
+          }
+        }`
+
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
@@ -35,7 +54,7 @@ var (
 }`)
 	// draftingSchema is the resolver's with drafts: the issues a design creates,
 	// or the follow-ups of an implementer or a fixer.
-	draftingSchema = json.RawMessage(`{
+	draftingSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["status", "summary", "commit_subject", "commit_body", "question", "drafts"],
@@ -47,26 +66,11 @@ var (
     "question": {"type": "string"},
     "drafts": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["key", "title", "body", "kind", "areas", "parent", "after", "blocked_by", "blocks"],
-        "properties": {
-          "key": {"type": "string"},
-          "title": {"type": "string"},
-          "body": {"type": "string"},
-          "kind": {"type": "string", "enum": ["task", "design", "spike"]},
-          "areas": {"type": "array", "items": {"type": "string"}},
-          "parent": {"type": "integer"},
-          "after": {"type": "array", "items": {"type": "integer"}},
-          "blocked_by": {"type": "array", "items": {"type": "integer"}},
-          "blocks": {"type": "array", "items": {"type": "integer"}}
-        }
-      }
+      "items": DRAFT_ITEM
     }
   }
-}`)
-	reviewerSchema = json.RawMessage(`{
+}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike"`)))
+	reviewerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
   "required": ["verdict", "summary", "findings"],
@@ -78,19 +82,20 @@ var (
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "line", "severity", "ground", "carries", "body"],
+        "required": ["path", "line", "severity", "ground", "carries", "body", "draft"],
         "properties": {
           "path": {"type": "string"},
           "line": {"type": "integer"},
-          "severity": {"type": "string", "enum": ["blocking", "nit"]},
+          "severity": {"type": "string", "enum": ["blocking", "nit", "follow-up"]},
           "ground": {"type": "string", "enum": ["done_when", "regression", "rule", "none"]},
           "carries": {"type": "integer"},
-          "body": {"type": "string"}
+          "body": {"type": "string"},
+          "draft": DRAFT_ITEM
         }
       }
     }
   }
-}`)
+}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", ""`)))
 
 	plannerSchema = json.RawMessage(`{
   "type": "object",
@@ -1027,20 +1032,23 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	}
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
-	read := func(run agentRun) []string {
+	read := func(run agentRun) ([]string, error) {
 		if run.outcome != "" {
 			rec.Outcome, rec.Detail = run.outcome, run.detail
-			return nil
+			return nil, nil
 		}
 		result = reviewerResult{}
 		if err := json.Unmarshal(run.result, &result); err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-			return nil
+			return nil, nil
 		}
 		rec.Outcome = result.Verdict
-		return refusals(result.Findings, o.review)
+		return s.reviewRefusals(ctx, o, result.Findings)
 	}
-	problems := read(run)
+	problems, err := read(run)
+	if err != nil {
+		return err
+	}
 	if len(problems) > 0 && (run.session == "" || !s.canResume(profile)) {
 		rec.Outcome, rec.Detail = outcomeFailed, "result refused, and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 	} else if len(problems) > 0 {
@@ -1059,7 +1067,9 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		if repair.session != "" {
 			rec.Session = repair.session
 		}
-		if problems = read(repair); len(problems) > 0 {
+		if problems, err = read(repair); err != nil {
+			return err
+		} else if len(problems) > 0 {
 			rec.Outcome, rec.Detail = outcomeFailed, "result refused again after the repair turn: "+strings.Join(problems, "; ")
 		}
 	}
@@ -1355,4 +1365,35 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
 	return errors.Join(err, s.appendAttempt(ctx, n, rec))
+}
+
+// draftItem is draftItemSchema with the kinds a draft may have. A finding's
+// draft also allows the empty kind, because every property of a result is
+// required, so a finding that files nothing returns an empty draft.
+func draftItem(kinds string) string {
+	return strings.ReplaceAll(draftItemSchema, "KINDS", kinds)
+}
+
+// reviewRefusals lists what makes a reviewer's findings unusable: the grounds
+// and carries refusals lists, and a follow-up draft that cannot be filed or
+// reuses the key of an author's follow-up in force. The drafts are checked
+// alone and in order, as they are filed.
+func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Finding) ([]string, error) {
+	limit := s.cfg.Limits.ReviewFollowUps
+	problems := refusals(findings, o.review, limit)
+	drafts := followUpDrafts(findings)
+	if len(drafts) == 0 || len(drafts) > limit {
+		return problems, nil
+	}
+	if _, err := s.checkDrafts(ctx, o.issue.Number, drafts); err != nil {
+		var r refusal
+		if !errors.As(err, &r) {
+			return nil, err
+		}
+		problems = append(problems, "follow-up drafts cannot be filed: "+r.Error())
+	}
+	if key, ok := reusedKey(drafts, o.followUps); ok {
+		problems = append(problems, fmt.Sprintf("follow-up draft %q reuses the key of an author's follow-up in force; do not repeat it", key))
+	}
+	return problems, nil
 }

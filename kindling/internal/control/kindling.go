@@ -816,6 +816,13 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, nil
 	}
 	o.pr = pr
+	prComments := v.PRComments
+	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
+		return o, err
+	}
+	if len(o.reviews) > 0 {
+		o.review = &o.reviews[len(o.reviews)-1]
+	}
 	if pr.Merged {
 		return o, nil
 	}
@@ -834,13 +841,6 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 			return o, err
 		}
 
-	}
-	prComments := v.PRComments
-	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
-		return o, err
-	}
-	if len(o.reviews) > 0 {
-		o.review = &o.reviews[len(o.reviews)-1]
 	}
 	if err := s.observeReady(&o, prComments); err != nil {
 		return o, err

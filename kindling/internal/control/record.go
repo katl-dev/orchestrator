@@ -582,11 +582,12 @@ type Review struct {
 type Finding struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
-	Severity string `json:"severity"` // blocking or nit
+	Severity string `json:"severity"` // blocking, nit or follow-up
 	Body     string `json:"body"`
 	Ground   string `json:"ground,omitempty"`  // why a blocking finding blocks
 	Carries  int    `json:"carries,omitempty"` // the earlier review's blocking finding it repeats, by number
 	Demoted  bool   `json:"demoted,omitempty"` // set by kindling when it recorded a blocking finding as a nit
+	Draft    *draft `json:"draft,omitempty"`   // the issue a follow-up finding files at merge; nil on every other finding
 }
 
 func renderReview(r Review) (string, error) {
@@ -645,6 +646,9 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 			b.WriteString(" (raised as blocking in code unchanged since the earlier review, with no earlier finding)")
 		}
 		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
+		if f.Severity == severityFollowUp && f.Draft != nil {
+			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", neutralise(oneLine(f.Draft.Title, 200)))
+		}
 	}
 }
 

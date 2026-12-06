@@ -68,6 +68,8 @@ issue.
   reader can observe. `parent` is 0, which means this issue's parent. Use
   `after` for the one-based position of a draft of yours that it waits on, and
   leave `blocked_by` and `blocks` empty unless an open issue requires them.
+- A review's follow-up findings are filed as their own issues when the pull request
+  merges. When you fix a review, do not act on them.
 - Search the tracker first and do not draft what an open issue already covers.
 - Remaining work is never written into a design or any other file of the
   change: a design holds what is decided, and a follow-up is where the rest
