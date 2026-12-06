@@ -14,10 +14,10 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 | Mechanical step | `agent` | The work item's | Steps of one plan as one job |
 | Review, re-check | `agent` | Shared read-only worktree per PR head | A stack's segments in one review |
 | Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
-| Decision | `ask` | None | Yes, by kind |
-| Groom, triage | `ask` | None | Already batched |
+| Decision | `ask` | `trusted/main`, read-only | Yes, by kind |
+| Groom, triage | `ask` | `trusted/main`, read-only | Already batched |
 
-- `agent` is a harness session doing work; `build` is CPU-heavy work of the target's checks, gates and image builds; `vm` is KVM; `ask` is a short model call with no worktree, in its own larger pool so decisions never wait behind implementation.
+- `agent` is a harness session doing work; `build` is CPU-heavy work of the target's checks, gates and image builds; `vm` is KVM; `ask` is a short read-only attempt of one turn that needs no work item's worktree ([agent-layer.md](agent-layer.md#asks)), in its own larger pool so decisions never wait behind implementation.
 - A slot is held only while a step that uses it runs, and a lease holds none ([Slots and leases](#slots-and-leases)). Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
 - No preemption: a running attempt always finishes, and the round, compaction and spend limits keep attempts short. When a slot frees, the next task is a P0 if one is ready, otherwise the next ready task from the plan. A P0 waits only until the next slot frees that no running job's next step needs, as [Slots and leases](#slots-and-leases) bounds it.
 - An account or model with its own allowance is a quota held by the Budget controller, not a slot type.
@@ -361,7 +361,7 @@ Every process the runner starts for a work item runs under `bwrap` in its own us
 
 | Profile | Runs | `/work` | `/cache` | Also visible | Network |
 | --- | --- | --- | --- | --- | --- |
-| Agent | A model's turns, the focused check inside them, and the harness's usage probe | A role that writes: the work item's worktree, read-write. A role that reads: the shared review worktree, read-only. The journey runner: only the `docs` that `journeys.up` returned, read-only. An `ask` call: none | The work item's, read-write, when `/work` is a worktree | `/out`, `/launch`, the harness's closure, the sign-in and session paths the adapter declares ([agent-layer.md](agent-layer.md#interface)), the mirror read-only, and the socket of the runner's services | Its own namespace, connected by user-mode networking ([Where the network comes from](#where-the-network-comes-from)) |
+| Agent | A model's turns, the focused check inside them, and the harness's usage probe | A role that writes: the work item's worktree, read-write. A role that reads: the shared review worktree, read-only. The journey runner: only the `docs` that `journeys.up` returned, read-only. An `ask` ([agent-layer.md](agent-layer.md#asks)): `trusted/main`, read-only | The work item's, read-write, when `/work` is its worktree or a review worktree; none for an `ask` | `/out`, `/launch`, the harness's closure, the sign-in and session paths the adapter declares ([agent-layer.md](agent-layer.md#interface)), the mirror read-only, and the socket of the runner's services | Its own namespace, connected by user-mode networking ([Where the network comes from](#where-the-network-comes-from)) |
 | Fetch | `prepare`, `refresh` | The worktree, read-write | The work item's, read-write | The mirror read-only | As the Agent profile |
 | Check | `fix`, `context`, `check`, gates, `journeys.build`, and the builds from `trusted/main` that fill the shared cache | The worktree, read-write | The work item's, read-write; for a build from `trusted/main` only, the shared cache of its environment identity | The mirror read-only; the devices of `environment.paths` for a gate or build that requires them ([Devices and the Host profile](#devices-and-the-host-profile)) | Loopback only |
 | Host | `journeys.up`, the VM command, `journeys.clean` | `trusted/main`, read-only | None | The work item's journey artifacts read-only, `vm/<id>` read-write, the devices of `environment.paths` | The journey's own namespace, which holds the VMs' network and nothing else |
