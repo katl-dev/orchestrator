@@ -2,7 +2,7 @@
 
 Status: proposal · Part of [seter](../north-star.md)
 
-The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. The API skeleton described under [Transport and routes](#transport-and-routes) is implemented. The deployment and the rest of the API are proposed.
+The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions.
 
 ## What the cluster provides
 
@@ -33,7 +33,7 @@ One Deployment with a single replica and the `Recreate` strategy, because the st
 
 **Routes.** An HTTPRoute on the external listener for `POST` on the webhook path, to the webhook port. A GRPCRoute on the internal gateway for the API, to the API port.
 
-**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md). The handler that serves the gauges and the dashboard of [budget.md](budget.md#exposure), and the dashboard file, exist; no binary opens a listener for it, and the cluster resources ([#33](https://github.com/katl-dev/orchestrator/issues/33)) are proposed. Proposed there: the metrics are served on a third listener, which no gateway routes to and which the network policy opens to the cluster's scraper and its Grafana operator alone. The dashboard's definition lives in this repository, is carried by the image and is served on that listener, so it always matches the gauges of the running build. `home-ops` holds only the scrape and the `GrafanaDashboard` resource that points at it; whether the operator can load it that way under the cluster's policies is an open question there.
+**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md). The handler that serves the gauges and the dashboard of [budget.md](budget.md#exposure) serves them: the metrics are served on a third listener, which no gateway routes to and which the network policy opens to the cluster's scraper and its Grafana operator alone. The dashboard's definition lives in this repository, is carried by the image and is served on that listener, so it always matches the gauges of the running build. `home-ops` holds only the scrape and the `GrafanaDashboard` resource that points at it.
 
 ## Runners
 
@@ -84,7 +84,9 @@ These rules hold for every request:
 
 ## Store and backup
 
-Status of this section: proposed. It rests on [Recovery after losing the store](control-plane.md#recovery-after-losing-the-store), which is itself proposed. [What reopens it](#what-reopens-it) says what changes if that design is not adopted. The store itself is built: `controlplane.Open` opens one SQLite file in WAL mode through `modernc.org/sqlite` and creates missing tables. It does not check the file on open, which step 2 of the restore procedure proposes.
+Status: proposal
+
+This section rests on [Recovery after losing the store](control-plane.md#recovery-after-losing-the-store).
 
 **Requirement.** Under the recovery design, no limit on work, lease, result or maintainer's decision depends on the store. A control plane that comes back from a backup of any age, or from an empty database, holds every limit where it stood. The store alone holds the event log, the step checkpoints, the calibration of the list-price proxy and the attempt rows that feed compactions per attempt and the startup and reload shares ([budget.md](budget.md#after-losing-the-store)). So the backup protects measures and history and nothing else. It has to settle how much of them a loss may cost, what it costs to keep them, and how the control plane comes back.
 
@@ -107,13 +109,3 @@ Status of this section: proposed. It rests on [Recovery after losing the store](
 2. On start, the control plane opens the file and runs SQLite's quick check. If the file is missing, it creates an empty one. If the file fails the check, or SQLite cannot open it as a database, the control plane renames it aside with a fixed suffix, replacing any earlier one, and starts from an empty database. It logs that it did so and notifies the maintainer. Because the suffix is fixed, a repeat neither fills the volume nor loses the latest bad copy. The control plane does not wait for the maintainer: under the recovery design an empty store is as safe as a restored one, and the copy kept aside is there for them to inspect when they choose.
 3. From there, the start is the one in [control-plane.md](control-plane.md#recovery-after-losing-the-store), whether the database was restored, empty or survived. The control plane resyncs from GitHub and takes the runners' syncs. It holds items with an `open` or unsettled line until a runner reports them or the lease grace period passes. No controller acts on a cached value that its source would not give, so the age of the backup changes only which measures are missing.
 4. When the app is first deployed, the maintainer restores the latest backup once into a scratch claim through a second ReplicationDestination and opens it. That way the first real restore is not the first test of the convention for this app.
-
-### What reopens it
-
-- **The recovery design is not adopted.** The store would then be the source of attempt counts, spend and the lease fence. A restore from a backup only minutes old would let an item spend past its cap or apply a superseded result, and no backup window would be small enough to prevent that. The choice then reopens together with that design; switching to Litestream would not fix it.
-- **The store becomes the source of anything a controller decides from.** The recovery design forbids this. A change that breaks the rule changes this section in the same change.
-- **The store needs several writers or heavy analytics.** CloudNativePG becomes the candidate, as above.
-
-## Open questions
-
-- Which namespace, and does the app-template HelmRelease fit, or does the orchestrator ship its own manifests?
