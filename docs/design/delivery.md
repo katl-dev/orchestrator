@@ -260,7 +260,7 @@ This stands in for what happens in a team, where someone meets the second copy w
 | --- | --- |
 | The review's comment on the pull request | Rejected. It is durable, but a later review would have to search every past pull request to find it, and nobody reading the code sees it. |
 | A file listing accepted duplications | Rejected. It names sites by path and line, which go stale on the next refactoring; concurrent pull requests conflict on it; and it is a second place that says what the code does. |
-| The orchestrator's store | Rejected. It cannot be rebuilt, and the maintainer does not read it (principle 5). |
+| The orchestrator's store | Rejected. The next author and the maintainer do not read it, and a restore from backup can lose it (principle 5). |
 | A marked comment at each site | Chosen. It moves and dies with the code, is reviewed with the change, is found by one search, and is seen by the next author without any tool. It states a constraint of the current code, which is what `AGENTS.md` asks of a comment. Its cost is a short fix round when the author did not write it first, so the implementer is told to. |
 
 ### How it fits the other reviews
@@ -353,14 +353,16 @@ Text is **admitted** by the rule for its kind, and only admitted text reaches a 
 
 | Text | Admitted when |
 | --- | --- |
-| Issue title and body | A trusted account wrote it and no other account has edited it since; or, for any author, an account on the maintainer's list applied the lane's readiness label after the last edit to the title and to the body. A label the App applied never vouches. |
-| Comment, review comment or review body | A trusted account wrote it and no other account has edited it since |
+| Issue title and body | A trusted account wrote it; or, for any author, an account on the maintainer's list applied the lane's readiness label after the last edit to the title and to the body. A label the App applied never vouches. |
+| Comment, review comment or review body | A trusted account wrote it |
 | Pull request title and body | The App opened the pull request for a WorkItem, and so wrote them |
-| Diff, check report, CI log and journey evidence of a head | A runner pushed the head under a lease, which the head's hash being the commit on a ledger line establishes ([runner.md](runner.md#pushes-and-fencing)), or an account on the maintainer's list pushed it |
+| Diff, check report, CI log and journey evidence of a head | A runner pushed the head under a lease, which the store's record of a push with the head's hash establishes, or GitHub's record of the push names the App or an account on the maintainer's list ([runner.md](runner.md#pushes-and-fencing)) |
 | Repository content on the default branch | Always: it was merged through review |
 | Label and milestone names, branch names, logins, titles of other issues | Never as text. A brief refers to an object by number or by a name the configuration gives it. |
 
-Admission is computed from GitHub on every reconcile and never stored as a decision, so an edit withdraws it. When the author, the editor or the time of a label cannot be established, the text is not admitted.
+Admission is computed from GitHub and the store on every reconcile and never stored as a decision, so an outsider's edit withdraws it. When the author, the time of the last edit or the time of a label cannot be established, the text is not admitted.
+
+**Edits are tracked only on a vouched issue.** Who last edited a trusted account's issue or comment is not checked. Only the author and an account with write access to the repository can edit an issue or a comment, and an account with write access is the maintainer's to grant, so an edit to a trusted account's text comes from someone the maintainer already trusts with the repository. An outsider's issue is the one text whose author keeps editing it after it is vouched for, so the readiness label vouches for its title and body only as they stood when it was applied.
 
 This admission is a precondition for the Scope controller's own, which orders ready issues and applies the release rule after a cut. An issue whose title and body are not admitted never becomes a WorkItem, and no role reads it, including the Groomer and Decision. When an outsider edits a vouched issue, its WorkItem starts no further attempt until the maintainer applies the label again. The orchestrator never reviews or works on a pull request it did not open. Text withheld from a brief is counted in the event log, so the maintainer can see that an agent did not read a comment.
 
@@ -368,7 +370,7 @@ The rule does not put the maintainer in the loop for work the orchestrator raise
 
 The rule has no exemption for a cheap or read-only role, because of what it guarantees: since no model reads unadmitted text, everything the App posts derives from admitted text, and can itself be admitted without tracking where it came from. One role that read an outsider's comment would make every later brief that quotes its result untrusted.
 
-The control plane owns the rule and applies it once, where it builds the brief and the context that travels with the lease. The tracker tools apply the same rule to what they return, so no reference an agent passes reaches text the rule withheld. The App's own objects are rendered into a brief from their decoded records, never from their raw bodies, so a model does not see a marker.
+The control plane owns the rule and applies it once, where it builds the brief and the context that travels with the lease. The tracker tools apply the same rule to what they return, so no reference an agent passes reaches text the rule withheld. What the App posted, such as a plan or a review, reaches a brief from the store's records, never from the comment's raw body, so a model does not see a marker.
 
 **What the rule covers.** It governs what the orchestrator hands a model: the brief, and the context that travels with the lease. It does not govern what an agent reads while working. A role that writes a change has the network and its harness's web tools ([Equipped attempts](#equipped-attempts)), so it can read a web page, a dependency's source and, on a public repository, an issue comment that was withheld from its brief. The guarantee two paragraphs up therefore holds only in a narrower form: what a *judging* role reads is admitted text and the repository, since those roles are launched with the web tools off (they keep the network their harness needs, so one steered into fetching a page by shell is not stopped; [runner.md](runner.md#judging-roles)), and what an authoring role returns is no longer known to derive from admitted text alone. What bounds an authoring role's output is the outbound rule below, the offline checks and review by a role that read no web page. The agent layer still launches every attempt with the provider-side web tools disabled unless the role's template asks for them, because the provider runs them behind the model API where nothing on the runner sees them.
 

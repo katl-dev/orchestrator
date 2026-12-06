@@ -35,7 +35,7 @@ These hold across every design. A design that needs to break one changes this do
 2. **Attempts are finite.** An attempt is one bounded agent run with a fixed profile, brief and limits. It never waits, and no other agent re-briefs it. An attempt that is not converging stops and hands over what it tried and what it concluded, and the work it did is kept. What happens next is the orchestrator's decision.
 3. **Agents hold no authority.** An agent works inside its worktree and returns a structured result. The runner and the control plane carry out every side effect from that result, so a confused agent cannot push, label, merge or publish. A harness may need its own model sign-in readable to run at all, and an attempt that investigates a spike may also read the other harnesses' sign-ins and tokens for a scratch repository, because it must be able to answer its question. No attempt holds anything that acts on the target repository or the control plane. The boundary is enforced by a sandbox, not by instructions or harness hooks.
 4. **The harness is an implementation detail.** Controllers, scheduling, budgets and briefs are written against roles and profiles. Harness-specific behaviour (launch flags, session files, hooks, cache behaviour) lives behind the agent layer's interface, and a feature one harness lacks degrades to a defined fallback, never to a special case in a controller.
-5. **State lives where it can already be recovered.** GitHub is the record for work, runners are the record for what is running, and the orchestrator's own store holds only what neither can rebuild.
+5. **The control plane's state is its own.** It keeps what it decides from in its own store and reads GitHub's issues, pull requests, labels, milestones and links as inputs. It needs nothing on GitHub that can be lost by accident, and what it writes there for people to read is never read back. Runners hold what is running until the control plane has it. A lost store is restored from backup, and what changed since is an accepted loss.
 6. **When no rule matches, ask.** An unclassified event becomes a Decision with a default and a deadline, or an Approval when it needs the maintainer's authority.
 7. **Routine work never waits on the maintainer.** What a rule or a Decision can settle, the orchestrator settles, records and carries on from. It escalates only what needs the maintainer's authority, the designs keep that set small and state the criterion for it, and limits and evidence, not approval, bound everything else.
 8. **Every step is safe to repeat.** A crash, a restart or a duplicate event costs a no-op.
@@ -45,7 +45,7 @@ These hold across every design. A design that needs to break one changes this do
 
 ## Shape
 
-The control plane runs in the maintainer's Kubernetes cluster and keeps the controllers and the small amount of state that is neither in GitHub nor on the runners. Runners on local machines dial out, take leases and run attempts through the agent layer. The maintainer talks to the API through a CLI or an MCP server.
+The control plane runs in the maintainer's Kubernetes cluster and keeps the controllers and the store that holds their state. Runners on local machines dial out, take leases and run attempts through the agent layer. The maintainer talks to the API through a CLI or an MCP server.
 
 ```mermaid
 flowchart LR
@@ -96,7 +96,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Written in Go | Decided |
 | The control plane runs in the maintainer's home cluster (`home-ops`) | Decided |
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
-| No CRDs: the orchestrator keeps its own store, with GitHub and runners as sources of truth | Decided; CRDs for rebuildable state can be added later for `kubectl` |
+| No CRDs: the orchestrator keeps its own state in its own store and reads GitHub's native constructs as inputs; a lost store is restored from backup and what changed since is lost ([#143](https://github.com/katl-dev/orchestrator/issues/143)) | Decided; mechanism proposed in [design/control-plane.md](design/control-plane.md#state-in-the-store) and [design/deployment.md](design/deployment.md#store-and-backup) |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
 | What `katl-queue` does in `katl-dev/katl` (issue intake, the issue graph, the merge queue) becomes part of the orchestrator | Decided; packages and order proposed in [design/issues.md](design/issues.md#moving-katl-queue) |
 | The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set, its criterion and the mechanism are proposed in [design/releases.md](design/releases.md) |
