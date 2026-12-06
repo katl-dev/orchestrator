@@ -22,7 +22,7 @@ import (
 const draftItemSchema = `{
           "type": "object",
           "additionalProperties": false,
-          "required": ["key", "title", "body", "kind", "areas", "parent", "after", "blocked_by", "blocks"],
+          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks"],
           "properties": {
             "key": {"type": "string"},
             "title": {"type": "string"},
@@ -30,6 +30,8 @@ const draftItemSchema = `{
             "kind": {"type": "string", "enum": [KINDS]},
             "areas": {"type": "array", "items": {"type": "string"}},
             "parent": {"type": "integer"},
+            "parent_draft": {"type": "integer"},
+            "accepts": {"type": "boolean"},
             "after": {"type": "array", "items": {"type": "integer"}},
             "blocked_by": {"type": "array", "items": {"type": "integer"}},
             "blocks": {"type": "array", "items": {"type": "integer"}}
@@ -69,7 +71,7 @@ var (
       "items": DRAFT_ITEM
     }
   }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike"`)))
+}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
 	reviewerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,

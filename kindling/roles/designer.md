@@ -56,6 +56,21 @@ When an absolute requirement ("never", "always", "every") is what makes a design
   covers: a task that needs it names that issue in `blocked_by`. When the work
   belongs to another epic, name the one issue in that epic that the task
   needs, never the epic.
+- Work in another epic that no issue covers and that is not yet designed: draft
+  three things. An `epic` whose `parent` is the other epic. A `design` draft
+  whose `parent_draft` is that epic, with a title and the requirements the task
+  has of the work. An acceptance `task` whose `parent_draft` is that epic and
+  whose `accepts` is true. The task that needs the work lists the epic draft in
+  `after`, never the design draft, so it waits until the work is built and not
+  only decided. `parent_draft` is the one-based position of an earlier epic
+  draft, 0 for none, and `accepts` is false for every other draft.
+- Every `epic` draft states `**Done when:**` as behaviour that can be observed.
+  For an epic drafted for another epic's task, it is the requirements that task
+  has. Its acceptance task's Done-when shows them with a test of what that task
+  will use, or, where no check can show an outcome, says what the maintainer
+  must observe. Do not list the epic's other drafts in the acceptance task's
+  `after`: kindling links every draft under the epic as blocking it, and writes
+  the `**Accepts:**` line itself.
 - Name in `blocks` each open issue that waits on this design issue and cannot
   start until the draft is done.
 - `key` is a short slug for the draft's content, such as `lease-renewal`, and

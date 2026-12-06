@@ -63,9 +63,11 @@ issue.
 - Return at most `limits.author_followups` of them (3 by default). A result
   with more is sent back with the limit named.
 - Each has a `key` (lower-case words joined by hyphens, unique in your list), a
-  `kind` of `task`, `design` or `spike`, a `title`, `areas`, and a `body` in
+  `kind` of `task`, `design` or `spike` (never `epic`, which only a designer
+  drafts), a `title`, `areas`, and a `body` in
   this repository's form that states a `**Done when:**` as behaviour a test or a
-  reader can observe. `parent` is 0, which means this issue's parent. Use
+  reader can observe. `parent` and `parent_draft` are 0, which means this issue's parent, and
+  `accepts` is false. Use
   `after` for the one-based position of a draft of yours that it waits on, and
   leave `blocked_by` and `blocks` empty unless an open issue requires them.
 - A review's follow-up findings are filed as their own issues when the pull request

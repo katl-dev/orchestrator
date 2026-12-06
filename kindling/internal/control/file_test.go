@@ -142,7 +142,7 @@ func TestFiledUnderNamedParent(t *testing.T) {
 	f.edit(func(st *ghState) { st.Parent = 30 })
 	epic := draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
 	second, third := leaseDraft(), tableDraft()
-	second.ParentDraft, third.Parent = 1, 20
+	second.ParentDraft, second.Accepts, third.Parent = 1, true, 20
 
 	got := f.mustFile(epic, second, third)
 
@@ -790,5 +790,127 @@ func TestDesignerDraftCannotCarryADefect(t *testing.T) {
 	}
 	if d.Defect != "" {
 		t.Errorf("Defect = %q", d.Defect)
+	}
+}
+
+// schedulerEpic is an epic draft under epic 20.
+func schedulerEpic() draft {
+	return draft{Key: "scheduler", Title: "Deliver the scheduler rewrite", Kind: draftEpic, Parent: 20, Body: formBody("Rewrite the scheduler so every slot is accounted for.", "every slot is accounted for.")}
+}
+
+// accepting makes d the acceptance task of the first draft, an epic.
+func accepting(d draft) draft {
+	d.ParentDraft, d.Accepts = 1, true
+	return d
+}
+
+// An epic filed without a Done-when or an acceptance task would be reported as
+// broken by the epic pass the moment it was filed, and an accepts flag with no
+// epic to accept has no line to write. Each is refused with no write.
+func TestEpicDraftNeedsDoneWhenAndAcceptance(t *testing.T) {
+	noDoneWhen := schedulerEpic()
+	noDoneWhen.Body = "Rewrite the scheduler so every slot is accounted for."
+	onDesign := accepting(tableDraft())
+	onDesign.Kind = draftDesign
+	noParent := leaseDraft()
+	noParent.Accepts = true
+	second := accepting(budgetDraft())
+
+	for name, tt := range map[string]struct {
+		drafts []draft
+		want   string
+	}{
+		"no done when":           {[]draft{noDoneWhen, accepting(leaseDraft())}, "Done when"},
+		"no acceptance task":     {[]draft{schedulerEpic(), leaseDraft()}, "acceptance task"},
+		"two acceptance tasks":   {[]draft{schedulerEpic(), accepting(leaseDraft()), second}, "already has an acceptance task"},
+		"accepts on a design":    {[]draft{schedulerEpic(), onDesign}, "only a task"},
+		"accepts without parent": {[]draft{noParent}, "needs a parent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.addEpic(20)
+
+			_, err := f.fileDrafts(tt.drafts...)
+
+			if !isRefusal(err) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want a refusal naming %q", err, tt.want)
+			}
+			if got := len(f.state().Writes); got != 0 {
+				t.Errorf("%d writes %q before the refusal", got, f.state().Writes)
+			}
+		})
+	}
+}
+
+// The designer cannot know the number of an epic filed in the same batch, so
+// the line carries the number the epic was filed under: an implementation that
+// writes the draft's position or the outer epic's number fails here.
+func TestAcceptanceLineNamesTheFiledEpic(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(41)
+	epic := schedulerEpic()
+	epic.Parent = 41
+
+	got := f.mustFile(epic, accepting(leaseDraft()))
+
+	e, a := got[0].Issue.Number, got[1].Issue.Number
+	body := f.state().view(a).Body
+	if !acceptsRE(e).MatchString(body) {
+		t.Errorf("acceptance task body does not accept #%d:\n%s", e, body)
+	}
+	if acceptsRE(41).MatchString(body) || acceptsRE(1).MatchString(body) {
+		t.Errorf("acceptance task body accepts another epic:\n%s", body)
+	}
+	if line, note := strings.Index(body, "**Accepts:**"), strings.Index(body, note); line > note {
+		t.Errorf("the Accepts line follows the note:\n%s", body)
+	}
+	if o, err := f.s.originOf(f.state().view(a)); err != nil || o == nil || o.Key != "lease-parser" {
+		t.Errorf("origin %+v, %v; want the marker kept", o, err)
+	}
+}
+
+// Every draft filed under an epic blocks that epic's acceptance task, found by
+// its Accepts line. Wrong implementations: linking by sibling rather than by
+// the line, taking the task that accepts another epic, and linking only the
+// drafts of the batch that filed the epic. A repeated pass adds nothing.
+func TestDraftsUnderAnEpicBlockItsAcceptanceTask(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(40)
+	f.addEpic(41)
+	accepts := func(n, epic int) github.Issue {
+		return github.Issue{ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"}, Body: fmt.Sprintf("Show it.\n\n**Accepts:** #%d\n", epic)}
+	}
+	own, other := accepts(45, 40), accepts(44, 41)
+	f.add(own)
+	f.add(other)
+	f.edit(func(st *ghState) {
+		st.Parent = 40
+		st.SubIssues = map[int][]github.Issue{40: {other, own}}
+	})
+	elsewhere := budgetDraft()
+	elsewhere.Parent = 41
+
+	got := f.mustFile(leaseDraft(), tableDraft(), elsewhere)
+
+	tasks := []int{got[0].Issue.Number, got[1].Issue.Number}
+	check := func() {
+		t.Helper()
+		st := f.state()
+		if edges := slices.Sorted(slices.Values(st.Edges[45])); !slices.Equal(edges, tasks) {
+			t.Errorf("#45 blocked by %v, want %v", edges, tasks)
+		}
+		for waiting, blockers := range st.Edges {
+			if waiting != 45 {
+				t.Errorf("#%d blocked by %v, want no link but #45's", waiting, blockers)
+			}
+		}
+	}
+	check()
+
+	f.mustFile(leaseDraft(), tableDraft(), elsewhere)
+
+	check()
+	if n := f.writes("POST issues/45/dependencies/blocked_by"); n != 2 {
+		t.Errorf("%d links written to #45 after a repeated pass, want 2", n)
 	}
 }

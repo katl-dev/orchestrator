@@ -293,6 +293,18 @@ source Action needed. Every parent and link is read back before the batch counts
 as filed, since an accepted write is not proof, and a pass that stops partway is
 repeated safely.
 
+An epic draft states a `**Done when:**` and comes with exactly one acceptance
+task in its batch: a task whose `parent_draft` is the epic and whose `accepts`
+flag is set. Kindling writes the line `**Accepts:** #<epic>` after that draft's
+body, because the designer cannot know the number of an epic filed in the same
+batch. Every issue filed for a draft under an epic, in that batch or a later
+one, is linked as blocking the epic's acceptance task: the batch's accepting
+draft, or else the open sub-issue of the epic with that line, the lowest number
+if there are several. An epic without one gets no link and is reported. A
+matched issue gets none, since it may sit under another epic. An epic draft
+without a Done-when or an acceptance task, and `accepts` on a draft that is not a
+task or has no epic as parent, are refused with the other malformed drafts.
+
 A batch over `limits.filed_drafts` (20), a malformed draft, and a parent or link
 that is not an open issue of the right kind are refused before anything is
 filed, and the source becomes Action needed with the reason. When the issue that
