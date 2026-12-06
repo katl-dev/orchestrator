@@ -112,6 +112,21 @@ A compaction counter, such as the count of Claude Code `system/compact_boundary`
 
 The runtime limit and the spend cap apply to each turn as well as to the attempt, because an agent that builds, tests and fixes inside one turn can circle there ([delivery.md](delivery.md#handing-over)). Nothing finer is observed inside a turn: the events carry no tool calls, and counting test runs or repeated errors would need each adapter to recognise them. A turn stopped by a limit ends without a result, so where the harness can resume, the runner resumes the session once, under a short runtime limit, with a fixed brief that asks only for the handover.
 
+### Asks
+
+An ask is the runner's `ask` task kind: a Decision, the triager or the groomer ([runner.md](runner.md)). It must return one answer from a fixed set with its reason, on a profile of the role's list, priced and limited like any other model work, and it must be able to check what it is asked about: the triager checks the claimed obstacle against the repository ([issues.md](issues.md#triage)), and a Decision gets links, not pasted context ([roles.md](roles.md)). katl's Coordinator, which Decisions replace, decides scope, blockers and queue ejections from GitHub state and the queue's own explanation of an ejection, which no brief can carry in full.
+
+| Family | Verdict |
+| --- | --- |
+| One request to the provider's API, from the control plane or the runner | Rejected. The control plane holds no model credential, and the sign-ins are subscriptions that only the vendor's harness may use. |
+| A second adapter per harness that runs it for one model request with every tool disabled | Rejected. Everything the ask needs would be pasted into the brief, which [roles.md](roles.md) rules out and which the triager cannot have, since what to read is not known until it reads the claim. Each harness would get a second launch, a second decoder and a second conformance suite for a job the first already does. |
+| An attempt through the role's adapter with the tools removed | Rejected, for the first reason in the row above: it saves the second adapter and keeps the reading problem. |
+| An ordinary attempt through the role's adapter, read-only and without the web tools | Chosen. |
+
+An ask is therefore an attempt, and the interface has no separate kind for it. Its `Spec` comes from its role template like any other: `Access` is `ReadOnly`, `Web` is false, and `Dirs` holds the output folder and, read-only, `trusted/main`, the runner's worktree of the target's default branch, so the harness's own read, search and shell tools work on the code and designs as merged. It has the tracker tools ([delivery.md](delivery.md#tracker-context)). The result is checked against the role's schema with the native structured result or its fallback, as for any attempt.
+
+An ask has one turn, and the repair turn when its result needs one. It is never resumed, gets no handover turn when a limit stops it, and has the runtime limit and spend cap of its role. An ask that ends without a usable result is an unusable answer: a Decision takes its default ([control-plane.md](control-plane.md#controllers)), and a failed triage counts against the issue's triage budget ([issues.md](issues.md#triage)). Its usage and loads are reported as for any attempt, so the startup prefix the harness adds to every ask is measured in the startup share ([budget.md](budget.md#startup-and-reload-tokens)), and it is shared across the asks of a role because their instructions come first and identical.
+
 ### Usage for the measures
 
 The budget measures need three additions, each harness-neutral.
@@ -241,3 +256,5 @@ The agent layer is usable without the control plane: `seter attempt` ([human-int
 ## Testing
 
 One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools, and checks both settings of `Spec.Web`. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
+
+Asks are tested as the attempts they are, by the same suite with no case of their own in the interface. Each adapter's cases include an ask's `Spec`: read-only access, `Web` false, no session to resume, and only the output folder and `trusted/main` in `Dirs`. The suite asserts that `Prepare` gives a launch with the web tools off and with no directory writable but the output folder, and that a recorded stream of a one-turn answer decodes to a Result and an End with the attempt's usage and, where the harness has request usage, a `start` Load event. It must reject an adapter that fails to launch without a writable worktree, and one that enables web tools for an ask. The fake harness plays scripted ask streams, including one that ends without a result, so the controllers' tests of Decisions and triage show the default taken and the triage budget charged without a real harness.
