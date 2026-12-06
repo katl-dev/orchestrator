@@ -100,7 +100,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
 | What `katl-queue` does in `katl-dev/katl` (issue intake, the issue graph, the merge queue) becomes part of the orchestrator | Decided; packages and order proposed in [design/issues.md](design/issues.md#moving-katl-queue) |
 | The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set, its criterion and the mechanism are proposed in [design/releases.md](design/releases.md) |
-| Every authoring role has the network and its harness's web tools, in kindling and in the orchestrator, against katl included; authority stays outside the attempt and checks stay offline (principle 10) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#equipped-attempts) |
+| Every authoring role has the network and its harness's web tools, against katl included; authority stays outside the attempt and checks stay offline (principle 10) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#equipped-attempts) |
 | An implementer hands over a change it has seen work, and stops with a handover when its own build, test and fix loop does not converge (principle 2) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#the-inner-loop) |
 | A pull request gets an explicit architectural review, separate from the correctness review, whose answers include leaving a duplication in place (principle 11) | Direction decided; the principle's wording and the mechanism are proposed in [design/delivery.md](design/delivery.md#architectural-review) |
 
