@@ -68,6 +68,11 @@ type ghState struct {
 	// requests. ListIssues enables the issue list during a resync test.
 	TrackPR    bool
 	ListIssues bool
+	// MainSHA is the head of the default branch, and MainJobs and MainLog the
+	// jobs and the log of the failed one that its Actions runs have.
+	MainSHA  string
+	MainJobs []github.Job
+	MainLog  string
 }
 
 // update changes issue n, whether it is issue 7 or one of Others.
@@ -444,6 +449,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(g.pull(st))
 	case parts[0] == "compare":
 		out(map[string]int{"behind_by": st.Behind})
+	case route == "actions/runs" && st.MainSHA != "" && r.URL.Query().Get("head_sha") == st.MainSHA:
+		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 2}}})
+	case route == "actions/runs/2/jobs":
+		out(map[string]any{"jobs": st.MainJobs})
+	case strings.HasPrefix(route, "actions/jobs/") && strings.HasSuffix(route, "/logs"):
+		_, _ = io.WriteString(w, st.MainLog)
 	case route == "actions/runs":
 		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 1}}})
 	case route == "actions/runs/1/jobs":
@@ -453,7 +464,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
 	case parts[0] == "commits":
-		out(map[string]any{"commit": map[string]string{"message": st.Message}})
+		out(map[string]any{"sha": st.MainSHA, "commit": map[string]string{"message": st.Message}})
 	default:
 		http.Error(w, "unexpected "+route, http.StatusNotFound)
 	}

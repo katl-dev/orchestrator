@@ -180,6 +180,7 @@ type Job struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`     // queued, in_progress, completed, waiting, ...
 	Conclusion string `json:"conclusion"` // success, failure, cancelled, skipped, timed_out, action_required, neutral
+	URL        string `json:"html_url"`
 }
 
 // api sends one REST request. body, when not nil, is sent as JSON.
@@ -467,6 +468,18 @@ func (c *Client) Merge(ctx context.Context, n int, head, title, message string) 
 		"sha": head, "merge_method": "squash", "commit_title": title, "commit_message": message,
 	})
 	return err
+}
+
+// Head returns the commit a branch points at.
+func (c *Client) Head(ctx context.Context, branch string) (string, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/commits/%s", c.Repo, branch), nil)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		SHA string `json:"sha"`
+	}
+	return r.SHA, json.Unmarshal(out, &r)
 }
 
 // CommitMessage returns a commit's full message.
