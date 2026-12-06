@@ -2,6 +2,8 @@ package control
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -50,31 +52,40 @@ type observed struct {
 	// change, and asked when they have since commented on the PR.
 	ready bool
 	asked bool
+	// subIssues are the sub-issues of a parent, open and closed.
+	subIssues []github.Issue
+	// accounted holds the sub-issues closed as not planned that carry a closing
+	// marker of kindling's own, and movedOpen the open issues that such a
+	// sub-issue's requirements moved to, by the sub-issue. Both are read only
+	// when no sub-issue is open.
+	accounted map[int]bool
+	movedOpen map[int]int
 }
 
 type actionKind int
 
 const (
-	actNone       actionKind = iota // finished: nothing more to do
-	actWait                         // waiting on CI or the maintainer; resync looks again
-	actAskMerge                     // tell the maintainer a PR is theirs to merge
-	actRecordHold                   // the issue is labelled kindling/action-needed: record the hold
-	actEscalate                     // make the issue action needed
-	actRelease                      // the maintainer removed kindling/action-needed: record the release
-	actImplement                    // run the implementer, fresh or to fix the PR head
-	actOpenPR                       // the branch holds a finished attempt but no PR
-	actReview                       // run the reviewer on the PR head
-	actRebase                       // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
-	actMerge                        // approved, green and up to date: merge it
-	actPlan                         // run the planner before the first implementer attempt
-	actRecheck                      // judge whether the review of a mechanically rebased head still holds
-	actTriage                       // run the triager on a stop it may decide
-	actUnblock                      // carry out the triager's decision
-	actFix                          // run the fixer on a design PR head whose CI failed
+	actNone        actionKind = iota // finished: nothing more to do
+	actWait                          // waiting on CI or the maintainer; resync looks again
+	actAskMerge                      // tell the maintainer a PR is theirs to merge
+	actRecordHold                    // the issue is labelled kindling/action-needed: record the hold
+	actEscalate                      // make the issue action needed
+	actRelease                       // the maintainer removed kindling/action-needed: record the release
+	actImplement                     // run the implementer, fresh or to fix the PR head
+	actOpenPR                        // the branch holds a finished attempt but no PR
+	actReview                        // run the reviewer on the PR head
+	actRebase                        // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
+	actMerge                         // approved, green and up to date: merge it
+	actPlan                          // run the planner before the first implementer attempt
+	actRecheck                       // judge whether the review of a mechanically rebased head still holds
+	actTriage                        // run the triager on a stop it may decide
+	actUnblock                       // carry out the triager's decision
+	actFix                           // run the fixer on a design PR head whose CI failed
+	actCloseParent                   // every sub-issue is done: close the parent
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent"}[k]
 }
 
 type action struct {
@@ -134,6 +145,9 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	// A parent is never worked, whatever its labels: its sub-issues are the work.
+	case o.issue.SubIssues.Total > 0:
+		return parent(o)
 	case o.issue.HasLabel(labelStuck):
 		return upgrade(o, limits)
 	}
@@ -156,6 +170,40 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+// parent decides a parent from its sub-issues. It closes once every sub-issue
+// is done: closed as completed, or closed as not planned with the closing
+// marker that says its requirements moved, to issues that are closed too.
+// Any other closed state, an empty reason included, counts as completed.
+func parent(o observed) action {
+	open := 0
+	var dropped []string
+	for _, s := range o.subIssues {
+		switch {
+		case s.State == "open":
+			open++
+		case s.StateReason == "duplicate":
+			dropped = append(dropped, fmt.Sprintf("#%d %s (duplicate)", s.Number, s.Title))
+		case s.StateReason == "not_planned" && !o.accounted[s.Number]:
+			dropped = append(dropped, fmt.Sprintf("#%d %s (not planned)", s.Number, s.Title))
+		}
+	}
+
+	switch {
+	case open > 0:
+		return action{kind: actWait, reason: fmt.Sprintf("parent: %d of %d sub-issues closed", len(o.subIssues)-open, len(o.subIssues))}
+	case len(dropped) > 0:
+		list := strings.Join(dropped, "; ")
+		return escalation(causeParent, "parent: sub-issues closed without being done: "+list, "Closed without being done: "+list)
+	case len(o.movedOpen) > 0:
+		var waits []string
+		for _, n := range slices.Sorted(maps.Keys(o.movedOpen)) {
+			waits = append(waits, fmt.Sprintf("#%d, which carries requirements of #%d", n, o.movedOpen[n]))
+		}
+		return action{kind: actWait, reason: "parent: waiting for " + strings.Join(waits, "; ")}
+	}
+	return action{kind: actCloseParent, reason: fmt.Sprintf("parent: all %d sub-issues completed", len(o.subIssues))}
 }
 
 // triageable reports whether triage may still decide a stop. An issue triage

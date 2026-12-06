@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,5 +134,28 @@ func TestTokenFromGhWhenGoGhFindsNone(t *testing.T) {
 
 	if auth != "token from-gh" {
 		t.Errorf("Authorization = %q, want gh's token", auth)
+	}
+}
+
+// A parent closed as anything but completed would read as a dropped
+// requirement to its own parent.
+func TestCloseIssueClosesAsCompleted(t *testing.T) {
+	var method, path string
+	var body map[string]any
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		method, path = r.Method, r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Fatal(err)
+		}
+		return jsonResponse(200, `{}`, nil)
+	})
+
+	if err := c.CloseIssue(context.Background(), 7); err != nil {
+		t.Fatal(err)
+	}
+
+	if method != "PATCH" || path != "/repos/o/r/issues/7" || body["state"] != "closed" || body["state_reason"] != "completed" {
+		t.Errorf("sent %s %s %v, want a PATCH closing issue 7 as completed", method, path, body)
 	}
 }

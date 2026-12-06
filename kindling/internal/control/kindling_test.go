@@ -2,6 +2,8 @@ package control
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -37,15 +39,25 @@ func TestSelects(t *testing.T) {
 
 func TestIdleUntilUnblocked(t *testing.T) {
 	blocked := github.Issue{Dependencies: github.Dependencies{BlockedBy: 2}}
-	if !idleUntilUnblocked(blocked, false) {
+	if !idleUntilUnblocked(blocked, false, false) {
 		t.Error("a blocked issue with no PR is reconciled")
 	}
 	// A blocker that reopens must not stall a PR already in review.
-	if idleUntilUnblocked(blocked, true) {
+	if idleUntilUnblocked(blocked, true, false) {
 		t.Error("a blocked issue with a PR is skipped")
 	}
-	if idleUntilUnblocked(github.Issue{}, false) {
+	if idleUntilUnblocked(github.Issue{}, false, false) {
 		t.Error("an unblocked issue is skipped")
+	}
+	// An ancestor's blocker holds an issue that has none of its own.
+	if !idleUntilUnblocked(github.Issue{}, false, true) {
+		t.Error("an issue held only by an ancestor's blocker is reconciled")
+	}
+	// A parent is derived on every pass, so that its count and its closing
+	// never wait on its own blockers.
+	parent := github.Issue{Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
+	if idleUntilUnblocked(parent, false, false) || idleUntilUnblocked(parent, false, true) {
+		t.Error("a parent with a blocker is skipped")
 	}
 }
 
@@ -128,7 +140,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	}
 
 	for _, n := range []int{3, 4} {
-		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil)
+		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil, nil)
 	}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "every selected issue is blocked") || !strings.Contains(out.String(), "blocked=2") {
@@ -139,5 +151,35 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "nothing to progress until GitHub changes") {
 		t.Errorf("with an unblocked issue waiting:\n%s", &out)
+	}
+}
+
+// A selected issue blocked by a parent waits on the parent's open sub-issues
+// that kindling will never work, and the reason names them so that the
+// maintainer sees what the wait depends on. A sub-issue that is selected is
+// not named, since kindling will work it.
+func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
+	s := &Kindling{cfg: &config.Config{Issues: config.Issues{Labels: []string{"kind/task"}}}, authors: []string{"me"}}
+	sub := func(n int, labels ...string) github.Issue {
+		i := github.Issue{Number: n, Title: fmt.Sprintf("part %d", n), State: "open", User: github.User{Login: "me"}}
+		for _, l := range labels {
+			i.Labels = append(i.Labels, github.Label{Name: l})
+		}
+		return i
+	}
+	parent := github.Issue{Number: 9, Title: "parent", State: "open", SubIssues: github.SubIssuesSummary{Total: 3}}
+	nested := sub(12, "kind/task")
+	nested.SubIssues.Total = 1
+
+	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
+		9: {sub(10), sub(11, "kind/task"), nested},
+	})
+	reason := blockedReason(github.Issue{Number: 7}, []github.Issue{parent}, unworked)
+
+	if !strings.Contains(reason, "#9") || !strings.Contains(reason, "#10 (part 10)") {
+		t.Errorf("reason = %q, want the parent #9 and the unlabelled sub-issue #10", reason)
+	}
+	if strings.Contains(reason, "#11") || strings.Contains(reason, "#12") {
+		t.Errorf("reason = %q names a sub-issue kindling works or that is a parent", reason)
 	}
 }

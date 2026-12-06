@@ -87,7 +87,8 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 
 | What GitHub shows | Next step |
 | --- | --- |
-| No pull request, and an issue GitHub records as blocking this one is still open | Wait; the blocker's merged PR closes it |
+| The issue has a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
+| No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; the blocker's merged PR closes it |
 | An implementer issue, not a design issue, with no pull request and no plan in force | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
 | No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
@@ -102,6 +103,23 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
+
+### Sub-issues
+
+An issue with a sub-issue, open or closed, is a parent and is never planned,
+implemented or designed, whatever its labels; its sub-issues, selected by their
+own labels, are the work. `kindling status` shows each open parent it reconciles
+with how many of its sub-issues are closed. When every sub-issue is closed
+as completed, kindling closes the parent with a comment listing them. If one was
+closed as a duplicate, or as not planned without kindling's `closing` marker, the
+parent becomes Action needed naming it, because a requirement may have been
+dropped; with the marker, the sub-issue counts once the issues its requirements
+moved to are closed. A parent held by `kindling/skip` or `kindling/action-needed`
+is left alone. An issue blocked by a parent waits until it closes, and a parent's
+blockers hold its sub-issues; the status of a waiting issue names an open
+sub-issue of its blocking parent that kindling will never work. Kindling writes
+no sub-issue link yet, since no path splits an issue or files its parts. The
+rules are in [issues.md](../docs/design/issues.md#sub-issues).
 
 ### Which issue takes a slot
 

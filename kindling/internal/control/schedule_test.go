@@ -159,3 +159,24 @@ func TestDependants(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// W waits on the parent P, so its sub-issue S1 is what W waits for and ranks
+// ahead of S2, which nothing waits on. S1 is the newer issue, so only the link
+// ranks it first.
+func TestSubIssuesRankByWhatWaitsOnTheirParent(t *testing.T) {
+	const parent, waiter, other, sub = 5, 6, 8, 9
+	subIssue := labelled(sub)
+	subIssue.Parent = parent
+	selected := []github.Issue{labelled(parent), labelled(waiter), labelled(other), subIssue}
+	blockedBy := map[int][]int{waiter: {parent}}
+
+	edges := withSubIssueEdges(blockedBy, selected)
+	keys := rankKeys(selected, nil, edges, nil)
+
+	if !keys[sub].before(keys[other]) {
+		t.Errorf("sub-issue %+v does not rank before the unrelated %+v", keys[sub], keys[other])
+	}
+	if len(blockedBy[parent]) != 0 {
+		t.Errorf("the input map gained edges: %v", blockedBy)
+	}
+}

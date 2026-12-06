@@ -1,0 +1,204 @@
+package control
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func subIssue(n int, state, reason string) github.Issue {
+	return github.Issue{ID: int64(n), Number: n, Title: fmt.Sprintf("part %d", n), State: state, StateReason: reason}
+}
+
+func (f *fixture) subIssues(subs ...github.Issue) {
+	f.edit(func(st *ghState) { st.SubIssues = map[int][]github.Issue{7: subs} })
+}
+
+func (f *fixture) other(i github.Issue, parent int, blockers ...github.Issue) {
+	f.edit(func(st *ghState) {
+		if st.Others == nil {
+			st.Others = map[int]otherIssue{}
+		}
+		st.Others[i.Number] = otherIssue{Issue: i, Parent: parent, Blockers: blockers}
+	})
+}
+
+// closingComment posts a closing marker on issue n as author.
+func (f *fixture) closingComment(n int, author string, moved ...int) {
+	f.t.Helper()
+	marker, err := encodeMarker(kindClosing, Closing{Moved: moved})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.comment(n, author, "Its requirements moved.\n\n"+marker) })
+}
+
+func (f *fixture) closings() []string {
+	var found []string
+	for _, c := range f.state().Comments[7] {
+		if strings.Contains(c.Body, markerPrefix(kindClosing)) {
+			found = append(found, c.Body)
+		}
+	}
+	return found
+}
+
+// An issue with sub-issues is never planned or implemented, whatever it carries
+// and whichever of its sub-issues are open. An implementation that recognises a
+// parent only while one is open would plan it once they all closed, which the
+// closing test covers.
+func TestParentIsNeverWorked(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
+
+	act := f.next()
+	f.must()
+
+	if act.kind != actWait || !strings.Contains(act.reason, "1 of 2") {
+		t.Errorf("next = %v %q, want a wait on 1 of 2 sub-issues closed", act.kind, act.reason)
+	}
+	if w := f.state().Writes; len(w) != 0 {
+		t.Errorf("reconcile wrote %q for a parent that waits", w)
+	}
+}
+
+func TestParentClosesOnceWhenEverySubIssueCompletes(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
+	f.must()
+	if w := f.state().Writes; len(w) != 0 {
+		t.Fatalf("closed or wrote %q while a sub-issue is open", w)
+	}
+
+	// The close is the second write, after the comment.
+	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "completed"))
+	f.edit(func(st *ghState) { st.FailAt = 2 })
+	if err := f.reconcile(); err == nil {
+		t.Fatal("the failed close was not reported")
+	}
+	f.must()
+	f.must()
+
+	st := f.state()
+	if !slices.Equal(st.Writes, []string{"POST issues/7/comments", "PATCH issues/7", "PATCH issues/7"}) {
+		t.Errorf("writes = %q, want one comment, the failed close and one close", st.Writes)
+	}
+	if c := f.closings(); len(c) != 1 || !strings.Contains(c[0], "#8") || !strings.Contains(c[0], "#9") {
+		t.Errorf("closing comments = %q, want one naming #8 and #9", c)
+	}
+	if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
+		t.Errorf("issue is %s as %q, want closed as completed", st.Issue.State, st.Issue.StateReason)
+	}
+}
+
+func TestDroppedSubIssueMakesParentActionNeeded(t *testing.T) {
+	for _, reason := range []string{"not_planned", "duplicate"} {
+		t.Run(reason, func(t *testing.T) {
+			f := newFixture(t, "kind/task")
+			f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", reason))
+
+			f.must()
+
+			st := f.state()
+			if !slices.Contains(f.labels(), labelActionNeeded) {
+				t.Errorf("labels = %v, want %s", f.labels(), labelActionNeeded)
+			}
+			if s := f.statements(); len(s) != 1 || !strings.Contains(s[0], "#9") || strings.Contains(s[0], "#8") {
+				t.Errorf("statements = %q, want one naming #9 only", s)
+			}
+			if slices.Contains(st.Writes, "PATCH issues/7") || st.Issue.State == "closed" {
+				t.Errorf("a parent with a dropped sub-issue was closed: %q", st.Writes)
+			}
+		})
+	}
+}
+
+func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "not_planned"))
+	f.closingComment(9, "me", 12)
+	f.other(subIssue(12, "open", ""), 0)
+
+	act := f.next()
+	if act.kind != actWait || !strings.Contains(act.reason, "#12") {
+		t.Fatalf("next = %v %q, want a wait for #12", act.kind, act.reason)
+	}
+	f.must()
+	if f.state().Issue.State == "closed" {
+		t.Fatal("closed before the issue its requirements moved to")
+	}
+
+	f.other(subIssue(12, "closed", "completed"), 0)
+	f.must()
+	if f.state().Issue.State != "closed" {
+		t.Errorf("not closed once #12 closed; next = %v", f.next().kind)
+	}
+}
+
+func TestMarkerOfAnotherLoginDoesNotAccountForASubIssue(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	f.subIssues(subIssue(9, "closed", "not_planned"))
+	f.closingComment(9, "someone", 12)
+	f.other(subIssue(12, "closed", "completed"), 0)
+
+	f.must()
+
+	if !slices.Contains(f.labels(), labelActionNeeded) || f.state().Issue.State == "closed" {
+		t.Errorf("a marker kindling did not write was trusted; labels %v", f.labels())
+	}
+}
+
+func TestIssueBlockedByParentWaits(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	blocker := github.Issue{Number: 9, Title: "parent", State: "open", SubIssues: github.SubIssuesSummary{Total: 1}}
+	f.edit(func(st *ghState) { st.Blockers = []github.Issue{blocker} })
+
+	act := f.next()
+	if act.kind != actWait || !strings.Contains(act.reason, "#9") {
+		t.Errorf("next = %v %q, want a wait on #9", act.kind, act.reason)
+	}
+
+	blocker.State = "closed"
+	f.edit(func(st *ghState) { st.Blockers = []github.Issue{blocker} })
+	if act := f.next(); act.kind != actPlan {
+		t.Errorf("next = %v %q after the parent closed, want a plan", act.kind, act.reason)
+	}
+}
+
+func TestParentsBlockerHoldsSubIssue(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	blocker := github.Issue{Number: 5, Title: "prerequisite", State: "open"}
+	parent := github.Issue{Number: 9, Title: "parent", State: "open", SubIssues: github.SubIssuesSummary{Total: 1}}
+	f.edit(func(st *ghState) { st.Parent = 9 })
+	f.other(parent, 0, blocker)
+
+	act := f.next()
+	if act.kind != actWait || !strings.Contains(act.reason, "#5") {
+		t.Errorf("next = %v %q, want a wait on #5", act.kind, act.reason)
+	}
+
+	blocker.State = "closed"
+	f.other(parent, 0, blocker)
+	if act := f.next(); act.kind != actPlan {
+		t.Errorf("next = %v %q after the blocker closed, want a plan", act.kind, act.reason)
+	}
+}
+
+// A grandparent's blocker holds the issue too, and a parent that is closed
+// holds nothing.
+func TestAncestorsBlockersHoldSubIssueThroughEveryLevel(t *testing.T) {
+	f := newFixture(t, "kind/task")
+	open := func(n, total int) github.Issue {
+		return github.Issue{Number: n, State: "open", SubIssues: github.SubIssuesSummary{Total: total}}
+	}
+	f.edit(func(st *ghState) { st.Parent = 9 })
+	f.other(open(9, 1), 10)
+	f.other(open(10, 1), 0, open(5, 0))
+
+	if act := f.next(); act.kind != actWait || !strings.Contains(act.reason, "#5") {
+		t.Errorf("next = %v %q, want a wait on the grandparent's blocker #5", act.kind, act.reason)
+	}
+}

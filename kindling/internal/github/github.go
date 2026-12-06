@@ -56,16 +56,29 @@ func New(repo string, transport http.RoundTripper) (*Client, error) {
 }
 
 type Issue struct {
-	ID     int64   `json:"id"` // what the dependencies API names an issue by
-	Number int     `json:"number"`
-	Title  string  `json:"title"`
-	Body   string  `json:"body"`
-	State  string  `json:"state"`
-	User   User    `json:"user"`
-	Labels []Label `json:"labels"`
+	ID     int64  `json:"id"` // what the dependencies API names an issue by
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	State  string `json:"state"`
+	// StateReason is why a closed issue closed: completed, not_planned,
+	// duplicate or reopened. It is empty for an issue closed before GitHub kept
+	// reasons.
+	StateReason string  `json:"state_reason"`
+	User        User    `json:"user"`
+	Labels      []Label `json:"labels"`
 	// Set when the issue is a pull request; the issues API returns both.
 	PullRequest  *IssuePR     `json:"pull_request"`
 	Dependencies Dependencies `json:"issue_dependencies_summary"`
+	// SubIssues counts the issue's sub-issues; an issue with any is a parent.
+	SubIssues SubIssuesSummary `json:"sub_issues_summary"`
+	// Parent is the number of the issue's parent, 0 for none. Only GraphQL
+	// reads set it.
+	Parent int `json:"-"`
+}
+
+type SubIssuesSummary struct {
+	Total int `json:"total"` // open and closed
 }
 
 // IssuePR is what the issues API says of a pull request.
@@ -252,6 +265,18 @@ func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	}
 	var i Issue
 	return i, json.Unmarshal(out, &i)
+}
+
+// SubIssues lists issue n's sub-issues, open and closed.
+func (c *Client) SubIssues(ctx context.Context, n int) ([]Issue, error) {
+	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", c.Repo, n))
+}
+
+// CloseIssue closes issue n as completed. Closing a closed issue changes
+// nothing.
+func (c *Client) CloseIssue(ctx context.Context, n int) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"state": "closed", "state_reason": "completed"})
+	return err
 }
 
 // PRForBranch returns the open pull request whose head is branch, or else the
