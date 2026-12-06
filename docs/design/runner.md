@@ -103,7 +103,7 @@ Harness hooks may still block banned commands as a convenience where a harness h
 
 Status: proposal
 
-The requirement is decided ([north star](../north-star.md), principle 9); the mechanism below is proposed, except where a paragraph marks kindling's established behaviour. Which mounts each sandbox profile holds beyond the environment, and how devices reach them, stays the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+The requirement is decided ([north star](../north-star.md), principle 9); the mechanism below is proposed. Which mounts each sandbox profile holds beyond the environment, and how devices reach them, stays the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
 
 **Requirement.** A build or check gives the same result on every runner. The environment an attempt runs in is a function of the commit it works on and of nothing on the machine, so a check that passes on one runner and fails on another is a defect in the runner, never a fact about the change. What cannot be made a function of the commit (the kernel, the CPU, KVM) is recorded with every result so that a difference that follows it is attributed to the machine.
 
@@ -212,10 +212,6 @@ The kernel, the CPU and KVM belong to the machine, so VM tests and journeys are 
 
 It rejects an implementation that starts from the runner's environment and overrides some variables, one that leaves the command's environment unset and so inherits it, and one that binds the whole store or `/usr`. A second test covers realisation from the caller's side: given a recorded environment output, the variables dropped are exactly the build-only list and a shell without `PATH`, `env` or `bash` is refused.
 
-### Kindling
-
-**Established.** Kindling evaluates the shell with `nix print-dev-env --json` on the worktree as a `path:` flake, on the host, before each attempt and after each turn, drops the same build-only variables, and runs every command under bubblewrap with the shell's variables plus a fixed set, `/work`, `/launch` and `/home/agent` as fixed paths and `kindling` as the hostname.
-
 ## Disk lifecycle
 
 Status: proposal
@@ -247,7 +243,7 @@ Status: proposal
 
 Status: proposal
 
-This section rests on the ledger of [control-plane.md](control-plane.md#the-ledger), which supplies the generations and the fence on results. Kindling's established behaviour is different and stays so: it is one process that holds every lock, and it pushes a pull request's branch itself, with the maintainer's sign-in and `--force-with-lease` against the head it expects. With no second writer it needs no fence, and nothing in this section applies to it.
+This section rests on the ledger of [control-plane.md](control-plane.md#the-ledger), which supplies the generations and the fence on results.
 
 **Requirement.** Only a WorkItem's current lease changes what its pull request shows, whatever any runner's clock says and whether or not the store survived. A runner that lost its lease keeps its work, and that work changes nothing anyone reads. No credential a runner holds can write the default branch, a release branch, a tag or a WorkItem's branch. The control plane can tell, from what it recorded, which heads a runner produced under a lease, because the delivery design admits a head's diff and CI logs only then ([delivery.md](delivery.md#what-a-model-may-read)).
 
@@ -299,7 +295,7 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 
 | Considered | Outcome |
 | --- | --- |
-| Runners push the pull request's branch with `--force-with-lease` against the head they expect | Rejected as the fence, kept as the compare. A compare stops a writer that did not see the current head, not a stale lease: runner B granted at head *H* has not pushed yet, a woken A pushes over *H* and succeeds, and B's push then fails. Kindling is safe with it only because it is the one writer. |
+| Runners push the pull request's branch with `--force-with-lease` against the head they expect | Rejected as the fence, kept as the compare. A compare stops a writer that did not see the current head, not a stale lease: runner B granted at head *H* has not pushed yet, a woken A pushes over *H* and succeeds, and B's push then fails. A compare is enough only where there is one writer. |
 | The runner declines to push once it believes its lease ran out | Rejected. It rests on the runner's clock, and a laptop that slept cannot know for how long. |
 | Revoke a runner's token when its lease expires | Rejected. The fence would need the store to remember the tokens it minted, so after a loss it would hold only once they expired an hour later, and a runner that lost its lease could not push its salvage. |
 | One App, its runner tokens narrowed to contents write | Rejected. A ruleset's bypass names an App, not a token, and the orchestrator App must move branches and merge, so its runner tokens could write any WorkItem's branch. The second App costs one registration and one key. |
@@ -371,6 +367,6 @@ A P0 placed as a new lease waits for a slot that no waiting step on that runner 
 
 ## Adding a tool or a dependency
 
-**Proposed.** The agent has the network ([delivery.md](delivery.md#equipped-attempts)) and adds a module itself with the repository's own tool, which records it in the repository's module files. After each agent turn and before Check the runner re-evaluates the environment from the worktree and fetches what the worktree declares, with the target repository's command, as kindling does with its `refresh` command. A tool is added to the environment's declaration by the turn, which then ends with an `environment` need naming the commands it expects; the runner reloads, verifies them and resumes the session, at the cost of no check, commit or round ([issues.md](issues.md#the-environment-need)). There is no preflight, no list of modules for the runner to fetch, and no command inside the sandbox that makes the runner act while the agent waits.
+**Proposed.** The agent has the network ([delivery.md](delivery.md#equipped-attempts)) and adds a module itself with the repository's own tool, which records it in the repository's module files. After each agent turn and before Check the runner re-evaluates the environment from the worktree and fetches what the worktree declares, with the target repository's `refresh` command ([target-repository.md](target-repository.md#the-file)). A tool is added to the environment's declaration by the turn, which then ends with an `environment` need naming the commands it expects; the runner reloads, verifies them and resumes the session, at the cost of no check, commit or round ([issues.md](issues.md#the-environment-need)). There is no preflight, no list of modules for the runner to fetch, and no command inside the sandbox that makes the runner act while the agent waits.
 
 The fetch runs on agent-written declarations with network and holds no credential. It needs no tighter containment than the attempt had, which ran its own code with the same network. What it must not do is write a cache that trusted builds read, so it sees only the worktree and the work item's own cache ([Disk lifecycle](#disk-lifecycle)).
