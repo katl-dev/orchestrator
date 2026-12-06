@@ -28,7 +28,7 @@ There are three binaries, one for each place where something runs. Each is a thi
 | --- | --- | --- |
 | `seter` | The maintainer's machine. While `katl-queue` moves and the agent team still runs, also katl's environment | The maintainer's CLI over the API, with the verbs above, and the MCP server as `seter mcp`. It also holds the commands that need no control plane: `seter attempt`, the [standalone use of the agent layer](agent-layer.md#standalone-use), and the commands that replace `katl-queue`'s subcommands, each named when its slice lands ([issues.md](issues.md#moving-katl-queue)) |
 | `seter-control-plane` | The cluster, as the only command in the image `ghcr.io/katl-dev/seter-control-plane` ([deployment.md](deployment.md#workload)) | The controllers, the store, and the API, webhook and metrics listeners |
-| `seter-runner` | Each local machine, as the user systemd unit `seter-runner.service` | The runner ([runner.md](runner.md)). Each attempt it starts is a unit named `seter-attempt-<id>` |
+| `seter-runner` | Each local machine, as the user systemd unit `seter-runner.service` | The runner ([runner.md](runner.md)). Each attempt it starts is a unit named `seter-attempt-<id>`, and every unit it starts sits in a slice under `seter.slice` ([runner.md](runner.md#where-attempts-run)) |
 
 The split follows where each binary runs and what authority it holds, not how the code is packaged:
 
