@@ -15,42 +15,28 @@ import (
 // leaves recordHold to write the entry.
 func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error {
 	n := o.issue.Number
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
-		return err
-	}
-	l, err := readLedger(comments, s.self)
-	if err != nil || l.escalated() {
+	doc, err := s.store.load(n)
+	if err != nil || doc.Ledger.escalated() {
 		return err
 	}
 	var raisedBy Attempt
-	if last := l.last(); last != nil {
+	if last := doc.Ledger.last(); last != nil {
 		raisedBy = *last
 	}
 	st.Raised = raisedBy.Started
-
-	posted, _, err := findStatement(comments, s.self, st.Raised)
-	if err != nil {
-		return err
-	}
-	if posted == nil {
-		body, err := renderStatement(st, raisedBy, o.pr, s.evidence(o))
+	if doc.statement(st.Raised) == nil {
+		if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
+			addRecord(&d.Statements, st, n, keyMarker(kindStatement, timeKey(st.Raised)),
+				renderStatement(st, raisedBy, o.pr, s.evidence(o)))
+		}); err != nil {
+			return err
+		}
+		doc, err = s.store.load(n)
 		if err != nil {
 			return err
 		}
-		if err := s.gh.CreateComment(ctx, n, body); err != nil {
-			return err
-		}
-		if comments, err = s.gh.Comments(ctx, n); err != nil {
-			return err
-		}
-		if posted, _, err = findStatement(comments, s.self, st.Raised); err != nil {
-			return err
-		}
-		if posted == nil {
-			posted = &st // not listed yet: recorded without its URL
-		}
 	}
+	posted := doc.statement(st.Raised)
 
 	s.log.Warn("action needed", "issue", n, "cause", posted.Cause, "summary", posted.Summary)
 	if err := s.gh.AddLabel(ctx, n, labelActionNeeded); err != nil {
@@ -70,22 +56,15 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 // statement kindling posted for it, or as a hold applied by hand. It is the one
 // write made while the label is set, and only if the ledger lacks it.
 func (s *Kindling) recordHold(ctx context.Context, n int) error {
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
-		return err
-	}
-	l, err := readLedger(comments, s.self)
-	if err != nil || l.escalated() {
+	doc, err := s.store.load(n)
+	if err != nil || doc.Ledger.escalated() {
 		return err
 	}
 	var raised time.Time
-	if last := l.last(); last != nil {
+	if last := doc.Ledger.last(); last != nil {
 		raised = last.Started
 	}
-	st, _, err := findStatement(comments, s.self, raised)
-	if err != nil {
-		return err
-	}
+	st := doc.statement(raised)
 	if st == nil {
 		st = &Statement{Cause: causeManual, Raised: raised}
 	}
@@ -96,14 +75,11 @@ func (s *Kindling) recordHold(ctx context.Context, n int) error {
 // ledger no longer ending with the hold.
 func (s *Kindling) release(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	comments, err := s.gh.Comments(ctx, n)
-	if err != nil {
+	doc, err := s.store.load(n)
+	if err != nil || !doc.Ledger.escalated() {
 		return err
 	}
-	l, err := readLedger(comments, s.self)
-	if err != nil || !l.escalated() {
-		return err
-	}
+	l := doc.Ledger
 	// A crash between adding the label and removing the retired one leaves
 	// both; the hold just released stood for the retired one too.
 	st := l.last().Statement
@@ -118,6 +94,17 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	}
 	s.log.Info("released", "issue", n)
 	s.queue.add(n)
+	return nil
+}
+
+func (d issueDocument) statement(raised time.Time) *Statement {
+	for _, r := range d.Statements {
+		if r.Value.Raised.Equal(raised) {
+			st := r.Value
+			st.URL = r.Display.URL
+			return &st
+		}
+	}
 	return nil
 }
 

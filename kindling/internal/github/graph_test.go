@@ -38,15 +38,14 @@ func graphQLServer(t *testing.T, answer func(vars map[string]any) string, rest m
 
 const noComments = `{"pageInfo":{"hasNextPage":false},"nodes":[]}`
 
-func observeAnswer(issueComments, prs string) string {
+func observeAnswer(prs string) string {
 	return `{"repository":{
 	  "issue":{"fullDatabaseId":"6754418578","number":7,"title":"T","body":"B","state":"OPEN",
 	    "author":{"__typename":"User","login":"me"},"labels":{"nodes":[{"name":"kind/task"}]},
 	    "issueDependenciesSummary":{"blockedBy":1},
 	    "blockedBy":{"pageInfo":{"hasNextPage":false},"nodes":[
 	      {"fullDatabaseId":"11","number":11,"title":"open one","state":"OPEN","author":{"__typename":"User","login":"me"},"labels":{"nodes":[{"name":"kind/design"}]},"issueDependenciesSummary":{"blockedBy":0}},
-	      {"fullDatabaseId":"10","number":10,"title":"closed one","state":"CLOSED","author":{"__typename":"User","login":"me"},"labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":0}}]},
-	    "comments":` + issueComments + `},
+	      {"fullDatabaseId":"10","number":10,"title":"closed one","state":"CLOSED","author":{"__typename":"User","login":"me"},"labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":0}}]}},
 	  "ref":{"target":{"oid":"abc"}},
 	  "pullRequests":{"nodes":` + prs + `}}}`
 }
@@ -59,15 +58,13 @@ func prNode(number int, owner, state, mergeable, comments string) string {
 }
 
 func TestObserveReadsAsREST(t *testing.T) {
-	botComment := `{"pageInfo":{"hasNextPage":false},"nodes":[
-	  {"fullDatabaseId":"4000000001","author":{"__typename":"Bot","login":"ci"},"body":"hi","url":"cu","createdAt":"2026-12-05T00:00:00Z"}]}`
 	prComment := `{"pageInfo":{"hasNextPage":false},"nodes":[
-	  {"fullDatabaseId":"5","author":{"__typename":"User","login":"me"},"body":"on 8","url":"pu","createdAt":"2026-12-05T00:00:00Z"}]}`
+	  {"fullDatabaseId":"4000000001","author":{"__typename":"Bot","login":"ci"},"body":"on 8","url":"cu","createdAt":"2026-12-05T00:00:00Z"}]}`
 	prs := "[" + prNode(9, "someone-else", "OPEN", "MERGEABLE", noComments) + "," +
 		prNode(8, "O", "OPEN", "CONFLICTING", prComment) + "," +
 		prNode(5, "o", "MERGED", "UNKNOWN", noComments) + "]"
 	var vars map[string]any
-	c, _ := graphQLServer(t, func(v map[string]any) string { vars = v; return observeAnswer(botComment, prs) }, nil)
+	c, _ := graphQLServer(t, func(v map[string]any) string { vars = v; return observeAnswer(prs) }, nil)
 
 	o, err := c.Observe(context.Background(), 7, "kindling/issue-7")
 	if err != nil {
@@ -79,9 +76,6 @@ func TestObserveReadsAsREST(t *testing.T) {
 	}
 	if o.Issue.ID != 6754418578 || o.Issue.State != "open" || o.Issue.User.Login != "me" || !o.Issue.HasLabel("kind/task") || o.Issue.Dependencies.BlockedBy != 1 || o.Issue.Body != "B" {
 		t.Errorf("issue = %+v", o.Issue)
-	}
-	if len(o.Comments) != 1 || o.Comments[0].User.Login != "ci[bot]" || o.Comments[0].ID != 4000000001 {
-		t.Errorf("comments = %+v, want one by ci[bot] as REST names it", o.Comments)
 	}
 	if len(o.Blockers) != 1 || o.Blockers[0].Number != 11 || !o.Blockers[0].HasLabel("kind/design") {
 		t.Errorf("blockers = %+v, want only the open #11", o.Blockers)
@@ -96,14 +90,14 @@ func TestObserveReadsAsREST(t *testing.T) {
 	if o.PR.State != "open" || !o.PR.Draft || o.PR.Merged || !o.PR.Conflicts() || o.PR.Head.SHA != "h8" || o.PR.NodeID != "PR_8" {
 		t.Errorf("pull request = %+v", o.PR)
 	}
-	if len(o.PRComments) != 1 || o.PRComments[0].Body != "on 8" {
+	if len(o.PRComments) != 1 || o.PRComments[0].Body != "on 8" || o.PRComments[0].User.Login != "ci[bot]" || o.PRComments[0].ID != 4000000001 {
 		t.Errorf("pull request comments = %+v, want #8's", o.PRComments)
 	}
 }
 
 func TestObserveMergedPullRequestIsClosedAndMerged(t *testing.T) {
 	c, _ := graphQLServer(t, func(map[string]any) string {
-		return observeAnswer(noComments, "["+prNode(5, "o", "MERGED", "UNKNOWN", noComments)+"]")
+		return observeAnswer("[" + prNode(5, "o", "MERGED", "UNKNOWN", noComments) + "]")
 	}, nil)
 
 	o, err := c.Observe(context.Background(), 7, "kindling/issue-7")
@@ -116,22 +110,23 @@ func TestObserveMergedPullRequestIsClosedAndMerged(t *testing.T) {
 	}
 }
 
-// Comments past the page the query read hold the ledger as often as any, so
-// they are read in full, not cut off.
+// A later page can contain the maintainer feedback that requests a fix.
 func TestObserveReadsTruncatedCommentsOverREST(t *testing.T) {
 	truncated := `{"pageInfo":{"hasNextPage":true},"nodes":[
 	  {"fullDatabaseId":"1","author":{"__typename":"User","login":"me"},"body":"first","url":"u","createdAt":"2026-12-05T00:00:00Z"}]}`
-	all := `[{"id":1,"user":{"login":"me"},"body":"first"},{"id":2,"user":{"login":"me"},"body":"ledger"}]`
-	c, requested := graphQLServer(t, func(map[string]any) string { return observeAnswer(truncated, "[]") },
-		map[string]string{"/repos/o/r/issues/7/comments": all})
+	all := `[{"id":1,"user":{"login":"me"},"body":"first"},{"id":2,"user":{"login":"me"},"body":"please revise"}]`
+	c, requested := graphQLServer(t, func(map[string]any) string {
+		return observeAnswer("[" + prNode(8, "o", "OPEN", "MERGEABLE", truncated) + "]")
+	},
+		map[string]string{"/repos/o/r/issues/8/comments": all})
 
 	o, err := c.Observe(context.Background(), 7, "kindling/issue-7")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(o.Comments) != 2 || o.Comments[1].Body != "ledger" {
-		t.Errorf("comments = %+v, requested %q", o.Comments, *requested)
+	if len(o.PRComments) != 2 || o.PRComments[1].Body != "please revise" {
+		t.Errorf("comments = %+v, requested %q", o.PRComments, *requested)
 	}
 }
 

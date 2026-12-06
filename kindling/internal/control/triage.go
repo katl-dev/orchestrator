@@ -378,8 +378,12 @@ func (s *Kindling) closeForReplan(ctx context.Context, n int, a *Attempt) error 
 	if err != nil {
 		return err
 	}
-	text := "**Closed for replanning.**\n\n" + neutralise(a.Triage.Reason) + "\n\n" + marker
-	if err := s.gh.UpsertComment(ctx, target.PR, s.self, marker, text); err != nil {
+	text := "**Closed for replanning.**\n\n" + neutralise(a.Triage.Reason)
+	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.editPR(target.PR, func(p *pullRequestRecords) {
+			addRecord(&p.ReplanClosures, a.Started, target.PR, marker, text)
+		})
+	}); err != nil {
 		return err
 	}
 	// A retry reads a closed PR and skips the close, even if the first

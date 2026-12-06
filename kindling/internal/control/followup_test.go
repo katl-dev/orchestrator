@@ -120,8 +120,6 @@ func TestFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 	f := newFiling(t)
 	head := f.approvedPR(write(t, "docs/change.md"))
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
-	f.approve(head)
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
 	f.record(Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: head, Started: started})
@@ -254,10 +252,8 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 				f.postDrafts(at(h), drafts...)
 			}
 
-			got, err := f.s.followUpsInForce(f.state().Comments[7], Ledger{Attempts: tt.attempts})
-			if err != nil {
-				t.Fatal(err)
-			}
+			f.record(tt.attempts...)
+			got := f.document().followUpsInForce()
 
 			var keys []string
 			for _, d := range got {
@@ -359,11 +355,17 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 // postReview posts a review of head by the fixture's reviewer on the pull request.
 func (f *fixture) postReview(head string, findings ...Finding) {
 	f.t.Helper()
-	body, err := renderReview(Review{Head: head, Verdict: outcomeApprove, Profile: "codex/sol/medium", Findings: findings})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.edit(func(st *ghState) { st.comment(70, "me", body) })
+	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "codex/sol/medium", Findings: findings})
+}
+
+func (f *fixture) seedReview(value Review) {
+	shown := display{Destination: 70, Marker: keyMarker(kindReview, fmt.Sprintf("seed-%d", len(f.postedReviews()))), Body: renderReview(value)}
+	f.edit(func(st *ghState) { shown.setAddress(st.comment(70, "me", shown.text())) })
+	f.seed(func(d *issueDocument) {
+		d.editPR(70, func(p *pullRequestRecords) {
+			p.Reviews = append(p.Reviews, displayRecord[Review]{Value: value, Display: shown})
+		})
+	})
 }
 
 // mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request

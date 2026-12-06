@@ -62,7 +62,7 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 				f := newFixture(t)
 				f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
 				head := f.approvedPR(write(t, "file.txt"))
-				f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
+				f.clearReviews()
 				// A recheck needs a review of the head this one rewrote.
 				if judge == "recheck" {
 					f.approve("h1")
@@ -90,7 +90,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 		"c": "printf 'revised\n' > revision.txt",
 	})
 	old := f.approvedPR(write(t, "file.txt"))
-	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
+	f.clearReviews()
 
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
@@ -126,10 +126,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	if got := f.repo.run(f.repo.origin, "show", exposed+":revision.txt"); got != "revised" {
 		t.Errorf("pushed revision.txt = %q, want revised", got)
 	}
-	l, err := readLedger(f.state().Comments[7], "me")
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := f.document().Ledger
 	if got := l.writer(exposed); got == nil || *got != "two/c/low" {
 		t.Fatalf("ledger at push = %+v, want writer two/c/low for %s", l, exposed)
 	}
@@ -181,10 +178,7 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 			if got := f.repo.run(f.repo.origin, "show", head+":b.txt"); got != "generated" {
 				t.Errorf("pushed b.txt = %q, want generated", got)
 			}
-			l, err := readLedger(f.state().Comments[7], "me")
-			if err != nil {
-				t.Fatal(err)
-			}
+			l := f.document().Ledger
 			if last := l.Attempts[len(l.Attempts)-1]; last.Role != config.RoleFixer || last.Outcome != outcomeDone {
 				t.Fatalf("last attempt = %+v, want a successful fixer", last)
 			}
@@ -269,7 +263,7 @@ func TestRemovedAuthorAliasIsHandedOver(t *testing.T) {
 	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
 	head := f.approvedPR(write(t, "file.txt"))
 	// Leave the head unreviewed, written by a profile no longer configured.
-	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
+	f.clearReviews()
 	f.record(Attempt{Role: config.RoleImplementer, Profile: "gone/e/low", Outcome: outcomeDone, Head: head})
 	if got := f.next(); got.kind != actReview {
 		t.Fatalf("next = %v (%s), want review", got.kind, got.reason)

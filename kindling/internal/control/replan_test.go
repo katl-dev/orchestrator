@@ -39,6 +39,7 @@ func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture,
 		st.Issue.User.Login = "me"
 		st.TrackPR = true
 	})
+	f.initStore()
 	return f, h
 }
 
@@ -73,22 +74,16 @@ func (f *fixture) seedReplan(priorVerdict string, stop Attempt) string {
 		head = f.approvedPR(write(f.t, "old-pr.txt"))
 	}
 	p := planned()
-	body, err := renderPlan(Plan{Started: p.Started, Text: priorPlanText})
-	if err != nil {
+	value := Plan{Started: p.Started, Text: priorPlanText}
+	if err := f.s.recordDisplay(context.Background(), 7, func(d *issueDocument) {
+		addRecord(&d.Plans, value, 7, keyMarker(kindPlan, timeKey(p.Started)), renderPlan(value))
+	}); err != nil {
 		f.t.Fatal(err)
 	}
-	f.edit(func(st *ghState) {
-		st.Comments[7] = nil
-		st.comment(7, "me", body)
-		if head != "" {
-			review, err := renderReview(Review{Head: head, Verdict: priorVerdict, Profile: "two/d/low", Summary: priorReviewText})
-			if err != nil {
-				f.t.Fatal(err)
-			}
-			st.Comments[70] = nil
-			st.comment(70, "me", review)
-		}
-	})
+	if head != "" {
+		f.clearReviews()
+		f.seedReview(Review{Head: head, Verdict: priorVerdict, Profile: "two/d/low", Summary: priorReviewText})
+	}
 	attempts := []Attempt{p}
 	if head != "" {
 		attempts = append(attempts, Attempt{
@@ -117,6 +112,7 @@ func (f *fixture) restartReplan() {
 	f.s = New(old.cfg, old.gh, old.harnesses, old.log)
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch, f.s.tracker =
 		old.ws, old.self, old.authors, old.defaultBranch, old.tracker
+	f.reopenStore()
 }
 
 func briefHas(t *testing.T, brief string, present, absent []string) {
@@ -293,6 +289,10 @@ func TestReplanCloseRecoversLostResponse(t *testing.T) {
 	if f.writes("PATCH pulls/70") != 1 || len(f.commentsOn(70, replanReason)) != 1 || branchPushed(f) {
 		t.Fatalf("close did not settle exactly once: writes %q, branch present %v", f.state().Writes, branchPushed(f))
 	}
+	f.edit(func(st *ghState) {
+		delete(st.Comments, 7)
+		delete(st.Comments, 70)
+	})
 	f.replanStep(actPlan)
 	f.replanStep(actImplement)
 	briefHas(t, h.specs[1].Brief, []string{priorReviewText, priorPlanText}, nil)
@@ -327,15 +327,16 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 	}
 }
 
-// The decision must fit in its rendered ledger, including older entries.
-// Refusing it still leaves a durable attempt and makes the issue Action needed.
-func TestReplanRefusesDecisionTooLargeForLedger(t *testing.T) {
+// Only the replacement issue body must fit on GitHub. Prior attempts and
+// the full decision survive independently of the ledger display.
+func TestReplanChecksGitHubBodyLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		prior, decision int
+		refused         bool
 	}{
-		{"oversize on its own", 0, 50 << 10},
-		{"oversize alongside prior attempts", 28 << 10, 24 << 10},
+		{"oversized issue body", 0, 66 << 10, true},
+		{"fits despite large prior attempts", 28 << 10, 50 << 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := replanDecision(triageRedo, prClose)
@@ -354,15 +355,22 @@ func TestReplanRefusesDecisionTooLargeForLedger(t *testing.T) {
 			if entries := f.ledger(); entries[len(entries)-1].Role != config.RoleTriager {
 				t.Fatalf("the refused decision did not count as a triage attempt: %s", f.outcomes())
 			}
-			f.replanStep(actEscalate)
-			f.replanStep(actNone)
+			f.restartReplan()
+			f.replanStep(actUnblock)
 
 			st := f.state()
+			if !tc.refused {
+				if len(h.specs) != 1 || st.Issue.HasLabel(labelActionNeeded) ||
+					st.Issue.Body != strings.TrimSpace(decision.ReplacementBody) || st.PR.State != "closed" {
+					t.Fatalf("the stored replan did not apply: writes %v, ledger %s", st.Writes, f.outcomes())
+				}
+				return
+			}
 			if len(h.specs) != 1 || !st.Issue.HasLabel(labelActionNeeded) ||
 				st.Issue.Body != "Original scope" || st.PR.State != "open" {
 				t.Fatalf("oversize decision did not leave a hold and preserve the original work: %s", f.outcomes())
 			}
-			if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "space available in the issue ledger") {
+			if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "exceeds GitHub's body limit") {
 				t.Errorf("missing reason for refusing the decision: %q", f.statements())
 			}
 		})
@@ -494,7 +502,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 
 // Replanning at the limit buys a planner and author call while retaining
 // spend and the triage count. A missing plan cannot revive the old one.
-func TestReplanRedoIsBoundedAndRequiresPostedPlan(t *testing.T) {
+func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	blocked := `{"status":"blocked","question":"The change still needs a requirement."}`
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
@@ -526,24 +534,25 @@ func TestReplanRedoIsBoundedAndRequiresPostedPlan(t *testing.T) {
 		briefHas(t, h.specs[i+1].Brief, []string{newPlanText}, []string{priorPlanText, replanReason})
 	}
 
-	t.Run("missing replacement comment", func(t *testing.T) {
-		f, h := replanFixture(t, []string{triageResult(t, triageRedo, ""), planResult(t), planResult(t), replanDelivery},
-			"", "", "", "printf replacement > replacement.txt")
+	t.Run("replacement comment retries without another plan", func(t *testing.T) {
+		f, h := replanFixture(t, []string{triageResult(t, triageRedo, ""), planResult(t), replanDelivery},
+			"", "", "printf replacement > replacement.txt")
 		f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "scope needs triage"})
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
 		f.edit(func(st *ghState) {
-			// Lose the plan comment after the ledger was updated.
-			st.FailAt = len(st.Writes) + 2
+			st.FailOn = "POST issues/7/comments"
 		})
 		f.replanStep(actPlan)
 		if len(f.commentsOn(7, newPlanText)) != 0 {
 			t.Fatal("replacement plan was posted despite the injected failure")
 		}
 		f.restartReplan()
-		f.replanStep(actPlan)
 		f.replanStep(actImplement)
-		briefHas(t, h.specs[3].Brief, []string{newPlanText}, []string{priorPlanText})
+		if len(h.specs) != 3 || len(f.commentsOn(7, newPlanText)) != 1 {
+			t.Fatalf("recorded plan did not recover: %d model calls, writes %v", len(h.specs), f.state().Writes)
+		}
+		briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText})
 	})
 }
 

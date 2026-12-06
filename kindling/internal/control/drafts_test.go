@@ -101,9 +101,11 @@ func (f *fixture) runAuthor() error {
 
 func (f *fixture) draftComments() []attemptDrafts {
 	f.t.Helper()
-	found, err := findMarkers[attemptDrafts](f.state().Comments[7], "me", kindDrafts)
-	if err != nil {
-		f.t.Fatal(err)
+	var found []attemptDrafts
+	for _, r := range f.document().Drafts {
+		if r.Display.ID != 0 {
+			found = append(found, r.Value)
+		}
 	}
 	return found
 }
@@ -220,11 +222,12 @@ func mergedDesign(f *fixture, attempts ...Attempt) {
 
 func (f *fixture) postDrafts(started time.Time, drafts ...draft) {
 	f.t.Helper()
-	body, err := renderDrafts(config.RoleDesigner, attemptDrafts{Started: started, Drafts: drafts})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.edit(func(st *ghState) { st.comment(7, "me", body) })
+	value := attemptDrafts{Started: started, Drafts: drafts}
+	shown := display{Destination: 7, Marker: keyMarker(kindDrafts, timeKey(started)), Body: renderDrafts(config.RoleDesigner, value)}
+	f.edit(func(st *ghState) { shown.setAddress(st.comment(7, "me", shown.text())) })
+	f.seed(func(d *issueDocument) {
+		d.Drafts = append(d.Drafts, displayRecord[attemptDrafts]{Value: value, Display: shown})
+	})
 }
 
 // fourDrafts is a design to settle and three tasks, the first two waiting on it.
@@ -304,7 +307,6 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	attempt := designed(outcomeDone, head)
 	attempt.Started = started
-	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
 	f.record(attempt)

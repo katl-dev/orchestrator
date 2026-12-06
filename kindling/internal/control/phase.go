@@ -24,8 +24,8 @@ const (
 	ciFailure
 )
 
-// observed is everything kindling knows about one issue, all of it read from
-// GitHub on each reconcile.
+// observed is everything kindling knows about one issue, read from GitHub
+// and the issue store on each reconcile.
 type observed struct {
 	issue github.Issue
 	// author is the role that writes the issue's change: the designer for a
@@ -65,7 +65,7 @@ type observed struct {
 	movedOpen map[int]int
 	// drafts is the drafts in force on a design issue: those of its latest
 	// designer attempt that pushed a head, or nil when it has none or their
-	// comment is missing.
+	// record is missing.
 	drafts *attemptDrafts
 	// followUps is the follow-ups in force on an issue that is not a design,
 	// those of the attempts Ledger.followUpAttempts names, joined.
@@ -139,7 +139,7 @@ type fixInput struct {
 	asked  bool         // the maintainer asked for changes in a comment
 }
 
-// derive decides the next step for an issue from what GitHub holds. It is the
+// derive decides the next step for an issue from the observation. It is the
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func derive(o observed, limits config.Limits) action {
@@ -188,11 +188,11 @@ func derive(o observed, limits config.Limits) action {
 }
 
 // filing decides an issue whose pull request merged: its drafts are filed and
-// the issue closed. A design whose comment of drafts is missing is the
+// the issue closed. A design whose draft record is missing is the
 // exception, because closing would drop the work silently.
 func filing(o observed) action {
 	if o.design() && o.drafts == nil {
-		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are not on the issue", o.pr.Number)
+		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are missing from the store", o.pr.Number)
 		return escalation(causeDrafts, reason, reason)
 	}
 	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.mergedDrafts()))}
@@ -396,9 +396,9 @@ func needsPlan(o observed) bool {
 	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce()
 }
 
-// planInForce reports whether the latest plan comment is the one the ledger's
-// last planner entry wrote. The comment is posted after its entry, so an entry
-// without its comment means the plan was lost in between and is written again.
+// planInForce reports whether the latest plan is the one the ledger's last
+// planner entry wrote. The plan is recorded after its entry, so an entry
+// without its plan means the planner must write it again.
 // Earlier ledgers recorded the planner as the architect, which counts.
 func (o observed) planInForce() bool {
 	if o.replan != nil {

@@ -70,7 +70,6 @@ type gqlIssue struct {
 		PageInfo gqlPage    `json:"pageInfo"`
 		Nodes    []gqlIssue `json:"nodes"`
 	} `json:"blockedBy"`
-	Comments gqlComments `json:"comments"`
 }
 
 func (g gqlIssue) issue() (Issue, error) {
@@ -235,7 +234,6 @@ func (c *Client) IssueGraph(ctx context.Context, n int) (Issue, []Issue, error) 
 // from its branch.
 type Observation struct {
 	Issue      Issue
-	Comments   []Comment
 	Blockers   []Issue // the open ones
 	BranchHead string  // the commit the branch points at, or empty when it does not exist
 	PR         *PR     // as PRForBranch chooses it
@@ -244,7 +242,7 @@ type Observation struct {
 
 const observeQuery = `query($owner: String!, $name: String!, $n: Int!, $branch: String!, $ref: String!) {
   repository(owner: $owner, name: $name) {
-    issue(number: $n) { ` + issueFields + ` body ` + blockerFields + ` ` + commentFields + ` }
+    issue(number: $n) { ` + issueFields + ` body ` + blockerFields + ` }
     ref(qualifiedName: $ref) { target { oid } }
     pullRequests(first: 20, headRefName: $branch, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
@@ -257,7 +255,7 @@ const observeQuery = `query($owner: String!, $name: String!, $n: Int!, $branch: 
   }
 }`
 
-// Observe reads issue n, its comments and open blockers, where branch points,
+// Observe reads issue n, its open blockers, where branch points,
 // and the pull request from branch with its comments.
 func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation, error) {
 	var resp struct {
@@ -300,9 +298,6 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 	var err error
 	g := resp.Repository.Issue
 	if o.Issue, err = g.issue(); err != nil {
-		return o, err
-	}
-	if o.Comments, err = c.comments(ctx, n, g.Comments); err != nil {
 		return o, err
 	}
 	if o.Blockers, err = c.openBlockers(ctx, g); err != nil {

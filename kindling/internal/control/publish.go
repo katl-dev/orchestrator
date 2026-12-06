@@ -1,0 +1,153 @@
+package control
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func keyMarker(kind, key string) string {
+	return markerPrefix(kind) + "key:" + key + " -->"
+}
+
+func timeKey(t time.Time) string {
+	return t.UTC().Format("20060102T150405.000000000Z")
+}
+
+func (d *display) setAddress(c github.Comment) {
+	d.ID, d.URL, d.CreatedAt = c.ID, c.HTMLURL, c.CreatedAt
+}
+
+func (d display) text() string {
+	suffix := "\n\n" + d.Marker + "\n"
+	body := d.Body
+	if limit := maxCommentBody - len(suffix); len(body) > limit {
+		limit -= len("…")
+		for !utf8.RuneStart(body[limit]) {
+			limit--
+		}
+		body = body[:limit] + "…"
+	}
+	return body + suffix
+}
+
+func setDisplay(d **display, destination int, marker, body string) {
+	if *d == nil {
+		*d = &display{Destination: destination, Marker: marker, Body: body, Pending: true}
+	} else if (*d).Body != body {
+		(*d).Body, (*d).Pending = body, true
+	}
+}
+
+func addRecord[T any](records *[]displayRecord[T], value T, destination int, marker, body string) {
+	for _, r := range *records {
+		if r.Display.Marker == marker {
+			return
+		}
+	}
+	*records = append(*records, displayRecord[T]{Value: value, Display: display{
+		Destination: destination, Marker: marker, Body: body, Pending: true,
+	}})
+}
+
+func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
+	if err := s.store.edit(n, edit); err != nil {
+		return err
+	}
+	return s.publishPending(ctx, n)
+}
+
+// Hold the issue lock through publication and address recording. A write that
+// reached GitHub without recording its address is found by its exact key.
+func (s *Kindling) publishPending(ctx context.Context, n int) error {
+	defer s.store.lock(n)()
+	doc, err := s.store.read(n)
+	if err != nil {
+		return err
+	}
+	doc.displays(func(d *display) {
+		if err != nil || (!d.Pending && d.ID != 0) {
+			return
+		}
+		if err = s.publish(ctx, d); err == nil {
+			err = s.store.save(n, &doc)
+		}
+	})
+	return err
+}
+
+func (s *Kindling) publish(ctx context.Context, d *display) error {
+	body := d.text()
+	if d.ID != 0 {
+		return s.updateDisplay(ctx, d, body)
+	}
+
+	comments, err := s.gh.Comments(ctx, d.Destination)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(comments, func(c github.Comment) bool {
+		return c.User.Login == s.self && strings.Contains(c.Body, d.Marker)
+	})
+	var posted github.Comment
+	if i >= 0 {
+		posted = comments[i]
+	} else {
+		posted, err = s.gh.CreateComment(ctx, d.Destination, body)
+		if err != nil {
+			return err
+		}
+	}
+	if posted.ID == 0 {
+		return fmt.Errorf("comment on #%d has no GitHub ID", d.Destination)
+	}
+	d.setAddress(posted)
+	if i >= 0 && posted.Body != body {
+		// A singleton may have a newer desired body than the recovered POST.
+		return s.updateDisplay(ctx, d, body)
+	}
+	d.Pending = false
+	return nil
+}
+
+func (s *Kindling) updateDisplay(ctx context.Context, d *display, body string) error {
+	if err := s.gh.UpdateComment(ctx, d.ID, body); err != nil && !github.IsNotFound(err) {
+		return err
+	}
+	d.Pending = false
+	return nil
+}
+
+func (d *issueDocument) editPR(n int, edit func(*pullRequestRecords)) {
+	if d.PullRequests == nil {
+		d.PullRequests = make(map[int]pullRequestRecords)
+	}
+	pr := d.PullRequests[n]
+	edit(&pr)
+	d.PullRequests[n] = pr
+}
+
+func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error {
+	marker := keyMarker(kindReview, rand.Text())
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.editPR(pr, func(p *pullRequestRecords) {
+			addRecord(&p.Reviews, r, pr, marker, renderReview(r))
+		})
+	})
+}
+
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string) error {
+	marker, err := encodeMarker(kindClosing, Closing{})
+	if err != nil {
+		return err
+	}
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		setDisplay(&d.Closing, n, marker, body)
+	})
+}
