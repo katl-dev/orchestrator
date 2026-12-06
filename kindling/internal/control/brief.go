@@ -72,7 +72,8 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 	}
 }
 
-func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
+func (s *Kindling) implementBrief(ctx context.Context, o observed, act action) (string, error) {
+	fix := act.fix
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -86,7 +87,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		}
 		s.writePRComments(&b, comments)
 	}
-	if fix == nil {
+	if act.keepPR != 0 {
+		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of retained pull request #%d. Bring the whole pull request into line with the current issue and plan. Describe the whole change in your summary and commit message.\n", act.keepPR)
+	} else if fix == nil {
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
 	} else {
 		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
@@ -172,7 +175,7 @@ the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
 	writePlan(&b, o.plan)
 	if o.review == nil {
-		b.WriteString("\nThis is the first review of the pull request: report every blocking finding.\n")
+		b.WriteString("\nThis is the first review under the current plan. Report every blocking finding.\n")
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
@@ -218,7 +221,7 @@ func writeReview(b *strings.Builder, r *Review) {
 // force once posted.
 func writePlan(b *strings.Builder, p *Plan) {
 	if p != nil {
-		fmt.Fprintf(b, "\n## Plan\n\nA planner wrote this plan for the issue before any code existed. Follow it; the review holds the change to it.\n\n%s\n", strings.TrimSpace(p.Text))
+		fmt.Fprintf(b, "\n## Plan\n\nFollow the current plan. The review holds the change to it.\n\n%s\n", strings.TrimSpace(p.Text))
 	}
 }
 
@@ -228,7 +231,45 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return text + "\n# Task\n\nPlan this issue. /work holds the default branch, read-only. No code exists for the issue yet.\n", nil
+	var b strings.Builder
+	b.WriteString(text)
+	b.WriteString("\n# Task\n\nPlan this issue. /work holds the default branch, read-only.\n")
+	if o.replan == nil {
+		return b.String(), nil
+	}
+	t, target := o.replan.Triage, o.replan.ReplanTarget
+	fmt.Fprintf(&b, "\n## Why the issue was replanned\n\n%s\n", t.Reason)
+	if t.Action == triageChangePlan {
+		comments, err := s.gh.Comments(ctx, o.issue.Number)
+		if err != nil {
+			return "", err
+		}
+		p, err := latestPlan(comments, s.self, func(p Plan) bool { return p.Started.Equal(target.Predecessor) })
+		if err != nil {
+			return "", err
+		}
+		if p == nil {
+			return "", errPredecessorPlan
+		}
+		fmt.Fprintf(&b, "\nRevise the predecessor plan using the current issue and the triager's guidance.\n\n## Revision guidance\n\n%s\n\n## Predecessor plan\n\n%s\n", t.Guidance, strings.TrimSpace(p.Text))
+		if target.PR != 0 {
+			prComments, err := s.gh.Comments(ctx, target.PR)
+			if err != nil {
+				return "", err
+			}
+			reviews, err := reviewsForCycle(prComments, s.self, p.Replan)
+			if err != nil {
+				return "", err
+			}
+			if len(reviews) > 0 {
+				b.WriteString("\n## Latest review of the predecessor cycle\n")
+				writeReview(&b, &reviews[len(reviews)-1])
+			}
+		}
+	} else {
+		b.WriteString("\nWrite a fresh plan for the issue body above.\n")
+	}
+	return b.String(), nil
 }
 
 // rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.

@@ -232,7 +232,7 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // Keep delivery on the real Git and ledger paths. The subprocess stubs give
 // its commands the check shell's tools without evaluating Nix or needing
 // namespaces.
-func (f *fixture) fakeDelivery(h deliveryHarness) {
+func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.t.Helper()
 	f.s.harnesses = map[string]agent.Harness{h.Name(): h}
 	f.s.tracker = new(tracker.Server)

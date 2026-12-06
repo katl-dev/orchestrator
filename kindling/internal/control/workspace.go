@@ -117,6 +117,12 @@ func (w *workspace) push(ctx context.Context, dir, branch, expected, head string
 	return err
 }
 
+// deleteBranch uses the same lease as a push so that a branch moved during
+// closure survives. The caller checks for an already absent ref on replay.
+func (w *workspace) deleteBranch(ctx context.Context, branch, expected string) error {
+	return w.push(ctx, w.mirror(), branch, expected, "")
+}
+
 // rebase replays dir's commits onto onto. It reports false, with dir back at
 // its starting commit, when a commit does not apply cleanly.
 func (w *workspace) rebase(ctx context.Context, dir, onto string) (bool, error) {

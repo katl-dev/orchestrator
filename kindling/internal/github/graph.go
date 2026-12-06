@@ -139,7 +139,7 @@ const openIssueGraphQuery = `query($owner: String!, $name: String!, $labels: [St
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $after, states: OPEN, labels: $labels, orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { ` + issueFields + ` ` + blockerFields + ` }
+      nodes { ` + issueFields + ` body ` + blockerFields + ` }
     }
   }
 }`

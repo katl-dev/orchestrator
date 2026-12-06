@@ -81,13 +81,16 @@ var (
 	triagerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body"],
+  "required": ["action", "reason", "issue", "title", "body", "guidance", "revised_body", "pr_disposition"],
   "properties": {
-    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer"]},
+    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change_plan", "redo_plan", "split"]},
     "reason": {"type": "string"},
     "issue": {"type": "integer"},
     "title": {"type": "string"},
-    "body": {"type": "string"}
+    "body": {"type": "string"},
+    "guidance": {"type": "string"},
+    "revised_body": {"type": "string"},
+    "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]}
   }
 }`)
 )
@@ -389,7 +392,9 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
-	if act.fix != nil {
+	if act.keepPR != 0 {
+		base, expected, resume = o.pr.Head.SHA, o.pr.Head.SHA, ""
+	} else if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
 	} else {
 		resume = "" // fresh work has nothing to continue
@@ -401,7 +406,7 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	brief, err := s.implementBrief(ctx, o, act.fix)
+	brief, err := s.implementBrief(ctx, o, act)
 	if err != nil {
 		return err
 	}
@@ -603,7 +608,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		return nil
 	}
 	r := *o.review
-	r.Head = head
+	r.Head, r.Replan = head, o.replanID()
 	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
 	body, err := renderReview(r)
 	if err != nil {
@@ -841,13 +846,20 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
 		return fail(err)
 	}
-	// The ledger names the pushed head before the pull request exists, so a
-	// crash in between is resumed by actOpenPR instead of a new attempt.
+	// Record the pushed head before changing PR metadata. actOpenPR can
+	// resume delivery from this head after an interrupted write.
 	rec.Head = head
+	firstDelivery := o.replan != nil && o.replanDelivery() == nil
+	if firstDelivery {
+		rec.Replan, rec.Detail = o.replanID(), res.result.Summary
+	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	return s.ensurePR(ctx, o.issue, res.result.Summary)
+	if firstDelivery {
+		return s.finishReplanDelivery(ctx, o, rec)
+	}
+	return s.ensurePR(ctx, o.issue, res.result.Summary, 0, "")
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -899,18 +911,15 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	body, err := renderReview(Review{Head: head, Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile})
+	body, err := renderReview(Review{Replan: o.replanID(), Head: head, Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile})
 	if err != nil {
 		return err
 	}
 	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
-// planJob asks the planner to plan an issue before any code exists, and posts
-// the plan on the issue. The ledger is written before the plan comment, so a
-// crash between them costs a repeated plan, never an unrecorded spend;
-// planInForce detects the lost plan by the start time of the attempt that wrote
-// it.
+// planJob writes the plan on the issue. For a replacement, the comment is
+// the recoverable result and includes the metadata needed to record its attempt.
 func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RolePlanner, s.cfg.Roles[config.RolePlanner].Profiles)
@@ -920,6 +929,9 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return err
 	}
 	brief, err := s.planBrief(ctx, o)
+	if errors.Is(err, errPredecessorPlan) {
+		return s.refuseReplan(ctx, o, *o.replan, err.Error())
+	}
 	if err != nil {
 		return err
 	}
@@ -945,17 +957,32 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 			rec.Outcome = outcomePlanned
 		}
 	}
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
+	if rec.Outcome != outcomePlanned {
+		return s.appendAttempt(ctx, n, rec)
+	}
+	p := Plan{Started: started, Profile: profile, Text: result.Plan}
+	if o.replan != nil {
+		rec.Replan = o.replanID()
+		p.Replan, p.Attempt = rec.Replan, &rec
+	} else if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	if rec.Outcome != outcomePlanned {
-		return nil
-	}
-	body, err := renderPlan(Plan{Started: started, Profile: profile, Text: result.Plan})
+	body, err := renderPlan(p)
 	if err != nil {
 		return err
 	}
-	return s.gh.CreateComment(ctx, n, body)
+	if o.replan == nil {
+		return s.gh.CreateComment(ctx, n, body)
+	}
+	marker, err := p.publicationMarker()
+	if err != nil {
+		return err
+	}
+	// The decision and planner start identify the same comment on replay.
+	if err := s.gh.UpsertComment(ctx, n, s.self, marker, body); err != nil {
+		return err
+	}
+	return s.appendAttempt(ctx, n, rec)
 }
 
 // recheckJob asks a cheap model whether the review of a head still holds for
@@ -1042,14 +1069,23 @@ func (s *Kindling) family(profile string) string {
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it.
-func (s *Kindling) ensurePR(ctx context.Context, issue github.Issue, summary string) error {
+func (s *Kindling) ensurePR(ctx context.Context, issue github.Issue, summary string, retained int, deliveredHead string) error {
 	title := issue.Title
 	body := fmt.Sprintf("Closes #%d.\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", issue.Number, neutralise(summary))
 	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
 	if err != nil {
 		return err
 	}
+	if retained != 0 && (pr == nil || pr.State != "open" || pr.Number != retained) {
+		return fmt.Errorf("%w: retained pull request #%d is no longer open on the kindling branch", errDeliveryTarget, retained)
+	}
 	if pr != nil && pr.State == "open" {
+		if deliveredHead != "" && pr.Head.SHA != deliveredHead {
+			return fmt.Errorf("%w: pull request #%d no longer has delivered head %s", errDeliveryTarget, pr.Number, deliveredHead)
+		}
+		if pr.Title == title && pr.Body == body {
+			return nil
+		}
 		return s.gh.EditPR(ctx, pr.Number, title, body)
 	}
 	_, err = s.gh.CreatePR(ctx, branchName(issue.Number), s.defaultBranch, title, body, true)

@@ -312,9 +312,9 @@ func (s *Kindling) resync(ctx context.Context) {
 // closes, which the issue list already says, so reconciling it would read
 // GitHub only to wait again. Blockers gate only the start, so an issue with a
 // pull request is always reconciled; derive still checks the blockers itself.
-// A held issue is reconciled too, so that its hold is recorded or upgraded.
+// A held issue is reconciled too, so that its hold is recorded or upgraded.\n// A rewritten body can indicate a split whose deferral still needs recording.
 func idleUntilUnblocked(i github.Issue, hasPR bool) bool {
-	return i.Dependencies.BlockedBy > 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
+	return i.Dependencies.BlockedBy > 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck) && !strings.Contains(i.Body, markerPrefix(kindReplan))
 }
 
 // finishUnselected marks every issue kindling no longer works on as finished,
@@ -388,10 +388,13 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
-	if err := s.showMaintainerMerge(ctx, o); err != nil {
-		return err
-	}
 	act := derive(o, s.cfg.Limits)
+	delivery := o.replanDelivery()
+	if act.kind != actUnblock && (o.replan == nil || o.planInForce() && delivery != nil && delivery.PRUpdated) {
+		if err := s.showMaintainerMerge(ctx, o); err != nil {
+			return err
+		}
+	}
 	if s.setStatus(o, act, nil) {
 		s.log.Info("next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
 	}
@@ -431,7 +434,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
 		return nil
 	case actOpenPR:
-		return s.ensurePR(ctx, o.issue, "")
+		if rec := o.replanDelivery(); rec != nil && !rec.PRUpdated {
+			return s.finishReplanDelivery(ctx, o, *rec)
+		}
+		return s.ensurePR(ctx, o.issue, "", 0, "")
 	case actImplement:
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
@@ -455,6 +461,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
 	case actPlan:
+		if o.replan != nil && o.plan != nil && o.plan.Attempt != nil {
+			return s.appendAttempt(ctx, n, *o.plan.Attempt)
+		}
 		return s.start(ctx, o, act, "plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
@@ -638,7 +647,14 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if o.ledger, err = readLedger(v.Comments, s.self); err != nil {
 		return o, err
 	}
-	if o.plan, err = latestPlan(v.Comments, s.self); err != nil {
+	o.replan, o.cycle = o.ledger.replan()
+	if o.plan, err = latestPlan(v.Comments, s.self, func(p Plan) bool {
+		if !p.Replan.Equal(o.replanID()) {
+			return false
+		}
+		return o.replan == nil || p.Attempt != nil && p.Started.Equal(p.Attempt.Started) &&
+			p.Attempt.Replan.Equal(p.Replan) && p.Attempt.Role == config.RolePlanner && p.Attempt.Outcome == outcomePlanned
+	}); err != nil {
 		return o, err
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
@@ -656,6 +672,18 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, nil
 	}
 
+	prComments := v.PRComments
+	if o.reviews, err = reviewsForCycle(prComments, s.self, o.replanID()); err != nil {
+		return o, err
+	}
+	if len(o.reviews) > 0 {
+		o.review = &o.reviews[len(o.reviews)-1]
+	}
+	delivery := o.replanDelivery()
+	if o.ledger.pendingReplan() != nil || (o.replan != nil && (!o.planInForce() || delivery == nil || !delivery.PRUpdated)) {
+		// CI and rebase checks belong to delivery under the plan in force.
+		return o, nil
+	}
 	o.conflict = pr.Conflicts()
 	if pr.State == "open" {
 		if o.behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
@@ -669,14 +697,6 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
 			return o, err
 		}
-
-	}
-	prComments := v.PRComments
-	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
-		return o, err
-	}
-	if len(o.reviews) > 0 {
-		o.review = &o.reviews[len(o.reviews)-1]
 	}
 	if err := s.observeReady(&o, prComments); err != nil {
 		return o, err
@@ -692,18 +712,18 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 // observeReady reads whether the maintainer was asked to merge the head's
 // change, and whether they have commented on the PR since.
 func (s *Kindling) observeReady(o *observed, prComments []github.Comment) error {
-	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
+	want := o.readyForHead()
 	for _, c := range prComments {
 		found, err := findMarker[ready]([]github.Comment{c}, s.self, kindReady)
 		if err != nil {
 			return err
 		}
-		if found == nil || !found.Author.Equal(author) {
+		if found == nil || !found.Author.Equal(want.Author) || !found.Replan.Equal(want.Replan) || found.Head != want.Head {
 			continue
 		}
 		o.ready = true
 		o.asked = slices.ContainsFunc(prComments, func(later github.Comment) bool {
-			return s.admitted(later) && later.CreatedAt.After(c.CreatedAt) && later.CreatedAt.After(author)
+			return s.admitted(later) && later.CreatedAt.After(c.CreatedAt) && later.CreatedAt.After(want.Author)
 		})
 	}
 	return nil
@@ -735,7 +755,7 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 			return err
 		}
 	}
-	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())})
+	marker, err := encodeMarker(kindReady, o.readyForHead())
 	if err != nil {
 		return err
 	}
@@ -797,7 +817,16 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
-	return s.editLedger(ctx, n, func(l *Ledger) { l.Attempts = append(l.Attempts, a) })
+	return s.editLedger(ctx, n, func(l *Ledger) {
+		// A lost ledger response must not count a recovered plan or deferral twice.
+		if !a.Replan.IsZero() && slices.ContainsFunc(l.Attempts, func(old Attempt) bool {
+			return old.Replan.Equal(a.Replan) && old.Role == a.Role && old.Outcome == a.Outcome &&
+				(a.Outcome == outcomeDeferred || old.Started.Equal(a.Started))
+		}) {
+			return
+		}
+		l.Attempts = append(l.Attempts, a)
+	})
 }
 
 // push replaces expected on the issue's branch with head. writer is the

@@ -174,15 +174,22 @@ The triager is one bounded attempt that decides what unblocks a stopped issue. I
 | --- | --- | --- |
 | `retry` | Nothing blocks the issue, or what did is fixed. Carries guidance for the next attempt | Grants one attempt, with the guidance in its brief |
 | `existing` | An open issue provides what is needed | Links it as a blocker, after the cycle check |
-| `task` | A separate change must land first, or the issue is too big for one attempt and this is the part that can land first. Carries a draft, and guidance on what then remains of the issue | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
+| `task` | A separate prerequisite must land first. Carries a draft | Files it through [intake](#filing-an-issue) and links it |
+| `change_plan` | The active approach still holds. `Guidance` says what the planner must revise | Rewrites the issue body and plans using the predecessor, guidance and the predecessor cycle's latest review |
+| `redo_plan` | The approach needs replacement. Carries the reason | Rewrites the issue body and plans afresh |
+| `split` | Part of the issue can land first. Carries that draft and the replacement body for the remainder | Files the first part, rewrites the original issue, and plans the remainder after the linked blocker closes |
 | `design` | A decision must be made first, and it can be made within the north star. Carries a draft | Files a `kind/design` issue through intake and links it |
 | `maintainer` | Only the maintainer can resolve it. Carries the category and the statement | Makes the issue Action needed |
 
+All three replan actions carry a full replacement issue body that preserves the requirements across the resulting work. When a pull request is open, the decision must say whether to keep it for a fresh author attempt and full review or close it with the reason and remove its branch. A decision to change the requirements belongs to the maintainer.
+
+**Kindling behavior.** A replan uses the triager attempt's start time as its identity. Kindling saves the body fingerprint, pull request number and head when present, and the predecessor identity for a revision. On retry it matches the exact replacement body, the first issue's origin across all states, the recorded dependency and any completed closure. It records the deferral after these effects. Separate planner and author allowances and the review-round count start afresh at that deferral. Triage attempts still count from the maintainer's last release, and the next unresolved budget stop at the cap becomes Action needed. A replacement plan comment lets kindling recover its planner entry once after an interrupted publication.
+
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 
-A decision the control loop cannot carry out (a blocker that is closed, that would close a cycle, or a draft that intake refuses) is invalid. The issue is triaged again with the refusal in the brief, and that counts against the budget.
+Under the proposed seter refusal workflow, a decision that cannot be carried out goes through triage again with the refusal in the brief and counts against the budget. Kindling records Action needed when the decision’s target has changed. A split’s first issue can close during replay and still serves as the recorded blocker.
 
-**Budget.** Review found that `retry` granted a whole new allowance and that each deferral multiplied the attempt limit: with four attempts and two triages an issue could spend twelve implementer attempts. Allowances become additive.
+**Proposed seter budget.** Review found that `retry` granted a whole new allowance and that each deferral multiplied the attempt limit: with four attempts and two triages an issue could spend twelve implementer attempts. Allowances become additive.
 
 - Attempts by the issue's author role are counted since the maintainer last released the issue, or since it was opened, and a triage decision does not reset the count.
 - `retry` grants one more attempt. A blocker that triage linked and that has since closed grants two, because the repository has changed. Planner attempts are never granted afresh.
@@ -797,10 +804,12 @@ This is the proposed first step of [Rebuilding kindling](#rebuilding-kindling). 
 - `derive`: when the ledger's last entry that is neither `escalated` nor `released` is a `deferred` with a `Blocker`, the blocker is closed, its pull request on `branchName(Blocker)` is merged, `touches` is true for its merge commit and `contains(built, mergeCommit)` is false: `actEscalate` with `fixedStatement("rebuild", ...)`. `observe` reads these into `observed.needsBuild string`, the merge commit, so `derive` stays a function of what was observed.
 - Tests must reject: an implementation that holds an issue whose closed blocker did not touch the paths; one that spends an attempt when the label was removed and the binary is unchanged.
 
-### 7. Triage evidence and budget (kindling-now)
+### 7. Triage evidence and budget
+
+Kindling implements the replan decisions and replay rules described under [Triage](#triage). The evidence, additive allowance and refusal workflow below are proposed for seter.
 
 - `control/triage.go`, `triageBrief`: sections in this order: the issue text; the need whole, or the limit reached; every `handover` need since the last release, whole; the last check report, from the issue's hand-back file when present; the latest review with its findings; the plan and its review; one line per ledger entry (started, role, profile, outcome, kind of need); the open issues.
-- `Triage` gains `Guidance string` (for `retry`, and for a `task` that splits the issue, where it says what then remains; it is put into the next author brief), and `Summary`, `Why`, `Do` and `Category` (for `maintainer`, which build the statement with cause `triage`). The triager schema and `roles/triager.md` follow; the sentence that sends every change under `kindling/` to the maintainer goes, since steps 2 and 6 handle it.
+- `Triage` carries `Guidance string` for `change_plan`, which goes to the planner with the exact predecessor plan. The proposed `retry` guidance goes to the next author. `redo_plan` and `split` use the rewritten body to plan afresh. `Summary`, `Why`, `Do` and `Category` for `maintainer` build the statement with cause `triage`. The triager schema and `roles/triager.md` follow; the sentence that sends every change under `kindling/` to the maintainer goes, since steps 2 and 6 handle it.
 - `control/record.go`: `Ledger.sinceRelease() []Attempt`; `Ledger.granted(openBlockers []int) int`, which adds one for each `deferred` entry of a `retry` and two for each whose `Blocker` is not among the open blockers; the author limit in `implement` and `rebase` becomes `limits.Attempts + granted` counted over `sinceRelease`. `current()` keeps its present meaning for the choice of profile. Planner attempts are counted over `sinceRelease` against their own limit alone.
 - A decision `unblock` cannot carry out writes a `refused` entry (`outcomeRefused`, `Detail` the refusal) in place of a hold; `derive` then triages again with the refusal in the brief, and `triages()` counts it.
 - When `triages()` has reached the limit, or the issue is one kindling filed, `triageJob` runs with `final` set: the brief says only `maintainer` may be returned, and any other action, or a failed run, becomes `fixedStatement("budget", ...)` with the evidence.

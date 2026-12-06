@@ -3,6 +3,7 @@ package control
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -39,6 +40,8 @@ type observed struct {
 	ledger     Ledger
 	reviews    []Review // every review of the PR, oldest first
 	review     *Review  // the latest review, of whichever head
+	replan     *Attempt // latest completed replan
+	cycle      Ledger   // attempts since that replan was applied
 	plan       *Plan    // the planner's latest plan, or nil
 	ci         ciState
 	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
@@ -80,7 +83,8 @@ func (k actionKind) String() string {
 type action struct {
 	kind   actionKind
 	reason string
-	fix    *fixInput // actImplement on an existing PR
+	fix    *fixInput // actImplement fixing findings on an existing PR
+	keepPR int       // actImplement updating a retained PR under a new plan
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
@@ -134,6 +138,8 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	case o.ledger.pendingReplan() != nil:
+		return action{kind: actUnblock, reason: "applying the triage replan"}
 	case o.issue.HasLabel(labelStuck):
 		return upgrade(o, limits)
 	}
@@ -147,8 +153,8 @@ func derive(o observed, limits config.Limits) action {
 	}
 	act := step(o, limits)
 	switch {
-	// The triager would meet the same broken harness.
-	case act.kind == actEscalate && act.statement.Cause != causeHarness && triageable(o, limits):
+	// A broken harness or a refused triage decision goes to the maintainer.
+	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeTriage && triageable(o, limits):
 		return action{kind: actTriage, reason: act.reason}
 	case act.kind == actMerge && len(o.own) > 0 && o.ready:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
@@ -219,6 +225,12 @@ func step(o observed, limits config.Limits) action {
 		return escalation(causeHarness, reason, reason)
 	}
 
+	if o.replan != nil {
+		if act := replanStep(o, limits); act.kind != actNone {
+			return act
+		}
+	}
+
 	if o.pr == nil {
 		if li := o.ledger.lastAuthor(o.authorRole()); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
@@ -276,6 +288,81 @@ func step(o observed, limits config.Limits) action {
 	return action{kind: actMerge, reason: "approved, green and up to date"}
 }
 
+// replanStep gates delivery until the replacement plan and the first author
+// delivery are durable. Old checks, reviews and rebases cannot advance it.
+func replanStep(o observed, limits config.Limits) action {
+	if o.replan.Triage.Action == triageSplit && len(o.blockedBy) > 0 {
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	}
+	target := o.replan.ReplanTarget
+	keep := o.replan.Triage.PRDisposition == dispositionKeep
+	delivery := o.replanDelivery()
+	if keep && (delivery == nil || !delivery.PRUpdated) &&
+		(o.pr == nil || o.pr.Number != target.PR || o.pr.Head.SHA != o.branchHead) {
+		return replanRefusal(o, fmt.Sprintf("Retained pull request #%d no longer matches the open kindling branch.", target.PR))
+	}
+	if !o.planInForce() {
+		if o.plan != nil && o.plan.Attempt != nil && delivery == nil {
+			return action{kind: actPlan, reason: "recording the published replacement plan"}
+		}
+		if o.cycle.lastPlanned() != nil {
+			return replanRefusal(o, "The recorded replacement plan could not be found.")
+		}
+		return plan(o, limits)
+	}
+	if delivery != nil && delivery.PRUpdated {
+		return action{}
+	}
+	if delivery != nil {
+		if delivery.Head != o.branchHead {
+			return replanRefusal(o, fmt.Sprintf("The branch no longer has delivered head %s.", delivery.Head))
+		}
+		return action{kind: actOpenPR, reason: "finishing delivery under the replacement plan"}
+	}
+	if !keep && o.pr != nil {
+		return replanRefusal(o, fmt.Sprintf("Pull request #%d appeared before delivery under the replacement plan.", o.pr.Number))
+	}
+	act := implement(o, limits, nil, "implementing the replacement plan")
+	if keep && act.kind == actImplement {
+		act.keepPR = target.PR
+	}
+	return act
+}
+
+func replanRefusal(o observed, reason string) action {
+	return escalation(causeTriage, reason, o.replan.Triage.Reason+"\n\n"+reason)
+}
+
+func (o observed) replanID() time.Time {
+	if o.replan != nil {
+		return o.replan.Started
+	}
+	return time.Time{}
+}
+
+func (o observed) replanDelivery() *Attempt {
+	for i := range o.cycle.Attempts {
+		a := &o.cycle.Attempts[i]
+		if authored(*a, o.authorRole()) && a.Outcome == outcomeDone && a.Replan.Equal(o.replanID()) {
+			return a
+		}
+	}
+	return nil
+}
+
+func (o observed) readyForHead() ready {
+	head := o.pr.Head.SHA
+	l := o.ledger
+	if o.replan != nil {
+		l = o.cycle
+	}
+	r := ready{Author: l.authorStarted(head, o.authorRole()), Replan: o.replanID()}
+	if o.replan != nil && r.Author.IsZero() {
+		r.Head = head
+	}
+	return r
+}
+
 // needsPlan reports whether the issue gets a plan before its first implementer
 // attempt: its change is written by the implementer, no pull request exists yet
 // and no plan is in force. A design issue is never planned, because the designer
@@ -287,11 +374,14 @@ func needsPlan(o observed) bool {
 	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce()
 }
 
-// planInForce reports whether the latest plan comment is the one the ledger's
-// last planner entry wrote. The comment is posted after its entry, so an entry
-// without its comment means the plan was lost in between and is written again.
-// Earlier ledgers recorded the planner as the architect, which counts.
+// planInForce requires the replacement publication and its matching planner
+// entry. Earlier ledgers recorded the planner as the architect, which counts.
 func (o observed) planInForce() bool {
+	if o.replan != nil {
+		planned := o.cycle.lastPlanned()
+		return o.plan != nil && o.plan.Replan.Equal(o.replanID()) && planned != nil &&
+			planned.Replan.Equal(o.replanID()) && o.plan.Started.Equal(planned.Started)
+	}
 	planned := o.ledger.lastPlanned()
 	return o.plan != nil && (planned == nil || o.plan.Started.Equal(planned.Started))
 }

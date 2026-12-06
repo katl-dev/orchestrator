@@ -95,6 +95,8 @@ type Label struct {
 }
 
 type PR struct {
+	Title  string `json:"title"`
+	Body   string `json:"body"`
 	Number int    `json:"number"`
 	NodeID string `json:"node_id"` // what GraphQL names it by
 	State  string `json:"state"`   // open or closed
@@ -303,6 +305,18 @@ func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
 	return &p, nil
 }
 
+// ClosePR closes the PR. The caller checks that the decision still targets it.
+func (c *Client) ClosePR(ctx context.Context, n int) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/pulls/%d", c.Repo, n), map[string]string{"state": "closed"})
+	return err
+}
+
+// EditIssueBody replaces only the issue body.
+func (c *Client) EditIssueBody(ctx context.Context, n int, body string) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]string{"body": body})
+	return err
+}
+
 // BlockedBy lists the issues GitHub records as blocking issue n.
 func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
 	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
@@ -321,7 +335,7 @@ func (c *Client) AddBlockedBy(ctx context.Context, n int, blocker int64) error {
 }
 
 // CreateIssue opens an issue. It is not safe to repeat by itself: a caller
-// detects a repeat by listing the open issues first.
+// detects a repeat by looking up the issue’s origin first.
 func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string) (Issue, error) {
 	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/issues", map[string]any{"title": title, "body": body, "labels": labels})
 	if err != nil {

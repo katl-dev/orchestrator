@@ -96,7 +96,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | CI running | Wait |
 | Head not reviewed, on an issue other than a design issue | Review, by the PR's previous reviewer while its model family still differs from that of the attempt that wrote the head, otherwise by the first reviewer profile whose family does; a head no attempt wrote gets the first profile. If the writer's model alias is no longer configured, or no profile differs, nothing reviews it and the issue is Action needed. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding; a later one gets the earlier review and the diff since it, checks those findings and raises new ones only in what changed |
 | Review asks for changes | Implement a fix, with the findings in the brief |
-| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
+| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can replace the plan and start a fresh planning and review cycle |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
@@ -182,13 +182,34 @@ dependency added to the code is there for the checks and the next turn. This
 runs what the agent declared with network access, with only the worktree and
 the build caches visible.
 
-The triager reads why an issue stopped and decides what unblocks it: try again,
-wait for an open issue, open a task or a design issue, or hand it to you.
-Kindling carries the decision out: it opens the issue and records it as
-blocking this one. The issue waits, and continues with a fresh attempt
-allowance when the blocker closes. One comment on the issue says what blocks
-it. An issue is triaged at most `limits.triages` times between your releases,
-and an issue triage opened is not triaged itself.
+The triager reads why an issue stopped, its active plan, the latest review in
+that cycle, and the open pull request and head, when available. It can retry,
+link an existing issue, file a prerequisite task or design issue, or raise the
+issue to you. On an implementer issue it can also start a new planning cycle.
+
+- `change_plan` gives the planner the predecessor plan, `guidance` for the
+  revision, and the predecessor cycle's latest review when available.
+- `redo_plan` gives the planner the triager's `reason` and the rewritten issue
+  for a fresh plan.
+- `split` files the first part using `title` and `body`, links it as a blocker,
+  and plans the remainder once the first issue closes.
+
+Each replan replaces the original issue body with `revised_body` and leaves
+past plans in the issue's comments. With an open pull request,
+`pr_disposition` is required. With `keep`, a fresh author session updates
+the retained pull request and its first review covers the whole change. With
+`close`, kindling posts the reason, closes the pull request and deletes its
+branch using the observed head as a lease. The next author starts from the
+default branch. With no open pull request, leave `pr_disposition` empty.
+
+Kindling records the deferral after applying the decision. Each deferral gives
+kindling a fresh allowance. For a replan, planner and author attempt counts
+and review rounds start at zero. Failed attempts spend their role's allowance,
+and recovery of an already published plan counts that planner attempt once.
+The triage count still runs across deferrals. An issue gets at most
+`limits.triages` triages between maintainer releases. A further unresolved
+budget stop becomes Action needed. Issues kindling filed go directly to Action
+needed if they stop and need triage.
 
 [docs/design/issues.md](../docs/design/issues.md) describes these states. Of its
 implementation plan kindling has steps 1 and 2; the typed need, intake and the

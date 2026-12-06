@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,12 +23,16 @@ import (
 )
 
 type ghState struct {
-	Issue    github.Issue
-	PR       *github.PR
-	Comments map[int][]github.Comment
-	Behind   int
-	Message  string
-	Writes   []string
+	Issue        github.Issue
+	PR           *github.PR
+	ClosedPRs    []github.PR
+	Filed        []github.Issue
+	Blockers     []int64
+	FollowBranch bool
+	Comments     map[int][]github.Comment
+	Behind       int
+	Message      string
+	Writes       []string
 	// FailAt fails the write of that number, once. With Lost the write takes
 	// effect and only its response is lost.
 	FailAt int
@@ -35,15 +40,20 @@ type ghState struct {
 }
 
 func loadState(path string) *ghState {
-	b, err := os.ReadFile(path)
+	st, err := readGHState(path)
 	if err != nil {
 		panic(err)
 	}
-	st := &ghState{}
-	if err := json.Unmarshal(b, st); err != nil {
-		panic(err)
-	}
 	return st
+}
+
+func readGHState(path string) (*ghState, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	st := &ghState{}
+	return st, json.Unmarshal(b, st)
 }
 
 func (st *ghState) save(path string) {
@@ -51,7 +61,18 @@ func (st *ghState) save(path string) {
 	if err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	// Resync can read while a reconcile writes.
+	file, err := os.CreateTemp(filepath.Dir(path), "github-")
+	if err != nil {
+		panic(err)
+	}
+	if _, err := file.Write(b); err != nil {
+		panic(err)
+	}
+	if err := file.Close(); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
 		panic(err)
 	}
 }
@@ -74,6 +95,7 @@ type fakeGitHub struct {
 	file          string
 	origin        string // the repository whose branches GitHub reports
 	beforeRequest func() error
+	afterObserve  func(*ghState)
 }
 
 func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -90,7 +112,14 @@ func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	st := loadState(g.file)
+	st, err := readGHState(g.file)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if st.FollowBranch && st.PR != nil && st.PR.State == "open" {
+		st.PR.Head.SHA = g.head("refs/heads/" + st.PR.Head.Ref)
+	}
 	var body map[string]any
 	if r.Body != nil {
 		if b, _ := io.ReadAll(r.Body); len(b) > 0 {
@@ -107,13 +136,28 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
 
-	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
+	if route == "graphql" && strings.HasPrefix(fmt.Sprint(body["query"]), "query") {
 		vars := body["variables"].(map[string]any)
-		if _, ok := vars["ref"]; !ok { // the resync's issue list, which no test answers
-			http.Error(w, "unexpected issue list", http.StatusNotFound)
+		if _, ok := vars["ref"]; !ok {
+			var issues []map[string]any
+			for _, i := range append([]github.Issue{st.Issue}, st.Filed...) {
+				if i.State == "open" {
+					nodes := st.graphIssue(i)
+					if !strings.Contains(body["query"].(string), " body ") {
+						delete(nodes, "body")
+					}
+					issues = append(issues, nodes)
+				}
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{
+				"issues": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": issues},
+			}}})
 			return
 		}
 		out(map[string]any{"data": g.observe(st, vars)})
+		if g.afterObserve != nil {
+			g.afterObserve(st)
+		}
 		return
 	}
 	if r.Method != "GET" {
@@ -124,7 +168,34 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
+		var result any = map[string]any{}
 		switch {
+		case route == "issues" && r.Method == "POST":
+			n := 8 + len(st.Filed)
+			i := github.Issue{Number: n, ID: int64(n * 100), State: "open", Title: body["title"].(string), Body: body["body"].(string), User: github.User{Login: "me"}}
+			st.Filed = append(st.Filed, i)
+			result = i
+		case route == "issues/7" && r.Method == "PATCH":
+			st.Issue.Body = body["body"].(string)
+		case strings.HasSuffix(route, "blocked_by") && r.Method == "POST":
+			st.Blockers = append(st.Blockers, int64(body["issue_id"].(float64)))
+		case route == "pulls" && r.Method == "POST":
+			n := 70
+			if st.PR != nil {
+				n = st.PR.Number + 1
+				st.ClosedPRs = append(st.ClosedPRs, *st.PR)
+			}
+			st.PR = openPR(g.head("refs/heads/"+body["head"].(string)), true)
+			st.PR.Number = n
+			st.PR.Head.Ref = body["head"].(string)
+			st.PR.Title, st.PR.Body = body["title"].(string), body["body"].(string)
+			result = st.PR
+		case parts[0] == "pulls" && r.Method == "PATCH":
+			if body["state"] == "closed" {
+				st.PR.State = "closed"
+			} else {
+				st.PR.Title, st.PR.Body = body["title"].(string), body["body"].(string)
+			}
 		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
@@ -157,26 +228,51 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
-		out(map[string]any{})
+		out(result)
 		return
 	}
 
 	switch {
+	case route == "issues":
+		issues := []github.Issue{}
+		for _, i := range append([]github.Issue{st.Issue}, st.Filed...) {
+			if r.URL.Query().Get("state") == "all" || i.State == "open" {
+				issues = append(issues, i)
+			}
+		}
+		out(issues)
 	case route == "issues/7":
 		out(st.Issue)
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Comment{}, st.Comments[n]...))
 	case strings.HasSuffix(route, "blocked_by"):
-		out([]github.Issue{})
+		blockers := []github.Issue{}
+		for _, i := range st.Filed {
+			if slices.Contains(st.Blockers, i.ID) {
+				blockers = append(blockers, i)
+			}
+		}
+		out(blockers)
 	case route == "pulls":
 		prs := []github.PR{}
-		if st.PR != nil {
+		if st.PR != nil && (r.URL.Query().Get("state") != "open" || st.PR.State == "open") {
 			prs = append(prs, *st.PR)
 		}
 		out(prs)
-	case route == "pulls/70":
-		out(st.PR)
+	case parts[0] == "pulls" && len(parts) == 2:
+		n, _ := strconv.Atoi(parts[1])
+		if st.PR != nil && st.PR.Number == n {
+			out(st.PR)
+			return
+		}
+		for _, p := range st.ClosedPRs {
+			if p.Number == n {
+				out(p)
+				return
+			}
+		}
+		http.NotFound(w, r)
 	case parts[0] == "compare":
 		out(map[string]int{"behind_by": st.Behind})
 	case route == "actions/runs":
@@ -187,6 +283,30 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(map[string]any{"commit": map[string]string{"message": st.Message}})
 	default:
 		http.Error(w, "unexpected "+route, http.StatusNotFound)
+	}
+}
+
+func (g fakeGitHub) head(ref string) string {
+	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", ref)
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
+}
+
+func (st *ghState) graphIssue(i github.Issue) map[string]any {
+	blockers := []map[string]any{}
+	if i.Number == st.Issue.Number {
+		for _, b := range st.Filed {
+			if b.State == "open" && slices.Contains(st.Blockers, b.ID) {
+				blockers = append(blockers, st.graphIssue(b))
+			}
+		}
+	}
+	return map[string]any{
+		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
+		"state": strings.ToUpper(i.State), "author": map[string]any{"__typename": "User", "login": i.User.Login},
+		"labels":                   map[string]any{"nodes": i.Labels},
+		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
+		"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": blockers},
 	}
 }
 
@@ -206,19 +326,11 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
 	i := st.Issue
-	repo := map[string]any{
-		"issue": map[string]any{
-			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
-			"state": strings.ToUpper(i.State), "author": actor(i.User.Login), "labels": labels(i.Labels),
-			"issueDependenciesSummary": map[string]any{"blockedBy": 0},
-			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
-			"comments":                 comments(i.Number),
-		},
-		"ref": nil,
-	}
-	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
-	if out, err := cmd.Output(); err == nil {
-		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}
+	issue := st.graphIssue(i)
+	issue["comments"] = comments(i.Number)
+	repo := map[string]any{"issue": issue, "ref": nil}
+	if head := g.head(vars["ref"].(string)); head != "" {
+		repo["ref"] = map[string]any{"target": map[string]any{"oid": head}}
 	}
 	prs := []map[string]any{}
 	if p := st.PR; p != nil && p.Head.Ref == vars["branch"] {

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -54,11 +55,74 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 		var t Triage
 		if err := json.Unmarshal(run.result, &t); err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		} else if problem := validateTriage(o, t); problem != "" {
+			rec.Outcome, rec.Detail = outcomeFailed, problem
 		} else {
+			if t.replans() {
+				target := &replanTarget{BodyHash: issueBodyHash(o.issue.Body)}
+				for _, m := range markerRE.FindAllStringSubmatch(o.issue.Body, -1) {
+					if m[1] == kindOrigin {
+						target.OriginMarkers = append(target.OriginMarkers, m[0])
+					}
+				}
+				if o.pr != nil {
+					target.PR, target.Head = o.pr.Number, o.pr.Head.SHA
+				}
+				if t.Action == triageChangePlan {
+					target.Predecessor = o.plan.Started
+				}
+				rec.ReplanTarget = target
+			}
 			rec.Outcome, rec.Detail, rec.Triage = outcomeTriaged, t.Action+": "+t.Reason, &t
 		}
 	}
 	return s.appendAttempt(ctx, n, rec)
+}
+
+func issueBodyHash(body string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+}
+
+func validateTriage(o observed, t Triage) string {
+	if strings.TrimSpace(t.Reason) == "" {
+		return "Triage must give a reason."
+	}
+	switch t.Action {
+	case triageChangePlan, triageRedoPlan, triageSplit:
+		if o.design() || t.Issue != 0 || strings.TrimSpace(t.RevisedBody) == "" {
+			return "Replanning requires an implementer issue, a replacement body and issue set to zero."
+		}
+		if t.Action == triageChangePlan {
+			if !o.planInForce() || strings.TrimSpace(t.Guidance) == "" {
+				return "Changing a plan requires an active plan and revision guidance."
+			}
+		} else if t.Guidance != "" {
+			return "Only change_plan takes guidance."
+		}
+		switch {
+		case o.pr == nil && t.PRDisposition != "":
+			return "There is no open pull request to keep or close."
+		case o.pr != nil && t.PRDisposition != dispositionKeep && t.PRDisposition != dispositionClose:
+			return "Choose keep or close for the open pull request."
+		}
+	case triageRetry, triageExisting, triageTask, triageDesign, triageMaintainer:
+		if t.Guidance != "" || t.RevisedBody != "" || t.PRDisposition != "" {
+			return "Only a replan takes guidance, a replacement body or a pull request disposition."
+		}
+	default:
+		return "Triage returned an unknown action."
+	}
+	if t.Action == triageTask || t.Action == triageDesign || t.Action == triageSplit {
+		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
+			return "Triage must give the new issue a title and body."
+		}
+	} else if t.Title != "" || t.Body != "" {
+		return "Title and body are only for a new issue."
+	}
+	if (t.Action == triageExisting && t.Issue <= 0) || (t.Action != triageExisting && t.Issue != 0) {
+		return "Only existing takes an issue number, and it must name an issue."
+	}
+	return ""
 }
 
 func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (string, error) {
@@ -73,6 +137,21 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (
 	var b strings.Builder
 	b.WriteString(text)
 	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
+	if !o.design() {
+		b.WriteString("\nFor this implementer issue you may change the approach or divide the existing requirements into ordered issues. A change to the requirements themselves is for the maintainer.\n")
+	}
+	if o.planInForce() {
+		writePlan(&b, o.plan)
+	}
+	if o.review != nil {
+		b.WriteString("\n## Latest review in this planning cycle\n")
+		writeReview(&b, o.review)
+	}
+	if o.pr != nil {
+		fmt.Fprintf(&b, "\nOpen pull request #%d at head %s.\n", o.pr.Number, o.pr.Head.SHA)
+	} else {
+		b.WriteString("\nThere is no open pull request.\n")
+	}
 	b.WriteString("\n## Other open issues\n\n")
 	for _, i := range open {
 		if i.Number != o.issue.Number && slices.Contains(s.authors, i.User.Login) {
@@ -88,6 +167,9 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (
 // its own earlier effect first, and the deferred entry that ends the triage is
 // written last, so a crash anywhere repeats it safely.
 func (s *Kindling) unblock(ctx context.Context, o observed) error {
+	if pending := o.ledger.pendingReplan(); pending != nil {
+		return s.applyReplan(ctx, o, *pending)
+	}
 	n, last := o.issue.Number, o.ledger.last()
 	t := *last.Triage
 	refuse := func(problem string) error {
@@ -110,7 +192,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
 			return refuse("Triage asked for an issue without a title and a body.")
 		}
-		b, err := s.ensureBlockerIssue(ctx, origin{For: n, Started: last.Started}, t)
+		b, err := s.ensureBlockerIssue(ctx, origin{For: n, Started: last.Started}, t, true)
 		if err != nil {
 			return err
 		}
@@ -172,21 +254,24 @@ func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.
 	return i, "", nil
 }
 
-// ensureBlockerIssue opens the issue a triage asked for, unless an open one
-// already carries its origin.
-func (s *Kindling) ensureBlockerIssue(ctx context.Context, from origin, t Triage) (github.Issue, error) {
+// ensureBlockerIssue uses the exact origin across all states so a blocker
+// closed before recovery is still the issue this decision filed.
+func (s *Kindling) ensureBlockerIssue(ctx context.Context, from origin, t Triage, create bool) (github.Issue, error) {
 	marker, err := encodeMarker(kindOrigin, from)
 	if err != nil {
 		return github.Issue{}, err
 	}
-	open, err := s.gh.OpenIssues(ctx, nil)
+	issues, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
 		return github.Issue{}, err
 	}
-	for _, i := range open {
-		if i.User.Login == s.self && strings.Contains(i.Body, marker) {
+	for _, i := range issues {
+		if i.PullRequest == nil && i.User.Login == s.self && strings.Contains(i.Body, marker) {
 			return i, nil
 		}
+	}
+	if !create {
+		return github.Issue{}, nil
 	}
 	labels := s.cfg.Issues.Labels
 	if t.Action == triageDesign {
