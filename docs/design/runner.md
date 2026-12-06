@@ -10,7 +10,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 
 | Task kind | Requests | Worktree | Batchable |
 | --- | --- | --- | --- |
-| Implement, fix round, debug | `agent`, plus `build` while the runner runs checks | The work item's, read and write | No |
+| Implement, fix round, debug | `agent` for the model's turns and `build` for prepare and checks, each held only by the step that uses it ([Slots and leases](#slots-and-leases)) | The work item's, read and write | No |
 | Mechanical step | `agent` | The work item's | Steps of one plan as one job |
 | Review, re-check | `agent` | Shared read-only worktree per PR head | A stack's segments in one review |
 | Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
@@ -18,16 +18,16 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 | Groom, triage | `ask` | None | Already batched |
 
 - `agent` is a harness session doing work; `build` is CPU-heavy work of the target's checks, gates and image builds; `vm` is KVM; `ask` is a short model call with no worktree, in its own larger pool so decisions never wait behind implementation.
-- A slot is held only while an attempt runs. Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
-- No preemption: a running attempt always finishes, and the round, compaction and spend limits keep attempts short. When a slot frees, the next task is a P0 if one is ready, otherwise the next ready task from the plan. A P0 waits only until the next slot frees.
+- A slot is held only while a step that uses it runs, and a lease holds none ([Slots and leases](#slots-and-leases)). Waiting on CI, review or the queue holds nothing, so fewer slots carry today's throughput. Starting point: 4 `agent` slots across all runners.
+- No preemption: a running attempt always finishes, and the round, compaction and spend limits keep attempts short. When a slot frees, the next task is a P0 if one is ready, otherwise the next ready task from the plan. A P0 waits only until the next slot frees that no running job's next step needs, as [Slots and leases](#slots-and-leases) bounds it.
 - An account or model with its own allowance is a quota held by the Budget controller, not a slot type.
 - Running attempts at any moment = the smallest of free slots, ready work and what the budget allows.
 
-**Leases.** The runner asks for work matching its labels and free slots. The orchestrator grants an Attempt with a lease that the runner renews with each heartbeat. If renewals stop, the lease expires and the Runner controller reschedules the Attempt.
+**Leases.** The runner asks for work matching its labels and the admission rule of [Slots and leases](#slots-and-leases). The orchestrator grants an Attempt with a lease that the runner renews with each heartbeat. If renewals stop, the lease expires and the Runner controller reschedules the Attempt.
 
 **Local loop.** The runner reconciles its leases against the agent processes it runs, every few seconds and on every process event:
 
-- Lease held, no process: start the attempt, or resume its session.
+- Lease held, no process: start the job's next step once that step's slots are granted, or resume its session. The last step of a job releases the lease, because its slots were released when each step ended.
 - Process running, lease lost: stop it and push what it has to its own attempt ref, which moves nothing anyone reads ([Pushes and fencing](#pushes-and-fencing)).
 - Process ended: classify the exit (done, failed, compaction limit, spend limit, timeout) and report it. The orchestrator decides what runs next.
 - Usage over the attempt's spend cap, read from the output stream: stop the process with reason spend limit.
@@ -101,7 +101,9 @@ Harness hooks may still block banned commands as a convenience where a harness h
 
 ## Hermetic environment
 
-Status of this section: the requirement is decided ([north star](../north-star.md), principle 9); the mechanism below is proposed, except where a paragraph marks kindling's established behaviour. It settles [#45](https://github.com/katl-dev/orchestrator/issues/45). Which mounts each sandbox profile holds beyond the environment, and how devices reach them, stays the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+Status: proposal
+
+The requirement is decided ([north star](../north-star.md), principle 9); the mechanism below is proposed, except where a paragraph marks kindling's established behaviour. Which mounts each sandbox profile holds beyond the environment, and how devices reach them, stays the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
 
 **Requirement.** A build or check gives the same result on every runner. The environment an attempt runs in is a function of the commit it works on and of nothing on the machine, so a check that passes on one runner and fails on another is a defect in the runner, never a fact about the change. What cannot be made a function of the commit (the kernel, the CPU, KVM) is recorded with every result so that a difference that follows it is attributed to the machine.
 
@@ -142,7 +144,7 @@ paths = ["/dev/kvm"]                    # devices; which profile gets them is #1
 
 ### Realising the shell
 
-The runner realises a shell in Prepare, in the reload after each finished turn, and for `trusted/main` when it moves. Each holds the `build` slot ([finding 6](#6-an-attempt-holds-its-agent-slot-while-the-runner-checks)) and is bounded by `commands.timeout`.
+The runner realises a shell in Prepare, in the reload after each finished turn, and for `trusted/main` when it moves. Each holds the `build` slot ([Slots and leases](#slots-and-leases)) and is bounded by `commands.timeout`.
 
 1. **The source.** The runner gives Nix exactly the files the commit, or the round's commit to be, contains: in Prepare the commit itself; after a turn the tree of the worktree's tracked and untracked files that are not ignored, written through a temporary index, which is what the round would commit. Nix never sees ignored files, build outputs or caches in the worktree, so the identity is a function of a tree hash. The tree hash is the key of an evaluation cache in `runner.db`: a reload whose tree equals the last one evaluated reuses its result without calling Nix.
 2. **Evaluate and build.** The runner calls Nix once per source with the shell's installable, `--no-update-lock-file` and the profile option that `nix develop` and `nix print-dev-env` share, pointed at `env/<tree>` under `SETER_RUNNER_ROOT`. Nix builds the shell's environment derivation, the modified copy of the shell that records the environment `stdenv` sets up, through the daemon, and the profile is a garbage-collection root for its output. `--no-update-lock-file` makes a missing or incomplete `flake.lock` an error, so an unlocked input is never resolved through the host's flake registry or the network's latest.
@@ -212,25 +214,11 @@ It rejects an implementation that starts from the runner's environment and overr
 
 ### Kindling
 
-**Established.** Kindling evaluates the shell with `nix print-dev-env --json` on the worktree as a `path:` flake, on the host, before each attempt and after each turn, drops the same build-only variables, and runs every command under bubblewrap with the shell's variables plus a fixed set, `/work`, `/launch` and `/home/agent` as fixed paths and `kindling` as the hostname. It differs from the proposal above in five ways, each of which the runner does not copy:
-
-- It binds the whole of `/nix/store`, so a store path outside the commit's closure is reachable by its absolute path.
-- Its identity is a hash of the shell's variables, not the store path, and it records no machine.
-- It binds the host's CA bundle, and its fixed set includes Go's `GOTOOLCHAIN` and `GOTELEMETRY`, which name the target's language.
-- `path:` on the worktree copies ignored files and build outputs into the store and into the identity, and an unlocked input would resolve through the host's registry.
-- It looks a harness up on the host's `PATH`, requires only that it resolve into `/nix/store`, and pins no version.
-
-None of these has caused an observed failure; they are listed so that a kindling change that meets one knows the target.
-
-### Open questions
-
-- Does the evaluation cache's key need narrowing to the files the flake reads? Copying the whole tree into the store on every reload whose tree changed costs time on a large repository, and the reload's duration, measured with the slot waits, decides it.
-- Should a target be able to declare its caches content-addressed, so a new identity's cache is seeded from the previous one? Only if the cold-cache cost measured above is large.
-- Nested bubblewrap inside the check sandbox, which the test needs, is assumed to work wherever unprivileged user namespaces are allowed; it is unverified on the runners' kernels.
+**Established.** Kindling evaluates the shell with `nix print-dev-env --json` on the worktree as a `path:` flake, on the host, before each attempt and after each turn, drops the same build-only variables, and runs every command under bubblewrap with the shell's variables plus a fixed set, `/work`, `/launch` and `/home/agent` as fixed paths and `kindling` as the hostname.
 
 ## Disk lifecycle
 
-Status of this section: proposed.
+Status: proposal
 
 **Requirement.** A runner's disk use stays bounded without anyone cleaning up after it. Every byte the runner or an attempt writes has an owner with a release condition, and a runner that has run for months holds what its live work needs, its caches up to their limit, and nothing else.
 
@@ -251,13 +239,15 @@ Status of this section: proposed.
 
 **Disk pressure.** The runner reports free space and usage per owner in its heartbeat. Below a low watermark it stops advertising `mkosi` and `vm` capacity, so no new large work lands on it, and evicts in this order: caches by least recent use, review worktrees, then build outputs (`_build`) of work items with no running attempt. It never deletes a work item's worktree while the item is open. The source is small, and a worktree with unpushed commits would lose work. If the runner is still below the watermark after eviction, it reports `disk-pressure` and the orchestrator stops leasing to it.
 
-**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, mounted at `/cache` and seeded from the shared cache of its environment identity ([Hermetic environment](#identity-and-caches)) by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
+**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds later read ([Checks run in their own sandbox](#checks-run-in-their-own-sandbox)), so each work item gets its own cache, mounted at `/cache` and seeded from the shared cache of its environment identity ([Hermetic environment](#identity-and-caches)) by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
 
 ## Pushes and fencing
 
-Status of this section: proposed. It takes up [review findings 1 and 2](#review-findings) and rests on the ledger of [control-plane.md](control-plane.md#the-ledger), which is itself proposed and supplies the generations and the fence on results. Kindling's established behaviour is different and stays so: it is one process that holds every lock, and it pushes a pull request's branch itself, with the maintainer's sign-in and `--force-with-lease` against the head it expects. With no second writer it needs no fence, and nothing in this section applies to it.
+Status: proposal
+
+This section rests on the ledger of [control-plane.md](control-plane.md#the-ledger), which supplies the generations and the fence on results. Kindling's established behaviour is different and stays so: it is one process that holds every lock, and it pushes a pull request's branch itself, with the maintainer's sign-in and `--force-with-lease` against the head it expects. With no second writer it needs no fence, and nothing in this section applies to it.
 
 **Requirement.** Only a WorkItem's current lease changes what its pull request shows, whatever any runner's clock says and whether or not the store survived. A runner that lost its lease keeps its work, and that work changes nothing anyone reads. No credential a runner holds can write the default branch, a release branch, a tag or a WorkItem's branch. The control plane can tell, from what it recorded, which heads a runner produced under a lease, because the delivery design admits a head's diff and CI logs only then ([delivery.md](delivery.md#what-a-model-may-read)).
 
@@ -294,9 +284,9 @@ The control plane mints a runner App installation token narrowed to the target r
 
 The control plane reads the target repository's rulesets at start and on every resync and mints no runner token while the confinement ruleset is missing, not active, or lists the runner App. A runner then cannot push, its rounds wait, and the maintainer is notified: a misconfigured repository is theirs to fix, and failing closed costs time and not branches.
 
-**What the runner token can still do.** Contents write cannot be narrowed further. Beyond attempt refs it can edit draft or mutable releases, send a repository dispatch event and overwrite another lease's attempt ref. The target-repository contract ([control-plane.md](control-plane.md#review-findings), proposal 3) therefore requires immutable releases and no workflow that publishes or acts with authority on `repository_dispatch`. An overwritten attempt ref changes no line, so it can spoil a salvage copy and admit nothing. The token never enters the sandbox, so reaching it takes a compromised runner host, which also holds that runner's harness sign-ins; it is the host's trust, not the agent's.
+**What the runner token can still do.** Contents write cannot be narrowed further. Beyond attempt refs it can edit draft or mutable releases, send a repository dispatch event and overwrite another lease's attempt ref. The target-repository contract ([target-repository.md](target-repository.md#the-file)) therefore requires immutable releases and no workflow that publishes or acts with authority on `repository_dispatch`. An overwritten attempt ref changes no line, so it can spoil a salvage copy and admit nothing. The token never enters the sandbox, so reaching it takes a compromised runner host, which also holds that runner's harness sign-ins; it is the host's trust, not the agent's.
 
-**Which account pushed a head.** The admission rule's case "a runner pushed the head under a lease" is read from the ledger, not from GitHub's record of the pusher: a head is a runner's when its hash is the commit a ledger line records. The commit reached that line through the runner's authenticated sync ([deployment.md](deployment.md#transport-and-routes)), and its hash names its content, so the rule needs no runner identity on GitHub and no attempt ref's current value. GitHub's pusher field is needed only to admit a head that the maintainer pushed, which [#65](https://github.com/katl-dev/orchestrator/issues/65) establishes; the repository activity listing, which names the actor of each push and force push to a ref, is the candidate. Until then such a head is not admitted, as the rule already fails closed.
+**Which account pushed a head.** The admission rule's case "a runner pushed the head under a lease" is read from the ledger, not from GitHub's record of the pusher: a head is a runner's when its hash is the commit a ledger line records. The commit reached that line through the runner's authenticated sync ([deployment.md](deployment.md#transport-and-routes)), and its hash names its content, so the rule needs no runner identity on GitHub and no attempt ref's current value. GitHub's pusher field is needed only to admit a head that the maintainer pushed, which [#65](https://github.com/katl-dev/orchestrator/issues/65) establishes. Where the pusher is not known such a head is not admitted, as the rule fails closed.
 
 **Two runners, one branch.** Runner A holds generation 4 of item *n* and its laptop sleeps.
 
@@ -325,68 +315,21 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 
 **Isolation.** Workers get no `sudo` and run no clean-up; the target repository's commands run in the sandbox profiles of [target-repository.md](target-repository.md#how-a-command-runs), and VM clean-up runs only through `journeys.clean` from the trusted checkout. The runner enforces the boundary with a bwrap sandbox per attempt.
 
-## Open questions
-
-- How long should a fix round wait for the runner that holds the session before starting fresh?
-- What are the cache limit and the low watermark, and are they per runner or a share of the filesystem?
-- Are runners ever pods? The design assumes local machines, and the home cluster has no sandboxed runtime ([deployment.md](deployment.md)).
-- [Pushes and fencing](#pushes-and-fencing) assumes three GitHub behaviours that no experiment has confirmed: that an installation token may push a ref outside `refs/heads` and `refs/tags` and that such a push starts no workflow; that `updateRefs` moves a branch to a commit reachable only from such a ref; and that a branch the orchestrator App moves this way runs the pull request's workflows as a push would. The first has a fallback in that section; the others have none, and are checked on a private repository with both Apps installed before the runner pushes.
-
-## Review findings
-
-Each finding is a problem found in review, followed by a proposed resolution. Unless a finding says it was taken up, its proposal is not yet agreed and is not reflected in the text above.
-
-### 1. A runner whose lease has expired can still write to the branch
-
-A sleeping laptop loses its lease, the attempt is rescheduled elsewhere, and the laptop wakes and follows "lease lost: stop it and push what it has". Two runners then push to one branch, and the orchestrator cannot stop it because pushes go from the runner to GitHub directly.
-
-**Proposed.** Runners never push to the PR branch. Each lease carries a generation that increases per WorkItem, and a runner pushes only to its own attempt ref, named by WorkItem and generation. The control plane moves the PR branch to an attempt's commit through the GitHub API, and only for the current generation. The fence is then enforced in the one place that knows which lease is current, a late runner's push lands on a ref nobody reads and serves as the salvage copy, and CI runs when the PR branch moves and not on every intermediate push. The cost is attempt refs to delete when the WorkItem closes.
-
-**Taken up** in [Pushes and fencing](#pushes-and-fencing), which is part of the text above and is itself proposed. The generation is the ledger line's, the branch moves only for an `open` line that is the latest, with the expected head as a compare, and the outcome for two runners on one branch is stated there.
-
-### 2. GitHub has no token scoped to branches
-
-Fine-grained tokens and App installation tokens are scoped to repositories and permissions, and the credentials section relies on "a narrower token scoped to branches".
-
-**Proposed.** The orchestrator mints a short-lived installation token for each lease, limited to the target repository and to writing contents, and hands it over with the lease; the runner holds no standing GitHub credential. Repository rulesets, with the App outside their bypass lists, keep it off the default and release branches. With proposal 1, a runner's token is only ever used on attempt refs. It could still write another WorkItem's branch if the runner itself misbehaved; the agent cannot, because the token never enters the sandbox. A second App for runners, confined by ruleset to attempt refs, closes that if it is wanted.
-
-**Taken up** in [Pushes and fencing](#pushes-and-fencing), with the second App required rather than optional: a ruleset's bypass names an App and not a token, so only a separate App keeps a runner's token off every branch. The token is minted per runner on demand rather than per lease, because a runner that lost its lease still pushes its salvage.
-
-### 3. The Check step runs agent-written code outside the agent's sandbox
-
-The runner runs the checks on code the agent just wrote, with the runner's own access to credentials, state and the network.
-
-**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through the focused check, which is the target repository's quiet check command ([target-repository.md](target-repository.md#the-focused-check)) and no client of the runner; an earlier form of this proposal ran them in the check sandbox through a socket, which an agent that may run its own code no longer needs. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
-
-### 4. bubblewrap cannot restrict the network to one destination
-
-A network namespace is all or nothing, so "only the model API" needs a mechanism the design does not mention, and builds need their downloads done before the network is cut.
-
-**Withdrawn for authoring roles.** The proposal was a forward proxy that allows only the hosts the adapter declares. The maintainer has decided that every role that writes a change has the whole network ([delivery.md](delivery.md#equipped-attempts)), so those attempts share the host's network and no proxy is built for them. For the judging roles, which need only the model API, the proxy remains possible and is an open question of the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)). Checks have no network at all, and the runner fetches what the commit declares before each one.
-
-### 5. The model credential is inside the sandbox
-
-A harness signed in with a subscription reads its credential from disk, so the agent can read it too, while the design says agents hold no credentials.
-
-**Proposed.** Accept it as a stated exception and bound it. Principle 3 is about authority over the repository and the control plane, and the north star should say so and name the model credential as the exception. The adapter declares the credential path and the sandbox exposes only that path. With the network in the attempt nothing confines where it could be sent, which the north star lists as an accepted risk: it acts on the model account alone and is revoked by signing in again. Each adapter's issue must also establish how its harness refreshes a sign-in when several sandboxes share it.
-
-### 6. An attempt holds its `agent` slot while the runner checks
-
-During Check the model is idle but its `agent` slot is taken, and the attempt then also needs a `build` slot, which it can wait for while it holds the first. An earlier form of this proposal kept that and avoided deadlock by acquiring slots in one order. That still leaves a job holding a slot it does not use while it waits for another, and it never says which slots each step holds ([#24](https://github.com/katl-dev/orchestrator/issues/24)).
+## Slots and leases
 
 **Requirement.** Every step of every task kind states the slots it holds, and no step waits for a slot while it holds one.
 
-**Proposed.** Slots belong to steps, and leases belong to jobs. A lease lasts from its grant to its result and carries the work item, its worktree and its session, and it holds no capacity. Before a step starts, the runner grants all of the step's slots at once or none of them. The step then runs and releases them when it ends, before the job's next step waits. A step never asks for a slot after it starts. Between steps a job holds its lease and nothing else. A waiting job therefore holds no slot, so no cycle of waits can form, and no acquisition order is needed.
+Slots belong to steps, and leases belong to jobs. A lease lasts from its grant to its result and carries the work item, its worktree and its session, and it holds no capacity. Before a step starts, the runner grants all of the step's slots at once or none of them. The step then runs and releases them when it ends, before the job's next step waits. A step never asks for a slot after it starts. Between steps a job holds its lease and nothing else. A waiting job therefore holds no slot, so no cycle of waits can form, and no acquisition order is needed.
 
 | Task kind | Step | Run by | Holds |
 | --- | --- | --- | --- |
 | Delivery job: implement, fix round, mechanical step, debug | Prepare: worktree, environment, what the commit declares, context pack | Runner | `build` |
 | | Implement or fix turn, including the agent's own focused runs | Model | `agent` |
-| | Reload after an `environment` need ([finding 8](#8-an-attempt-cannot-add-a-tool-or-a-dependency)) | Runner | `build` |
+| | Reload after an `environment` need ([Adding a tool or a dependency](#adding-a-tool-or-a-dependency)) | Runner | `build` |
 | | Check, and the rerun of a failing test | Runner | `build` |
 | | Handover turn after a limit stops the turn ([delivery.md](delivery.md#handing-over)) | Model | `agent` |
 | | Keep the work on the attempt ref, commit and push, evidence and report | Runner | None |
-| Rebase ([delivery.md](delivery.md#review-findings), finding 5) | Rebase | Runner | None |
+| Rebase ([delivery.md](delivery.md#rebases)) | Rebase | Runner | None |
 | | Check | Runner | `build` |
 | | Resolver or fixer turn | Model | `agent` |
 | Review, re-check | Shared worktree for the head | Runner | None |
@@ -404,11 +347,7 @@ A journey is one step because its agent works in the VMs the runner boots for it
 
 A P0 placed as a new lease waits for a slot that no waiting step on that runner needs. The bound of "until the next slot frees" becomes "until the next slot frees that no running job's next step needs". That is at most until a job on that runner finishes, since admission stops while its jobs wait and each job's steps are bounded by its round and runtime limits. The scheduler also places a P0 on another runner when one has a free slot.
 
-**What this changes above.** The first row of the slots table becomes the delivery rows here. "A slot is held only while an attempt runs" becomes "a slot is held only while a step that uses it runs, and a lease holds none". The P0 bullet takes the bound above. A runner asks for leases by the admission rule. In the local loop, a held lease with no process starts its next step once that step's slots are granted. The last step of running an attempt releases the lease, because its slots were released when each step ended.
-
 **Measured.** For each step and slot kind, the slot wait: the time from the step being ready to its slots being granted, recorded with the runner's metrics. A long wait before fix turns says the runner has too few `agent` slots for the jobs it admits. A long wait before checks says it has too few `build` slots. This replaces check wait per job, which measured an idle slot that no job now holds.
-
-**Evidence.** In kindling a rebase held a slot while it ran git and the checks, and after `main` moved, rebases filled the slots while agent work waited ([#123](https://github.com/katl-dev/orchestrator/issues/123)). Since [#127](https://github.com/katl-dev/orchestrator/pull/127), kindling takes a slot only around an agent's attempt. A job that needs one partway through waits holding none, and its claim ranks ahead of issues waiting to start. That is the rule above for kindling's single slot kind. Kindling has no `build` slot, so its agent jobs, which hold their slot for their whole run, do not hold one kind while waiting for another.
 
 | Considered | Outcome |
 | --- | --- |
@@ -418,15 +357,19 @@ A P0 placed as a new lease waits for a slot that no waiting step on that runner 
 | A ready P0 takes a freed slot ahead of a running job's next step | Rejected. The runner would have to ask the control plane before each local grant, so every step would wait for a sync, and a runner off the network would stall its own jobs. |
 | Slots per step, granted all at once, released between steps, waiting steps of held jobs first, admission held back while `build` is queued | Chosen. |
 
-### 7. The journey command allowlist is enforced by a harness hook
+## Checks run in their own sandbox
 
-That is an instruction-level control on one harness.
+**Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through the focused check, which is the target repository's quiet check command ([target-repository.md](target-repository.md#the-focused-check)) and no client of the runner. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
+
+## The model credential
+
+**Proposed.** The model credential is a stated exception, bounded. Principle 3 is about authority over the repository and the control plane, and the north star names the model credential as the exception. The adapter declares the credential path and the sandbox exposes only that path. With the network in the attempt nothing confines where it could be sent, which the north star lists as an accepted risk: it acts on the model account alone and is revoked by signing in again.
+
+## The journey command allowlist
 
 **Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The allowlist is the `tools` list and the way into a VM is the `exec` prefix that the target's `journeys.up` returns ([target-repository.md](target-repository.md#journeys)). The restriction and the recording then share one chokepoint that no harness can bypass.
 
-### 8. An attempt cannot add a tool or a dependency
-
-Dependencies are fetched and the environment is evaluated in Prepare, from the commit the attempt starts at. An attempt whose change needs a new module or tool therefore cannot obtain it: the agent has no network and the checks run in the old environment. kindling's first attempt at katl-dev/orchestrator#70 ended with a question to the maintainer for this reason.
+## Adding a tool or a dependency
 
 **Proposed.** The agent has the network ([delivery.md](delivery.md#equipped-attempts)) and adds a module itself with the repository's own tool, which records it in the repository's module files. After each agent turn and before Check the runner re-evaluates the environment from the worktree and fetches what the worktree declares, with the target repository's command, as kindling does with its `refresh` command. A tool is added to the environment's declaration by the turn, which then ends with an `environment` need naming the commands it expects; the runner reloads, verifies them and resumes the session, at the cost of no check, commit or round ([issues.md](issues.md#the-environment-need)). There is no preflight, no list of modules for the runner to fetch, and no command inside the sandbox that makes the runner act while the agent waits.
 
