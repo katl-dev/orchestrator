@@ -18,7 +18,7 @@ func TestCommitMessage(t *testing.T) {
 	}
 	// A subject the agent broke over lines is one line; the trailer stays
 	// its own paragraph rather than being wrapped into the body.
-	if paras[0] != "Add the agent package" || paras[2] != "Second paragraph." || paras[3] != "Refs #6" {
+	if paras[0] != "Add the agent package" || paras[2] != "Second paragraph." || paras[3] != "Kindling-Refs: #6" {
 		t.Errorf("got %q", got)
 	}
 	for _, line := range strings.Split(paras[1], "\n") {
@@ -36,26 +36,33 @@ func TestSquashMessage(t *testing.T) {
 		name, head, title, message string
 	}{
 		{
-			name:    "the issue reference stays a reference",
-			head:    "Add the agent package\n\nWhy it exists.\n\nRefs #6\n",
+			name:    "the issue trailer stays a trailer",
+			head:    "Add the agent package\n\nWhy it exists.\n\nKindling-Refs: #6\n",
 			title:   "Add the agent package (#52)",
-			message: "Why it exists.\n\nRefs #6",
+			message: "Why it exists.\n\nKindling-Refs: #6",
 		},
 		{
 			name:    "a subject alone",
-			head:    "Add the agent package\n\nRefs #6\n",
+			head:    "Add the agent package\n\nKindling-Refs: #6\n",
 			title:   "Add the agent package (#52)",
-			message: "Refs #6",
+			message: "Kindling-Refs: #6",
 		},
 		{
 			name:    "a reference to another issue stays",
-			head:    "Fix it\n\nSee #5.\n\nRefs #6",
+			head:    "Fix it\n\nSee #5.\n\nKindling-Refs: #6",
 			title:   "Fix it (#52)",
-			message: "See #5.\n\nRefs #6",
+			message: "See #5.\n\nKindling-Refs: #6",
+		},
+		{
+			name:    "a head's plain reference becomes the trailer",
+			head:    "Fix it\n\nWhy.\n\nRefs #6\n",
+			title:   "Fix it (#52)",
+			message: "Why.\n\nKindling-Refs: #6",
 		},
 	}
-	// Wrong implementation: a squash message that closes the issue, which would
-	// close it before the drafts the change leaves are filed.
+	// Wrong implementations: a squash message that closes the issue, which would
+	// close it before the drafts the change leaves are filed, and one that keeps
+	// a head's plain reference beside the trailer.
 	for _, tt := range tests {
 		title, message := squashMessage(tt.head, 6, 52)
 		if title != tt.title || message != tt.message || strings.Contains(message, "Closes") {

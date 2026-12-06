@@ -585,7 +585,7 @@ func (f *fixture) approvedPR(edit func(dir string)) string {
 		pr := openPR(head, true)
 		pr.Head.Ref = "kindling/issue-7"
 		st.PR = pr
-		st.Message = "Change it\n\nRefs #7\n"
+		st.Message = "Change it\n\nKindling-Refs: #7\n"
 	})
 	f.approve(head)
 	f.record(impl(outcomeDone, head, 1))

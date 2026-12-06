@@ -97,7 +97,8 @@ then closes the design issue, so the issues waiting on it start once the work
 exists. A refusal at that point, or a merged design with no comment for its
 drafts, makes the issue Action needed.
 
-No pull request closes its issue. Each says `Refs #N`, and kindling closes the
+No pull request kindling opens closes its issue. Each ends in the trailer
+`Kindling-Refs: #N`, which is no closing keyword, and kindling closes the
 issue after the merge, once the drafts in force are filed, exactly as it does for
 a design. The implementer's and the fixer's results carry follow-ups in the same
 `drafts` field: work outside the issue's Done-when that the change showed is
@@ -133,7 +134,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
-| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Refs #N`: the merge closes no issue |
+| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
 | The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer and those of the last review of the merged head), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's drafts comment is missing |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
