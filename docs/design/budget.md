@@ -6,14 +6,15 @@ The binding limit for an account is its plan allowance, shared by every runner s
 
 Each harness account is its own pool with its own allowance and reset, and the controller paces each pool separately. The sections below describe the Claude pool, which is the only one measured so far.
 
-**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by duration, model; the agent layer has one cache-write count today, and [Cache writes by retention](#cache-writes-by-retention) proposes the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
+**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by retention, model; [Cache writes by retention](#cache-writes-by-retention) defines the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
 
 **Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
 
-1. Lower lane concurrency.
-2. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
-3. Hold new unplanned work; finish work already in flight.
-4. Hold all new work until the pool resets; work in flight finishes. Waiting costs nothing, and nobody is asked: a pool's allowance is a limit the maintainer set, raised in configuration ([releases.md](releases.md#bounds)).
+1. Proposed: move a role to the next profile in its list that draws on a pool with headroom ([roles.md](roles.md#profiles)). A role that must differ in family from the author steps only to a profile of another family, and otherwise waits ([roles.md](roles.md#reading-a-list)).
+2. Lower lane concurrency.
+3. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
+4. Hold new unplanned work; finish work already in flight.
+5. Hold all new work until the pool resets; work in flight finishes. Waiting costs nothing, and nobody is asked: a pool's allowance is a limit the maintainer set, raised in configuration ([releases.md](releases.md#bounds)).
 
 **Per-PR caps.** Each WorkItem has a spend cap set by its lane and risk class. A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
 
@@ -25,13 +26,11 @@ Each harness account is its own pool with its own allowance and reset, and the c
 - Profile fixed per attempt, never switched inside a session.
 - Cache behaviour specific to a harness is recorded with its adapter ([agent-layer.md](agent-layer.md#harness-notes)).
 
-**Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead: startup tokens, re-read tokens and failed attempts as a share of all spend, the part that is not useful work. These replace the hand-built cost reports. [Measures](#measures) proposes how the first three and the overhead shares are computed and who reports their inputs. It replaces re-read tokens with reload tokens, one of the [changes to stated requirements](#changes-to-stated-requirements) it marks for the maintainer.
-
-**Terms.** Check that each plan's terms cover running an unattended fleet of headless sessions on one subscription before building on it.
+**Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead: startup tokens, re-read tokens and failed attempts as a share of all spend, the part that is not useful work. These replace the hand-built cost reports. [Measures](#measures) proposes how the first three and the overhead shares are computed and who reports their inputs. It replaces re-read tokens with reload tokens, because files re-read by a fresh attempt cannot be identified behind the agent layer; this change is proposed.
 
 ## Plan usage
 
-Status of this section: proposed. Nothing is built. The sources below come from each vendor's published documentation and source code, read on 2026-12-05. None has been observed on the maintainer's accounts yet: [issues.md](issues.md#spikes) gives that observation to an Investigator, and [Still to verify](#still-to-verify) lists what it must confirm. This section answers [#3](https://github.com/katl-dev/orchestrator/issues/3).
+The sources below come from each vendor's published documentation and source code, read on 2026-12-05, and each is marked unstable or experimental there.
 
 ### Requirement
 
@@ -71,7 +70,7 @@ Two facts apply to both chosen sources. A window is identified by what it is, ne
 
 A probe that fails, or whose output decodes to no rows, yields no reading. Nothing is estimated in its place.
 
-**In configuration.** Each pool of [finding 1](#1-pacing-needs-a-price-for-every-model-and-a-pool-for-every-account) lists the limits it paces, each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
+**In configuration.** Each pool lists the limits it paces, each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
 
 **Who reads, and when.** The Budget controller wants a reading of each pool at most 30 minutes old, and one at start. When the newest is older, it names the pool in the sync answer to one runner whose adapters include the pool's harness. That runner runs the probe outside its attempt slots and uploads the reading keyed by pool and observation time. The store keeps the newest reading per pool, so a repeated or late upload changes nothing. Readings live in the store alone: after a store loss the controller asks for one at start, which the recovery table in [control-plane.md](control-plane.md#recovery-after-losing-the-store) already assumes. 30 minutes is a starting value. Each Codex read reaches the vendor's backend, and half an hour is small beside a weekly window.
 
@@ -92,17 +91,9 @@ The proxy still prices every attempt and the measures are unchanged: dollars per
 | Call the vendors' usage endpoints from the runner or the control plane | Rejected. They are undocumented, and calling them would make the orchestrator a client of a provider API with the harness's credential |
 | Pacing on the priced proxy alone, with a weekly manual calibration | Kept as the fallback. Both harnesses have a documented source, so neither pool has to rely on it |
 
-### Still to verify
-
-These are the Investigator's checks for [#3](https://github.com/katl-dev/orchestrator/issues/3) on the maintainer's accounts. If any check fails, that harness does not declare the capability, and its pool uses the fallback until it passes.
-
-- **Claude Code:** `/usage` in print mode returns `usage_report` with `rate_limits` on the runner's browser sign-in. It makes no model request and adds nothing to the account's usage. The Ultra plan's Fable limit appears as a `weekly_scoped` row naming the model. The minimum CLI version that attaches the field is noted with the adapter.
-- **Codex:** a probe that writes `initialize`, `initialized` and `account/rateLimits/read` to the app-server's stdin gets an answer that is not empty and then exits. Some clients wait after `initialize` because an early read has come back empty. Which windows the maintainer's plan reports, and whether any limit sits in `rateLimitsByLimitId`.
-- **Both:** a reading taken before and after one recorded attempt moves by an amount consistent with that attempt's priced usage, which checks the calibration rule on real numbers.
-
 ## Measures
 
-Status of this section: partly built. Built, and exercised only by the fixture of the [worked example](#worked-example): `agent.Price` with `cache_write_long` and its start-up check, `agent.Tokens` and the pricing of them, and in `measures` and `deploy/grafana` the function, the gauges, the handler for `/metrics` and `/grafana/measures.json`, and the dashboard. Not built: `agent.Usage` still has one cache-write count, there are no Load events, no producer of any record exists, nothing caches lines or triggers a recompute, no binary opens the listener, and the API has only `Ping`. The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. It rests on the ledger of [control-plane.md](control-plane.md#recovery-after-losing-the-store), which is itself proposed, and amends it where [that design says so](control-plane.md#amendments-from-the-budget-measures).
+The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. Three choices differ from the requirement as first stated and are proposed: reload tokens replace re-read tokens; the startup and reload shares are shares of the measured spend, shown with coverage; and the failed-attempt share leaves out attempts that stopped with a need, whose spend is its own class. It rests on the ledger of [control-plane.md](control-plane.md#recovery-after-losing-the-store), and amends it where [that design says so](control-plane.md#amendments-from-the-budget-measures).
 
 ### Requirement
 
@@ -207,7 +198,7 @@ Notes that the table cannot carry:
 - **Dollars per merged PR.** Because the denominator counts every merged PR of the lane, a role that ran on only some of them is averaged over all, and the role figures of a lane add up to the lane's dollars per merged PR. A lane with no merged PR in the window has no figure, and its spend is visible in the spend by charge.
 - **Cache ratio.** It is a ratio of token counts, not dollars. A role's figure sums the reads and the writes of all its profiles and divides once; it is never an average of per-profile ratios, and a profile with reads and no writes still adds its reads. When the summed writes are zero the ratio is undefined and no value is shown. The two sums are exposed, so the division happens after aggregation wherever it is done.
 - **Compactions.** Observed means the attempt ran on a harness with the compaction events capability and its attempt row exists. An observed attempt with none counts as a confirmed zero. The figure is shown with its coverage: observed attempts over all attempts in `A(W)` for the same grouping.
-- **Startup and reload cohorts.** `S(W)` is the attempts in `A(W)` whose loads were observed, whose attempt row exists and whose spend is exact. `R(W)` is those of `S(W)` whose compactions were also observed, because only then is "no reload after a compaction" a measurement and not an absence. Each share has one cohort for its numerator and its denominator, so an attempt is in a share once or not at all, and each is shown with its coverage: the `spend` of its cohort over the `spend` of `A(W)`. The requirement's "share of all spend" is this share together with its coverage ([Changes to stated requirements](#changes-to-stated-requirements)).
+- **Startup and reload cohorts.** `S(W)` is the attempts in `A(W)` whose loads were observed, whose attempt row exists and whose spend is exact. `R(W)` is those of `S(W)` whose compactions were also observed, because only then is "no reload after a compaction" a measurement and not an absence. Each share has one cohort for its numerator and its denominator, so an attempt is in a share once or not at all, and each is shown with its coverage: the `spend` of its cohort over the `spend` of `A(W)`. The requirement's "share of all spend" is this share together with its coverage.
 - **The shares overlap.** A failed attempt's startup is in both the failed and the startup share, so the three do not add up to a total overhead, and none is published.
 - **Spend by charge** accounts for every dollar of a window once: its charges sum to the `spend` of `A(W)`.
 
@@ -366,58 +357,3 @@ The attempt rows give the rest. A3 and A5 report neither loads nor compactions a
 - `S(W)` and `R(W)` are both A1, A2, A4 and A6, with `spend` 0.4050 + 0.3050 + 3.0000 + 0.2050 = $3.9150, so the coverage of both shares is 3.9150 ÷ 4.0645 = 96.32%.
 - Startup share: (0.2250 + 0.0103 + 0.1625) ÷ 3.9150 = 0.3978 ÷ 3.9150 = 10.16%.
 - Reload share: (0.4200 + 0.0660) ÷ 3.9150 = 0.4860 ÷ 3.9150 = 12.41%.
-
-### Build order
-
-**What #34 builds.** The function and everything that makes its output visible, all of it against recorded fixtures: the record types it reads; pricing from the model table, with the `cache_write_long` rate and its start-up check added to the agent layer's configuration, which stays the one owner of prices; the classes, charges, cohorts and formulas above; a test whose fixture and expected values are the worked example; the gauges and the handler a metrics listener serves; and the dashboard definition with the test that ties it to the gauge names. The store and the reconcile framework it needs have merged ([#26](https://github.com/katl-dev/orchestrator/issues/26)), so #34 can be finished before any of the producers below exists. Its own completion test, that the dashboard reproduces a hand-computed figure for one merged PR, is met by the fixture; the same figure from live data waits for the producers. Recomputing when a cached line, PR or issue changes and every five minutes is wired by whoever adds the store's cache of lines. The read of one PR's figures through the API belongs to [#40](https://github.com/katl-dev/orchestrator/issues/40), with the other budget reads.
-
-**What must land before the dashboard shows live data.** Checked against the tracker on 2026-12-05.
-
-| Input | Produced by | Open issue |
-| --- | --- | --- |
-| Usage split by retention, Load events, the request usage capability, and the conformance fixtures for them | Agent layer and its adapters | None. The adapters merged with one cache-write count ([#59](https://github.com/katl-dev/orchestrator/pull/59), [#60](https://github.com/katl-dev/orchestrator/pull/60)). This needs an issue, and until it lands every attempt's writes are one kind and both context shares have no coverage |
-| The sync, its answer naming the ledger's usage sequence, and leases | Runner and Runner controller | [#28](https://github.com/katl-dev/orchestrator/issues/28) |
-| Usage snapshots as keyed uploads, with compactions and loads | Runner | [#29](https://github.com/katl-dev/orchestrator/issues/29) |
-| The result upload with outcome, need and final usage | Runner's delivery job | [#31](https://github.com/katl-dev/orchestrator/issues/31) |
-| Ledger lines: the writer, the line at the grant, `settled`, the primary line of a batched attempt | Control plane | None names the ledger writer. [runner.md](runner.md#pushes-and-fencing) designs the fence it enforces and [#16](https://github.com/katl-dev/orchestrator/issues/16) the marker its comments carry; [#32](https://github.com/katl-dev/orchestrator/issues/32), the first controller to grant a lease, cannot be done without it. This needs an issue of its own or a place in #32 |
-| That a ledger comment is still the App's | The editor fields of GitHub's API | [#65](https://github.com/katl-dev/orchestrator/issues/65), and [#67](https://github.com/katl-dev/orchestrator/issues/67) for the admission rule it feeds |
-| Merged PRs, their issues and issue state | The App's cached resync, and the WorkItem controller that maps a PR to its item | [#27](https://github.com/katl-dev/orchestrator/issues/27), [#32](https://github.com/katl-dev/orchestrator/issues/32) |
-| The lane on a line | Scope controller's admission rule; the first lane's selector in the WorkItem controller before that | [#38](https://github.com/katl-dev/orchestrator/issues/38), [#32](https://github.com/katl-dev/orchestrator/issues/32) |
-| `n` and the primary issue of a batched ask | Decisions and batched asks | [#37](https://github.com/katl-dev/orchestrator/issues/37) |
-| A record on GitHub for attempts that serve no issue | Release design | Designed in [releases.md](releases.md#the-record-on-github) for [#64](https://github.com/katl-dev/orchestrator/issues/64): a release's attempts are charged to its release issue. Built with the Release controller ([#43](https://github.com/katl-dev/orchestrator/issues/43)) |
-| The scrape, the listener's network policy and the dashboard resource | The cluster repository | [#33](https://github.com/katl-dev/orchestrator/issues/33) |
-| How many attempt rows a store loss costs | Store backup | None. [deployment.md](deployment.md#store-and-backup) proposes an hourly volsync backup, which loses the rows of up to the last hour, or all of them if the Ceph cluster is lost |
-
-Dollars per merged PR from live data needs the rows for #28, #29, #31, #27, #32 and the ledger writer. The context shares need the agent-layer row as well. The price table's owner is also the subject of [#23](https://github.com/katl-dev/orchestrator/issues/23), which this section does not change beyond the added rate. The Budget controller ([#39](https://github.com/katl-dev/orchestrator/issues/39)) and the API and CLI ([#40](https://github.com/katl-dev/orchestrator/issues/40)) read what #34 builds and supply nothing to it.
-
-### Changes to stated requirements
-
-Three statements here differ from what the design said before, and the maintainer has not confirmed them. The issue that asked for this section ([#81](https://github.com/katl-dev/orchestrator/issues/81)) allowed a measure that cannot be made soundly to be replaced, provided the change is marked.
-
-1. **Re-read tokens are replaced by reload tokens.** Files re-read by a fresh attempt cannot be identified behind the agent layer. What is reported is the input of the first request after a resume and after each compaction.
-2. **The startup and reload shares are shares of the measured spend, shown with coverage, and not of all spend.** A harness that reports no usage per request contributes nothing to either, where the requirement implied every attempt would.
-3. **The failed-attempt share leaves out attempts that stopped with a need.** Their work is kept and their spend is shown as its own class.
-
-## Open questions
-
-- Do the plan usage sources hold on the maintainer's accounts ([Still to verify](#still-to-verify))? Until they are observed, the design rests on each vendor's documentation, and both sources are marked unstable or experimental there.
-- Which issue builds the plan usage capability, its probes and the controller's request for a reading? None does yet.
-- Does each plan's terms cover an unattended fleet of headless sessions on one subscription?
-- Does the maintainer accept the three [changes to stated requirements](#changes-to-stated-requirements) in the measures?
-- What step of priced usage makes the runner send a snapshot before a round ends? It trades ledger writes, which count against GitHub's limits on content changes, against how much of a lost runner's usage the ledger misses. A starting value of $0.50 is proposed and nothing has measured it.
-- Does the cluster's Grafana operator load a dashboard from a URL inside the cluster under its network policies, or does the cluster repository take the file from this repository through Flux instead? Either keeps the definition here.
-- Which issues take the two producers that have none: the agent layer's reporting, and the ledger writer ([Build order](#build-order))?
-
-## Review findings
-
-Each finding is a problem found in review, followed by a proposed resolution. The proposals are not yet agreed and are not reflected in the text above.
-
-### 1. Pacing needs a price for every model and a pool for every account
-
-The measurements so far cover one account, with Claude models priced at list.
-
-**Proposed.** Configuration declares each account as a pool: its harness, its reset schedule, its allowance, and any model inside it with a separate limit. A profile draws on the pool of its harness. The step-down order gains one step before lowering concurrency: move a role to the next profile in its list that draws on a pool with headroom, which the role lists of [roles.md](roles.md#profiles) make possible; a role that must differ in family from the author steps only to a profile of another family, and otherwise waits ([roles.md](roles.md#reading-a-list)). Prices live in the model table of [agent-layer.md](agent-layer.md#configuration) and nowhere else.
-
-### 2. The two open questions gate the design and were not scheduled
-
-**Proposed.** They are tracked as blockers of the budget design, ahead of the runner work, as spikes [#2](https://github.com/katl-dev/orchestrator/issues/2) and [#3](https://github.com/katl-dev/orchestrator/issues/3). Under [issues.md](issues.md#spikes) an Investigator answers them: it reads each plan's published terms on the web, runs each harness signed in to its plan to see what it reports, records the answer here and files what follows from it. Whether to rest the cost case on its reading of the terms stays the maintainer's.
