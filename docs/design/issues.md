@@ -4,7 +4,7 @@ Status: proposal · Part of [seter](../north-star.md)
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
-Kindling and the WorkItem and Scope controllers follow the same rules. Where the two differ, the section says so. Kindling is where these rules meet real issues, so it is improved as it is used and as what it teaches changes; it is neither frozen nor built to be discarded. A lesson from running it is filed as an issue that names the design it bears on, which is how it reaches the orchestrator. Everything below is proposed unless it says otherwise. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
+The WorkItem and Scope controllers carry these rules out, and this design calls them the control loop. Many of the rules were first run by kindling, the small orchestrator that develops this repository, and a lesson from it is named where it explains a choice. Everything below is proposed unless it says otherwise. A paragraph marked **Decided** records a direction the maintainer has given; its mechanism is still proposed.
 
 ## Requirement
 
@@ -17,15 +17,15 @@ The requirement is stated independently of the current code.
 5. No agent labels, links, files or closes anything. An agent returns a decision, and the control loop validates it and carries it out.
 6. A design issue that blocks work is worked without asking. The maintainer is needed only for a choice that changes the north star or a stated requirement.
 7. Filing an issue never creates a duplicate and never repeats without bound.
-8. What `katl-queue` does is the orchestrator's own work, in a package kindling can use.
+8. What `katl-queue` does is the orchestrator's own work, in packages of this repository that any caller can import.
 9. An investigation that blocks work is worked too. It ends in a report that lasts and in the issues its answer calls for, and closing it never releases work that its answer says must wait.
 10. A merged change to the orchestrator's own code takes effect in a way that someone accountable chose. When work needs a newer build, either the maintainer is told exactly how to make one, or a supervisor outside the process makes it; in both cases unrelated work continues, the running process never replaces itself, and no change to that code reaches the default branch unless the maintainer merged it.
 
-**Evidence.** Kindling's first attempt at [#70](https://github.com/katl-dev/orchestrator/issues/70) needed Go modules that were not in the module cache. The implementer could only return `blocked` with a question, kindling labelled the issue `kindling/stuck`, and the maintainer was asked something that was a defect in kindling's environment handling and no decision of theirs. The only account of the cause on the issue was a ledger table cell cut at 120 characters, which the maintainer could not act on.
+**Evidence.** Under kindling, the first attempt at [#70](https://github.com/katl-dev/orchestrator/issues/70) needed Go modules that were not in the module cache. The implementer could only return `blocked` with a question, the issue was labelled as stuck, and the maintainer was asked something that was a defect in the environment handling and no decision of theirs. The only account of the cause on the issue was a ledger table cell cut at 120 characters, which the maintainer could not act on.
 
 ## Labels
 
-A label a tool applies about its own handling of an issue or pull request is prefixed with the tool's name, which is `kindling/` for kindling; the orchestrator uses its own prefix. Labels that describe the work, such as `kind/*` and `area/*`, are not. This design writes kindling's names.
+A label the orchestrator applies about its own handling of an issue or pull request carries a tool prefix, and labels that describe the work, such as `kind/*` and `area/*`, do not. The prefix is configuration. The designs write `kindling/`, the prefix on this repository, where kindling applies the same labels to the same states.
 
 Labels are inputs the maintainer sets, with two exceptions. `kindling/action-needed` is state, because the maintainer removing it is the event the orchestrator waits for; it is the only label whose presence the control loop reads as state. `kindling/maintainer-merge` is output only: the control loop writes it to show something it derived and never reads it back. Every other state is derived from GitHub's dependency links, the pull request and the ledger, so that no label can drift from what it describes.
 
@@ -40,16 +40,13 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `bug` | A defect in merged code | The maintainer; the control loop on an issue triage files for one | The maintainer | Not read |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
 | `kindling/action-needed` | The maintainer must act before anything else happens | The control loop; the maintainer, as a hold | The maintainer only | Terminal: nothing is done with the issue while it is set |
-| `kindling/maintainer-merge` | On a pull request: it changes kindling, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([Rebuilding kindling](#changes-to-kindling-are-merged-by-the-maintainer)) |
-| `kindling/stuck` | Retired | Nobody | The control loop, once, under the [upgrade](#upgrade) rule | Upgraded, then deleted from the repository |
+| `kindling/maintainer-merge` | On a pull request: it changes the orchestrator's own paths, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([The maintainer merges them](#the-maintainer-merges-them)) |
 
 GitHub's other default labels (`duplicate`, `question` and the rest) are not read.
 
-`kindling/action-needed` has no `kindling/` prefix because kindling and the orchestrator use the same label for the same state.
-
 | Considered | Outcome |
 | --- | --- |
-| Keep `kindling/stuck` and let triage remove it | Rejected. One label then means both "triage has not looked yet" and "the maintainer must act", so the maintainer cannot filter on it, and a hold they applied by hand is removed by the control loop, which review of the change found. |
+| A hold label that triage may remove | Rejected. One label then means both "triage has not looked yet" and "the maintainer must act", so the maintainer cannot filter on it, and a hold they applied by hand is removed by the control loop, as kindling's first hold label showed. |
 | A state label per derived state (`blocked`, `in-review`, `triage`), as `katl-queue` keeps on pull requests | Rejected for issues. Each is a projection that costs a write per transition and can be stale between passes, and none is something the maintainer acts on. The status comment below carries the same information with its reason. `kindling/maintainer-merge` is the one projection kept as a label, because the maintainer does act on it and it changes at most twice per pull request. The pull-request state labels arrive with the queue ([Moving katl-queue](#moving-katl-queue)). |
 | No label: an Approval held only in the store or a comment | Rejected. The maintainer steers through GitHub, a label is the only thing they can filter the issue list by, and removing a label is the smallest act that says "continue". |
 | One terminal label that only the maintainer removes | Chosen. |
@@ -71,8 +68,8 @@ An issue's state is derived on every pass from GitHub and never stored. The firs
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The ledger's last entry is a stop that triage may decide | Runs the triager |
-| Held for the maintainer's merge | Its pull request changes kindling and is approved, green and up to date | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all three is Working, so it is still fixed, reviewed and rebased |
-| Working | None of the above | The delivery steps in [kindling/README.md](../../kindling/README.md): implement, check, open the pull request, review, fix, rebase, merge |
+| Held for the maintainer's merge | Its pull request changes the orchestrator's own paths and is approved, green and up to date | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all three is Working, so it is still fixed, reviewed and rebased |
+| Working | None of the above | The delivery steps of [delivery.md](delivery.md#delivery-loop): implement, check, open the pull request, review, fix, rebase, merge |
 
 ```mermaid
 stateDiagram-v2
@@ -113,7 +110,9 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 
 **GitHub dependencies** are the only record of what an issue waits for. The control loop adds a blocked-by link when it carries out a triage decision or grooms a spike, and never removes one. Before adding a link it walks the blocker's own open blockers, and it refuses a link that would close a cycle; the decision that asked for it is then invalid. On every resync it also looks for cycles among open issues, which only hand-made links can now produce, and the lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move.
 
-**The ledger** stays one comment per issue, rewritten when an attempt ends. It records each attempt with a typed outcome and the control loop's own entries: `triaged`, `deferred`, `escalated`, `released` and `groomed`. Its table shows the outcome as a fixed word and, for a stop, the kind of need and a link to the comment that states it. It no longer carries prose in a cell, which is what cut the question on #70. The full text stays in the ledger's machine-readable record.
+**Order.** When more issues are ready than can be worked at once, they are taken in rank order: an issue whose work has started before one whose work has not; then by priority, highest first, an issue with none after any with one; then by the number of open selected issues that wait on it, directly or through other issues; then the lower issue number.
+
+**The ledger** is one comment per issue, rewritten when an attempt ends. It records each attempt with a typed outcome and the control loop's own entries: `triaged`, `deferred`, `escalated`, `released` and `groomed`. Its table shows the outcome as a fixed word and, for a stop, the kind of need and a link to the comment that states it. It carries no prose in a cell, which is what cut the question on #70. The full text stays in the ledger's machine-readable record.
 
 ## Sub-issues
 
@@ -121,17 +120,17 @@ A sub-issue link says what a parent consists of, not what order its parts are wo
 
 **A parent is never worked.** An issue with a sub-issue, open or closed, gets no planner, implementer or designer, whatever its labels. It is decided right after the Action needed cases, so a hold on a parent is recorded and released like any other, and a held parent is left alone. Its sub-issues are the work.
 
-**Closing.** While a sub-issue is open the parent waits, and its status says how many of its sub-issues are closed. When none is open, each closed sub-issue counts as completed unless it was closed as a duplicate, or as not planned without a closing marker. A closed state with no reason counts as completed, which is what issues closed before GitHub kept reasons have. If any sub-issue did not count, the parent becomes Action needed instead, naming each one with its reason, since a requirement may have been dropped. Kindling decides this once, when no sub-issue is open, so the maintainer sees every dropped part in one statement. The statement asks the maintainer to close the parent, unlink the sub-issue, or reopen or replace it. Removing the label without changing the sub-issues makes kindling escalate again, because nothing remembers a waiver.
+**Closing.** While a sub-issue is open the parent waits, and its status says how many of its sub-issues are closed. When none is open, each closed sub-issue counts as completed unless it was closed as a duplicate, or as not planned without a closing marker. A closed state with no reason counts as completed, which is what issues closed before GitHub kept reasons have. If any sub-issue did not count, the parent becomes Action needed instead, naming each one with its reason, since a requirement may have been dropped. The control loop decides this once, when no sub-issue is open, so the maintainer sees every dropped part in one statement. The statement asks the maintainer to close the parent, unlink the sub-issue, or reopen or replace it. Removing the label without changing the sub-issues makes the control loop escalate again, because nothing remembers a waiver.
 
-Otherwise kindling closes the parent as completed, with a comment listing its sub-issues under a `closing` marker. The comment is found by its marker, and a closed issue derives no further step, so a pass after a crash between the two writes only closes the issue. Because the parent closes as completed, a parent's own parent counts it as completed, and nested parents close from the bottom up with no further rule. A parent's own blockers do not stop it closing; they only hold its sub-issues, since all parts done is the parent's definition of done.
+Otherwise the control loop closes the parent as completed, with a comment listing its sub-issues under a `closing` marker. The comment is found by its marker, and a closed issue derives no further step, so a pass after a crash between the two writes only closes the issue. Because the parent closes as completed, a parent's own parent counts it as completed, and nested parents close from the bottom up with no further rule. A parent's own blockers do not stop it closing; they only hold its sub-issues, since all parts done is the parent's definition of done.
 
-**The closing marker.** A sub-issue that a designer accounted for in full ([Design issues](#design-issues)) is closed as not planned with a comment giving the designer's account. That comment carries a `closing` marker, written under kindling's own login, whose payload lists in `moved` the issues that carry the sub-issue's requirements. A sub-issue with such a marker counts as completed once every issue in `moved` is closed, and while one is open the parent waits for it by number. The marker is read only in a comment by kindling's own login, so another login cannot make a dropped sub-issue count. This is the contract with the change that closes a sub-issue this way, which must write the marker.
+**The closing marker.** A sub-issue that a designer accounted for in full ([Design issues](#design-issues)) is closed as not planned with a comment giving the designer's account. That comment carries a `closing` marker, written under the App's login, whose payload lists in `moved` the issues that carry the sub-issue's requirements. A sub-issue with such a marker counts as completed once every issue in `moved` is closed, and while one is open the parent waits for it by number. The marker is read only in a comment by the App's login, so another login cannot make a dropped sub-issue count. This is the contract with the change that closes a sub-issue this way, which must write the marker.
 
 **Inherited blockers.** A parent's open blockers hold each of its sub-issues, through every level, and an issue blocked by a parent waits until the parent closes. A selected issue's waiting counts its own open blockers and those of every open ancestor. A sub-issue's place in the slot order counts what waits on its parent: the parent counts as waiting on each of its open sub-issues, so whatever waits on the parent counts as waiting on them too.
 
-**What joins the list.** Sub-issues are selected by their own labels, as any issue is. A parent that blocks a selected issue joins the list, as a design issue does, and so does the open parent of a selected issue, so that each is reconciled and closed. A joined issue still has to be admitted: a parent labelled `kindling/skip`, or filed by an author outside the configured authors, is left alone, and a parent with no selected sub-issue or dependant is the maintainer's own. An issue blocked by a parent that waits on a sub-issue kindling will never work, because it lacks a selecting label or is not admitted, is shown with that sub-issue as the reason it waits.
+**What joins the list.** Sub-issues are selected by their own labels, as any issue is. A parent that blocks a selected issue joins the list, as a design issue does, and so does the open parent of a selected issue, so that each is reconciled and closed. A joined issue still has to be admitted: a parent labelled `kindling/skip`, or filed by an author outside the configured authors, is left alone, and a parent with no selected sub-issue or dependant is the maintainer's own. An issue blocked by a parent that waits on a sub-issue the control loop will never work, because it lacks a selecting label or is not admitted, is shown with that sub-issue as the reason it waits.
 
-**Status.** The status lists each open parent that kindling reconciles, with how many of its sub-issues are closed as its reason.
+**Status.** `seter status` lists each open parent that the control loop reconciles, with how many of its sub-issues are closed as its reason.
 
 **Creating.** When the control loop splits an issue or files the parts of one, it links each part to the issue as a sub-issue, by reading the issue's sub-issues first and adding the link only when it is missing, since GitHub refuses a repeat. A designer's drafts are siblings of the design issue, filed under its parent, never its sub-issues. This applies to a triage `task` that files a part of the issue rather than a prerequisite, and to grooming. A prerequisite is a blocker and not a part, so it is linked as a blocker.
 
@@ -141,15 +140,15 @@ Otherwise kindling closes the parent as completed, with a comment listing its su
 
 An epic groups the issues of one deliverable as its sub-issues.
 
-**The type is the authority.** An issue of type Epic gets `kind/epic` and loses any other `kind/*` label. An issue that carries `kind/epic` and has no type gets the type Epic, once, and the type is checked in GitHub's answer because GitHub drops a type it will not set without an error; a missing type is logged as an error naming the access, push access, that the sign-in needs. After that the type decides: `kind/epic` on an issue of another type is removed. Kindling never reads the label to decide anything, so an issue that only carries the label is not an epic, for filing or anything else, until the next pass gives it the type. Each write is decided from a fresh listing of the open issues and skipped when the issue already matches, so a repeated pass writes nothing. The pass covers the issues the configured authors filed that do not carry `kindling/skip`, whatever their other labels, because an epic normally lacks the label that selects work.
+**The type is the authority.** An issue of type Epic gets `kind/epic` and loses any other `kind/*` label. An issue that carries `kind/epic` and has no type gets the type Epic, once, and the type is checked in GitHub's answer because GitHub drops a type it will not set without an error; a missing type is logged as an error naming the access, push access, that the App needs. After that the type decides: `kind/epic` on an issue of another type is removed. The control loop never reads the label to decide anything, so an issue that only carries the label is not an epic, for filing or anything else, until the next pass gives it the type. Each write is decided from a fresh listing of the open issues and skipped when the issue already matches, so a repeated pass writes nothing. The pass covers the issues that trusted accounts filed and that do not carry `kindling/skip`, whatever their other labels, because an epic normally lacks the label that selects work.
 
 **An epic is never worked.** It gets no planner, implementer or designer, whatever its labels, and also when it has no sub-issues. An epic with sub-issues is a parent and closes as [Sub-issues](#sub-issues) says; an epic with none stays open.
 
-**Done when and acceptance.** An epic's body states a `**Done when:**` as behaviour that can be observed. One of its sub-issues is its acceptance task: a task, blocked by the epic's other sub-issues, whose change shows the Done-when with a test or journey that `scripts/check` runs. The epic closes as any parent does, so the acceptance task is the last sub-issue to close. Filing makes it so: every draft filed under an epic is linked as blocking the epic's acceptance task ([Design issues](#design-issues)). Kindling builds nothing to judge an epic complete. It recognises the acceptance task by an `**Accepts:** #<epic>` line in its body, and reads that line only to report an epic that has none.
+**Done when and acceptance.** An epic's body states a `**Done when:**` as behaviour that can be observed. One of its sub-issues is its acceptance task: a task, blocked by the epic's other sub-issues, whose change shows the Done-when with a test or journey that the repository's checks run. The epic closes as any parent does, so the acceptance task is the last sub-issue to close. Filing makes it so: every draft filed under an epic is linked as blocking the epic's acceptance task ([Design issues](#design-issues)). Nothing is built to judge an epic complete. The control loop recognises the acceptance task by an `**Accepts:** #<epic>` line in its body, and reads that line only to report an epic that has none.
 
-**Reported, not repaired.** `kindling status` and the log name each of these cases, and kindling changes no link, type, label or state of the issues concerned:
+**Reported, not repaired.** `seter status` and the log name each of these cases, and the control loop changes no link, type, label or state of the issues concerned:
 
-- an open epic with an open pull request from kindling;
+- an open epic with an open pull request of the control loop's;
 - an epic closed while a sub-issue is open;
 - an issue that is not an epic and has sub-issues;
 - an open epic with no `**Done when:**`;
@@ -157,7 +156,7 @@ An epic groups the issues of one deliverable as its sub-issues.
 
 The log names a case once, when it first appears.
 
-**Status.** `kindling status` groups open issues by their nearest open epic ancestor, so a task under a sub-parent still groups under its epic. Each open epic is a heading, with ` (empty)` when it has no sub-issues, and issues under no epic follow. The reported cases follow the table.
+**Status.** `seter status` groups open issues by their nearest open epic ancestor, so a task under a sub-parent still groups under its epic. Each open epic is a heading, with ` (empty)` when it has no sub-issues, and issues under no epic follow. The reported cases follow the table.
 
 ## Why an attempt stops
 
@@ -201,15 +200,13 @@ The reload still runs after every finished turn, before the checks, together wit
 | The control loop fetches tools and modules that a typed need lists, with preflight | Replaced by the maintainer's decision to give attempts the network. |
 | The agent fetches what it needs; a typed need remains only for reloading the shell | Chosen. |
 
-Kindling keeps one cache shared by every issue, because a cache per work item belongs with the runner's disk lifecycle and would make every issue fetch and build from cold. A check, which runs agent-written code, and now an attempt too, can therefore write to a cache that another issue's check reads; it is listed with kindling's known gaps.
-
 ### The maintainer need
 
 This need goes straight to Action needed and no model may overrule it. The two possible errors are unequal: an escalation that was not needed costs the maintainer one read and one label removal, while a model that overrules a real one spends attempts on work that cannot succeed, or proceeds on a choice that was the maintainer's. Three things keep it narrow. The result must name a category from a fixed set: access or a credential, spend, a change to the north star or to a stated requirement, something outside the repository, or the orchestrator's own installation. It must carry the three parts of the statement below, and a result without them is invalid. And how often the maintainer's answer to a category was simply to remove the label is measured, so that a category agents misuse gets a rule.
 
 ## Triage
 
-The triager is one bounded attempt that decides what unblocks a stopped issue. It reads the repository read-only and changes nothing. In the orchestrator it is a kind of Decision ([roles.md](roles.md)).
+The triager is one bounded attempt that decides what unblocks a stopped issue. It reads the repository read-only and changes nothing. It is a kind of Decision ([roles.md](roles.md)).
 
 **Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan if there is one, one line per ledger attempt, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
 
@@ -262,13 +259,13 @@ Raised by the <role> attempt of <time> (`<profile>`). <a link to the pull reques
 <details><summary>Evidence</summary> the last check report and review findings </details>
 ```
 
-The heading is the need's Line and the three middle parts are Prose fields of the result that raised it, each within the type's limit. A value over the limit is invalid and gets the agent layer's repair turn; it is never truncated. A mechanical cause (a cycle, harness failures, a protected section, a build of kindling that lacks a merged fix, a spike with nothing to hand its dependants to, a hold from before the upgrade) uses a fixed template that the control loop fills from facts it holds.
+The heading is the need's Line and the three middle parts are Prose fields of the result that raised it, each within the type's limit. A value over the limit is invalid and gets the agent layer's repair turn; it is never truncated. A mechanical cause (a cycle, harness failures, a protected section, a running build that lacks a merged fix, a spike with nothing to hand its dependants to) uses a fixed template that the control loop fills from facts it holds.
 
 **Order and repeats.** The control loop posts the statement, then adds the label, then writes the `escalated` ledger entry. The statement carries a marker keyed by the ledger entry that raised it and is found by that key before it is posted, the label has already-set semantics, and the ledger entry is written only if the ledger does not end with it. A crash after the label and before the entry leaves a labelled issue with an incomplete ledger; completing that entry is the one write made in this state, and without it the removal of the label could not be told from the label never having been added.
 
 **Leaving.** When the label is gone and the ledger ends with `escalated`, the maintainer has released the issue. The control loop writes `released`, which resets the attempt and triage counts, and the issue is derived afresh. A label the maintainer adds by hand is recorded the same way, without a statement, and released the same way.
 
-**In the orchestrator** this state is how an Approval or any other escalation of [releases.md](releases.md#the-escalation-set) appears on its issue, and entering it is what [human-interface.md](human-interface.md) notifies on. A Decision does not escalate at its deadline; it takes its default ([control-plane.md](control-plane.md#controllers)). The App adds the label there, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the ledger.
+This state is how an Approval or any other escalation of [releases.md](releases.md#the-escalation-set) appears on its issue, and entering it is what [human-interface.md](human-interface.md) notifies on. A Decision does not escalate at its deadline; it takes its default ([control-plane.md](control-plane.md#controllers)). The App adds the label, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the ledger.
 
 ## The status comment
 
@@ -285,7 +282,7 @@ A `kind/design` issue is selected when it blocks a selected issue, directly or t
 2. **Unknowns.** Code caps the number of unknowns and removes duplicates through [intake](#filing-an-issue); no model judges which matter, since the proposers already had to say what each would flip. Each that remains is filed as a [spike](#spikes) blocking the design issue, and the design waits until the spikes' reports have merged.
 3. **The design.** The designer, on `claude/fable`, runs once with the proposals and the spike reports in its brief. It works out the path forward from them, which may be neither proposal, and the drafts of the work that follows from it. It writes documentation only: it does not write code or run tests or builds, since the design's job is the decision and the work it leaves, and the checks are code's. It checks its own work before returning: the issue's questions and its Done-when are answered; nothing contradicts the north star, `AGENTS.md` or another design; proposed behaviour, established behaviour and open questions are distinct and status lines true; every design that depends on the decision changes with it; and every worked example and number holds. An unknown it finds itself ends the attempt once, with the question and a short record of where it got to; the control loop files it as a spike and the next designer attempt starts from that record.
 4. **Drafts.** The designer's result carries drafts for the work the design creates, as `task` issues, and for each point the design leaves undecided, as a `design` issue for a choice or a `spike` for a fact. A task that cannot start until such a point is settled names that draft in `after`, and the designer names in `blocks` each open issue that waits on the design issue and cannot start until the draft is done. The design holds no list of this work and no open question.
-   - **Work in another epic.** When no issue exists for work that belongs to another epic and the work is not yet designed, the designer drafts an `epic` under that epic, a `design` draft under the new epic and the new epic's acceptance task, and the task lists the epic draft in `after`, never the design draft. The task then waits until the new epic closes, which is after the work is built, and not only until it is decided. An epic draft states a `**Done when:**`, which for an epic drafted for a task is the requirements that task has, and comes with exactly one acceptance task in its batch, a `task` whose `parent_draft` is the epic and whose `accepts` flag is set. Kindling writes the line `**Accepts:** #<epic>` into an accepting draft's body after the body, since the designer cannot know the number of an epic filed in the same batch. A batch with an epic draft that lacks either, an `accepts` flag on a draft that is not a task or has no epic as parent, or two accepting drafts for one epic is refused before anything is filed.
+   - **Work in another epic.** When no issue exists for work that belongs to another epic and the work is not yet designed, the designer drafts an `epic` under that epic, a `design` draft under the new epic and the new epic's acceptance task, and the task lists the epic draft in `after`, never the design draft. The task then waits until the new epic closes, which is after the work is built, and not only until it is decided. An epic draft states a `**Done when:**`, which for an epic drafted for a task is the requirements that task has, and comes with exactly one acceptance task in its batch, a `task` whose `parent_draft` is the epic and whose `accepts` flag is set. The control loop writes the line `**Accepts:** #<epic>` into an accepting draft's body after the body, since the designer cannot know the number of an epic filed in the same batch. A batch with an epic draft that lacks either, an `accepts` flag on a draft that is not a task or has no epic as parent, or two accepting drafts for one epic is refused before anything is filed.
    - **The acceptance task waits on every draft under its epic.** Each issue filed for a draft whose parent is an epic is linked as blocking that epic's acceptance task, in the batch that filed the epic or in a later one. The acceptance task is the batch's accepting draft for that epic, or else the open sub-issue of the epic whose body has the epic's `**Accepts:**` line, the lowest number when there are several; an epic with none gets no link, and the epic pass reports it. An issue that stands for a draft by matching an existing one gets no link, since it may sit under another epic. The links are added with the others, so the cycle check and the read-back apply.
    - **Kept until the merge.** Before it pushes a head, each designer attempt posts its drafts as one comment on the design issue, under a `drafts` marker holding the attempt's start, which keys the comment to the attempt's ledger entry. The comment is created once per attempt and never rewritten, so a crash between the comment and the push cannot replace the drafts of the head that merges; a comment that no ledger entry names is never read. The drafts in force are those of the latest designer attempt in the whole ledger that pushed a head. Following the authorship of the merged head through rewrites was rejected, because a maintainer's commit on the branch has no author and the drafts would be lost. Each result replaces the drafts whole, and a fix or conflict brief shows the drafts in force, so a later attempt does not drop them. A restart reads them back from the issue.
    - **Checked at the end of the turn.** The control loop runs the intake checks of [Filing an issue](#filing-an-issue) on the result's drafts, and checks that the comment that keeps them fits in the 65,536 characters GitHub allows. A report goes back to the designer within its turn as a failed round, like a failed check, and nothing is pushed.
@@ -303,7 +300,7 @@ The Planner, which plans an issue before its first implementer attempt, does not
 
 ## Spikes
 
-**Decided.** The orchestrator works spikes, and kindling does so first. A spike produces a report, the report is turned into new issues, and the spike is closed. This section proposes how that loop runs.
+**Decided.** The orchestrator works spikes. A spike produces a report, the report is turned into new issues, and the spike is closed. This section proposes how that loop runs.
 
 A `kind/spike` issue asks a question whose answer decides what work exists. Three properties separate it from a task or a design issue. Its product is knowledge, which has to outlast the issue. Its answer usually creates work that nobody could have filed before. And other issues wait on it for that answer, so closing it is the moment they start, and they must by then be waiting on whatever the answer put in their way.
 
@@ -356,7 +353,7 @@ The pull request refers to the spike and does not close it, because merging the 
 
 This setup is not contained, and the design does not say it is. Three risks are accepted with it.
 
-- *The model sign-ins can leave.* The attempt has the whole network and can read every harness's sign-in, so a confused or steered Investigator can send them anywhere. Every attempt in kindling already has the network and its own harness's sign-in ([kindling/README.md](../../kindling/README.md), known gaps); what is new is that the Investigator reads the other harnesses' too. A sign-in that leaks is revoked by signing in again.
+- *The model sign-ins can leave.* The attempt has the whole network and can read every harness's sign-in, so a confused or steered Investigator can send them anywhere. Every authoring attempt already has the network and its own harness's sign-in ([delivery.md](delivery.md#equipped-attempts)); what is particular here is that the Investigator reads the other harnesses' too. A sign-in that leaks is revoked by signing in again.
 - *It reads text nobody vouched for.* Web pages are the unadmitted text that [delivery.md](delivery.md#what-a-model-may-read) keeps from every other role, and a page can try to steer the model that reads it. What a steered Investigator can cause is bounded by what it returns: a report and at most five drafts of issues, read by a reviewer of another model family that had no web access, filed through intake, and worked like any issue. The report and those issues are then read by later attempts as admitted text, so the admission rule's guarantee, that everything the orchestrator posts derives from admitted text, no longer holds for what a spike produced. The reviewer is the only check on that, and it cannot open the sources itself.
 - *The scratch tokens can be misused.* They can write only to the scratch repository, so the damage is confined to a repository that holds nothing. Anything the Investigator writes there, a sign-in included, stays private to the maintainer's accounts.
 
@@ -404,7 +401,7 @@ Grooming is what turns a merged report into issues and closes the spike. It is t
 | When the pull request is approved, before it merges, so the merge can close the spike | Rejected. A filed issue cannot be taken back, and an approved head can still change: a rebase that fails its checks is fixed and reviewed again, and the follow-ups may change with it. |
 | After the report has merged, from the result of the attempt that wrote the merged head | Chosen. Issues are filed only from what was reviewed and merged, at the cost of a state in which the report is merged and the spike is still open. |
 
-In the orchestrator the scheduled Groomer still reads every issue the App files, these included ([delivery.md](delivery.md#what-a-result-may-cause)); it does not take part in closing a spike.
+The scheduled Groomer still reads every issue the App files, these included ([delivery.md](delivery.md#what-a-result-may-cause)); it does not take part in closing a spike.
 
 **The steps.** The control loop takes them in this order, and a spike in Grooming takes whichever it has not yet completed.
 
@@ -458,7 +455,7 @@ Every step of grooming looks for its own earlier effect before it acts, so a cra
 
 A crash before step 7 leaves an open spike in Grooming, which the next pass continues. A crash after it leaves nothing to do. The maintainer closing the spike by hand at any point ends the loop where it stands, and what was filed and linked until then remains.
 
-**In the orchestrator** the Investigator is a role ([roles.md](roles.md#designs-spikes-and-triage)), a spike is a WorkItem like a design issue, and the WorkItem controller grooms it. Each write above carries the key and is preceded by the lookup of [control-plane.md](control-plane.md#repeated-github-writes), so a repeat is found whether or not the store survived.
+The Investigator is a role ([roles.md](roles.md#designs-spikes-and-triage)), a spike is a WorkItem like a design issue, and the WorkItem controller grooms it. Each write above carries the key and is preceded by the lookup of [control-plane.md](control-plane.md#repeated-github-writes), so a repeat is found whether or not the store survived.
 
 ## Filing an issue
 
@@ -483,17 +480,17 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 - The corpus holds admitted open issues, closed bugs, and every closed issue filed for the same issue. A draft that strongly matches one of the last asks for something already delivered that did not unblock the issue, so intake refuses it and the decision that carried it is invalid.
 - An issue the control loop filed is not triaged, a filed spike raises no further spike, and the triage budget and the follow-up cap bound how many issues one issue can cause to be filed.
 
-**In kindling.** One operation, `fileDrafts` in `control/file.go`, files every issue kindling opens, triage's included, from a source issue and a batch of drafts. A draft has a title, a body in this repository's form, a kind (`task`, `design`, `spike` or `epic`), `area/*` labels, a parent, and what it waits on and what waits on it.
+**One operation.** One operation files every issue the control loop opens, triage's included, from a source issue and a batch of drafts. A draft has a title, a body in the target repository's form, a kind (`task`, `design`, `spike` or `epic`), `area/*` labels, a parent, and what it waits on and what waits on it.
 
-- **Identity.** A draft's key is the source and a key the drafting role gives it, a slug that does not change when the role runs again. The key is in the filed issue's origin marker. An issue kindling authored whose marker decodes to the same source and key stands for the draft, open or closed, and nothing is compared or filed. A marker in an issue any other account wrote is not read. Triage's key is `triage-<the triage entry's start in Unix nanoseconds>`; a marker triage wrote before keys existed carries the start and yields the same key.
-- **Duplicates.** `issues.Duplicate` compares the draft with the admitted issues that are open or closed within the last 30 days, of the same epic-ness (an epic only with epics), without the source, `home` and the draft's parent, and with the issues filed for the earlier drafts of the batch in place of those the batch filed before. A repeated pass therefore compares each draft with the corpus the first pass had. Issues under the draft's parent are compared first. Kindling takes the default `duplicate` for every strong match and runs no decision: the matched issue stands for the draft, gets the blocked-by links the draft needed, and gets one comment under a marker holding the draft's key that gives the draft's title and Done-when. The decision run of steps 2 to 4 stays proposed for the orchestrator. The share of filed drafts later closed as duplicates, and of matches later reopened as separate issues, decides whether kindling needs it. A match is visible, since the comment says what the draft asked, and the source waits on the matched issue.
-- **Parents.** A draft names an open epic, or an earlier draft of the batch that is an epic, or none. A draft that names none is a sub-issue of the parent of `home` (the source, or the issue a pull request closes) when it has one. An epic is filed with the issue type `Epic` and `kind/epic`. An issue filed for a draft that already has another parent keeps it, because someone moved it, and a matched issue's parent is never changed.
-- **Links.** Drafts are filed in order, put under their parents, then linked. A link with a closed issue at either end blocks nothing and is dropped, and so is one from an issue to itself. Before a link is added, the blocker's open blockers and the links the batch added earlier are walked with `issues.Reaches`; a link that would close a cycle is refused. No link is removed. Every parent and link is read back before the batch counts as filed, since an accepted write is not proof.
-- **Bounds and refusals.** A batch over `limits.filed_drafts`, a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason; any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue by its key, the comment by its marker, the parent and the links by reading GitHub.
-- **Default parent.** `fileDrafts` takes the issue whose parent a draft without a parent goes under, `home`, apart from the source, and leaves `home` out of the duplicate corpus as it leaves out the source, so a follow-up is never matched to the issue that is closing. Triage and designs pass the issue as both.
+- **Identity.** A draft's key is the source and a key the drafting role gives it, a slug that does not change when the role runs again. The key is in the filed issue's origin marker. An issue the App authored whose marker decodes to the same source and key stands for the draft, open or closed, and nothing is compared or filed. A marker in an issue any other account wrote is not read. A triage decision's one draft is keyed by the ledger entry of the triage that asked.
+- **Duplicates.** The draft is scored against the corpus of issues of the same epic-ness (an epic only with epics), without the source, the default parent's issue (below) and the draft's parent, and with the issues filed for the earlier drafts of the batch in place of those the batch filed before. A repeated pass therefore compares each draft with the corpus the first pass had. Issues under the draft's parent are compared first. A strong match is decided by steps 2 to 4. The issue a `duplicate` decision names stands for the draft, gets the blocked-by links the draft needed, and gets the comment of step 3 under a marker holding the draft's key. A match is therefore visible: the comment says what the draft asked, and the source waits on the matched issue.
+- **Parents.** A draft names an open epic, or an earlier draft of the batch that is an epic, or none. A draft that names none becomes a sub-issue of the default parent when there is one. An epic is filed with the issue type Epic and `kind/epic`. An issue filed for a draft that already has another parent keeps it, because someone moved it, and a matched issue's parent is never changed.
+- **Default parent.** The operation takes, apart from the source, the issue whose parent a draft without a parent goes under: the source itself for triage and designs, and for follow-ups the issue the pull request closes. That issue is left out of the duplicate corpus as the source is, so a follow-up is never matched to the issue that is closing.
+- **Links.** Drafts are filed in order, put under their parents, then linked. A link with a closed issue at either end blocks nothing and is dropped, and so is one from an issue to itself. Before a link is added, the blocker's open blockers and the links the batch added earlier are walked with the cycle check of `issues/`; a link that would close a cycle is refused. No link is removed. Every parent and link is read back before the batch counts as filed, since an accepted write is not proof.
+- **Bounds and refusals.** A batch over the configured cap (20 by default), a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason, except a triage decision's, which is invalid and triaged again ([Triage](#triage)). Any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue by its key, the comment by its marker, the parent and the links by reading GitHub.
 - **Designer.** The design issue is the source, and the drafts of the latest designer attempt that pushed a head are filed after the merge ([Design issues](#design-issues)).
-- **Follow-ups.** No pull request closes its issue: each says `Refs #n`, and kindling closes the issue after the merge through the step that files a design's drafts. The implementer's and the fixer's results carry follow-ups in the designer's `drafts` field, at most `limits.author_followups` (3), checked at the end of the turn with the intake checks, and a fixer's may not reuse a key in force. An implementer attempt that returns some, and a fixer whose rebase fix is pushed, posts them before its push under the `drafts` marker, keyed by its start. The follow-ups in force are those of the latest implementer attempt that pushed a head, followed by those of each fixer attempt that pushed a head after it, with the indexes of each set shifted past the sets before it. The source is the merged pull request and the default parent is that of the issue it closes.  The last review of the merged head adds the follow-up findings it carries (at most `limits.review_followups`, 3), filed in the same batch after the author's; a head no review covers adds none. Nothing is filed for a pull request that closes unmerged.
-- **Triage.** `unblock` files a `task` or `design` through the operation with one draft that blocks the source. When the issue that stands for it is closed, which happens only when it matched a closed issue, the decision is refused and the source becomes Action needed.
+- **Follow-ups.** No pull request closes its issue: each refers to it, and the control loop closes the issue after the merge through the step that files a design's drafts. The implementer's and the fixer's results carry follow-ups as drafts, at most three by default, checked at the end of the turn with the intake checks, and a fixer's may not reuse a key in force. An implementer attempt that returns some, and a fixer whose rebase fix is pushed, posts them before its push under the `drafts` marker, keyed by its start. The follow-ups in force are those of the latest implementer attempt that pushed a head, followed by those of each fixer attempt that pushed a head after it, with the positions of each set shifted past the sets before it. The source is the merged pull request and the default parent is that of the issue it closes. The last review of the merged head adds the follow-up findings it carries, at most three by default, filed in the same batch after the author's; a head no review covers adds none. Nothing is filed for a pull request that closes unmerged.
+- **Triage.** A `task` or `design` decision is filed through the operation as one draft that blocks the source. When the issue that stands for it is closed, which happens only when it matched a closed issue, the decision is invalid.
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
 
@@ -514,7 +511,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 
 | Considered | Outcome |
 | --- | --- |
-| Keep calling it | Rejected by the maintainer's direction. It also leaves kindling without intake, since kindling develops a repository that has no `katl-queue`. |
+| Keep calling it | Rejected by the maintainer's direction. It also leaves every target but katl without intake, this repository included. |
 | Make it an importable package inside `katl-dev/katl` and depend on that | Rejected. The orchestrator would depend on its target repository, and a second target would need katl. |
 | Copy it and let both copies live | Rejected as the end state. Two scorers and two sets of label rules drift apart, and each decision must have one owner. Two copies are accepted for a time, from an early copy until katl's cut-over (below). |
 | Move everything in one change | Rejected. Twenty thousand lines cannot be reviewed as one change, and the merge queue has no caller here until the Merge controller exists. |
@@ -526,145 +523,113 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 - `queue/`: the pull-request world, merge simulation, enqueueing, stacks, watching, the plan and the pull-request state labels.
 - A command that exposes both to a person and to katl's scripts: subcommands of `seter`, each named when its slice lands ([human-interface.md](human-interface.md#commands)).
 
-Kindling imports these packages and nothing in them imports kindling. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because kindling does so as the maintainer with their `gh` sign-in and the orchestrator through its App, and because the control loop must make each write repeatable in its own way. The command is the third caller. This is a place where an interface is accepted, since the GitHub access is substituted.
+The controllers import these packages, and the packages import none of their callers. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because the callers hold different access to GitHub (the control plane its App, the command the sign-in of whoever runs it, and kindling the maintainer's) and because the control loop must make each write repeatable in its own way. This is a place where an interface is accepted, since the GitHub access is substituted.
 
 **Slices.** Each slice is moved with its tests, and its katl specifics become configuration.
 
 | Slice | From `katl-queue` | Needed by |
 | --- | --- | --- |
-| 1a. Scoring and the strong match | `issuescore` | Kindling, for triage and spikes; the Scope controller and every role that files a follow-up |
+| 1a. Scoring and the strong match | `issuescore` | Triage and spikes; the Scope controller and every role that files a follow-up |
 | 1b. The rest of intake | From `issueintake` the corpus and the validation of `duplicate` and `distinct` decisions, then the recurrence and audit decisions, `issuereport`, `issuegithub`, and the command | The agent team in katl, once its intake is cut over |
 | 2. Issue graph | `parents`, `parentsquery`, and the dependency reading in `plan` | The graph-wide cycle check, the status comment and next-issue order; the Scope controller |
 | 3. Pull-request state | `world`, `blocked`, `why`, `plan`, the review records | The Review and Merge controllers |
-| 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | The Merge controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)); kindling, which acts as its own merge queue |
+| 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | The Merge controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) |
 | 5. CI upkeep | `prune`, `cicost`, `cache` | katl's workflows only |
 
-**Decided:** code from a later slice may be copied in earlier, into kindling or the orchestrator, when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move.
+**Decided:** code from a later slice may be copied in earlier when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move.
 
 Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the strong match read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
 
 **katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. When the last slice is cut over, `cmd/katl-queue` is deleted. This repository uses Git's SHA-256 object format, which Nix cannot open.
 
-## Rebuilding kindling
+## Changes to the orchestrator's own code
 
-Kindling runs as a binary the maintainer built, outside any sandbox and with their GitHub sign-in, so a change merged under `kindling/` takes effect only when the binary is rebuilt. A task that triage files to fix kindling can therefore merge without unblocking anything, and whatever merges there later runs with that authority.
+The control loop runs from code and instructions that decide what an attempt may reach and that carry out every side effect, outside the sandbox that bounds an attempt. Configuration names the paths that hold them, the orchestrator's own paths. They include the role templates ([roles.md](roles.md#changing-a-template)) and every top-level package its binary imports, such as `issues/`, because the rule below covers only what the paths name. A change merged under those paths changes what the control loop itself does, so a task that triage files to fix the orchestrator can merge without unblocking anything, and whatever merges there later runs with the control loop's authority.
 
-Two questions follow, and they are settled separately: who lets a change to kindling onto the default branch, and how a merged change comes to run.
+Two questions follow, and they are settled separately: who lets such a change onto the default branch, and how a merged change comes to run.
 
-### Changes to kindling are merged by the maintainer
+### The maintainer merges them
 
-**Decided.** The maintainer approves and merges kindling's pull requests: "yes I will approve and merge kindling prs". Kindling never merges a pull request that changes anything under `kindling/`, which includes its role instructions and the configuration kept there.
+**Decided.** The maintainer approves and merges these pull requests. The control loop never merges a pull request that changes anything under the orchestrator's own paths. The rule was first kindling's, which runs outside any sandbox with the maintainer's sign-in and never merges a change under `kindling/`.
 
-The reason is the one stated above: this code runs unsandboxed with the maintainer's sign-in, so it is the one kind of change where a review by a model is not enough. Reading it at the merge is also the cheapest place for a person to stand, since the change is finished, checked and reviewed by then.
+The reason is the one stated above: this code runs with the control loop's authority, so it is the one kind of change where a review by a model is not enough. Reading it at the merge is also the cheapest place for a person to stand, since the change is finished, checked and reviewed by then.
 
-**The check is code's and reads the diff.** Kindling compares the pull request's head with its merge base on the default branch and does not merge the pull request when any changed path lies under the configured paths. It does not read the issue's labels, its title or the role that wrote the change, because none of them says what the change touches: a task about something else may edit a role instruction, and a design change may edit `kindling/README.md`. Neither is merged by kindling. The check is made on the head that would merge, at the moment kindling would merge it.
+**The check is code's and reads the diff.** The control loop compares the pull request's head with its merge base on the default branch and does not merge the pull request when any changed path lies under the configured paths. It does not read the issue's labels, its title or the role that wrote the change, because none of them says what the change touches: a task about something else may edit a role's instructions. The check is made on the head that would merge, at the moment the control loop would merge it.
 
-**Nothing else differs.** A pull request that touches kindling is implemented, checked, reviewed, fixed and rebased like any other, so what reaches the maintainer has passed everything a change they do not read passes.
+**Nothing else differs.** A pull request that touches these paths is implemented, checked, reviewed, fixed and rebased like any other, so what reaches the maintainer has passed everything a change they do not read passes.
 
 **How it is shown.** Two things show it, and neither is a hold.
 
-- *A label on the pull request.* **Decided:** "kindling prs should have a special label that allows kindling to keep rebasing using the regular flow but still not be eligable for automerge". The label is `kindling/maintainer-merge`. Kindling sets it on a pull request as soon as its diff touches the configured paths, and takes it off when a later head no longer does. It is a display of what the code derived and is never read back: whether kindling may merge is decided from the changed paths on every pass, so removing the label, by anyone, makes nothing mergeable, and kindling puts it back on its next pass.
-- *One comment when it is ready.* When the pull request is approved, green and up to date, kindling takes it out of draft and posts a new comment on it, which notifies the maintainer:
+- *A label on the pull request.* **Decided:** such a pull request carries a label that lets it keep rebasing in the regular flow while it is never merged automatically. The label is `kindling/maintainer-merge`. The control loop sets it on a pull request as soon as its diff touches the configured paths, and takes it off when a later head no longer does. It is a display of what the code derived and is never read back: whether the control loop may merge is decided from the changed paths on every pass, so removing the label, by anyone, makes nothing mergeable, and the control loop puts it back on its next pass.
+- *One comment when it is ready.* When the pull request is approved, green and up to date, the control loop takes it out of draft and posts a new comment on it, which notifies the maintainer:
 
 ```markdown
-**This pull request changes kindling and is ready for you to merge.** It is approved by <reviewer profile> and green. It changes these paths under `kindling/`: <the paths>.
+**This pull request changes the orchestrator's own paths and is ready for you to merge.** It is approved by <reviewer profile> and green. It changes these paths: <the paths>.
 
-Kindling runs outside the sandbox with your sign-in, so it never merges a change to itself. It acts as you on GitHub, so GitHub offers you no approving review here: your merge is the approval. Kindling keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
+The orchestrator never merges a change to the code and instructions it runs from. It keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
 
 To accept it, squash-merge it:
 
     gh pr merge <number> --repo <repository> --squash
 
-Kindling closes #<issue> after the merge, once the issues the change drafts are filed. For the change to take effect, stop kindling, then run:
+The orchestrator closes #<issue> after the merge, once the issues the change drafts are filed. For the change to take effect:
 
-    <the configured rebuild lines>
+    <the configured steps that put a newer build in place>
 
-and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
+To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
 ```
 
-**Meanwhile.** The pull request does not become Action needed and nothing about it stops. It keeps the regular flow for as long as it is open: a failing check is fixed, a new head is reviewed, and when the default branch moves the pull request is rebased, with the resolver, the fixer and the re-checker as for any other. Only the last step differs: where kindling would merge, it waits. What the maintainer finds is therefore always a head that is current, or one that kindling is bringing up to date at that moment.
+**Meanwhile.** The pull request does not become Action needed and nothing about it stops. It keeps the regular flow for as long as it is open: a failing check is fixed, a new head is reviewed, and when the default branch moves the pull request is rebased, with the resolver, the fixer and the re-checker as for any other. Only the last step differs: where the control loop would merge, it waits. What the maintainer finds is therefore always a head that is current, or one that is being brought up to date at that moment.
 
 The comment is posted once for each change and not for each head. Its marker is keyed by the author attempt that wrote the change, which a rebase keeps, so a rebased head finds the comment already there and a head the author changed gets a new one. A crash between leaving draft and posting repeats both, and each is found before it is done again.
 
 Three things can then happen, and each has a defined path.
 
-- The maintainer merges. The issue closes and kindling sees it as Done. No ledger entry is needed for that.
-- The maintainer comments on the pull request. A comment of theirs that carries no kindling marker and is newer than both the ready comment and the last author attempt sends the head back to the author as a change request, with the comment in the brief. The new head is checked and reviewed, and gets a ready comment of its own.
-- The maintainer does nothing. The pull request stays current at the cost of a rebase and a CI run each time the default branch moves, and `kindling status` lists it as waiting for their merge.
+- The maintainer merges. The issue is closed once the change's drafts are filed, as after any merge. No ledger entry is needed for that.
+- The maintainer comments on the pull request. A comment of theirs that carries no marker of the orchestrator's and is newer than both the ready comment and the last author attempt sends the head back to the author as a change request, with the comment in the brief. The new head is checked and reviewed, and gets a ready comment of its own.
+- The maintainer does nothing. The pull request stays current at the cost of a rebase and a CI run each time the default branch moves, and `seter status` lists it as waiting for their merge.
 
 | Considered for the waiting pull request | Outcome |
 | --- | --- |
 | The issue becomes Action needed with a statement for one head, and a release brings the pull request up to date and asks again | Replaced by the maintainer's decision above. `kindling/action-needed` is terminal, so the pull request fell behind while it waited, and the maintainer paid a round of removing the label for every movement of the default branch. |
-| Kindling keeps rebasing under `kindling/action-needed` | Rejected. It makes that label mean "nothing happens, except sometimes". |
+| The control loop keeps rebasing under `kindling/action-needed` | Rejected. It makes that label mean "nothing happens, except sometimes". |
 | No label at all, only the comment | Rejected. A comment cannot be filtered on, so the maintainer could not list what waits for their merge. |
-| The label decides: kindling merges whatever does not carry it | Rejected. Removing a label would then be all it takes to have kindling merge a change to itself, and a label kindling failed to set would mean the same. |
+| The label decides: the control loop merges whatever does not carry it | Rejected. Removing a label would then be all it takes to have the control loop merge a change to itself, and a label it failed to set would mean the same. |
 | A display label set from the diff, the regular flow kept, and one notifying comment when ready | Chosen. |
 
 **How this fits the rule that `kindling/action-needed` is the one label that is state.** That rule is about what the control loop reads: `kindling/action-needed` is the only label whose presence or absence changes what happens next, because the maintainer removing it is an event. `kindling/maintainer-merge` is written and never read, so it carries no state and cannot drift into meaning something; at worst it is missing or left over until the next pass corrects it. It is also the one projection worth a label, where [Labels](#labels) rejects a label per derived state, because it is the one the maintainer acts on from the pull-request list, and it changes at most twice in a pull request's life.
 
-Merging is the maintainer's at any moment, and kindling makes sure that moment is rarely one where the pull request is behind. If they merge in the minutes before a rebase lands, the default branch holds a combination that CI did not run, as with any merge by hand ([kindling/README.md](../../kindling/README.md), known gaps).
+Merging is the maintainer's at any moment, and the control loop makes sure that moment is rarely one where the pull request is behind. If they merge in the minutes before a rebase lands, the default branch holds a combination that CI did not run, as with any merge by hand.
 
-**What the rule rests on.** Kindling acts with the maintainer's own sign-in, so GitHub cannot tell its merge from theirs, and no branch rule can enforce this from outside. It is enforced by the binary that runs, which the maintainer built from code they merged, and it is why the paths cannot be configured away. In the orchestrator the App is a separate account, so the matching rule can be a ruleset that requires the maintainer's review on those paths, and an approval becomes possible.
+**What the rule rests on.** The check is enforced by the build that runs, which the maintainer deployed from code they merged, and it is why the paths cannot be configured away. The App is a separate account, so GitHub can tell its merge from the maintainer's, and the rule can also be a ruleset that requires the maintainer's review on those paths, which enforces it from outside the process.
 
 ### How a merged change takes effect
 
-**Proposed first step.** Kindling does not rebuild or re-execute itself. An issue that needs a newer kindling becomes Action needed with the exact commands that rebuild it. Kindling keeps working unrelated issues, and says so when a merged change touched `kindling/`. The [supervised rebuild](#a-supervised-rebuild) below is the alternative considered ([#199](https://github.com/katl-dev/orchestrator/issues/199)).
+A process never replaces its own running code as a side effect of merging a change, and whatever does replace it sits outside it. The control plane is an image deployed from the maintainer's cluster repository and runners are separate processes, so how a merged change to either comes to run belongs to [deployment.md](deployment.md) and [runner.md](runner.md). What the control loop does is say that the running build is behind, keep working, and hold only the issues that need the newer build.
 
 | Considered | Outcome |
 | --- | --- |
-| Kindling rebuilds from the default branch and re-executes itself, in its own process | Rejected. A process that replaces itself has nothing outside it to check the new binary, keep the old one or stop a loop of failed starts, and it would abandon the attempts in flight. |
-| A supervisor outside kindling rebuilds and restarts it | Sketched, not adopted. Its gate is decided: the maintainer has merged every change it would build. |
-| Carry on without saying anything | Rejected. The issue the fix was merged for is retried on the old binary and spends its attempts on a failure that is already fixed. |
-| Stop all work until the binary is rebuilt | Rejected. Most issues do not depend on the fix, and the maintainer would be in the path of work that needs nothing from them. |
-| Say that the binary is behind, keep working, and hold only the issues that need the newer build | Proposed as the first step. It is also what a supervised rebuild falls back to whenever its gate refuses a change. |
+| The process rebuilds from the default branch and re-executes itself | Rejected. A process that replaces itself has nothing outside it to check the new build, keep the old one or stop a loop of failed starts, and it would abandon the attempts in flight. |
+| Carry on without saying anything | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
+| Stop all work until a newer build runs | Rejected. Most issues do not depend on the fix, and the maintainer would be in the path of work that needs nothing from them. |
+| Say that the build is behind, keep working, and hold only the issues that need the newer build | The orchestrator's rule, stated below. |
 
-**What kindling knows.** The commit the binary was built from is in the binary: the Go toolchain records it at build time, and the binary carries it. Configuration names the paths that make up kindling (`kindling/`) and the lines that rebuild it, which kindling prints and never runs.
+**What the control loop knows.** The commit the running build was made from is in the binary: the Go toolchain records it at build time. Configuration names the orchestrator's own paths and the steps that put a newer build in place, which the control loop quotes and never runs.
 
-**Saying so.** On every resync kindling compares the default branch with its build commit under those paths. While they differ it logs once per default-branch head that the branch holds changes to kindling which the running binary lacks, with both commits and the rebuild lines, and `kindling status` shows the same as its first line. It changes nothing else: every issue is worked as before.
+**Saying so.** On every resync the control loop compares the default branch with its build commit under those paths. While they differ it logs once per default-branch head that the branch holds changes which the running build lacks, with both commits and the configured steps, and `seter status` shows the same as its first line. It changes nothing else: every issue is worked as before.
 
-**Holding an issue.** An issue needs a newer kindling when all of these hold: the control loop linked a blocker to it, that blocker has closed through a merged pull request, the merged commit changes the configured paths, the build commit does not contain it, and no attempt has been recorded on the issue since. Such an issue becomes Action needed, by the fixed template for this cause, before any of the attempts the closed blocker grants are spent:
+**Holding an issue.** An issue needs a newer build when all of these hold: the control loop linked a blocker to it, that blocker has closed through a merged pull request, the merged commit changes the configured paths, the build commit does not contain it, and no attempt has been recorded on the issue since. Such an issue becomes Action needed, by the fixed template for this cause, before any of the attempts the closed blocker grants are spent:
 
 ```markdown
-## Action needed: rebuild kindling at or after <merged commit>
+## Action needed: run a build at or after <merged commit>
 
-**What blocks this issue.** #<blocker> was filed to unblock it and merged as <merged commit>, which changes `kindling/`. The running kindling was built at <build commit>, which does not contain it, so another attempt would meet the same obstacle.
+**What blocks this issue.** #<blocker> was filed to unblock it and merged as <merged commit>, which changes the orchestrator's own paths. The running build was made at <build commit>, which does not contain it, so another attempt would meet the same obstacle.
 
-**Why the orchestrator cannot resolve it.** Installation: kindling does not rebuild or restart itself, and nothing supervises it that could.
+**Why the orchestrator cannot resolve it.** Installation: a process does not replace its own running code.
 
-**What to do.** Stop kindling, then run:
+**What to do.**
 
-    <the configured rebuild lines>
-
-and start it again.
+    <the configured steps that put a newer build in place>
 ```
 
-When the maintainer removes the label the condition is evaluated again. A binary that still lacks the commit raises the same statement anew and spends no attempt. Anything else about kindling's installation that an agent or the triager identifies reaches the maintainer as a `maintainer` need in the installation category.
-
-### A supervised rebuild
-
-This is the supervised alternative, not adopted.
-
-A systemd user unit supervises kindling, and the division of work is that kindling never replaces itself.
-
-- *Kindling drains and exits.* When an issue needs a newer build, kindling starts no new job, lets the attempts in flight finish, because stopping abandons them and their tokens, and exits with a status reserved for "rebuild me". Every other exit keeps its present meaning.
-- *The unit builds.* On that status it builds from the merged default branch at a commit it records, in a clean checkout and never the maintainer's working copy, to a new path named by the commit.
-- *The unit checks before it switches.* The new binary must pass the repository's checks at that commit and a start-up self-check (it loads the configuration and the role instructions and reads GitHub without writing) before the path the unit runs is switched to it.
-- *The previous binary is kept.* If the new one fails its checks or exits abnormally soon after it starts, the unit switches back, and the affected issues become Action needed under the first step's rule, which the old binary still applies.
-- *It does not crash-loop.* The unit's start limit and a record of the commits that failed keep it from building the same commit twice or restarting without end; when the limit is reached it stays on the previous binary.
-
-**The trust consequence and its gate.** Without a gate, a supervised rebuild would run code that an agent wrote and only a model reviewed, outside the sandbox and with the maintainer's GitHub sign-in. The sandbox bounds what an agent can do during an attempt; nothing bounds what kindling itself does, and the mechanism above does not change that: it only makes the switch orderly.
-
-The gate is the rule that [the maintainer merges every change to kindling](#changes-to-kindling-are-merged-by-the-maintainer). With it, everything under `kindling/` on the default branch is code the maintainer accepted, so building it and restarting into it need no further approval, and the unit may do both for any commit of the default branch. The approval has moved from the build, where the first step keeps it, to the merge.
-
-The gate holds only when the configured paths include the top-level packages the binary imports (`issues/`) as well as `kindling/`, and a narrower credential for kindling than the maintainer's own sign-in would bound the damage of a mistake the maintainer's reading missed.
-
-**In the orchestrator** this section does not apply as written. The control plane is an image deployed from the maintainer's cluster repository and runners are separate processes; how a merged change to either takes effect belongs to [deployment.md](deployment.md) and [runner.md](runner.md). What carries over is the division of work: a process does not replace its own running code as a side effect of merging a change, and whatever does replace it sits outside it.
-
-## Upgrade
-
-`kindling/stuck` is retired. For each open issue that carries it, once:
-
-- If the ledger shows the control loop applied it for a reason that now has an automatic path, the issue is treated as a stop that triage may decide, and the control loop removes `kindling/stuck` when it carries the decision out. The ledger shows this when its last hold entry gives a derived reason; a label applied by hand is recorded as "labelled `kindling/stuck`".
-- Otherwise the hold was the maintainer's, or its reason is one only they can address. The control loop adds `kindling/action-needed`, then removes `kindling/stuck`, and posts the fixed statement for a hold from before the upgrade.
-
-This is the only place the control loop removes a hold label, and it is a label it applied itself.
+When the maintainer removes the label the condition is evaluated again. A build that still lacks the commit raises the same statement anew and spends no attempt. Anything else about the installation that an agent or the triager identifies reaches the maintainer as a `maintainer` need in the installation category.
