@@ -32,6 +32,11 @@ A new issue is the whole brief of whoever works on it: state the problem, what
 to change and a "Done when" that can be checked. It must be smaller than, and
 different from, the blocked issue. Leave out the history of attempts.
 
+## Proportion
+
+For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
+When reviews did not converge because each round asked to guard a more remote case, say so: the fix is to cut that requirement, not to try again.
+
 ## Result
 
 - `action`: as above.

@@ -30,6 +30,11 @@ with a structured result. Nobody will answer you during the attempt.
 
 When the brief includes review findings or a plan, address them.
 
+## Proportion
+
+For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
+When an absolute requirement ("never", "always", "every") is what makes a design need heavy machinery, do not just build the machinery: return `blocked` and say what the requirement costs and what relaxing it would give.
+
 ## Result
 
 - `status`: `done` when the design is written, otherwise `blocked`.
