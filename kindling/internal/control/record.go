@@ -215,7 +215,17 @@ type Triage struct {
 	Issue  int    `json:"issue"`  // triageExisting: the open issue that blocks it
 	Title  string `json:"title"`  // triageTask and triageDesign: the issue to open
 	Body   string `json:"body"`
+	// Defect is one of the defect constants, read only for triageTask and
+	// triageDesign. An entry written before the field existed decodes as "",
+	// which counts as defectNone.
+	Defect string `json:"defect"`
 }
+
+const (
+	defectNone       = "none"        // the issue is not a fix for a defect in merged code
+	defectMerged     = "merged"      // the issue fixes a defect in merged code
+	defectFailsCheck = "fails_check" // a defect in merged code that fails a check on the default branch
+)
 
 const (
 	triageRetry      = "retry"      // nothing blocks it any more

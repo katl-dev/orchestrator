@@ -44,13 +44,14 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `kind/spike` | A question to investigate | The maintainer; the control loop on a spike that a spike's report asks for | The maintainer | Worked by the investigator when it blocks selected work ([Spikes](#spikes)) |
 | `kind/epic` | An epic: a deliverable whose issues are its sub-issues | The maintainer; the control loop on an issue of type Epic | The control loop, from an issue of another type; the maintainer | Read once, to give an issue that has no type the type Epic. It decides nothing: the type does ([Epics](#epics)) |
 | `area/*` | The part concerned | The maintainer; copied by the control loop from an issue to the issues it files for it | The maintainer | Not read |
-| Priority (the intake configuration's `priority: ` prefix) | How soon the work is planned and admitted | The maintainer; the control loop on found work it files, below the top priority ([releases.md](releases.md#found-work)) | The maintainer; the Groomer on issues the App filed, never one the maintainer set | Orders planning and admission. An open issue at the top priority holds its release's cut |
+| Priority (the intake configuration's `priority: ` prefix) | How soon the work is planned and admitted | The maintainer; the control loop on found work it files, below the top priority ([releases.md](releases.md#found-work)); the control loop, at the top priority, on an issue triage files for a defect that fails a check on the default branch | The maintainer; the Groomer on issues the App filed, never one the maintainer set | Orders planning and admission. An open issue at the top priority holds its release's cut |
+| `bug` | A defect in merged code | The maintainer; the control loop on an issue triage files for one | The maintainer | Not read |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
 | `kindling/action-needed` | The maintainer must act before anything else happens | The control loop; the maintainer, as a hold | The maintainer only | Terminal: nothing is done with the issue while it is set |
 | `kindling/maintainer-merge` | On a pull request: it changes kindling, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([Rebuilding kindling](#changes-to-kindling-are-merged-by-the-maintainer)) |
 | `kindling/stuck` | Retired | Nobody | The control loop, once, under the [upgrade](#upgrade) rule | Upgraded, then deleted from the repository |
 
-GitHub's default labels (`bug`, `duplicate`, `question` and the rest) are not read.
+GitHub's other default labels (`duplicate`, `question` and the rest) are not read.
 
 `kindling/action-needed` has no `kindling/` prefix because kindling and the orchestrator use the same label for the same state.
 
@@ -229,6 +230,8 @@ The triager is one bounded attempt that decides what unblocks a stopped issue. I
 | `task` | A separate change must land first, or the issue is too big for one attempt and this is the part that can land first. Carries a draft, and guidance on what then remains of the issue | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
 | `design` | A decision must be made first, and it can be made within the north star. Carries a draft | Files a `kind/design` issue through intake and links it |
 | `maintainer` | Only the maintainer can resolve it. Carries the category and the statement | Makes the issue Action needed |
+
+A `task` or `design` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
 
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 

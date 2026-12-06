@@ -32,6 +32,11 @@ A new issue is the whole brief of whoever works on it: state the problem, what
 to change and a "Done when" that can be checked. It must be smaller than, and
 different from, the blocked issue. Leave out the history of attempts.
 
+When the issue you file fixes a defect in code that is already merged, its body
+states the root cause, with the file and the reasoning that show it, or, when
+you could not find it, what is needed to find it. A failure that occurred is a
+bug even when it is rare.
+
 ## Proportion
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
@@ -44,3 +49,7 @@ When reviews did not converge because each round asked to guard a more remote ca
   sense without any log. When `maintainer`, say exactly what they must do.
 - `issue`: the blocking issue's number for `existing`, otherwise 0.
 - `title`, `body`: for `task` and `design`, otherwise empty.
+- `defect`: `merged` when the issue you file (`task` or `design`) fixes a defect
+  in merged code; `fails_check` when that defect also makes a check fail on the
+  default branch, as the check report or the stop reason shows; otherwise
+  `none`, and always `none` for `retry`, `existing` and `maintainer`.
