@@ -163,7 +163,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 
 	stood := make([]standing, len(drafts))
 	resolved := make([]*github.Issue, len(drafts))
-	var earlier []github.Issue // the issues filed for earlier drafts
 	now := time.Now()
 	for k, d := range drafts {
 		switch {
@@ -190,7 +189,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		if i, ok := filedFor[d.Key]; ok {
 			stood[k] = standing{Issue: i}
 			parents[i.Number] = parent
-			earlier = append(earlier, i)
 			continue
 		}
 
@@ -200,31 +198,41 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 				corpus[i.Number] = issueText(i)
 			}
 		}
-		for _, i := range earlier {
-			if isEpic(i) == (d.Kind == draftEpic) {
-				corpus[i.Number] = issueText(i)
+		near := func(n int) bool { return parent != 0 && parents[n] == parent }
+		// A repeat within the batch is caught by the draft's key, and the
+		// drafts of a batch are distinct work, so none is compared with another.
+		// Only an open issue stands for a draft, so any open strong match wins
+		// over a closed one. A closed issue cannot stand for the draft, since
+		// nothing would schedule the work: the draft is filed and names the
+		// closest closed match.
+		text := issues.Text{Title: d.Title, Body: d.Body}
+		open, recent := map[int]issues.Text{}, map[int]issues.Text{}
+		for n, t := range corpus {
+			if known[n].State == "open" {
+				open[n] = t
+			} else {
+				recent[n] = t
 			}
 		}
-		near := func(n int) bool { return parent != 0 && parents[n] == parent }
-		if m, ok := issues.Duplicate(issues.Text{Title: d.Title, Body: d.Body}, corpus, near); ok {
-			matched, ok := known[m.Number]
-			if !ok { // filed for an earlier draft of this batch
-				matched = earlier[slices.IndexFunc(earlier, func(i github.Issue) bool { return i.Number == m.Number })]
-			}
+		draftNote := note
+		if m, ok := issues.Duplicate(text, open, near); ok {
+			matched := known[m.Number]
 			if err := s.commentDraft(ctx, source, d, matched); err != nil {
 				return nil, err
 			}
 			stood[k] = standing{Issue: matched, Matched: true}
 			continue
 		}
+		if m, ok := issues.Duplicate(text, recent, near); ok {
+			draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, m.Number)
+		}
 
-		i, err := s.createDraft(ctx, source, note, d, parent)
+		i, err := s.createDraft(ctx, source, draftNote, d, parent)
 		if err != nil {
 			return nil, err
 		}
 		stood[k] = standing{Issue: i}
 		parents[i.Number] = parent
-		earlier = append(earlier, i)
 	}
 
 	if err := s.putUnderParents(ctx, stood, resolved, known); err != nil {
@@ -377,8 +385,8 @@ func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent in
 }
 
 // ownedByBatch reports whether i was filed for a draft of this batch. Leaving
-// those out and adding the ones filed so far back in draft order gives a
-// repeated pass the corpus each draft had the first time.
+// those out gives a repeated pass the corpus each draft had the first time,
+// and keeps the drafts of a batch from being compared with one another.
 func (s *Kindling) ownedByBatch(i github.Issue, source int, batch map[string]bool) bool {
 	if i.User.Login != s.self {
 		return false

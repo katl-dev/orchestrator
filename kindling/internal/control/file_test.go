@@ -335,66 +335,29 @@ func TestFilingSurvivesARestart(t *testing.T) {
 func TestDuplicateIsNotFiled(t *testing.T) {
 	existing := leaseDraft()
 	existing.Title = "Parse the lease file"
-	for name, tt := range map[string]struct {
-		closedFor time.Duration // 0 for an open match
-		linked    bool
-	}{
-		"an open issue":                {0, true},
-		"an issue closed ten days ago": {10 * 24 * time.Hour, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFiling(t)
-			i := github.Issue{Number: 50, Title: existing.Title, Body: existing.Body}
-			if tt.closedFor > 0 {
-				closed := time.Now().Add(-tt.closedFor)
-				i.State, i.ClosedAt = "closed", &closed
-			}
-			f.add(i)
-			f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
-			d := leaseDraft()
-			d.Blocks = []int{40}
-
-			first := f.mustFile(d)
-			written := len(f.state().Writes)
-			second := f.mustFile(d)
-
-			st := f.state()
-			if f.writes("POST issues") != 0 || !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 {
-				t.Errorf("standing %+v then %+v, writes %q", first[0], second[0], st.Writes)
-			}
-			if len(st.Writes) != written {
-				t.Errorf("the second pass wrote %q", st.Writes[written:])
-			}
-			comments := f.commentsOn(50, "the lease parser rejects a truncated entry.")
-			if len(comments) != 1 || strings.Contains(comments[0], "**Design:**") {
-				t.Errorf("comments %q", comments)
-			}
-			if blocked := slices.Equal(st.Edges[40], []int{50}); blocked != tt.linked {
-				t.Errorf("#40 blocked by %v, want linked = %v", st.Edges[40], tt.linked)
-			}
-		})
-	}
-
-	t.Run("an earlier draft", func(t *testing.T) {
+	t.Run("an open issue", func(t *testing.T) {
 		f := newFiling(t)
+		f.add(github.Issue{Number: 50, Title: existing.Title, Body: existing.Body})
 		f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
-		first, again := leaseDraft(), leaseDraft()
-		again.Key, again.Blocks = "lease-parser-again", []int{40}
+		d := leaseDraft()
+		d.Blocks = []int{40}
 
-		f.mustFile(first, again)
-		got := f.mustFile(first, again)
+		first := f.mustFile(d)
+		written := len(f.state().Writes)
+		second := f.mustFile(d)
 
 		st := f.state()
-		if f.writes("POST issues") != 1 || got[0].Matched || !got[1].Matched || got[1].Issue.Number != got[0].Issue.Number {
-			t.Errorf("standing %+v, writes %q", got, st.Writes)
+		if f.writes("POST issues") != 0 || !first[0].Matched || first[0].Issue.Number != 50 || second[0].Issue.Number != 50 {
+			t.Errorf("standing %+v then %+v, writes %q", first[0], second[0], st.Writes)
 		}
-		if comments := f.commentsOn(got[0].Issue.Number, "lease-parser-again"); len(comments) != 0 {
-			t.Errorf("the filed issue was also commented on by key: %q", comments)
+		if len(st.Writes) != written {
+			t.Errorf("the second pass wrote %q", st.Writes[written:])
 		}
-		if n := len(f.commentsOn(got[0].Issue.Number, "A draft of #7 repeats this issue")); n != 1 {
-			t.Errorf("%d comments", n)
+		comments := f.commentsOn(50, "the lease parser rejects a truncated entry.")
+		if len(comments) != 1 || strings.Contains(comments[0], "**Design:**") {
+			t.Errorf("comments %q", comments)
 		}
-		if !slices.Equal(st.Edges[40], []int{got[0].Issue.Number}) {
+		if !slices.Equal(st.Edges[40], []int{50}) {
 			t.Errorf("#40 blocked by %v", st.Edges[40])
 		}
 	})
@@ -912,5 +875,61 @@ func TestDraftsUnderAnEpicBlockItsAcceptanceTask(t *testing.T) {
 	check()
 	if n := f.writes("POST issues/45/dependencies/blocked_by"); n != 2 {
 		t.Errorf("%d links written to #45 after a repeated pass, want 2", n)
+	}
+}
+
+// A closed issue cannot stand for a draft, since its links would be dropped and
+// nothing would schedule the work. An implementation that treats it as a
+// duplicate files nothing.
+func TestClosedMatchIsFiledAsNewIssue(t *testing.T) {
+	f := newFiling(t)
+	d := leaseDraft()
+	closed := time.Now().Add(-10 * 24 * time.Hour)
+	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", ClosedAt: &closed})
+	f.add(github.Issue{Number: 40, Title: "Forty", Body: "Waits for the lease parser"})
+	d.Blocks = []int{40}
+
+	got := f.mustFile(d)
+	again := f.mustFile(d)
+
+	st := f.state()
+	if got[0].Matched || got[0].Issue.Number == 50 || f.writes("POST issues") != 1 || again[0].Issue.Number != got[0].Issue.Number {
+		t.Fatalf("standing %+v then %+v, writes %q", got[0], again[0], st.Writes)
+	}
+	if !slices.Equal(st.Edges[40], []int{got[0].Issue.Number}) {
+		t.Errorf("#40 blocked by %v", st.Edges[40])
+	}
+	if body := f.issue(got[0].Issue.Number).Body; !strings.Contains(body, "#50") {
+		t.Errorf("body does not name the closed issue: %q", body)
+	}
+}
+
+// The drafts of a batch are distinct work: one that scores above the strong
+// floor against an earlier draft is still filed.
+func TestSiblingDraftsAreBothFiled(t *testing.T) {
+	f := newFiling(t)
+	first, second := leaseDraft(), leaseDraft()
+	second.Key, second.Title = "lease-parser-again", "Another "+first.Title
+
+	got := f.mustFile(first, second)
+
+	if got[0].Matched || got[1].Matched || got[0].Issue.Number == got[1].Issue.Number || f.writes("POST issues") != 2 {
+		t.Errorf("standing %+v, writes %q", got, f.state().Writes)
+	}
+}
+
+// An open strong match stands for the draft even when a closed issue scores
+// higher: an implementation that takes the single best match files a new issue.
+func TestOpenMatchBeatsStrongerClosedMatch(t *testing.T) {
+	f := newFiling(t)
+	d := leaseDraft()
+	closed := time.Now().Add(-24 * time.Hour)
+	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, State: "closed", ClosedAt: &closed})
+	f.add(github.Issue{Number: 51, Title: "Handle " + d.Title, Body: d.Body})
+
+	got := f.mustFile(d)
+
+	if !got[0].Matched || got[0].Issue.Number != 51 || f.writes("POST issues") != 0 {
+		t.Errorf("standing %+v, writes %q", got[0], f.state().Writes)
 	}
 }
