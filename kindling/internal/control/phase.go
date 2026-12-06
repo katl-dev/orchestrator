@@ -44,7 +44,7 @@ type observed struct {
 	review       *Review  // the latest review, of whichever head
 	plan         *Plan    // the plan in force, if its comment exists
 	replan       *Attempt // the latest accepted triage decision
-	latestReview *Review  // includes reviews of superseded plans, for triage
+	latestReview *Review  // prior review for triage and profile selection, regardless of plan
 	ci           ciState
 	ciFailed     []github.Job // the failing Actions jobs, when ci is ciFailure
 	spawned      bool         // triage opened this issue

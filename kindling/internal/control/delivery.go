@@ -1027,7 +1027,15 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	if !rec.Unchanged {
 		if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
-			return fail(err)
+			if !o.applyingPlan() {
+				return fail(err)
+			}
+			// A lost push response can leave the checked head on the
+			// branch. Only that exact commit settles the delivery.
+			v, readErr := s.gh.Observe(ctx, n, branchName(n))
+			if readErr != nil || v.BranchHead != head {
+				return fail(errors.Join(err, readErr))
+			}
 		}
 	}
 	if kept {

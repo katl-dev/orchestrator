@@ -272,7 +272,7 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 	if o.authorRole() != config.RoleImplementer || target == nil {
 		return refusal("Only an implementer issue can be replanned from recorded evidence.")
 	}
-	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || strings.TrimSpace(t.ReplacementBody) == "" {
+	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || replacementScope(o.issue.Parent, t.ReplacementBody) == "" {
 		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
 	}
 	if t.Action == triageChange && (!o.readablePlan() || target.PlanStarted.IsZero() || !target.PlanStarted.Equal(o.plan.Started)) {
@@ -284,6 +284,9 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 	if t.Action == triageSplit && (strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" ||
 		!slices.Contains([]string{defectNone, defectMerged, defectFailsCheck}, t.Defect)) {
 		return refusal("A split requires a first part with a title, body and defect classification.")
+	}
+	if t.Action == triageSplit && (!hasDoneWhen(t.Body) || doneWhen(t.Body) == doneWhenHeading) {
+		return refusal("The first part of a split must state a Done when.")
 	}
 
 	if target.PR == 0 {
@@ -321,8 +324,8 @@ func checkTriagePR(pr *github.PR, a *Attempt) error {
 	return nil
 }
 
-func replacementBody(issue github.Issue, text string) string {
-	accepts := acceptsRE(issue.Parent)
+func replacementScope(parent int, text string) string {
+	accepts := acceptsRE(parent)
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
 		// Acceptance is controller-owned, including when copied into the result.
@@ -330,8 +333,12 @@ func replacementBody(issue github.Issue, text string) string {
 			lines = append(lines, line)
 		}
 	}
-	body := strings.TrimSpace(neutralise(strings.Join(lines, "\n")))
-	if line := accepts.FindString(issue.Body); line != "" {
+	return strings.TrimSpace(neutralise(strings.Join(lines, "\n")))
+}
+
+func replacementBody(issue github.Issue, text string) string {
+	body := replacementScope(issue.Parent, text)
+	if line := acceptsRE(issue.Parent).FindString(issue.Body); line != "" {
 		body += "\n\n" + line
 	}
 	for _, marker := range markerRE.FindAllStringSubmatch(issue.Body, -1) {

@@ -2,6 +2,9 @@ package control
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -41,6 +44,10 @@ func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture,
 
 func triageResult(t *testing.T, action, disposition string) string {
 	t.Helper()
+	return marshal(t, replanDecision(action, disposition))
+}
+
+func replanDecision(action, disposition string) Triage {
 	decision := Triage{
 		Action: action, Reason: replanReason, Guidance: scopeChange, PRDisposition: disposition,
 		ReplacementBody: formBody("The issue now covers the queue.", "the queue expires leases."),
@@ -49,7 +56,7 @@ func triageResult(t *testing.T, action, disposition string) string {
 	if action == triageSplit {
 		decision.Title, decision.Body = "Extract the lease parser", formBody("Read lease files.", "malformed leases are rejected.")
 	}
-	return marshal(t, decision)
+	return decision
 }
 
 func planResult(t *testing.T) string {
@@ -190,6 +197,85 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 	}
 }
 
+// The current plan gets its own round limit and retains the PR's previous
+// reviewer if that profile is still independent of the replacement writer.
+func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
+	f, h := replanFixture(t, []string{
+		triageResult(t, triageChange, prKeep), planResult(t), replanDelivery,
+		reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0)),
+		replanDelivery,
+	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "printf 'fixed\\n' > replacement.txt")
+	f.s.cfg.Limits.ReviewRounds = 2
+	f.s.cfg.Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+	f.s.cfg.Models["two/e"] = config.Model{Family: "z"}
+	f.s.cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
+	head := f.seedReplan(outcomeChanges, Attempt{})
+	if err := f.s.appendAttempt(context.Background(), 7, Attempt{
+		Role: config.RoleReviewer, Profile: "two/d/low", Outcome: outcomeChanges, Head: head,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+	f.replanStep(actImplement)
+	f.replanStep(actReview)
+	f.replanStep(actImplement)
+
+	if len(h.specs) != 5 {
+		t.Fatalf("got %d model calls, ledger %q", len(h.specs), f.outcomes())
+	}
+	if got := h.specs[3].Profile.String(); got != "two/d/low" {
+		t.Errorf("first review of the replacement used %s, want the PR's previous independent reviewer", got)
+	}
+	briefHas(t, h.specs[4].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
+}
+
+// A lost successful push must deliver the checked head even when the next
+// attempt would be outside the author allowance.
+func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
+	f, h := replanFixture(t, []string{
+		triageResult(t, triageChange, prKeep), planResult(t), replanDelivery, reviewResultJSON(outcomeApprove),
+	}, "", "", "printf 'replacement\\n' > replacement.txt")
+	f.s.cfg.Limits.Attempts = 1
+	before := f.seedReplan(outcomeDesign, Attempt{})
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	const losePushResponse = `#!/bin/sh
+for arg do
+	if [ "$arg" = push ]; then
+		"$REPLAN_TEST_GIT" "$@" || exit $?
+		exit 1
+	fi
+done
+exec "$REPLAN_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(losePushResponse), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REPLAN_TEST_GIT", git)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.replanStep(actImplement)
+
+	after := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	if after == before || f.repo.run(f.repo.origin, "show", after+":replacement.txt") != "replacement" {
+		t.Fatal("the push did not persist the replacement")
+	}
+	f.restartReplan()
+	f.replanStep(actReview)
+	if len(h.specs) != 4 || f.state().PR.Number != 70 || f.next().kind != actMerge {
+		t.Fatalf("checked delivery on the kept PR did not reach fresh approval: %q", f.outcomes())
+	}
+}
+
 // A lost close response must leave one closure, one explanation and no
 // branch. The next author must start on the default branch and open a new PR.
 func TestReplanCloseRecoversLostResponse(t *testing.T) {
@@ -236,6 +322,83 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 			if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.Body != "Original scope" ||
 				st.PR.State != "open" || f.writes("PATCH pulls/70") != 0 || !branchPushed(f) {
 				t.Errorf("invalid decision did not leave the work intact: issue %+v, PR %+v, writes %v", st.Issue, st.PR, st.Writes)
+			}
+		})
+	}
+}
+
+// The decision must fit in its rendered ledger, including older entries.
+// Refusing it still leaves a durable attempt and makes the issue Action needed.
+func TestReplanRefusesDecisionTooLargeForLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		prior, decision int
+	}{
+		{"oversize on its own", 0, 50 << 10},
+		{"oversize alongside prior attempts", 28 << 10, 24 << 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := replanDecision(triageRedo, prClose)
+			decision.ReplacementBody = formBody(strings.Repeat("x", tc.decision), "the queue expires leases.")
+			f, h := replanFixture(t, []string{marshal(t, decision)})
+			f.seedReplan(outcomeDesign, Attempt{})
+			if tc.prior != 0 {
+				if err := f.s.appendAttempt(context.Background(), 7, Attempt{
+					Role: config.RoleReviewer, Outcome: outcomeApprove, Detail: strings.Repeat("p", tc.prior),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f.replanStep(actTriage)
+			if entries := f.ledger(); entries[len(entries)-1].Role != config.RoleTriager {
+				t.Fatalf("the refused decision did not count as a triage attempt: %s", f.outcomes())
+			}
+			f.replanStep(actEscalate)
+			f.replanStep(actNone)
+
+			st := f.state()
+			if len(h.specs) != 1 || !st.Issue.HasLabel(labelActionNeeded) ||
+				st.Issue.Body != "Original scope" || st.PR.State != "open" {
+				t.Fatalf("oversize decision did not leave a hold and preserve the original work: %s", f.outcomes())
+			}
+			if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "space available in the issue ledger") {
+				t.Errorf("missing reason for refusing the decision: %q", f.statements())
+			}
+		})
+	}
+}
+
+func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+	}{
+		{"replacement contains only acceptance metadata", triageRedo},
+		{"split first part has no Done when", triageSplit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := replanDecision(tc.action, prClose)
+			const original = "Original scope\n\n**Accepts:** #20"
+			if tc.action == triageRedo {
+				decision.ReplacementBody = "**Accepts:** #20"
+			} else {
+				decision.Body = "The first part reads leases."
+			}
+			f, _ := replanFixture(t, []string{marshal(t, decision)})
+			f.seedReplan(outcomeDesign, Attempt{})
+			f.addEpic(20)
+			f.edit(func(st *ghState) {
+				st.Issue.Body, st.Parent = original, 20
+			})
+
+			f.replanStep(actTriage)
+			f.replanStep(actUnblock)
+
+			st := f.state()
+			if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.Body != original ||
+				st.PR.State != "open" || !branchPushed(f) ||
+				f.writes("PATCH issues/7") != 0 || f.writes("POST issues") != 0 || f.writes("PATCH pulls/70") != 0 {
+				t.Errorf("invalid scope changed the source, filed work or applied the disposition: %v", st.Writes)
 			}
 		})
 	}

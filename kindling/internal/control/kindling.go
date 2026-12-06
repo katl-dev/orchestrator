@@ -614,8 +614,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
 		previous := ""
-		if o.review != nil {
-			previous = o.review.Profile
+		if o.latestReview != nil {
+			previous = o.latestReview.Profile
 		}
 		profile, err := s.independentProfile(o, config.RoleReviewer, previous)
 		if err != nil {
@@ -1087,14 +1087,29 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
-	return s.editLedger(ctx, n, func(l *Ledger) {
+	return s.editLedger(ctx, n, func(l *Ledger) error {
 		// A retry of a completed triage contributes exactly one set of credits.
 		if a.Replan != nil && slices.ContainsFunc(l.Attempts, func(prior Attempt) bool {
 			return prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
 		}) {
-			return
+			return nil
 		}
 		l.Attempts = append(l.Attempts, a)
+		if a.Triage != nil && a.Triage.replans() {
+			body, err := renderLedger(*l)
+			if err != nil {
+				return err
+			}
+			if len(body) > maxCommentBody {
+				// Count the attempt and its spend even when the decision
+				// cannot fit alongside the existing ledger entries.
+				a.Outcome = outcomeFailed
+				a.Detail = "the replan decision exceeds the space available in the issue ledger"
+				a.Triage, a.TriageTarget = nil, nil
+				*l.last() = a
+			}
+		}
+		return nil
 	})
 }
 
@@ -1105,11 +1120,12 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 // commit that was never pushed is never read.
 func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer string) error {
 	if writer != "" {
-		if err := s.editLedger(ctx, n, func(l *Ledger) {
+		if err := s.editLedger(ctx, n, func(l *Ledger) error {
 			if l.Writers == nil {
 				l.Writers = map[string]string{}
 			}
 			l.Writers[head] = writer
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -1118,7 +1134,7 @@ func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer 
 }
 
 // editLedger rewrites the issue's ledger comment with edit applied.
-func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) error {
+func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger) error) error {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return err
@@ -1127,7 +1143,9 @@ func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) er
 	if err != nil {
 		return err
 	}
-	edit(&l)
+	if err := edit(&l); err != nil {
+		return err
+	}
 	body, err := renderLedger(l)
 	if err != nil {
 		return err
