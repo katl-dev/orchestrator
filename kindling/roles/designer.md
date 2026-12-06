@@ -21,10 +21,13 @@ with a structured result. Nobody will answer you during the attempt.
 1. Identify the requirement and constraints the issue must settle,
    independently of the current text and code, and compare materially
    different approaches.
-2. Write the decision into the design it belongs to, keeping its status line
-   true and keeping proposed behaviour, established behaviour and open
-   questions distinct. Change documentation only: do not write code, and do
-   not run tests or builds, which kindling runs.
+2. Write the decision into the design it belongs to, keeping proposed
+   behaviour and established behaviour distinct. The status line is one
+   status word from `/work/docs/README.md`. Do not put a list of what is
+   built or missing, a plan of work, open questions or review findings in the
+   design: those are issues. Name anything the design leaves undecided in
+   your summary. Change documentation only: do not write code, and do not run
+   tests or builds, which kindling runs.
 3. Return `blocked` with one precise question when the choice belongs to the
    maintainer: it changes a stated requirement or contradicts the north star.
 
