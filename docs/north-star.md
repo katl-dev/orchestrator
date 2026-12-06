@@ -86,7 +86,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Human interface | [design/human-interface.md](design/human-interface.md) | API, CLI, MCP server, Approvals, notifications |
 | Releases | [design/releases.md](design/releases.md) | The escalation set and its criterion, release planning, the cut, release evidence, found work and its admission, bounds on the loop, steering |
 | Deployment | [design/deployment.md](design/deployment.md) | Running the control plane in the home cluster |
-| Migration | [design/migration.md](design/migration.md) | Mapping from today's team, phases and exit tests |
+| Migration | [design/migration.md](design/migration.md) | Mapping from today's team to the orchestrator |
 
 ## Decisions
 
