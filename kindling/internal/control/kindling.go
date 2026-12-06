@@ -372,10 +372,11 @@ func (s *Kindling) resync(ctx context.Context) {
 // A held issue is reconciled too, so that its hold is recorded or upgraded.
 // inherited says an ancestor's blocker holds the issue, which its own count
 // does not show. A parent is always reconciled, because its status and its
-// closing are derived from its sub-issues and not from its blockers.
+// closing are derived from its sub-issues and not from its blockers. A split
+// marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
+	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
 }
 
 // ancestor is an open issue that has sub-issues, with its open blockers.
@@ -538,11 +539,23 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	// A split marker only schedules a pass. The ledger decides whether
+	// to finish that split or merely retry cleanup after its terminal write.
+	if last := o.ledger.last(); o.issue.State == "open" && last != nil &&
+		(last.Outcome == outcomeReplanned || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
+		strings.Contains(o.issue.Body, markerPrefix(kindSplit)) {
+		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+			return err
+		}
+	}
 	if o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
-	if err := s.showMaintainerMerge(ctx, o); err != nil {
-		return err
+	pendingTriage := o.ledger.last()
+	if pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans() {
+		if err := s.showMaintainerMerge(ctx, o); err != nil {
+			return err
+		}
 	}
 	act := derive(o, s.cfg.Limits)
 	if s.setStatus(o, act, nil) {
@@ -591,7 +604,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actCloseParent:
 		return s.closeParent(ctx, o)
 	case actOpenPR:
-		return s.ensurePR(ctx, o, "")
+		if a := o.pendingKeptUpdate(); a != nil {
+			return s.ensurePR(ctx, o, *a.KeptPRSummary, a.Head)
+		}
+		return s.ensurePR(ctx, o, "", "")
 	case actFileDrafts:
 		return s.fileMerged(ctx, o)
 	case actImplement:
@@ -800,7 +816,15 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if o.ledger, err = readLedger(v.Comments, s.self); err != nil {
 		return o, err
 	}
-	if o.plan, err = latestPlan(v.Comments, s.self); err != nil {
+	var planned *Attempt
+	o.replan, planned = o.ledger.replan()
+	switch {
+	case o.replan == nil:
+		o.plan, err = latestPlan(v.Comments, s.self)
+	case planned != nil:
+		o.plan, err = latestPlan(v.Comments, s.self, planned.Started)
+	}
+	if err != nil {
 		return o, err
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
@@ -808,8 +832,10 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		if o.drafts, err = s.draftsInForce(v.Comments, o.ledger); err != nil {
 			return o, err
 		}
-	} else if o.followUps, err = s.followUpsInForce(v.Comments, o.ledger); err != nil {
-		return o, err
+	} else if !o.applyingPlan() {
+		if o.followUps, err = s.followUpsInForce(v.Comments, o.ledger); err != nil {
+			return o, err
+		}
 	}
 	pr := v.PR
 	if pr == nil || !pr.Merged {
@@ -834,13 +860,24 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 			return o, err
 		}
 	}
+	prComments := v.PRComments
+	reviews, err := findMarkers[Review](prComments, s.self, kindReview)
+	if err != nil {
+		return o, err
+	}
+	if len(reviews) > 0 {
+		o.latestReview = &reviews[len(reviews)-1]
+	}
 	if pr == nil || (pr.State != "open" && !pr.Merged) {
 		return o, nil
 	}
 	o.pr = pr
-	prComments := v.PRComments
-	if o.reviews, err = findMarkers[Review](prComments, s.self, kindReview); err != nil {
-		return o, err
+	if !o.applyingPlan() {
+		for _, review := range reviews {
+			if review.PlanStarted.Equal(o.planScope()) {
+				o.reviews = append(o.reviews, review)
+			}
+		}
 	}
 	if len(o.reviews) > 0 {
 		o.review = &o.reviews[len(o.reviews)-1]
@@ -950,7 +987,7 @@ func (s *Kindling) observeReady(o *observed, prComments []github.Comment) error 
 		if err != nil {
 			return err
 		}
-		if found == nil || !found.Author.Equal(author) {
+		if found == nil || !found.Author.Equal(author) || !found.PlanStarted.Equal(o.planScope()) {
 			continue
 		}
 		o.ready = true
@@ -987,7 +1024,7 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 			return err
 		}
 	}
-	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())})
+	marker, err := encodeMarker(kindReady, ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope()})
 	if err != nil {
 		return err
 	}
@@ -1050,7 +1087,15 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
-	return s.editLedger(ctx, n, func(l *Ledger) { l.Attempts = append(l.Attempts, a) })
+	return s.editLedger(ctx, n, func(l *Ledger) {
+		// A retry of a completed triage contributes exactly one set of credits.
+		if a.Replan != nil && slices.ContainsFunc(l.Attempts, func(prior Attempt) bool {
+			return prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
+		}) {
+			return
+		}
+		l.Attempts = append(l.Attempts, a)
+	})
 }
 
 // push replaces expected on the issue's branch with head. writer is the

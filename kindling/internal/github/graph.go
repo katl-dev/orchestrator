@@ -154,7 +154,7 @@ const openIssueGraphQuery = `query($owner: String!, $name: String!, $labels: [St
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $after, states: OPEN, labels: $labels, orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { ` + issueFields + ` ` + blockerFields + ` }
+      nodes { ` + issueFields + ` body ` + blockerFields + ` }
     }
   }
 }`
@@ -248,7 +248,7 @@ const observeQuery = `query($owner: String!, $name: String!, $n: Int!, $branch: 
     ref(qualifiedName: $ref) { target { oid } }
     pullRequests(first: 20, headRefName: $branch, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
-        number id state isDraft merged mergedAt headRefName headRefOid url mergeable mergeStateStatus
+        number id body state isDraft merged mergedAt headRefName headRefOid url mergeable mergeStateStatus
         headRepositoryOwner { login }
         labels(first: 50) { nodes { name } }
         ` + commentFields + `
@@ -272,6 +272,7 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 				Nodes []struct {
 					Number         int       `json:"number"`
 					ID             string    `json:"id"`
+					Body           string    `json:"body"`
 					State          string    `json:"state"`
 					IsDraft        bool      `json:"isDraft"`
 					Merged         bool      `json:"merged"`
@@ -321,7 +322,7 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 			continue
 		}
 		pr := PR{
-			Number: p.Number, NodeID: p.ID, State: "closed", Draft: p.IsDraft, Merged: p.Merged, MergedAt: p.MergedAt,
+			Number: p.Number, Body: p.Body, NodeID: p.ID, State: "closed", Draft: p.IsDraft, Merged: p.Merged, MergedAt: p.MergedAt,
 			HTMLURL: p.URL, Labels: p.Labels.Nodes, MergeableState: strings.ToLower(p.MergeStateStat),
 		}
 		if p.State == "OPEN" {

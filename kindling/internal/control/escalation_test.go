@@ -60,6 +60,10 @@ type ghState struct {
 	DropType bool
 	// PRBody is the body of the pull request as last created or edited.
 	PRBody string
+	// TrackPR reads open heads from the repository and stores new pull
+	// requests. ListIssues enables the issue list during a resync test.
+	TrackPR    bool
+	ListIssues bool
 }
 
 // update changes issue n, whether it is issue 7 or one of Others.
@@ -148,7 +152,19 @@ func (st *ghState) save(path string) {
 	if err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	// Reconcile and its resync can read the tracker concurrently.
+	f, err := os.CreateTemp(filepath.Dir(path), "tracker-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if _, err := f.Write(b); err != nil {
+		panic(err)
+	}
+	if err := f.Close(); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
 		panic(err)
 	}
 }
@@ -221,7 +237,28 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			o := st.Others[int(n.(float64))]
 			node := issueNode(o.Issue, len(st.SubIssues[o.Issue.Number]), o.Parent, o.Blockers)
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
-		default: // the resync's issue list, which no test answers
+		case st.ListIssues:
+			var nodes []map[string]any
+			for _, i := range st.all() {
+				if i.State != "open" {
+					continue
+				}
+				parent := st.Parents[i.Number]
+				if parent == 0 {
+					parent = st.Others[i.Number].Parent
+					if i.Number == st.Issue.Number {
+						parent = st.Parent
+					}
+				}
+				open := slices.DeleteFunc(st.blockers(i.Number), func(b github.Issue) bool { return b.State != "open" })
+				node := issueNode(i, len(st.SubIssues[i.Number]), parent, open)
+				if !strings.Contains(body["query"].(string), " body ") {
+					delete(node, "body")
+				}
+				nodes = append(nodes, node)
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issues": map[string]any{"nodes": nodes}}}})
+		default:
 			http.Error(w, "unexpected issue list", http.StatusNotFound)
 		}
 		return
@@ -239,8 +276,23 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var answer any = map[string]any{}
 		switch {
-		case r.Method == "POST" && route == "pulls", r.Method == "PATCH" && parts[0] == "pulls":
+		case r.Method == "POST" && route == "pulls":
 			st.PRBody, _ = body["body"].(string)
+			if st.TrackPR {
+				p := openPR(g.branchHead(body["head"].(string)), true)
+				p.Head.Ref = body["head"].(string)
+				if st.PR != nil {
+					p.Number = st.PR.Number + 1
+				}
+				st.PR, answer = p, p
+			}
+		case r.Method == "PATCH" && parts[0] == "pulls":
+			if state, ok := body["state"].(string); ok {
+				st.PR.Head.SHA = g.pull(st).Head.SHA
+				st.PR.State = state
+			} else {
+				st.PRBody, _ = body["body"].(string)
+			}
 		case r.Method == "POST" && route == "issues":
 			// Issues opened in a test are numbered from 100.
 			n := 100
@@ -291,6 +343,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			st.update(n, func(i *github.Issue) {
 				if state, ok := body["state"].(string); ok {
 					i.State, i.StateReason = state, body["state_reason"].(string)
+				}
+				if text, ok := body["body"].(string); ok {
+					i.Body = text
 				}
 				if typ, ok := body["type"].(string); ok && !st.DropType {
 					i.Type = &github.IssueType{Name: typ}
@@ -364,12 +419,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(append(st.blockers(n), st.ForeignBlockers[n]...))
 	case route == "pulls":
 		prs := []github.PR{}
-		if st.PR != nil {
-			prs = append(prs, *st.PR)
+		if p := g.pull(st); p != nil && (!st.TrackPR || r.URL.Query().Get("state") != "open" || p.State == "open") {
+			prs = append(prs, *p)
 		}
 		out(prs)
-	case route == "pulls/70":
-		out(st.PR)
+	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
+		out(g.pull(st))
 	case parts[0] == "compare":
 		out(map[string]int{"behind_by": st.Behind})
 	case route == "actions/runs":
@@ -400,7 +455,7 @@ func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) m
 	}
 	return map[string]any{
 		"issueType":      typeNode,
-		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title,
+		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
 		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
 		"subIssuesSummary": map[string]any{"total": subIssues}, "parent": parentNode,
 		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
@@ -408,6 +463,21 @@ func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) m
 		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
 		"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes},
 	}
+}
+
+func (g fakeGitHub) branchHead(branch string) string {
+	out, _ := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output()
+	return strings.TrimSpace(string(out))
+}
+
+func (g fakeGitHub) pull(st *ghState) *github.PR {
+	if st.PR == nil || !st.TrackPR || st.PR.State != "open" {
+		return st.PR
+	}
+	p := *st.PR
+	p.Body = st.PRBody
+	p.Head.SHA = g.branchHead(p.Head.Ref)
+	return &p
 }
 
 // observe answers github.Client.Observe's query in GraphQL's terms.
@@ -426,7 +496,8 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
 	i := st.Issue
-	issue := issueNode(i, len(st.SubIssues[i.Number]), st.Parent, st.Blockers)
+	blockers := slices.DeleteFunc(append(slices.Clone(st.Blockers), st.blockers(i.Number)...), func(b github.Issue) bool { return b.State != "open" })
+	issue := issueNode(i, len(st.SubIssues[i.Number]), st.Parent, blockers)
 	issue["body"], issue["comments"] = i.Body, comments(i.Number)
 	repo := map[string]any{"issue": issue, "ref": nil}
 	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
@@ -434,7 +505,7 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}
 	}
 	prs := []map[string]any{}
-	if p := st.PR; p != nil && p.Head.Ref == vars["branch"] {
+	if p := g.pull(st); p != nil && p.Head.Ref == vars["branch"] {
 		state := strings.ToUpper(p.State)
 		if p.Merged {
 			state = "MERGED"
@@ -444,7 +515,7 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 			mergeable = map[bool]string{true: "MERGEABLE", false: "CONFLICTING"}[*p.Mergeable]
 		}
 		prs = append(prs, map[string]any{
-			"number": p.Number, "id": "PR_70", "state": state, "isDraft": p.Draft, "merged": p.Merged,
+			"number": p.Number, "id": "PR_70", "body": p.Body, "state": state, "isDraft": p.Draft, "merged": p.Merged,
 			"mergedAt": p.MergedAt, "headRefName": p.Head.Ref, "headRefOid": p.Head.SHA, "url": p.HTMLURL,
 			"mergeable": mergeable, "mergeStateStatus": strings.ToUpper(p.MergeableState),
 			"headRepositoryOwner": map[string]any{"login": "o"}, "labels": labels(p.Labels), "comments": comments(p.Number),

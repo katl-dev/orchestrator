@@ -59,17 +59,17 @@ An issue's state is derived on every pass from GitHub and never stored. The firs
 | --- | --- | --- |
 | Done | The issue is closed | Nothing |
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
-| Action needed | It carries `kindling/action-needed` | Nothing: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the ledger entry that records the hold |
+| Action needed | It carries `kindling/action-needed` | Waits for the maintainer. The controller can complete the ledger entry that records the hold and clear the temporary marker of a refused split |
 | Filing | An issue whose pull request merged | Files the drafts in force (a design's, or the follow-ups of the implementer and the fixer), reads them back, then closes the issue, also when there are none ([Design issues](#design-issues), [Filing an issue](#filing-an-issue)) |
 | Parent | It has a sub-issue, open or closed, and is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
 | Epic | Its type is Epic, it has no sub-issue and it is not held | Nothing; it stays open ([Epics](#epics)) |
 | Escalating | The ledger's last entry calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
-| Carrying out | The ledger's last entry is a triage decision | Files or finds the blocker, links it, records the outcome |
+| Carrying out | The ledger's last entry is a triage decision | Finds or files a blocker, applies a replan decision, or records a retry |
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The ledger's last entry is a stop that triage may decide | Runs the triager |
 | Held for the maintainer's merge | Its pull request changes the orchestrator's own paths and is approved, green and up to date | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all three is Working, so it is still fixed, reviewed and rebased |
-| Working | None of the above | The delivery steps of [delivery.md](delivery.md#delivery-loop): implement, check, open the pull request, review, fix, rebase, merge |
+| Working | None of the above | The delivery steps in [delivery.md](delivery.md#delivery-loop) include planning, implementation, checks, review, repair and merging |
 
 ```mermaid
 stateDiagram-v2
@@ -79,7 +79,7 @@ stateDiagram-v2
   Waiting --> Working: blockers closed
   Working --> Triage: stop
   Triage --> Waiting: blocker linked
-  Triage --> Working: retry
+  Triage --> Working: retry or replan
   Triage --> ActionNeeded: maintainer
   Working --> ActionNeeded: maintainer need
   ActionNeeded --> Working: label removed
@@ -97,7 +97,8 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Transition | Made by | Recorded as |
 | --- | --- | --- |
 | Selected or unselected | The maintainer, by labels; the control loop when a design issue or a spike starts or stops blocking selected work | The labels and dependency links themselves |
-| Working to Waiting | The maintainer, by adding a blocked-by link; the control loop, carrying out a triage decision or grooming a spike | The link, and a `deferred` or `groomed` ledger entry when the control loop made it |
+| Working to Waiting | The maintainer, by adding a blocked-by link; the control loop, carrying out a triage decision or grooming a spike | The link, and a `deferred`, `replanned` or `groomed` ledger entry when the control loop made it |
+| Triage to Working | The control loop, after applying a replan decision with no open blocker | The `replanned` ledger entry and the rewritten issue body |
 | Waiting to Working | Whoever closes the blocker: a merge by the control loop, the control loop closing a groomed spike, or the maintainer | The blocker's closed state |
 | Working to Triage | The control loop, when an attempt stops or a limit is reached | The attempt's ledger entry with its need |
 | Into Action needed | The control loop, from a `maintainer` need, a triage decision, a mechanical cause or a spent triage budget; the maintainer, by adding the label | A statement comment, the label, an `escalated` ledger entry |
@@ -112,7 +113,7 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 
 **Order.** When more issues are ready than can be worked at once, they are taken in rank order: an issue whose work has started before one whose work has not; then by priority, highest first, an issue with none after any with one; then by the number of open selected issues that wait on it, directly or through other issues; then the lower issue number.
 
-**The ledger** is one comment per issue, rewritten when an attempt ends. It records each attempt with a typed outcome and the control loop's own entries: `triaged`, `deferred`, `escalated`, `released` and `groomed`. Its table shows the outcome as a fixed word and, for a stop, the kind of need and a link to the comment that states it. It carries no prose in a cell, which is what cut the question on #70. The full text stays in the ledger's machine-readable record.
+**The ledger** is one comment per issue, rewritten when an attempt ends. It records each attempt with a typed outcome and the control loop's own entries: `triaged`, `deferred`, `replanned`, `escalated`, `released` and `groomed`. Its table shows the outcome as a fixed word and, for a stop, the kind of need and a link to the comment that states it. It carries no prose in a cell, which is what cut the question on #70. The full text stays in the ledger's machine-readable record.
 
 ## Sub-issues
 
@@ -132,7 +133,7 @@ Otherwise the control loop closes the parent as completed, with a comment listin
 
 **Status.** `seter status` lists each open parent that the control loop reconciles, with how many of its sub-issues are closed as its reason.
 
-**Creating.** When the control loop splits an issue or files the parts of one, it links each part to the issue as a sub-issue, by reading the issue's sub-issues first and adding the link only when it is missing, since GitHub refuses a repeat. A designer's drafts are siblings of the design issue, filed under its parent, never its sub-issues. This applies to a triage `task` that files a part of the issue rather than a prerequisite, and to grooming. A prerequisite is a blocker and not a part, so it is linked as a blocker.
+**Creating.** When the control loop files the parts of an issue as its sub-issues, it reads the sub-issues first and adds only missing links, since GitHub refuses a repeat. A designer's drafts, issues filed by triage and issues filed by grooming share the source issue's parent when it has one. A triage split keeps the remaining work on the source issue, which is blocked by the new sibling or standalone task. The new task also blocks the epic's acceptance task when the shared parent is an epic.
 
 **An issue that becomes a parent after work started.** A running job finishes and no further step is taken. An open pull request on its branch is left for the maintainer to close.
 
@@ -208,7 +209,7 @@ This need goes straight to Action needed and no model may overrule it. The two p
 
 The triager is one bounded attempt that decides what unblocks a stopped issue. It reads the repository read-only and changes nothing. It is a kind of Decision ([roles.md](roles.md)).
 
-**Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan if there is one, one line per ledger attempt, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
+**Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan in force if there is one, the number and head of any open pull request, one line per ledger attempt, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
 
 **Decisions.** The result is a Choice with the fields the choice requires.
 
@@ -216,24 +217,34 @@ The triager is one bounded attempt that decides what unblocks a stopped issue. I
 | --- | --- | --- |
 | `retry` | Nothing blocks the issue, or what did is fixed. Carries guidance for the next attempt | Grants one attempt, with the guidance in its brief |
 | `existing` | An open issue provides what is needed | Links it as a blocker, after the cycle check |
-| `task` | A separate change must land first, or the issue is too big for one attempt and this is the part that can land first. Carries a draft, and guidance on what then remains of the issue | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
+| `task` | A separate prerequisite change must land first. Carries a draft and guidance for when that work is complete | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
 | `design` | A decision must be made first, and it can be made within the north star. Carries a draft | Files a `kind/design` issue through intake and links it |
+| `change` | The plan's approach still holds, with a stated change. Carries guidance describing that change | Rewrites the issue and asks the planner to revise the identified plan with the guidance and the latest review of the recorded pull request |
+| `redo` | The approach needs replacing. Carries guidance explaining why it failed | Rewrites the issue and asks for a fresh plan using the reason and guidance |
+| `split` | An independently deliverable part can land first. Carries a task draft for it and guidance on the remainder | Files and links that part, rewrites the source for the remainder, and asks for a fresh plan once the blockers close |
 | `maintainer` | Only the maintainer can resolve it. Carries the category and the statement | Makes the issue Action needed |
 
-A `task` or `design` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
+The three replan decisions apply to implementer issues. A `change` requires a readable plan in force. All three require a reason, guidance and a complete replacement issue body. The control loop edits the issue in place, preserving its origin and epic acceptance metadata, and the previous body stays in GitHub's edit history. Earlier plan and review comments stay readable.
+
+When the triager sees an open pull request, a replan decision must say `keep` or `close`. With `keep`, the author applies the new plan to that pull request and a fresh review cycle begins. With `close`, the control loop posts the reason, closes the recorded pull request and deletes its branch if the ref still points at the recorded head. The next author starts from the default branch. Without an open pull request the disposition is empty. A changed pull request or head, or a replacement ref where deletion was requested, requires the maintainer to resolve the changed target.
+
+The ledger records the decision, the identity of the old plan and the recorded pull request and head. It records completion once the issue edit, blocker links and pull request disposition are visible. While a split is being applied, a temporary body marker keeps the source scheduled even after the blocker link is visible. The ledger authorizes the effects and the marker is cleared after completion or refusal.
+
+A `task`, `design` or `split` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
 
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 
-A decision the control loop cannot carry out (a blocker that is closed, that would close a cycle, or a draft that intake refuses) is invalid. The issue is triaged again with the refusal in the brief, and that counts against the budget.
+A decision the control loop cannot carry out is invalid. A blocker link that would close a cycle or a draft that intake refuses leaves the issue stopped. A refused replan becomes Action needed with the reason. Other invalid decisions go back to triage with the refusal in the brief and count against its budget.
 
 **Budget.** Allowances are additive: a `retry` does not grant a whole new allowance and a deferral does not multiply the attempt limit, which with four attempts and two triages would allow twelve implementer attempts.
 
 - Attempts by the issue's author role are counted since the maintainer last released the issue, or since it was opened, and a triage decision does not reset the count.
-- `retry` grants one more attempt. A blocker that triage linked and that has since closed grants two, because the repository has changed. Planner attempts are never granted afresh.
-- An issue is triaged at most `limits.triages` times since the maintainer last released it. With the defaults the ceiling is eight author attempts in place of twelve.
+- `retry`, `change` and `redo` grant one author attempt each. A blocker that triage linked and that has since closed grants two, including the first part filed by a split. Unused attempts remain available.
+- Each completed replan grants one planner attempt and starts a new review cycle with zero rejecting reviews. Each replan is credited once. A maintainer release renews the budgets and preserves the latest accepted scope and pull request disposition.
+- An issue is triaged at most `limits.triages` times since the maintainer last released it. Failed triage attempts also count.
 - An issue the control loop filed is not triaged, so triage cannot build a chain of its own issues.
 
-When the budget is spent, or the issue is one the control loop filed, the triager runs once more with `maintainer` as its only action, so that the maintainer's statement is written by something that read the evidence. If that run fails, the control loop posts a fixed statement with the evidence attached.
+When the triage budget is spent or the issue is one the control loop filed, the control loop makes the issue Action needed with the reason it stopped.
 
 Repeated harness failures never reach the triager, which would meet the same failure. They become Action needed with a fixed statement in the installation category.
 
@@ -490,7 +501,7 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 - **Bounds and refusals.** A batch over the configured cap (20 by default), a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason. Any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue by its key, the comment by its marker, the parent and the links by reading GitHub.
 - **Designer.** The design issue is the source, and the drafts of the latest designer attempt that pushed a head are filed after the merge ([Design issues](#design-issues)).
 - **Follow-ups.** No pull request closes its issue: each refers to it, and the control loop closes the issue after the merge through the step that files a design's drafts. The implementer's and the fixer's results carry follow-ups as drafts, at most three by default, checked at the end of the turn with the intake checks, and a fixer's may not reuse a key in force. An implementer attempt that returns some, and a fixer whose rebase fix is pushed, posts them before its push under the `drafts` marker, keyed by its start. The follow-ups in force are those of the latest implementer attempt that pushed a head, followed by those of each fixer attempt that pushed a head after it, with the positions of each set shifted past the sets before it. The source is the merged pull request and the default parent is that of the issue it closes. The last review of the merged head adds the follow-up findings it carries, at most three by default, filed in the same batch after the author's; a head no review covers adds none. Nothing is filed for a pull request that closes unmerged.
-- **Triage.** A `task` or `design` decision is filed through the operation as one draft that blocks the source. When the issue that stands for it is closed, which happens only when an issue filed earlier for the same key has since closed, the decision is refused and the source becomes Action needed.
+- **Triage.** A `task` or `design` decision is filed through the operation as one draft that blocks the source. When the issue that stands for it is closed, which happens only when an issue filed earlier for the same key has since closed, the decision is refused and the source becomes Action needed. A `split` files distinct work and skips similarity matching. For a split, a closed issue with the same origin key settles the blocker and leaves the remainder ready to plan.
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
 

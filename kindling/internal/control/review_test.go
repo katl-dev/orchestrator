@@ -23,6 +23,7 @@ import (
 type scriptedReviewer struct {
 	results []string
 	usage   [][]agent.Usage
+	scripts []string // optional commands run in the attempt checkout
 
 	mu    sync.Mutex
 	specs []agent.Spec
@@ -38,7 +39,11 @@ func (h *scriptedReviewer) Prepare(spec agent.Spec) (agent.Launch, error) {
 	if len(h.specs) > len(h.results) {
 		return agent.Launch{}, fmt.Errorf("run %d is not scripted", len(h.specs))
 	}
-	return agent.Launch{Argv: []string{"printf", "%d", fmt.Sprint(len(h.specs) - 1)}}, nil
+	i := len(h.specs) - 1
+	if i < len(h.scripts) && h.scripts[i] != "" {
+		return agent.Launch{Argv: []string{"bash", "-ec", h.scripts[i] + "\nprintf '%d' " + fmt.Sprint(i)}}, nil
+	}
+	return agent.Launch{Argv: []string{"printf", "%d", fmt.Sprint(i)}}, nil
 }
 
 func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error) error {

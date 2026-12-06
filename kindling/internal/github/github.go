@@ -137,6 +137,7 @@ type Label struct {
 }
 
 type PR struct {
+	Body   string `json:"body"`
 	Number int    `json:"number"`
 	NodeID string `json:"node_id"` // what GraphQL names it by
 	State  string `json:"state"`   // open or closed
@@ -294,6 +295,23 @@ func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	}
 	var i Issue
 	return i, json.Unmarshal(out, &i)
+}
+
+// SetIssueBody updates just the body and verifies the stored text. A retry
+// after a lost response reads the intended body and skips the patch.
+func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
+	i, err := c.Issue(ctx, n)
+	if err != nil || i.Body == body {
+		return err
+	}
+	if _, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"body": body}); err != nil {
+		return err
+	}
+	i, err = c.Issue(ctx, n)
+	if err == nil && i.Body != body {
+		err = fmt.Errorf("issue #%d does not yet have the requested body", n)
+	}
+	return err
 }
 
 // SubIssues lists issue n's sub-issues, open and closed.
@@ -477,6 +495,13 @@ func (c *Client) CreatePR(ctx context.Context, head, base, title, body string, d
 	}
 	var p PR
 	return p.Number, json.Unmarshal(out, &p)
+}
+
+// ClosePR closes the pull request. The caller checks its state first so a
+// retry after a lost response can skip the patch.
+func (c *Client) ClosePR(ctx context.Context, n int) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/pulls/%d", c.Repo, n), map[string]any{"state": "closed"})
+	return err
 }
 
 func (c *Client) EditPR(ctx context.Context, n int, title, body string) error {

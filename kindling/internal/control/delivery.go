@@ -125,14 +125,17 @@ var (
 	triagerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "defect"],
+  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition"],
   "properties": {
-    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer"]},
+    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split"]},
     "reason": {"type": "string"},
     "issue": {"type": "integer"},
     "title": {"type": "string"},
     "body": {"type": "string"},
-    "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]}
+    "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
+    "guidance": {"type": "string"},
+    "replacement_body": {"type": "string"},
+    "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]}
   }
 }`)
 )
@@ -495,6 +498,9 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 		base, expected = act.fix.head, act.fix.head
 	} else {
 		resume = "" // fresh work has nothing to continue
+		if o.applyingPlan() && o.pr != nil {
+			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
+		}
 	}
 	if err := s.ws.sync(ctx); err != nil {
 		return err
@@ -1004,9 +1010,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err != nil {
 		return fail(err)
 	}
+	kept := o.applyingPlan() && o.pr != nil
 	if head == "" {
-		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
-		return s.appendAttempt(ctx, n, rec)
+		if !kept || res.result.Status != "done" {
+			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
+			return s.appendAttempt(ctx, n, rec)
+		}
+		head, rec.Unchanged = d.expected, true
 	}
 	// A design always records its drafts, because a missing comment is how a
 	// lost record shows; any other issue records follow-ups only when it has some.
@@ -1015,16 +1025,25 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return fail(err)
 		}
 	}
-	if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
-		return fail(err)
+	if !rec.Unchanged {
+		if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
+			return fail(err)
+		}
 	}
-	// The ledger names the pushed head before the pull request exists, so a
-	// crash in between is resumed by actOpenPR instead of a new attempt.
+	if kept {
+		rec.KeptPRSummary = &res.result.Summary
+	}
+	rec.PlanStarted = o.planScope()
+	// The ledger records delivery before opening or updating the PR, so
+	// reconcile can finish that write without running the author again.
 	rec.Head = head
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	return s.ensurePR(ctx, o, res.result.Summary)
+	if kept {
+		return s.ensurePR(ctx, o, res.result.Summary, head)
+	}
+	return s.ensurePR(ctx, o, res.result.Summary, "")
 }
 
 // recordDrafts posts the drafts of an attempt before its push, so that no pushed
@@ -1070,6 +1089,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 
 	rec := Attempt{
 		Role: config.RoleReviewer, Profile: profile, Head: head, EnvID: env.ID, Started: started,
+		PlanStarted: o.planScope(),
 	}
 	rec.addRun(run)
 	var result reviewerResult
@@ -1124,7 +1144,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		}
 	}
 	review := settle(result, o.review, added)
-	review.Head, review.Profile = head, profile
+	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	rec.Outcome = review.Verdict
 
 	// The ledger is written first: a crash before the review comment costs a
@@ -1139,8 +1159,8 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }
 
-// planJob asks the planner to plan an issue before any code exists, and posts
-// the plan on the issue. The ledger is written before the plan comment, so a
+// planJob asks the planner for an initial or replacement plan and posts it
+// on the issue. The ledger is written before the plan comment, so a
 // crash between them costs a repeated plan, never an unrecorded spend;
 // planInForce detects the lost plan by the start time of the attempt that wrote
 // it.
@@ -1184,6 +1204,13 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomePlanned {
 		return nil
 	}
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return err
+	}
+	if existing, err := latestPlan(comments, s.self, started); err != nil || existing != nil {
+		return err
+	}
 	body, err := renderPlan(Plan{Started: started, Profile: profile, Text: result.Plan})
 	if err != nil {
 		return err
@@ -1203,7 +1230,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if err != nil {
 		return err
 	}
-	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started}
+	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started, PlanStarted: o.planScope()}
 	before, err := s.ws.git(ctx, work, nil, "diff", "origin/"+s.defaultBranch+"..."+reviewed)
 	if err != nil {
 		// Without the reviewed change there is nothing to compare: review in full.
@@ -1274,22 +1301,38 @@ func (s *Kindling) family(profile string) string {
 	return m.Family
 }
 
+// deliveryPRBody is the body of kindling's pull request for issue n. The
+// trailer names the issue without closing it, since kindling closes it once the
+// drafts the change leaves are filed. phase.go compares an observed body with
+// this text, so both must use it.
+func deliveryPRBody(n int, summary string) string {
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes #%d after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), n, issueTrailer(n))
+}
+
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
-// It looks the pull request up by branch first, so a repeat finds it.
-// The pull request names the issue in its trailer without closing it, since
-// kindling closes it once the drafts the change leaves are filed.
-func (s *Kindling) ensurePR(ctx context.Context, o observed, summary string) error {
-	issue := o.issue
-	title := issue.Title
-	body := fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes #%d after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issue.Number, issueTrailer(issue.Number))
-	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
+// It looks the pull request up by branch first, so a repeat finds it. When
+// applying a plan to a kept PR, the checked head and PR number must still
+// match. Its body is observed again before a future reconcile can review or
+// merge the checked head.
+func (s *Kindling) ensurePR(ctx context.Context, o observed, summary, keptHead string) error {
+	n, title := o.issue.Number, o.issue.Title
+	body := deliveryPRBody(n, summary)
+	pr, err := s.gh.PRForBranch(ctx, branchName(n))
 	if err != nil {
 		return err
+	}
+	if keptHead != "" {
+		if pr == nil || pr.State != "open" || pr.Number != o.pr.Number || pr.Head.SHA != keptHead {
+			return fmt.Errorf("PR #%d is not open at the checked replacement head %s", o.pr.Number, shortSHA(keptHead))
+		}
+		if strings.TrimSpace(pr.Body) == strings.TrimSpace(body) {
+			return nil
+		}
 	}
 	if pr != nil && pr.State == "open" {
 		return s.gh.EditPR(ctx, pr.Number, title, body)
 	}
-	_, err = s.gh.CreatePR(ctx, branchName(issue.Number), s.defaultBranch, title, body, true)
+	_, err = s.gh.CreatePR(ctx, branchName(n), s.defaultBranch, title, body, true)
 	return err
 }
 

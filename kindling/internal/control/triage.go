@@ -49,6 +49,15 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = outcomeTriaged, t.Action+": "+t.Reason, &t
+			if t.replans() {
+				rec.TriageTarget = &triageTarget{}
+				if o.readablePlan() {
+					rec.TriageTarget.PlanStarted = o.plan.Started
+				}
+				if o.pr != nil && o.pr.State == "open" {
+					rec.TriageTarget.PR, rec.TriageTarget.Head = o.pr.Number, o.pr.Head.SHA
+				}
+			}
 		}
 	}
 	return s.appendAttempt(ctx, n, rec)
@@ -66,6 +75,30 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (
 	var b strings.Builder
 	b.WriteString(text)
 	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
+	if o.readablePlan() {
+		writePlan(&b, o.plan)
+	}
+	if o.latestReview != nil {
+		b.WriteString("\n## Latest review\n\n")
+		writeReview(&b, o.latestReview)
+	}
+	if o.pr != nil && o.pr.State == "open" {
+		fmt.Fprintf(&b, "\nOpen pull request #%d at %s.\n", o.pr.Number, o.pr.Head.SHA)
+		if o.authorRole() == config.RoleImplementer {
+			b.WriteString("For a replan, choose keep or close.\n")
+		}
+	} else {
+		b.WriteString("\nThere is no open pull request. Leave pr_disposition empty.\n")
+	}
+	if o.authorRole() == config.RoleImplementer {
+		b.WriteString("\nYou may choose redo or split.")
+		if o.readablePlan() {
+			b.WriteString(" You may also choose change to revise the plan above.")
+		}
+		b.WriteString("\n")
+	} else {
+		b.WriteString("\nChoose from retry, existing, task, design and maintainer.\n")
+	}
 	b.WriteString("\n## Other open issues\n\n")
 	for _, i := range open {
 		if i.Number != o.issue.Number && slices.Contains(s.authors, i.User.Login) {
@@ -75,21 +108,36 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (
 	return b.String(), nil
 }
 
-// unblock carries out the ledger's latest triage: it opens the issue asked
-// for and records the dependency. Under the upgrade rule it also removes the
-// retired label. A decision it cannot carry out is handed over. Every step looks for
-// its own earlier effect first, and the deferred entry that ends the triage is
-// written last, so a crash anywhere repeats it safely.
+func (o observed) readablePlan() bool {
+	return o.planInForce() && strings.TrimSpace(o.plan.Text) != ""
+}
+
+// unblock carries out the ledger's latest triage. Each write looks for its
+// earlier effect first. The terminal ledger entry records completion after
+// the requested changes are visible, and a refusal goes to Action needed.
 func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	n, last := o.issue.Number, o.ledger.last()
 	t := *last.Triage
 	refuse := func(problem string) error {
-		return s.handOver(ctx, o, fixedStatement(causeTriage, strings.TrimSpace(t.Reason+"\n\n"+problem)))
+		if err := s.handOver(ctx, o, fixedStatement(causeTriage, strings.TrimSpace(t.Reason+"\n\n"+problem))); err != nil {
+			return err
+		}
+		return s.clearSplitMarker(ctx, n, o.issue.Body)
+	}
+
+	if t.replans() {
+		if err := s.checkReplanTarget(ctx, o, last); err != nil {
+			var rejected refusal
+			if errors.As(err, &rejected) {
+				return refuse(rejected.Error())
+			}
+			return err
+		}
 	}
 
 	var blocker *github.Issue
 	switch t.Action {
-	case triageRetry:
+	case triageRetry, triageChange, triageRedo:
 	case triageExisting:
 		b, problem, err := s.existingBlocker(ctx, n, t.Issue)
 		if err != nil {
@@ -105,7 +153,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 			}
 		}
 		blocker = &b
-	case triageTask, triageDesign:
+	case triageTask, triageDesign, triageSplit:
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
 			return refuse("Triage asked for an issue without a title and a body.")
 		}
@@ -117,10 +165,36 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 				areas = append(areas, l.Name)
 			}
 		}
+		kind := t.Action
+		var markSplit func() error
+		if kind == triageSplit {
+			kind = draftTask
+			markSplit = func() error {
+				marker, err := encodeMarker(kindSplit, last.Started)
+				if err != nil {
+					return err
+				}
+				// The marker only keeps the source scheduled. A retry finds
+				// the same marker and leaves the visible text intact.
+				if strings.Contains(o.issue.Body, marker) {
+					return nil
+				}
+				marked := o.issue
+				marked.Body += "\n\n" + marker
+				if len(marked.Body) > maxCommentBody || len(replacementBody(marked, t.ReplacementBody)) > maxCommentBody {
+					return refusal("There is no room to record the pending split in the source issue body.")
+				}
+				if err := s.gh.SetIssueBody(ctx, n, marked.Body); err != nil {
+					return err
+				}
+				o.issue = marked
+				return nil
+			}
+		}
 		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
-			Kind: t.Action, Areas: areas, Blocks: []int{n}, Defect: t.Defect,
-		}})
+			Kind: kind, Areas: areas, Blocks: []int{n}, Defect: t.Defect, Split: t.Action == triageSplit,
+		}}, markSplit)
 		var refused refusal
 		if errors.As(err, &refused) {
 			return refuse(refused.Error())
@@ -128,7 +202,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 			return err
 		}
 		b := filed[0].Issue
-		if b.State != "open" {
+		if b.State != "open" && t.Action != triageSplit {
 			return refuse(fmt.Sprintf("Triage asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
 		blocker = &b
@@ -137,8 +211,27 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	}
 
 	text := "**Unblocked: retrying.**\n\n" + neutralise(t.Reason)
-	if blocker != nil {
+	if blocker != nil && blocker.State == "open" {
 		text = fmt.Sprintf("**Blocked by #%d.** Kindling continues when it closes.\n\n%s", blocker.Number, neutralise(t.Reason))
+	}
+	if t.replans() {
+		body := replacementBody(o.issue, t.ReplacementBody)
+		if err := s.gh.SetIssueBody(ctx, n, body); err != nil {
+			return err
+		}
+		o.issue.Body = body
+		if t.PRDisposition == prClose {
+			if err := s.closeForReplan(ctx, n, last); err != nil {
+				var rejected refusal
+				if errors.As(err, &rejected) {
+					return refuse(rejected.Error())
+				}
+				return err
+			}
+		}
+		if blocker == nil || blocker.State != "open" {
+			text = "**Replanning.**\n\n" + neutralise(t.Reason)
+		}
 	}
 	if err := s.stateBlocked(ctx, n, text); err != nil {
 		return err
@@ -149,16 +242,185 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 	}
 	detail := t.Reason
-	if blocker != nil {
+	if blocker != nil && blocker.State == "open" {
 		detail = fmt.Sprintf("blocked by #%d: %s", blocker.Number, t.Reason)
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
-	if err := s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}); err != nil {
+	completed := Attempt{Role: "kindling", Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
+	if t.replans() {
+		completed.Outcome = outcomeReplanned
+		completed.Replan = &replanCompletion{TriageStarted: last.Started}
+		if blocker != nil {
+			completed.Replan.Blocker = blocker.Number
+		}
+	}
+	if err := s.appendAttempt(ctx, n, completed); err != nil {
+		return err
+	}
+	if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
 		return err
 	}
 	// A new blocker is only worked on once a resync selects it.
 	s.jobs.Go(func() { s.resync(ctx) })
 	return nil
+}
+
+// checkReplanTarget validates the model fields and the controller's recorded
+// evidence before the decision can write issue scope or update a pull request.
+func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt) error {
+	t, target := a.Triage, a.TriageTarget
+	if o.authorRole() != config.RoleImplementer || target == nil {
+		return refusal("Only an implementer issue can be replanned from recorded evidence.")
+	}
+	if strings.TrimSpace(t.Reason) == "" || strings.TrimSpace(t.Guidance) == "" || strings.TrimSpace(t.ReplacementBody) == "" {
+		return refusal("Replanning requires a reason, guidance and a complete replacement issue body.")
+	}
+	if t.Action == triageChange && (!o.readablePlan() || target.PlanStarted.IsZero() || !target.PlanStarted.Equal(o.plan.Started)) {
+		return refusal("The plan to revise is no longer in force or is unreadable.")
+	}
+	if len(replacementBody(o.issue, t.ReplacementBody)) > maxCommentBody {
+		return refusal("The replacement issue body exceeds GitHub's body limit.")
+	}
+	if t.Action == triageSplit && (strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" ||
+		!slices.Contains([]string{defectNone, defectMerged, defectFailsCheck}, t.Defect)) {
+		return refusal("A split requires a first part with a title, body and defect classification.")
+	}
+
+	if target.PR == 0 {
+		if t.PRDisposition != "" || o.pr != nil {
+			return refusal("Replanning without an open pull request requires an empty disposition and no replacement pull request.")
+		}
+		return nil
+	}
+	if (t.PRDisposition != prKeep && t.PRDisposition != prClose) || target.Head == "" {
+		return refusal("An open pull request requires a keep or close disposition and a recorded head.")
+	}
+	if o.pr != nil && (o.pr.Number != target.PR || o.pr.Head.SHA != target.Head) {
+		return refusal("The pull request or its head changed after triage.")
+	}
+	pr, err := s.gh.PR(ctx, target.PR)
+	if err != nil {
+		return err
+	}
+	if err := checkTriagePR(pr, a); err != nil {
+		return err
+	}
+	if t.PRDisposition == prClose && o.branchHead != "" && o.branchHead != target.Head {
+		return refusal("The branch points to a different head than the one triage chose to close.")
+	}
+	return nil
+}
+
+func checkTriagePR(pr *github.PR, a *Attempt) error {
+	if !pr.Merged && pr.State == "closed" && a.Triage.PRDisposition == prClose {
+		return nil
+	}
+	if pr.Merged || pr.State != "open" || pr.Head.SHA != a.TriageTarget.Head {
+		return refusal("The recorded pull request is no longer open at the head shown to triage.")
+	}
+	return nil
+}
+
+func replacementBody(issue github.Issue, text string) string {
+	accepts := acceptsRE(issue.Parent)
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		// Acceptance is controller-owned, including when copied into the result.
+		if !accepts.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	body := strings.TrimSpace(neutralise(strings.Join(lines, "\n")))
+	if line := accepts.FindString(issue.Body); line != "" {
+		body += "\n\n" + line
+	}
+	for _, marker := range markerRE.FindAllStringSubmatch(issue.Body, -1) {
+		if marker[1] == kindOrigin || marker[1] == kindSplit {
+			body += "\n\n" + marker[0]
+		}
+	}
+	return body
+}
+
+// clearSplitMarker removes only the scheduling marker, after the ledger
+// records completion or refusal. A repeated cleanup finds no marker.
+func (s *Kindling) clearSplitMarker(ctx context.Context, n int, body string) error {
+	clean := body
+	for _, marker := range markerRE.FindAllStringSubmatch(body, -1) {
+		if marker[1] == kindSplit {
+			clean = strings.ReplaceAll(clean, "\n\n"+marker[0], "")
+			clean = strings.ReplaceAll(clean, marker[0], "")
+		}
+	}
+	if clean == body {
+		return nil
+	}
+	return s.gh.SetIssueBody(ctx, n, clean)
+}
+
+func (s *Kindling) closeForReplan(ctx context.Context, n int, a *Attempt) error {
+	target := a.TriageTarget
+	pr, err := s.gh.PR(ctx, target.PR)
+	if err != nil {
+		return err
+	}
+	if err := checkTriagePR(pr, a); err != nil {
+		return err
+	}
+	marker, err := encodeMarker(kindPRClose, a.Started)
+	if err != nil {
+		return err
+	}
+	text := "**Closed for replanning.**\n\n" + neutralise(a.Triage.Reason) + "\n\n" + marker
+	if err := s.gh.UpsertComment(ctx, target.PR, s.self, marker, text); err != nil {
+		return err
+	}
+	// A retry reads a closed PR and skips the close, even if the first
+	// response was lost. Confirm closure before touching its branch.
+	if pr.State == "open" {
+		if err := s.gh.ClosePR(ctx, target.PR); err != nil {
+			return err
+		}
+		pr, err = s.gh.PR(ctx, target.PR)
+		if err != nil {
+			return err
+		}
+	}
+	if pr.Merged {
+		return refusal("The pull request merged before its closure could be confirmed.")
+	}
+	if pr.State != "closed" {
+		return fmt.Errorf("PR #%d is not yet closed", target.PR)
+	}
+
+	branch := branchName(n)
+	v, err := s.gh.Observe(ctx, n, branch)
+	if err != nil {
+		return err
+	}
+	if v.PR != nil && v.PR.State == "open" {
+		return refusal("An open pull request appeared on the branch before deletion.")
+	}
+	switch v.BranchHead {
+	case "":
+		return nil
+	case target.Head:
+		if err := s.ws.sync(ctx); err != nil {
+			return err
+		}
+		// The lease binds deletion to the recorded head even if the ref
+		// changes between observation and push.
+		if err := s.ws.push(ctx, s.ws.mirror(), branch, target.Head, ""); err != nil {
+			return err
+		}
+	default:
+		return refusal("The branch changed before deletion.")
+	}
+	v, err = s.gh.Observe(ctx, n, branch)
+	if err == nil && v.BranchHead != "" {
+		err = fmt.Errorf("branch %s is not yet absent", branch)
+	}
+	return err
 }
 
 // existingBlocker returns the open issue triage named, or why it cannot block

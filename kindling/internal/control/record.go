@@ -16,7 +16,7 @@ import (
 // Kindling keeps what it must remember in comments it authors. The ledger of
 // attempts is one comment on the issue, rewritten in place. Every plan is a
 // comment of its own on the issue, and every review one on the pull
-// request, so their history stays readable; the latest of a kind is the one in
+// request. Their history stays readable and the ledger selects which is in
 // force. A restart rebuilds everything from them. A marker is trusted only in a
 // comment kindling's own gh user wrote.
 //
@@ -25,6 +25,8 @@ import (
 // the job that posts one only while the comments it reads hold none for the
 // head or plan in question, and the job posts last.
 const (
+	kindSplit     = "split" // temporary scheduling marker in the source issue body
+	kindPRClose   = "prclose"
 	kindLedger    = "ledger"
 	kindReview    = "review"
 	kindPlan      = "plan"
@@ -58,7 +60,8 @@ type Closing struct {
 // attempt that wrote the head, which a rebase keeps, so a rebased head is not
 // asked about again and a changed one is.
 type ready struct {
-	Author time.Time `json:"author"`
+	PlanStarted time.Time `json:"plan_started,omitzero"`
+	Author      time.Time `json:"author"`
 }
 
 // labelActionNeeded is the one terminal state: kindling adds it and only the
@@ -132,7 +135,7 @@ func findMarker[T any](comments []github.Comment, author, kind string) (*T, erro
 // maintainer removed the label. Limits count only what follows a release. A
 // stuck entry is the retired form of a hold, read for old ledgers.
 const (
-	outcomeDone          = "done"           // author: checks passed and the change was pushed
+	outcomeDone          = "done"           // author: checked delivery, including application to an unchanged head
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
@@ -151,6 +154,7 @@ const (
 	outcomeReleased      = "released"       // not an attempt; see above
 	outcomeTriaged       = "triaged"        // triager: decided what unblocks the issue; not yet carried out
 	outcomeDeferred      = "deferred"       // not an attempt: kindling carried out a triage; grants a fresh allowance
+	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
 
@@ -171,9 +175,14 @@ type Attempt struct {
 	Usage   []modelUsage `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
-	SessionUsage []agent.Usage `json:"session_usage,omitempty"`
-	OtherModels  []string      `json:"other_models,omitempty"` // models used besides the profile's
-	Triage       *Triage       `json:"triage,omitempty"`       // triager: the decision
+	SessionUsage  []agent.Usage     `json:"session_usage,omitempty"`
+	OtherModels   []string          `json:"other_models,omitempty"`    // models used besides the profile's
+	Triage        *Triage           `json:"triage,omitempty"`          // triager: the decision
+	Unchanged     bool              `json:"unchanged,omitempty"`       // author applied the plan without writing a head
+	KeptPRSummary *string           `json:"kept_pr_summary,omitempty"` // checked delivery can recover its PR edit
+	PlanStarted   time.Time         `json:"plan_started,omitzero"`     // plan applied by an author or judged by a reviewer
+	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
+	Replan        *replanCompletion `json:"replan,omitempty"`
 	// Final marks a stuck entry that triage has no further say in.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
@@ -227,12 +236,14 @@ type Triage struct {
 	Action string `json:"action"` // one of the triage constants
 	Reason string `json:"reason"` // what blocks the issue
 	Issue  int    `json:"issue"`  // triageExisting: the open issue that blocks it
-	Title  string `json:"title"`  // triageTask and triageDesign: the issue to open
+	Title  string `json:"title"`  // filing decisions: the issue to open
 	Body   string `json:"body"`
-	// Defect is one of the defect constants, read only for triageTask and
-	// triageDesign. An entry written before the field existed decodes as "",
-	// which counts as defectNone.
-	Defect string `json:"defect"`
+	// Defect applies to filing decisions. An empty value in an older entry
+	// counts as defectNone.
+	Defect          string `json:"defect"`
+	Guidance        string `json:"guidance,omitempty"`
+	ReplacementBody string `json:"replacement_body,omitempty"`
+	PRDisposition   string `json:"pr_disposition,omitempty"`
 }
 
 const (
@@ -242,12 +253,88 @@ const (
 )
 
 const (
+	triageChange     = "change"
+	triageRedo       = "redo"
+	triageSplit      = "split"
+	prKeep           = "keep"
+	prClose          = "close"
 	triageRetry      = "retry"      // nothing blocks it any more
 	triageExisting   = "existing"   // an open issue resolves it
 	triageTask       = "task"       // a new task resolves it
 	triageDesign     = "design"     // a new design issue resolves it
 	triageMaintainer = "maintainer" // only the maintainer can
 )
+
+func (t Triage) replans() bool {
+	return t.Action == triageChange || t.Action == triageRedo || t.Action == triageSplit
+}
+
+// triageTarget identifies the evidence shown to the triager. The controller
+// supplies it independently of the model's choice of disposition.
+type triageTarget struct {
+	PlanStarted time.Time `json:"plan_started,omitzero"`
+	PR          int       `json:"pr,omitempty"`
+	Head        string    `json:"head,omitempty"`
+}
+
+type replanCompletion struct {
+	TriageStarted time.Time `json:"triage_started"`
+	Blocker       int       `json:"blocker,omitempty"`
+}
+
+// replan finds the decision behind the most recent completion, including
+// across a release, and the successful planner entry after that completion.
+func (l Ledger) replan() (decision, planned *Attempt) {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := &l.Attempts[i]
+		if a.Replan != nil {
+			for j := i - 1; j >= 0; j-- {
+				d := &l.Attempts[j]
+				if d.Triage != nil && d.Started.Equal(a.Replan.TriageStarted) {
+					return d, planned
+				}
+			}
+			return nil, nil
+		}
+		if planned == nil && authored(*a, config.RolePlanner) && a.Outcome == outcomePlanned {
+			planned = a
+		}
+	}
+	return nil, nil
+}
+
+func (l Ledger) planApplication(started time.Time) *Attempt {
+	if started.IsZero() {
+		return nil
+	}
+	for i := range l.Attempts {
+		a := &l.Attempts[i]
+		if a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head != "" && a.PlanStarted.Equal(started) {
+			return a
+		}
+	}
+	return nil
+}
+
+func (l Ledger) attemptAllowance(role string, base int) int {
+	credited := map[time.Time]bool{}
+	for _, a := range l.current() {
+		if a.Replan == nil || credited[a.Replan.TriageStarted] {
+			continue
+		}
+		credited[a.Replan.TriageStarted] = true
+		switch role {
+		case config.RolePlanner:
+			base++
+		case config.RoleImplementer:
+			base++
+			if a.Replan.Blocker != 0 {
+				base++
+			}
+		}
+	}
+	return base
+}
 
 // triages counts the triager's attempts since the maintainer last released the
 // issue, which deferrals do not reset, so triage cannot loop.
@@ -366,16 +453,15 @@ func (l Ledger) currentAttempts(role string) int {
 	return n
 }
 
-// rejections returns the verdicts of the reviews of heads that rejected them
-// since the last plan, or since the issue was last stuck, oldest first. A review
-// of a plan, which earlier ledgers hold, is not a rejection of a head.
-func (l Ledger) rejections() []string {
+// rejections counts rejecting reviews of heads in the plan's review cycle.
+// For entries without a plan identity, a planner entry starts the cycle.
+func (l Ledger) rejections(planStarted time.Time) []string {
 	var verdicts []string
 	for _, a := range l.current() {
 		switch {
-		case authored(a, config.RolePlanner):
+		case planStarted.IsZero() && authored(a, config.RolePlanner):
 			verdicts = nil
-		case a.Role == config.RoleReviewer && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
+		case a.Role == config.RoleReviewer && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
 			verdicts = append(verdicts, a.Outcome)
 		}
 	}
@@ -496,9 +582,9 @@ func (l Ledger) rewriteOf(head, reviewed string) bool {
 
 // recheckRefused reports whether a recheck of head since the issue was last
 // stuck ended without finding that the review still holds.
-func (l Ledger) recheckRefused(head string) bool {
+func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleRechecker && a.Head == head && a.Outcome != outcomeHolds {
+		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds {
 			return true
 		}
 	}
@@ -534,7 +620,7 @@ func (l Ledger) writer(head string) *string {
 		return &p
 	}
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Head == head && a.Outcome == outcomeDone && writes(a.Role) {
+		if a := l.Attempts[i]; a.Head == head && a.Outcome == outcomeDone && !a.Unchanged && writes(a.Role) {
 			return &a.Profile
 		}
 	}
@@ -604,11 +690,12 @@ func renderLedger(l Ledger) (string, error) {
 
 // Review is the latest review of a pull request.
 type Review struct {
-	Head     string    `json:"head"`
-	Verdict  string    `json:"verdict"` // approve or changes
-	Summary  string    `json:"summary"`
-	Findings []Finding `json:"findings"`
-	Profile  string    `json:"profile"`
+	PlanStarted time.Time `json:"plan_started,omitzero"`
+	Head        string    `json:"head"`
+	Verdict     string    `json:"verdict"` // approve or changes
+	Summary     string    `json:"summary"`
+	Findings    []Finding `json:"findings"`
+	Profile     string    `json:"profile"`
 }
 
 type Finding struct {
@@ -684,8 +771,8 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 	}
 }
 
-// Plan is the planner's plan for an issue. Started identifies the planner
-// attempt that wrote it. Once posted it is in force: no one reviews it.
+// Plan is a plan for an issue. Started identifies the planner attempt that
+// wrote it, so the ledger can match that plan even after it is superseded.
 type Plan struct {
 	Started time.Time `json:"started"`
 	Profile string    `json:"profile"`
@@ -712,7 +799,17 @@ func readLedger(comments []github.Comment, author string) (Ledger, error) {
 	return *l, nil
 }
 
-// latestPlan returns the plan in force, the latest one, or nil when there is none.
-func latestPlan(comments []github.Comment, author string) (*Plan, error) {
-	return findMarker[Plan](comments, author, kindPlan)
+// latestPlan finds a posted plan by planner attempt, or the latest plan when
+// no identity is supplied.
+func latestPlan(comments []github.Comment, author string, identity ...time.Time) (*Plan, error) {
+	plans, err := findMarkers[Plan](comments, author, kindPlan)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(plans) - 1; i >= 0; i-- {
+		if len(identity) == 0 || plans[i].Started.Equal(identity[0]) {
+			return &plans[i], nil
+		}
+	}
+	return nil, nil
 }

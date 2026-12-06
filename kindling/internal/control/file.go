@@ -76,6 +76,7 @@ type draft struct {
 	// tag keeps it out of a designer's result and out of the stored drafts
 	// comment, so a designer's draft can never carry it.
 	Defect string `json:"-"`
+	Split  bool   `json:"-"` // an explicit triage split requires its own issue
 }
 
 // standing is the issue that stands for a draft.
@@ -128,13 +129,20 @@ func (s *Kindling) originOf(i github.Issue) (*origin, error) {
 // by repeating the call, which is safe: each step looks for its own earlier
 // effect first, and the corpus each draft is compared with does not depend on
 // what an earlier pass filed.
-func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft) ([]standing, error) {
+func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft, beforeFiling ...func() error) ([]standing, error) {
 	if len(drafts) == 0 {
 		return nil, nil
 	}
 	external, err := s.checkDrafts(ctx, source, drafts)
 	if err != nil {
 		return nil, err
+	}
+	// A split source must stay scheduled before any dependency is written.
+	// The hook runs after validation, so an invalid draft needs no marker.
+	if len(beforeFiling) > 0 && beforeFiling[0] != nil {
+		if err := beforeFiling[0](); err != nil {
+			return nil, err
+		}
 	}
 
 	all, err := s.gh.Items(ctx, time.Time{})
@@ -192,39 +200,41 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			continue
 		}
 
-		corpus := map[int]issues.Text{}
-		for _, i := range all {
-			if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
-				corpus[i.Number] = issueText(i)
-			}
-		}
-		near := func(n int) bool { return parent != 0 && parents[n] == parent }
-		// A repeat within the batch is caught by the draft's key, and the
-		// drafts of a batch are distinct work, so none is compared with another.
-		// Only an open issue stands for a draft, so any open strong match wins
-		// over a closed one. A closed issue cannot stand for the draft, since
-		// nothing would schedule the work: the draft is filed and names the
-		// closest closed match.
-		text := issues.Text{Title: d.Title, Body: d.Body}
-		open, recent := map[int]issues.Text{}, map[int]issues.Text{}
-		for n, t := range corpus {
-			if known[n].State == "open" {
-				open[n] = t
-			} else {
-				recent[n] = t
-			}
-		}
 		draftNote := note
-		if m, ok := issues.Duplicate(text, open, near); ok {
-			matched := known[m.Number]
-			if err := s.commentDraft(ctx, source, d, matched); err != nil {
-				return nil, err
+		if !d.Split {
+			corpus := map[int]issues.Text{}
+			for _, i := range all {
+				if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
+					corpus[i.Number] = issueText(i)
+				}
 			}
-			stood[k] = standing{Issue: matched, Matched: true}
-			continue
-		}
-		if m, ok := issues.Duplicate(text, recent, near); ok {
-			draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, m.Number)
+			near := func(n int) bool { return parent != 0 && parents[n] == parent }
+			// A repeat within the batch is caught by the draft's key, and the
+			// drafts of a batch are distinct work, so none is compared with another.
+			// Only an open issue stands for a draft, so any open strong match wins
+			// over a closed one. A closed issue cannot stand for the draft, since
+			// nothing would schedule the work: the draft is filed and names the
+			// closest closed match.
+			text := issues.Text{Title: d.Title, Body: d.Body}
+			open, recent := map[int]issues.Text{}, map[int]issues.Text{}
+			for n, t := range corpus {
+				if known[n].State == "open" {
+					open[n] = t
+				} else {
+					recent[n] = t
+				}
+			}
+			if m, ok := issues.Duplicate(text, open, near); ok {
+				matched := known[m.Number]
+				if err := s.commentDraft(ctx, source, d, matched); err != nil {
+					return nil, err
+				}
+				stood[k] = standing{Issue: matched, Matched: true}
+				continue
+			}
+			if m, ok := issues.Duplicate(text, recent, near); ok {
+				draftNote = fmt.Sprintf("%s\n\nThis resembles #%d, closed within the last 30 days, which no longer stands for it.", note, m.Number)
+			}
 		}
 
 		i, err := s.createDraft(ctx, source, draftNote, d, parent)

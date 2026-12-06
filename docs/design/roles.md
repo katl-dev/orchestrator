@@ -10,7 +10,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | --- | --- | --- |
 | Implementer | WorkItem, once a plan is in force or for an issue the Designer drafted | A change with its summary, commit message, open risks and follow-ups, or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue the Designer did not draft ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical |
+| Planner | WorkItem, before the first implementer attempt on an issue the Designer did not draft, or after an accepted triage replan ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |
@@ -276,7 +276,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 | Designer | [Profiles](#profiles) | WorkItem, once the proposals are in and their spikes have merged | A documentation change and the tracker changes it makes, or `settled` with where the designs already decide it |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each |
 | Spike reviewer | [Profiles](#profiles), from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
-| Triager | [Profiles](#profiles) | WorkItem, when an attempt stops on a `prerequisite` or `design` need or a limit is spent | One of `retry`, `existing`, `task`, `design`, `maintainer`, with a draft or a statement |
+| Triager | [Profiles](#profiles) | WorkItem, when an attempt stops on a `prerequisite` or `design` need or a limit is spent | One of `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo` or `split`, with the fields required by the decision. Replans carry guidance, a replacement issue body and a disposition when a pull request is open |
 
 A role template also declares the paths its change may touch ([The format](#the-format)), which the runner checks before it commits; the Designer's and the Investigator's are the documentation. The Designer writes no code and runs no tests or builds: its job is the decision and the work it leaves, and the checks are code's. A template also says whether the role has its harness's web tools: every role that writes a change does, and the roles that judge one do not ([delivery.md](delivery.md#equipped-attempts)). The Investigator's template is the only one that also asks for the other harnesses' sign-ins and the scratch tokens, which [issues.md](issues.md#what-this-accepts) states as an accepted risk and no containment. Designs are written on the strongest profile because a wrong design costs every change built on it, and nothing reviews them after it ([issues.md](issues.md#design-issues)), so the cheaper proposers do the wide exploration and the Designer runs once. The Triager is a Decision with a fixed answer set and its own brief, listed separately because it reads the repository.
 
@@ -302,7 +302,7 @@ The correctness reviewers stop weighing duplication and treat this result as set
 | Role | Applied | How, or why not |
 | --- | --- | --- |
 | Architecture reviewer | Yes | The scout's report; its instances must lie within reported sites |
-| Planner | No | It plans before a head exists, so there is no scout report to give it; it searches the repository and the tracker itself |
+| Planner | No | It searches the repository and tracker itself. When it revises an earlier plan, its brief includes the earlier plan and the latest review of the recorded pull request |
 | Debugger | Yes, as already designed | The failure bundle is built without a model and the Log reader cuts large logs ([delivery.md](delivery.md#delivery-loop)) |
 | Implementers | Yes, as already designed | The context pack is built without a model |
 | Triager | Partly | Its brief holds the evidence and the nearest issues by the scorer. It still checks the claimed obstacle against the repository itself, because what to look for is not known until it reads the claim |
