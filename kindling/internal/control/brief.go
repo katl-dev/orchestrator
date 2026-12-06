@@ -175,6 +175,7 @@ Review pull request #%d, which implements this issue. /work holds its head
 the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
 	writePlan(&b, o.plan)
+	writeDrafts(&b, o.followUps, reviewDraftsNote)
 	if o.review == nil {
 		b.WriteString("\nThis is the first review of the pull request: report every blocking finding.\n")
 		return b.String(), nil
@@ -184,6 +185,7 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("What changed since then is in /launch/changes.patch.\n")
 	}
 	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
+	b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
 	writeReview(&b, o.review)
 	writeEarlierRounds(&b, o.reviews)
 	return b.String(), nil

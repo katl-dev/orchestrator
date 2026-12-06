@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -291,7 +292,7 @@ func TestRefusalsOfCarries(t *testing.T) {
 		{"nit is never refused", earlier, Finding{Severity: severityNit, Ground: "none", Carries: 9}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := refusals([]Finding{tc.finding}, tc.earlier)
+			got := refusals([]Finding{tc.finding}, tc.earlier, 3)
 			if (tc.want == "") != (len(got) == 0) || (tc.want != "" && !strings.HasPrefix(got[0], tc.want)) {
 				t.Errorf("refusals = %q, want %q", got, tc.want)
 			}
@@ -357,4 +358,159 @@ func mustJSON(v any) string {
 		panic(err)
 	}
 	return string(b)
+}
+
+// followUpAt is a follow-up finding that files the draft.
+func followUpAt(path string, line int, d draft) Finding {
+	return Finding{Path: path, Line: line, Severity: severityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
+}
+
+// nitAt is a nit whose draft is filled in, as a schema that requires every
+// property allows.
+func nitAt(path string, line int, d draft) Finding {
+	return Finding{Path: path, Line: line, Severity: severityNit, Ground: "none", Body: "nit", Draft: &d}
+}
+
+// followUpReviewFixture is reviewFixture with the limits that filing follow-ups
+// reads.
+func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fixture, string) {
+	t.Helper()
+	f, head := reviewFixture(t, h, earlier, "one/a/high")
+	f.s.cfg.Limits.ReviewFollowUps = 3
+	f.s.cfg.Limits.FiledDrafts = 20
+	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design"}
+	return f, head
+}
+
+// A review with follow-ups and no blocking finding is an approval, and a nit's
+// draft is dropped before the review is recorded. It rejects keeping the
+// reviewer's changes, which costs a fix round for work outside the issue, and
+// recording the draft of a nit, which a later merge could file.
+func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
+	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges,
+		followUpAt("a.go", 3, leaseDraft()),
+		nitAt("a.go", 4, tableDraft()),
+	)}}
+	f, head := followUpReviewFixture(t, h, false)
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove {
+		t.Fatalf("posted reviews %+v, want one approval", reviews)
+	}
+	if got := reviews[0].Findings; len(got) != 2 || got[0].Draft == nil || got[0].Draft.Key != "lease-parser" || got[1].Draft != nil {
+		t.Errorf("recorded findings %+v, want the follow-up's draft and none on the nit", got)
+	}
+	if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != outcomeApprove {
+		t.Errorf("reviewer ledger entries %+v, want one approve", attempts)
+	}
+	var comment string
+	for _, c := range f.state().Comments[70] {
+		comment = c.Body
+	}
+	if !strings.Contains(comment, "**follow-up** `a.go:3`") || !strings.Contains(comment, "Parse the lease file") || strings.Contains(comment, "Render the status table") {
+		t.Errorf("review comment does not show the follow-up and its issue, or shows the nit's:\n%s", comment)
+	}
+	if got := f.next(); got.kind == actImplement {
+		t.Errorf("next = %v (%s) after the approval of %s, want no fix", got.kind, got.reason, head)
+	}
+}
+
+// settle keeps the reviewer's verdict beside a blocking finding, never demotes a
+// follow-up, and drops the draft of every other finding.
+func TestSettleFollowUps(t *testing.T) {
+	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0)}}
+	added := map[string]map[int]bool{"a.go": {5: true}}
+	d := leaseDraft()
+
+	t.Run("a blocking finding beside a follow-up keeps changes", func(t *testing.T) {
+		got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{blockingAt("a.go", 5, groundRule, 0), followUpAt("a.go", 9, d)}}, earlier, added)
+		if got.Verdict != outcomeChanges || got.Findings[1].Draft == nil {
+			t.Errorf("settled %+v, want changes with the follow-up kept", got)
+		}
+	})
+
+	t.Run("a later round does not demote a follow-up on an unchanged line", func(t *testing.T) {
+		got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{followUpAt("a.go", 9, d)}}, earlier, added)
+		if f := got.Findings[0]; f.Severity != severityFollowUp || f.Demoted || got.Verdict != outcomeApprove {
+			t.Errorf("settled %+v, want a follow-up and an approval", got)
+		}
+	})
+
+	t.Run("a draft on a blocking finding is dropped", func(t *testing.T) {
+		b := blockingAt("a.go", 5, groundRule, 0)
+		b.Draft = &d
+		if got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{b}}, earlier, added); got.Findings[0].Draft != nil {
+			t.Errorf("settled %+v, want no draft on a blocking finding", got)
+		}
+	})
+}
+
+// A review over the cap, or one whose follow-up cannot be filed or repeats the
+// key of an author's follow-up, gets the repair turn. It rejects truncating,
+// accepting four, and finding the clash only at merge.
+func TestReviewFollowUpsRefusedGoBackInTheTurn(t *testing.T) {
+	extra := named(leaseDraft(), "extra-thing", "Extra")
+	three := []Finding{followUpAt("a.go", 1, leaseDraft()), followUpAt("a.go", 2, tableDraft()), followUpAt("a.go", 3, budgetDraft())}
+	four := append(slices.Clone(three), followUpAt("a.go", 4, extra))
+
+	t.Run("over the cap", func(t *testing.T) {
+		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, four...), reviewResultJSON(outcomeApprove, three...)}}
+		f, _ := followUpReviewFixture(t, h, false)
+
+		if err := f.runReview(); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "the limit is 3") {
+			t.Fatalf("%d runs; the repair brief must name the limit:\n%s", len(h.specs), h.specs[len(h.specs)-1].Brief)
+		}
+		if reviews := f.postedReviews(); len(reviews) != 1 || len(followUpDrafts(reviews[0].Findings)) != 3 {
+			t.Errorf("posted reviews %+v, want one with three follow-ups", reviews)
+		}
+	})
+
+	t.Run("a draft that cannot be filed", func(t *testing.T) {
+		bad := leaseDraft()
+		bad.Body = ""
+		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, bad)), reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, leaseDraft()))}}
+		f, _ := followUpReviewFixture(t, h, false)
+
+		if err := f.runReview(); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "body") {
+			t.Errorf("%d runs; the repair brief must name the body", len(h.specs))
+		}
+		if reviews := f.postedReviews(); len(reviews) != 1 {
+			t.Errorf("posted reviews %+v, want the repaired one", reviews)
+		}
+	})
+
+	t.Run("the key of an author's follow-up", func(t *testing.T) {
+		clash := followUpAt("a.go", 1, leaseDraft())
+		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, clash), reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))}}
+		f, _ := followUpReviewFixture(t, h, false)
+		started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+		f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started})
+		f.postDrafts(started, leaseDraft())
+
+		if err := f.runReview(); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, `"lease-parser" reuses the key`) {
+			t.Fatalf("%d runs; the repair brief must name the reused key", len(h.specs))
+		}
+		if !strings.Contains(h.specs[0].Brief, "Parse the lease file") {
+			t.Errorf("the first brief does not list the author's follow-up:\n%s", h.specs[0].Brief)
+		}
+		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Findings[0].Draft.Key != "status-table" {
+			t.Errorf("posted reviews %+v, want the repaired one", reviews)
+		}
+	})
 }

@@ -192,7 +192,7 @@ func filing(o observed) action {
 		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are not on the issue", o.pr.Number)
 		return escalation(causeDrafts, reason, reason)
 	}
-	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.authorDrafts()))}
+	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.mergedDrafts()))}
 }
 
 // authorDrafts returns the drafts in force: a design's, or the follow-ups of any
@@ -490,4 +490,13 @@ func fixChecks(o observed, limits config.Limits, head string) action {
 		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actFix, reason: "CI failed on design head " + shortSHA(head), fix: &fixInput{head: head, ci: o.ciFailed}}
+}
+
+// mergedDrafts returns the drafts filed when the pull request merged: a
+// design's, or the author's follow-ups and the last review of the merged head's.
+func (o observed) mergedDrafts() []draft {
+	if o.design() {
+		return o.authorDrafts()
+	}
+	return joinDrafts(o.followUps, reviewFollowUps(o))
 }

@@ -355,3 +355,148 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 		})
 	}
 }
+
+// postReview posts a review of head by the fixture's reviewer on the pull request.
+func (f *fixture) postReview(head string, findings ...Finding) {
+	f.t.Helper()
+	body, err := renderReview(Review{Head: head, Verdict: outcomeApprove, Profile: "codex/sol/medium", Findings: findings})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.comment(70, "me", body) })
+}
+
+// mergedWithAuthorFollowUp makes issue 7 a task under epic 40 whose pull request
+// merged at head h1 after an implementer attempt with one follow-up.
+func mergedWithAuthorFollowUp(t *testing.T) *fixture {
+	t.Helper()
+	f := newFiling(t)
+	f.addEpic(40)
+	f.edit(func(st *ghState) {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.Ref, pr.Head.SHA = branchName(7), "h1"
+		st.PR, st.Parent = pr, 40
+	})
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	f.record(Attempt{Role: config.RoleImplementer, Profile: "claude/sonnet/medium", Outcome: outcomeDone, Head: "h1", Started: started})
+	f.postDrafts(started, leaseDraft())
+	return f
+}
+
+// Wrong implementations: filing the nit, filing the review's follow-ups apart
+// from the author's or twice, and filing on an unmerged close.
+func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
+	t.Run("merged", func(t *testing.T) {
+		f := mergedWithAuthorFollowUp(t)
+		f.postReview("h1", followUpAt("a.go", 3, tableDraft()), nitAt("a.go", 4, budgetDraft()))
+
+		// The first pass files the issues, then fails reading the parents back, so
+		// the repeats must find what it filed instead of filing again.
+		f.edit(func(st *ghState) { st.HideParent = 40 })
+		if err := f.reconcile(); err == nil {
+			t.Fatal("reconcile succeeded though no parent could be read back")
+		}
+		f.edit(func(st *ghState) { st.HideParent = 0 })
+		f.must()
+		f.must()
+
+		created := f.created()
+		if len(created) != 2 {
+			t.Fatalf("%d issues filed: %+v, want the author's and the review's", len(created), created)
+		}
+		for _, i := range created {
+			if o, err := f.s.originOf(i); err != nil || o == nil || o.For != 70 {
+				t.Errorf("#%d origin %+v, %v; want one for the pull request, 70", i.Number, o, err)
+			}
+			if p := f.parentOf(i.Number); p != 40 {
+				t.Errorf("#%d has parent %d, want 40", i.Number, p)
+			}
+			// A pass that did not find the issue it filed matches it as a duplicate and
+			// comments there.
+			if c := f.commentsOn(i.Number, ""); len(c) != 0 {
+				t.Errorf("#%d has %d comments, want none from repeated passes", i.Number, len(c))
+			}
+		}
+		if titles := []string{created[0].Title, created[1].Title}; !slices.Contains(titles, "Parse the lease file") || !slices.Contains(titles, "Render the status table") {
+			t.Errorf("filed %q, want the author's follow-up and the review's", titles)
+		}
+		if got := f.writes("PATCH issues/7"); got != 1 {
+			t.Errorf("%d close writes, want 1", got)
+		}
+		if got := len(f.commentsOn(7, markerPrefix(kindClosing))); got != 1 {
+			t.Errorf("%d closing comments, want 1", got)
+		}
+	})
+
+	t.Run("closed unmerged", func(t *testing.T) {
+		f := mergedWithAuthorFollowUp(t)
+		f.postReview("h1", followUpAt("a.go", 3, tableDraft()))
+		f.edit(func(st *ghState) { st.PR.Merged = false })
+
+		f.must()
+
+		if len(f.created()) != 0 || f.state().Issue.State != "open" {
+			t.Errorf("%d filed, issue %s; want none filed and the issue open", len(f.created()), f.state().Issue.State)
+		}
+	})
+}
+
+// Wrong implementations: the union of the reviews' follow-ups, and the last
+// review whatever its head.
+func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
+	x, y, z := named(leaseDraft(), "x", "X"), named(tableDraft(), "y", "Y"), named(budgetDraft(), "z", "Z")
+	review := func(head string, d draft) Review {
+		return Review{Head: head, Findings: []Finding{followUpAt("a.go", 1, d)}}
+	}
+	merged := func(head string) observed {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.SHA = head
+		return observed{pr: pr}
+	}
+	keys := func(o observed) []string {
+		var k []string
+		for _, d := range reviewFollowUps(o) {
+			k = append(k, d.Key)
+		}
+		return k
+	}
+
+	tests := []struct {
+		name    string
+		reviews []Review
+		head    string
+		want    []string
+	}{
+		{"the last of the merged head", []Review{review("h0", x), review("h1", y), review("h1", z)}, "h1", []string{"z"}},
+		{"reviews of an earlier head only", []Review{review("h1", y)}, "h2", nil},
+		{"a review carried to the merged head", []Review{review("h0", x), review("h1", y)}, "h1", []string{"y"}},
+		{"no review", nil, "h1", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := merged(tt.head)
+			o.reviews = tt.reviews
+			if got := keys(o); !slices.Equal(got, tt.want) {
+				t.Errorf("filed %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("filed from the comments of a merged pull request", func(t *testing.T) {
+		f := mergedWithAuthorFollowUp(t)
+		f.postReview("h0", followUpAt("a.go", 1, x))
+		f.postReview("h1", followUpAt("a.go", 1, y))
+		f.postReview("h1", followUpAt("a.go", 1, z))
+
+		f.must()
+
+		var got []string
+		for _, i := range f.created() {
+			got = append(got, i.Title)
+		}
+		slices.Sort(got)
+		if want := []string{"Parse the lease file", "Z"}; !slices.Equal(got, want) {
+			t.Errorf("filed %q, want %q", got, want)
+		}
+	})
+}
