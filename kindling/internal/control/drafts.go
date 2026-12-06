@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
 // attemptDrafts holds the drafts of one author attempt, identified by Started.
@@ -18,7 +20,7 @@ type attemptDrafts struct {
 
 func renderDrafts(role string, d attemptDrafts) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Kindling drafts** from the %s attempt of %s. Kindling files them once the pull request merges, then closes this issue.\n\n", role, d.Started.UTC().Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, "**Kindling drafts** from the %s attempt of %s. Kindling files the drafts of the merged change before closing this issue.\n\n", role, d.Started.UTC().Format("2006-01-02 15:04"))
 	if len(d.Drafts) == 0 {
 		b.WriteString("The attempt creates no issues.\n")
 	}
@@ -77,6 +79,40 @@ func (d issueDocument) followUpsInForce() []draft {
 		}
 	}
 	return joinDrafts(sets...)
+}
+
+// mergedAuthorDrafts selects the change that reached the merged source head.
+func (d issueDocument) mergedAuthorDrafts(head, role string) (design *attemptDrafts, followUps, unassigned []draft) {
+	author, rewrites := d.Ledger.authorship(head, role, true)
+	if author == nil {
+		if role == config.RoleDesigner {
+			return nil, nil, nil
+		}
+		for _, a := range d.Ledger.Attempts {
+			if authored(a, role) || a.Role == config.RoleFixer {
+				if found := d.draftsFor(a.Started); found != nil {
+					unassigned = append(unassigned, found.Drafts...)
+				}
+			}
+		}
+		return nil, nil, unassigned
+	}
+	found := d.draftsFor(author.Started)
+	if role == config.RoleDesigner {
+		return found, nil, nil
+	}
+	var sets [][]draft
+	if found != nil {
+		sets = append(sets, found.Drafts)
+	}
+	for _, a := range rewrites {
+		if a.Role == config.RoleFixer {
+			if found := d.draftsFor(a.Started); found != nil {
+				sets = append(sets, found.Drafts)
+			}
+		}
+	}
+	return nil, joinDrafts(sets...), nil
 }
 
 // joinDrafts concatenates sets of drafts into one batch. The indexes of a draft
@@ -156,6 +192,17 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 		return s.handOver(ctx, o, fixedStatement(causeDrafts, r.Error()))
 	} else if err != nil {
 		return err
+	}
+
+	if len(o.unassignedDrafts) > 0 && !slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.Outcome == outcomeReleased && a.Head == o.pr.Head.SHA
+	}) {
+		var facts strings.Builder
+		fmt.Fprintf(&facts, "No recorded author wrote the merged head %s. These drafts may still need filing:\n", shortSHA(o.pr.Head.SHA))
+		for _, d := range o.unassignedDrafts {
+			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
+		}
+		return s.handOver(ctx, o, fixedStatement(causeUnassignedDrafts, facts.String()))
 	}
 
 	var b strings.Builder

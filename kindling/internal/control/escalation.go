@@ -6,50 +6,73 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// handOver makes the issue Action needed: it posts the statement, adds the
-// label and records the hold, in that order. A repeat finds the comment by the
-// ledger entry that raised it, the label is already set, and the entry is
-// written only if the ledger does not end with one. A crash after the label
-// leaves recordHold to write the entry.
+// handOver records the statement and its hold before either GitHub write.
 func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error {
 	n := o.issue.Number
-	doc, err := s.store.load(n)
-	if err != nil || doc.Ledger.escalated() {
-		return err
-	}
-	var raisedBy Attempt
-	if last := doc.Ledger.last(); last != nil {
-		raisedBy = *last
-	}
-	st.Raised = raisedBy.Started
-	if doc.statement(st.Raised) == nil {
-		if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
+	if err := s.store.edit(n, func(d *issueDocument) {
+		if d.Ledger.escalated() || d.Ledger.raised() {
+			return
+		}
+		var raisedBy Attempt
+		if last := d.Ledger.last(); last != nil {
+			raisedBy = *last
+		}
+		st.Raised = raisedBy.Started
+		if saved := d.statement(st.Raised); saved != nil {
+			// A statement from an interrupted handoff already owns this key.
+			st = *saved
+		} else {
 			addRecord(&d.Statements, st, n, keyMarker(kindStatement, timeKey(st.Raised)),
 				renderStatement(st, raisedBy, o.pr, s.evidence(o)))
-		}); err != nil {
-			return err
 		}
-		doc, err = s.store.load(n)
-		if err != nil {
-			return err
+		hold := Attempt{
+			Role: "kindling", Outcome: outcomeRaised, Statement: &st, Started: time.Now(),
+			RetireStuck: o.issue.HasLabel(labelStuck),
 		}
-	}
-	posted := doc.statement(st.Raised)
-
-	s.log.Warn("action needed", "issue", n, "cause", posted.Cause, "summary", posted.Summary)
-	if err := s.gh.AddLabel(ctx, n, labelActionNeeded); err != nil {
+		if o.pr != nil && o.pr.Merged {
+			hold.Head = o.pr.Head.SHA
+		}
+		d.Ledger.Attempts = append(d.Ledger.Attempts, hold)
+	}); err != nil {
 		return err
 	}
-	// Only the upgrade rule leads here with the retired label, which the new
-	// one now replaces.
-	if o.issue.HasLabel(labelStuck) {
-		if err := s.gh.RemoveLabel(ctx, n, labelStuck); err != nil {
+	return s.finishHold(ctx, o.issue)
+}
+
+// finishHold resumes from the statement's marker and the observed label. The
+// held row is durable before cleanup of the retired label can fail.
+func (s *Kindling) finishHold(ctx context.Context, issue github.Issue) error {
+	n := issue.Number
+	doc, err := s.store.load(n)
+	if err != nil || !doc.Ledger.raised() {
+		return err
+	}
+	if err := s.publishPending(ctx, n); err != nil {
+		return err
+	}
+	if !issue.HasLabel(labelActionNeeded) {
+		if err := s.gh.AddLabel(ctx, n, labelActionNeeded); err != nil {
 			return err
 		}
 	}
-	return s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeEscalated, Statement: posted, Started: time.Now()})
+	if err := s.store.edit(n, func(d *issueDocument) {
+		hold := d.Ledger.last()
+		hold.Outcome = outcomeEscalated
+		hold.Statement = d.statement(hold.Statement.Raised)
+		d.showLedger(n)
+	}); err != nil {
+		return err
+	}
+	st := doc.Ledger.last().Statement
+	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
+	if err := s.clearRetiredHold(ctx, issue, doc.Ledger); err != nil {
+		return err
+	}
+	return s.publishPending(ctx, n)
 }
 
 // recordHold completes the ledger of an issue that carries the label: with the
@@ -80,20 +103,33 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 		return err
 	}
 	l := doc.Ledger
-	// A crash between adding the label and removing the retired one leaves
-	// both; the hold just released stood for the retired one too.
-	st := l.last().Statement
-	before := Ledger{Attempts: l.Attempts[:len(l.Attempts)-1]}
-	if o.issue.HasLabel(labelStuck) && (st != nil && st.Cause == causeUpgrade || before.derivedHold()) {
-		if err := s.gh.RemoveLabel(ctx, n, labelStuck); err != nil {
-			return err
-		}
+	if err := s.clearRetiredHold(ctx, o.issue, l); err != nil {
+		return err
 	}
-	if err := s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeReleased, Started: time.Now()}); err != nil {
+	st := l.last().Statement
+	released := Attempt{Role: "kindling", Outcome: outcomeReleased, Started: time.Now()}
+	if st != nil && st.Cause == causeUnassignedDrafts {
+		released.Head = l.last().Head
+	}
+	if err := s.appendAttempt(ctx, n, released); err != nil {
 		return err
 	}
 	s.log.Info("released", "issue", n)
 	s.queue.add(n)
+	return nil
+}
+
+// Both labels can survive an interrupted upgrade. Retrying checks the retired
+// label and uses the hold to distinguish an upgrade from a hand-applied hold.
+func (s *Kindling) clearRetiredHold(ctx context.Context, issue github.Issue, l Ledger) error {
+	if !issue.HasLabel(labelStuck) {
+		return nil
+	}
+	hold := l.last()
+	before := Ledger{Attempts: l.Attempts[:len(l.Attempts)-1]}
+	if hold.RetireStuck || hold.Statement != nil && hold.Statement.Cause == causeUpgrade || before.derivedHold() {
+		return s.gh.RemoveLabel(ctx, issue.Number, labelStuck)
+	}
 	return nil
 }
 

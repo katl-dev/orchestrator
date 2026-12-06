@@ -358,8 +358,13 @@ func (s *Kindling) resync(ctx context.Context) {
 			blockedBy[i.Number] = append(blockedBy[i.Number], b.Number)
 		}
 		if idleUntilUnblocked(i, withPR[i.Number], inherited) {
-			s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf))
-			continue
+			doc, err := s.store.load(i.Number)
+			if err != nil {
+				s.log.Error("read issue state", "issue", i.Number, "err", err)
+			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf))
+				continue
+			}
 		}
 		ready = append(ready, i)
 	}
@@ -577,10 +582,43 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	s.mu.Unlock()
 
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if err != nil {
+		return err
+	}
+	doc, err := s.store.load(n)
+	if err != nil {
+		return err
+	}
+	if doc.Push != nil {
+		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
+		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
+		if err := s.settlePush(n, landed); err != nil {
+			return err
+		}
+		doc, err = s.store.load(n)
+		if err != nil {
+			return err
+		}
+	}
+	if v.Issue.State == "open" {
+		if doc.Ledger.raised() {
+			return s.finishHold(ctx, v.Issue)
+		}
+		if doc.Ledger.escalated() && v.Issue.HasLabel(labelActionNeeded) {
+			if err := s.clearRetiredHold(ctx, v.Issue, doc.Ledger); err != nil {
+				return err
+			}
+		}
+	}
 	if err := s.publishPending(ctx, n); err != nil {
 		return err
 	}
-	o, err := s.observe(ctx, n)
+	doc, err = s.store.load(n)
+	if err != nil {
+		return err
+	}
+	o, err := s.observeIssue(ctx, v, doc)
 	if err != nil {
 		return err
 	}
@@ -848,20 +886,23 @@ func (s *Kindling) requeueWaitingLocked() {
 
 // observe reads everything derive needs from GitHub and one local issue snapshot.
 func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
-	var o observed
 	v, err := s.gh.Observe(ctx, n, branchName(n))
 	if err != nil {
-		return o, err
-	}
-	o.issue, o.branchHead = v.Issue, v.BranchHead
-	o.author = config.RoleImplementer
-	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
-		o.author = config.RoleDesigner
+		return observed{}, err
 	}
 	doc, err := s.store.load(n)
 	if err != nil {
-		return o, err
+		return observed{}, err
 	}
+	return s.observeIssue(ctx, v, doc)
+}
+
+func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
+	o := observed{issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer}
+	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
+		o.author = config.RoleDesigner
+	}
+	var err error
 	o.ledger = doc.Ledger
 	var planned *Attempt
 	o.replan, planned = o.ledger.replan()
@@ -872,12 +913,15 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		o.plan = doc.latestPlan(planned.Started)
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
-	if o.design() {
+	pr := v.PR
+	switch {
+	case pr != nil && pr.Merged:
+		o.drafts, o.followUps, o.unassignedDrafts = doc.mergedAuthorDrafts(pr.Head.SHA, o.authorRole())
+	case o.design():
 		o.drafts = doc.draftsInForce()
-	} else if !o.applyingPlan() {
+	case !o.applyingPlan():
 		o.followUps = doc.followUpsInForce()
 	}
-	pr := v.PR
 	if pr == nil || !pr.Merged {
 		for _, b := range v.Blockers {
 			o.blockedBy = append(o.blockedBy, b.Number)
@@ -909,11 +953,9 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, nil
 	}
 	o.pr = pr
-	if !o.applyingPlan() {
-		for _, review := range records.Reviews {
-			if review.Value.PlanStarted.Equal(o.planScope()) {
-				o.reviews = append(o.reviews, review.Value)
-			}
+	for _, review := range records.Reviews {
+		if pr.Merged || !o.applyingPlan() && review.Value.PlanStarted.Equal(o.planScope()) {
+			o.reviews = append(o.reviews, review.Value)
 		}
 	}
 	if len(o.reviews) > 0 {
@@ -1124,30 +1166,11 @@ func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
 	})
 }
 
-// push replaces expected on the issue's branch with head. writer is the
-// profile whose model wrote that commit, or empty when no model did. It is
-// recorded first: a crash after the push must not leave the head looking like
-// one no model wrote. A repeat sets the same record again, and a record of a
-// commit that was never pushed is never read.
-func (s *Kindling) push(ctx context.Context, n int, dir, expected, head, writer string) error {
-	if writer != "" {
-		if err := s.editLedger(ctx, n, func(l *Ledger) {
-			if l.Writers == nil {
-				l.Writers = map[string]string{}
-			}
-			l.Writers[head] = writer
-		}); err != nil {
-			return err
-		}
-	}
-	return s.ws.push(ctx, dir, branchName(n), expected, head)
-}
-
 // editLedger applies an edit to the latest issue document before displaying it.
 func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) error {
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		edit(&d.Ledger)
-		setDisplay(&d.LedgerDisplay, n, keyMarker(kindLedger, "ledger"), renderLedger(d.Ledger))
+		d.showLedger(n)
 	})
 }
 

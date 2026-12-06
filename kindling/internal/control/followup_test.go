@@ -267,6 +267,88 @@ func TestOnlyTheFollowUpsInForceAreFiled(t *testing.T) {
 	}
 }
 
+// The merged head selects one rewrite chain. A newer implementer, a
+// disconnected fixer, or an unchanged plan application cannot replace it.
+func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
+	f := newFiling(t)
+	at := func(h int) time.Time { return time.Date(2026, 12, 5, h, 0, 0, 0, time.UTC) }
+	mergedDesign(f,
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "authored", Started: at(9)},
+		Attempt{Role: "kindling", Outcome: outcomeRebased, From: "authored", Head: "rebased"},
+		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "rebased", Head: "fixed", Started: at(10)},
+		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "unrelated", Head: "other-fix", Started: at(11)},
+		Attempt{Role: config.RoleFixer, Outcome: outcomeDone, From: "fixed", Head: "h1", Started: at(12)},
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Unchanged: true, Started: at(13)},
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "newer", Started: at(14)},
+	)
+	a, b, c := leaseDraft(), tableDraft(), budgetDraft()
+	d := named(leaseDraft(), "renew-leases", "Renew expiring leases")
+	d.Body = formBody("Extend leases that are still used.", "a used lease gets extended before it expires.")
+	d.After = []int{1}
+	f.postDrafts(at(9), a)
+	f.postDrafts(at(10), b)
+	f.postDrafts(at(11), named(a, "other-fix", "Disconnected fix"))
+	f.postDrafts(at(12), c, d)
+	f.postDrafts(at(13), named(b, "plan-only", "Unchanged plan application"))
+	f.postDrafts(at(14), named(c, "later-change", "Later change"))
+
+	f.must()
+	f.must()
+
+	var titles []string
+	for _, issue := range f.created() {
+		titles = append(titles, issue.Title)
+	}
+	if !slices.Equal(titles, []string{a.Title, b.Title, c.Title, d.Title}) ||
+		!slices.Equal(f.state().Edges[103], []int{102}) || f.state().Issue.State != "closed" {
+		t.Fatalf("filed %q, dependencies %v, source %s", titles, f.state().Edges, f.state().Issue.State)
+	}
+}
+
+// An unrecorded ordinary head can file its own review even while a
+// replacement plan is pending. A release only acknowledges unassigned drafts
+// for that head and cannot file them or file the review a second time.
+func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
+	for _, name := range []string{"no earlier follow-ups", "earlier follow-ups"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+			mergedDesign(f,
+				Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "older", Started: started},
+				Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRedo}},
+				Attempt{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{}},
+			)
+			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))
+			f.postReview("later", followUpAt("b.go", 1, budgetDraft()))
+			hasDrafts := name == "earlier follow-ups"
+			if hasDrafts {
+				f.postDrafts(started, leaseDraft())
+			}
+
+			f.must()
+			f.must()
+			if filed := f.created(); len(filed) != 1 || filed[0].Title != tableDraft().Title {
+				t.Fatalf("filed %+v, want only the review of the merged head", filed)
+			}
+			if hasDrafts {
+				st := f.state()
+				if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.State != "open" ||
+					len(f.statements()) != 1 || !strings.Contains(f.statements()[0], leaseDraft().Key) {
+					t.Fatalf("unassigned follow-up was not handed over: %q", st.Writes)
+				}
+				f.removeLabel(labelActionNeeded)
+				f.must()
+				f.must()
+				f.must()
+			}
+			if st := f.state(); st.Issue.State != "closed" || st.Issue.HasLabel(labelActionNeeded) ||
+				f.writes("POST issues") != 1 || f.writes("PATCH issues/7") != 1 {
+				t.Fatalf("issue did not close after filing the review once: %q", st.Writes)
+			}
+		})
+	}
+}
+
 // Wrong implementation: validating a fixer's drafts without the set they join,
 // which would be refused only at merge.
 func TestFixerMayNotReuseAKeyInForce(t *testing.T) {

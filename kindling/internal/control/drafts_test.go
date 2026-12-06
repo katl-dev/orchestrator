@@ -157,6 +157,113 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 	}
 }
 
+// This rejects recording after the push, posting a pending attempt's drafts,
+// and recovery that only checks the branch when the PR has already merged.
+func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		land, mergedOnly bool
+	}{
+		{name: "before the remote write"},
+		{name: "after the remote write", land: true},
+		{name: "merged PR after branch deletion", land: true, mergedOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := leaseDraft()
+			f, h := newDesign(t, designResult(t, want))
+			f.initStore()
+			f.addEpic(40)
+			f.edit(func(st *ghState) { st.Parent, st.TrackPR = 40, true })
+			path := f.interruptPush(tc.land)
+			if err := f.runAuthor(); err == nil {
+				t.Fatal("interrupted push returned success")
+			}
+			var before issueDocument
+			if err := readStoreJSON(path, &before); err != nil {
+				t.Fatal(err)
+			}
+			a := before.Ledger.last()
+			if a == nil || a.Outcome != outcomePushing || a.Head == "" || a.Profile != "two/c/low" {
+				t.Fatalf("attempt at the push boundary = %+v", a)
+			}
+			if writer := before.Ledger.writer(a.Head); writer == nil || *writer != "two/c/low" {
+				t.Fatalf("no recorded writer for the staged head %s", a.Head)
+			}
+			drafts := before.draftsFor(a.Started)
+			if drafts == nil || len(drafts.Drafts) != 1 || drafts.Drafts[0].Key != want.Key {
+				t.Fatalf("drafts at the push boundary = %+v", drafts)
+			}
+			if branchPushed(f) != tc.land || len(f.commentsOn(7, markerPrefix(kindDrafts))) != 0 {
+				t.Fatalf("unexpected branch or draft display after the interrupted push")
+			}
+
+			markMerged := func() {
+				f.edit(func(st *ghState) {
+					pr := &github.PR{Number: 70, State: "closed", Merged: true}
+					pr.Head.Ref, pr.Head.SHA = branchName(7), a.Head
+					st.PR = pr
+				})
+			}
+			if tc.land && f.repo.run(f.repo.origin, "rev-parse", branchName(7)) != a.Head {
+				t.Fatal("remote ref differs from the staged head")
+			}
+			if tc.mergedOnly {
+				markMerged()
+				f.repo.run(f.repo.origin, "branch", "-D", branchName(7))
+			} else if !tc.land {
+				f.edit(func(st *ghState) {
+					st.Blockers = []github.Issue{{Number: 40, State: "open"}}
+				})
+			}
+
+			f.reopenStore()
+			f.must()
+			if tc.land && !tc.mergedOnly {
+				if pr := f.state().PR; pr == nil || pr.Head.SHA != a.Head {
+					t.Fatalf("recovery did not open a pull request at the settled head: %+v", pr)
+				}
+				markMerged()
+			}
+			f.must()
+			f.must()
+			if h.calls != 1 {
+				t.Fatalf("author ran %d times", h.calls)
+			}
+			got := f.lastAttempt(config.RoleDesigner)
+			posted := len(f.commentsOn(7, markerPrefix(kindDrafts)))
+			filed := f.created()
+			if tc.land {
+				if got.Outcome != outcomeDone || posted != 1 || len(filed) != 1 ||
+					filed[0].Title != want.Title || f.state().Issue.State != "closed" {
+					t.Fatalf("landed push settled as %s with %d displays, filed %+v, issue %s",
+						got.Outcome, posted, filed, f.state().Issue.State)
+				}
+			} else if got.Outcome != outcomeFailed || got.Head != a.Head || posted != 0 ||
+				len(filed) != 0 || f.state().Issue.State != "open" {
+				t.Fatalf("missed push settled as %+v with %d displays, filed %+v, issue %s",
+					got, posted, filed, f.state().Issue.State)
+			}
+		})
+	}
+}
+
+// A newer unrecorded merge must not pick up an older design's valid drafts.
+func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	a := designed(outcomeDone, "older")
+	a.Started = time.Now()
+	mergedDesign(f, a)
+	f.postDrafts(a.Started, leaseDraft())
+	f.seed(func(d *issueDocument) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
+
+	f.must()
+	f.must()
+	if len(f.created()) != 0 || len(f.statements()) != 1 ||
+		!f.state().Issue.HasLabel(labelActionNeeded) || f.state().Issue.State != "open" {
+		t.Fatalf("unrecorded design merge: writes %q, ledger %q", f.state().Writes, f.outcomes())
+	}
+}
+
 // Wrong implementation: validating the drafts only when filing, after the
 // design has merged, so that a design whose drafts cannot be filed is pushed.
 func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
