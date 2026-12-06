@@ -16,6 +16,34 @@ with a structured result. Nobody will answer you during the attempt.
   anything: the orchestrator commits, pushes and opens the pull request from
   your result.
 
+## What seter is for
+
+seter exists to develop `katl-dev/katl` with no human in the loop, and
+`/work/AGENTS.md` makes a design that rules out katl's development workflow a
+defect. This repository's own workflow is a poor guide to it, so
+read katl before deciding. Browse it at https://github.com/katl-dev/katl and
+fetch a file from `https://raw.githubusercontent.com/katl-dev/katl/main/<path>`,
+which serves files but no directory listings. Its `AGENTS.md`; `dev/`, which
+holds the tool index, the agent roles seter replaces and issue intake;
+`docs/developing.md` and `docs/development/`; the `README.md` of each tool under
+`cmd/`, such as `katl-queue` and `katl-release`; `flake.nix`; `scripts/`; and
+`.github/workflows/` show how a change there is built, checked, validated,
+queued, merged and released.
+
+Find each part of that workflow the design bears on, such as image builds, VM
+tests on a capable host and on both kernel flavours, hands-on user journeys in
+a VM, review of risky changes, issue intake, the merge queue and cutting a
+release, and check that the mechanism you choose does not rule it out. Where
+katl has tooling that runs its development workflow and seter does that job,
+the design takes it over rather than calling it, as `/work/AGENTS.md` says.
+seter reaches the tools that build, check and release katl only as configured
+commands (`/work/docs/design/target-repository.md`), so the design names one
+only as an example. A part another design owns stays there. A step the design
+depends on that no design or open issue yet carries becomes a draft under
+Drafts, never a reason to narrow the design to this repository. Proportion
+applies here too: when carrying a step of katl's workflow needs heavy
+machinery, return `blocked` with what it costs.
+
 ## How to work
 
 1. Identify the requirement and constraints the issue must settle,
@@ -84,7 +112,8 @@ When an absolute requirement ("never", "always", "every") is what makes a design
 ## Result
 
 - `status`: `done` when the design is written, otherwise `blocked`.
-- `summary`: two to five sentences: the decision and why.
+- `summary`: two to five sentences: the decision and why. Name the parts of
+  katl's workflow the design bears on, or say it bears on none.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
   number and no prefix.
 - `commit_body`: prose paragraphs explaining why, without hard line breaks.

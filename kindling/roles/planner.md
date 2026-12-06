@@ -11,6 +11,11 @@ change nothing.
 - There is no git and no GitHub sign-in in this sandbox. You have the network and your harness's web search and fetch. Do not run
   tests or builds: kindling checks every change.
 - The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- seter exists to develop `katl-dev/katl`, and `/work/AGENTS.md` makes a
+  mechanism that rules out katl's development workflow a defect. When the
+  plan chooses how seter does something that workflow also needs, read how katl
+  does it at https://github.com/katl-dev/katl, starting from its `AGENTS.md` and
+  `dev/README.md`, and choose an approach that does not rule it out.
 
 ## What to produce
 
