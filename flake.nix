@@ -1,5 +1,5 @@
 {
-  description = "katl-orchestrator development shell";
+  description = "seter development shell and control plane image";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -11,21 +11,55 @@
         "aarch64-linux"
       ];
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      imageTools =
+        pkgs: with pkgs; [
+          gnutar
+          umoci
+        ];
     in
     {
+      packages = forSystems (
+        pkgs:
+        let
+          controlPlane = pkgs.buildGoModule {
+            pname = "seter-control-plane";
+            version = "0";
+            src = pkgs.lib.cleanSource ./.;
+            subPackages = [ "cmd/seter-control-plane" ];
+            vendorHash = "sha256-W3yq3v9VeIL99kpeAzBdDGNxC5wkC/iDnz0+B5EdzoE=";
+            env.CGO_ENABLED = 0;
+            GOFLAGS = [ "-buildvcs=false" ];
+            doCheck = false;
+          };
+        in
+        {
+          seter-control-plane-image =
+            pkgs.runCommand "seter-control-plane-image" { nativeBuildInputs = imageTools pkgs; }
+              ''
+                bash ${./scripts/build-control-plane-image} \
+                  ${controlPlane}/bin/seter-control-plane ${pkgs.stdenv.hostPlatform.go.GOARCH} "$out"
+              '';
+        }
+      );
+
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [
-            git
-            go
-            gofumpt
-            golangci-lint
-            lychee
-            nixfmt
-            protobuf
-            protoc-gen-go
-            protoc-gen-go-grpc
-          ];
+          packages =
+            imageTools pkgs
+            ++ (with pkgs; [
+              git
+              go
+              gofumpt
+              golangci-lint
+              gzip
+              jq
+              lychee
+              nixfmt
+              protobuf
+              protoc-gen-go
+              protoc-gen-go-grpc
+              skopeo
+            ]);
         };
       });
     };
