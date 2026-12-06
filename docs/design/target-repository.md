@@ -2,7 +2,7 @@
 
 Status: draft · Part of [katl-orchestrator](../north-star.md)
 
-The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. Everything below is proposed, except where a paragraph marks kindling's established behaviour.
+The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. Everything below is proposed.
 
 ## Requirement
 
@@ -18,7 +18,7 @@ What stays the orchestrator's own and is therefore not in the contract: the issu
 | --- | --- |
 | Built-in support per language: a Go adapter that runs `go list` and parses `go test -json` | Rejected. The orchestrator would grow code for each language a target uses, and katl's checks are more than its Go tests (mkosi images, VM tests, linters). |
 | Commands whose free-text output the runner parses, or the log reader role summarises | Rejected. Parsing would be target-specific code here, and a model call per report is spend the target's own tools can avoid by emitting a document. |
-| Commands in the maintainer's deployment configuration, as kindling's `[commands]` | Rejected for the orchestrator. The commands change with the repository's code, so they belong in it, versioned and reviewed with it. Kindling keeps its own (below). |
+| Commands in the maintainer's deployment configuration | Rejected. The commands change with the repository's code, so they belong in it, versioned and reviewed with it. |
 | A file in the target repository read at the work item's commit | Rejected. A pull request could then choose which program runs where, including where it has device access. |
 | A file read from the default branch that maps each operation to a command, which runs in a sandbox the orchestrator assigns to the operation and returns a document against the orchestrator's schema | Chosen. |
 
@@ -41,7 +41,7 @@ systems = ["x86_64-linux"]         # Nix systems the shell is declared for; abse
 cache_variable = "KATL_DEV_CACHE"  # the one variable that points the repository's tools at a cache root; set to /cache
 paths = ["/dev/kvm"]               # nothing by default; see Gates
 
-# Run with network, at the work item's commit (established in kindling).
+# Run with network, at the work item's commit.
 [commands]
 prepare = ["go", "mod", "download"]
 refresh = ["go", "mod", "tidy"]
@@ -118,8 +118,6 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `journeys.up` | After `build` | Trusted checkout | Host | Identifier, artifacts, setup | VMs and tools | No journeys |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host | The live identifiers | Exit status | No journeys |
 
-`prepare`, `refresh`, `fix` and `check` are the operations kindling runs from its own configuration ([Kindling](#kindling)).
-
 ### Context files
 
 Input: `{"paths": ["issues/score.go", "..."]}`, paths relative to the repository root. Output: `{"files": [{"path": "...", "reason": "dependency" | "test"}]}`, at most 50 entries, ordered by relevance as the command judges it. The runner keeps an entry only when its path is relative, clean and a file in the tree, drops the rest, and writes the context pack from the named paths and the kept entries. The command decides what a direct dependency and a nearby test are; for a Go repository that is `go list` and the `_test.go` files beside each package.
@@ -185,7 +183,7 @@ The release tooling stays the target's, and the release design adds its operatio
 
 - **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. Those programs run only in the Fetch and Check profiles, which reach no more than the attempt that wrote the change already did, so running agent-written code there gives it nothing new. The mapping from operation to program, the timeouts and the gate selection come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or choose a program for the Host profile.
 - **What runs from the trusted checkout.** `journeys.up` and `journeys.clean` hold the VM tooling's access, so they run from the trusted checkout and its environment, never from a work item's commit: only code that merged through checks and review reaches that access. Merged code is still code an agent wrote, so the Host profile holds no more than VM tests need: the runner user's own KVM and VM session, never root, a system-wide hypervisor socket, a credential or the runner's state. Bounding it that way is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
-- **Not chosen: the maintainer merges the Host scripts.** Extending kindling's rule ([issues.md](issues.md#changes-to-kindling-are-merged-by-the-maintainer)) to the file and the Host scripts was considered and rejected. The Host operations also run in the default branch's development shell, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a bounded Host profile makes the rule unnecessary.
+- **Not chosen: the maintainer merges the Host scripts.** Extending the rule for the orchestrator's own paths ([issues.md](issues.md#the-maintainer-merges-them)) to the file and the Host scripts was considered and rejected. The Host operations also run in the default branch's development shell, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a bounded Host profile makes the rule unnecessary.
 - **No credential reaches a command.** No profile holds a GitHub credential, the runner's state or a harness sign-in, and a command's report is data that code validates, never an instruction.
 
 ## Workflows and the App's text
@@ -202,7 +200,3 @@ The App posts text a model wrote: commit messages, pull request titles and bodie
 What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
 
 **Who keeps it.** The maintainer, when connecting a repository and when adding automation to it. The orchestrator does not verify it: installed Apps are invisible to a workflow scan, and judging what a workflow does with text is the kind of edge case it does not encode. The target can check the injection form in its own CI with a workflow linter such as zizmor, whose template-injection audit flags those expansions.
-
-## Kindling
-
-**Established.** Kindling reads `prepare`, `refresh`, `fix` and `check` from its own configuration's `[commands]` table, runs them in its sandbox in the development shell of the worktree, with the network for `prepare` and `refresh` and without it for the others, judges a check by its exit status alone, keeps the combined output as a log in the issue's reports, and passes its last 40 lines to the next round. The mechanical report for an error above is that behaviour. Kindling is not required to adopt the file. When it does, the first step is the check report, because the no-progress rule and the failure reports are what the exit status alone cannot give.
