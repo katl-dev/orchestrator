@@ -2,7 +2,7 @@
 
 Status: proposal · Part of [seter](../north-star.md)
 
-The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions. The API skeleton described under [Transport and routes](#transport-and-routes) is implemented. The deployment and the rest of the API are proposed.
+The control plane is intended to run in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository builds and publishes the image, which serves the API skeleton and metrics. The deployment manifests, routes, webhook listener and remaining API are proposed. The manifests belong in `home-ops` and follow its conventions.
 
 ## What the cluster provides
 
@@ -23,17 +23,27 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 ## Workload
 
-One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). It runs the image `ghcr.io/katl-dev/seter-control-plane`, whose only command is `seter-control-plane` ([human-interface.md](human-interface.md#commands)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
+The flake builds the image with `seter-control-plane` as its entrypoint. After checks pass on a push to `main`, CI publishes the Linux amd64 image to `ghcr.io/katl-dev/seter-control-plane`, tags it with the full commit SHA, and records the pushed digest in the job summary.
 
-**Store.** The SQLite file sits on a `ceph-block` volume. volsync backs it up hourly and restores it when the volume is recreated ([Store and backup](#store-and-backup)).
+The image runs as UID and GID `65532` and declares `/data` as its only volume. The runtime must mount the root filesystem read-only and provide a volume at `/data` writable by that identity. SQLite keeps its database and sidecar files there, and the image sets `TMPDIR=/data` for temporary files.
 
-**Secrets.** One ExternalSecret supplies the orchestrator App's private key and webhook secret, the runner App's private key, from which the control plane mints runners' push tokens ([runner.md](runner.md#pushes-and-fencing)), the maintainer token and one token per runner.
+An explicit flag overrides the corresponding environment setting. If both are absent, the command uses the default. The effective values must be nonempty.
 
-**Network policy.** Ingress from the external gateway to the webhook port only, and from the internal gateway to the API port ([Transport and routes](#transport-and-routes)). Egress to the GitHub API and nothing else: the control plane never calls a model, so a policy without a model endpoint enforces that rule of the design at the network.
+| Flag | Environment | Default |
+| --- | --- | --- |
+| `--api-listen` | `SETER_API_LISTEN` | `:8080` |
+| `--metrics-listen` | `SETER_METRICS_LISTEN` | `:9090` |
+| `--store-path` | `SETER_STORE_PATH` | `/data/seter.db` |
 
-**Routes.** An HTTPRoute on the external listener for `POST` on the webhook path, to the webhook port. A GRPCRoute on the internal gateway for the API, to the API port.
+Set the required `SETER_MAINTAINER_TOKEN` in the environment. The optional `SETER_RUNNER_TOKENS` is a JSON object mapping runner names to token strings. Leave it unset or set it to `{}` to start with zero runners.
 
-**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md). The handler that serves the gauges and the dashboard of [budget.md](budget.md#exposure), and the dashboard file, exist; no binary opens a listener for it, and the cluster resources ([#33](https://github.com/katl-dev/orchestrator/issues/33)) are proposed. Proposed there: the metrics are served on a third listener, which no gateway routes to and which the network policy opens to the cluster's scraper and its Grafana operator alone. The dashboard's definition lives in this repository, is carried by the image and is served on that listener, so it always matches the gauges of the running build. `home-ops` holds only the scrape and the `GrafanaDashboard` resource that points at it; whether the operator can load it that way under the cluster's policies is an open question there.
+**Store and deployment.** The command opens the SQLite store before serving. The proposed Deployment uses one replica and the `Recreate` strategy because the store has a single writer. Its `ceph-block` volume supplies `/data`, and volsync backs it up hourly and restores it when the volume is recreated. [Control plane design](control-plane.md) · [Store and backup](#store-and-backup)
+
+**Secrets.** The proposed ExternalSecret supplies the maintainer and runner tokens, the orchestrator App's private key and webhook secret, and the runner App's private key used to mint push tokens. [Pushes and fencing](runner.md#pushes-and-fencing)
+
+**Network policy and routes.** The proposed policy allows ingress from the external gateway to the webhook port and from the internal gateway to the API port. An HTTPRoute forwards `POST` on the webhook path, and a GRPCRoute forwards API calls. The policy restricts egress to the GitHub API because the control plane never calls a model. [Transport and routes](#transport-and-routes)
+
+**Observability.** The command logs the bound addresses to stdout as structured JSON. The metrics listener serves `/metrics` and the embedded Grafana dashboard at `/grafana/measures.json`, so the dashboard matches the gauges of the running build. The proposed cluster resources include a ServiceMonitor and a `GrafanaDashboard` resource that points to this listener. The proposed network policy allows only the scraper and Grafana operator to reach it, with no gateway route. Whether the operator can load the dashboard under that policy is open. [Measures exposure](budget.md#exposure) · [Cluster deployment issue #33](https://github.com/katl-dev/orchestrator/issues/33)
 
 ## Runners
 
@@ -50,9 +60,11 @@ Runners are not deployed to the cluster. The runner design depends on user syste
 | CLI, and the MCP server it runs | Internal gateway | API | The maintainer token |
 | Control plane, calling GitHub | Egress | None | The App's installation token |
 
-The control plane serves the webhook and the API on two ports. The network policy then separates them by port, so a mistake in a route's path match cannot put the API on the public listener.
+The command serves gRPC directly on the API port and HTTP on the separate metrics port. On SIGINT or SIGTERM both listeners have one shared five-second shutdown window before the command forces them to stop and closes the store.
 
-The internal gateway terminates TLS as it does for the cluster's other internal apps, and a token travels as a bearer token in the call's metadata over it. Each runner has its own token, bound to its name, so one machine can be revoked and no runner can report as another. Mutual TLS is not used: it would add a certificate authority and issuance for callers that are already on a private route.
+The proposed webhook receiver adds a third port. The proposed network policy separates the API from the webhook by port, so a mistake in a route's path match cannot put the API on the public listener.
+
+In the proposed deployment, the internal gateway terminates TLS as it does for the cluster's other internal apps, and a token travels as a bearer token in the call's metadata over it. Each runner has its own token, bound to its name, so one machine can be revoked and no runner can report as another. Mutual TLS would add a certificate authority and issuance for callers that are already on a private route.
 
 **Transport.** The API is gRPC, and every call is unary: a short request and its response, with nothing streamed or held open. The schema is a set of Protocol Buffers files in this repository and is the contract between the control plane, the runner and the CLI, whose clients and server are generated from it with `protoc` and its Go and gRPC plugins from the development shell. `protoc` is used directly because it is one command with no configuration of its own. The generated code is committed, and the check regenerates it and fails on a difference, so a build, a lint run or an attempt's sandbox never needs a generator or the network. The maintainer chose gRPC for that schema.
 

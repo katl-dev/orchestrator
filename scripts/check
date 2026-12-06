@@ -25,4 +25,13 @@ go vet ./...
 golangci-lint run ./...
 go test -race ./...
 
+image="$generated/seter-control-plane.tar"
+build-seter-control-plane-image > "$image"
+skopeo inspect --config "docker-archive:$image" | jq -e '
+  .config
+  | .Entrypoint == ["/bin/seter-control-plane"]
+    and .User == "65532:65532"
+    and .Volumes == {"/data": {}}
+' > /dev/null
+
 lychee --offline --include-fragments --no-progress README.md AGENTS.md docs

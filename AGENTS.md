@@ -14,6 +14,14 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
+Use the development shell to build the control plane's container archive.
+
+```
+nix develop path:. -c build-seter-control-plane-image > seter-control-plane.tar
+```
+
+`scripts/check` builds and inspects the same archive.
+
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.
 
 The orchestrator builds three commands, each a thin `main` under `cmd/<name>/`: `seter`, the maintainer's CLI, which also serves MCP as `seter mcp` and holds the commands that need no control plane (`seter attempt` and the commands that replace `katl-queue`); `seter-control-plane`, the only command in the image `ghcr.io/katl-dev/seter-control-plane`; and `seter-runner`, the runner on each local machine. The names, and the identities that carry the project's name, are fixed in [docs/design/human-interface.md](docs/design/human-interface.md#names). Add a command or rename one only by changing that design first. The repository, the Go module, the schema package `orchestrator.v1` and the `katl_orchestrator_` metric prefix keep their current names until the rename that design proposes.

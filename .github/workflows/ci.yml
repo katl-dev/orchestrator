@@ -27,6 +27,43 @@ jobs:
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
 
+  publish:
+    name: Publish control plane image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Build image archive
+        run: nix develop path:. -c build-seter-control-plane-image > "$RUNNER_TEMP/seter-control-plane.tar"
+      - name: Publish to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          nix develop path:. -c bash -euo pipefail -c '
+            auth_dir=$(mktemp -d)
+            trap "rm -rf -- \"$auth_dir\"" EXIT
+            printf "%s\n" "$GITHUB_TOKEN" |
+              skopeo login --authfile "$auth_dir/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+            image="ghcr.io/katl-dev/seter-control-plane:$GITHUB_SHA"
+            # Repeated runs copy the commit-derived image to the same SHA tag.
+            skopeo --policy "$SETER_IMAGE_POLICY" copy \
+              --dest-authfile "$auth_dir/auth.json" --digestfile "$auth_dir/digest" \
+              "docker-archive:$RUNNER_TEMP/seter-control-plane.tar" "docker://$image"
+            printf "Published %s@%s\n" "$image" "$(cat "$auth_dir/digest")" >> "$GITHUB_STEP_SUMMARY"
+          '
+      - name: Remove image archive
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/seter-control-plane.tar"
+
   # The one check a ruleset requires, so adding a job never means editing it.
   result:
     name: CI
