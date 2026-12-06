@@ -25,6 +25,12 @@ const (
 // GitHub on each reconcile.
 type observed struct {
 	issue github.Issue
+	// groom marks a groom issue, which has no pull request and no author of a
+	// change.
+	groom bool
+	// filing is the open groom issue that is still filing the batch this issue
+	// belongs to, or zero.
+	filing int
 	// author is the role that writes the issue's change: the designer for a
 	// design issue, otherwise the implementer. Empty means the implementer.
 	author string
@@ -71,10 +77,12 @@ const (
 	actTriage                       // run the triager on a stop it may decide
 	actUnblock                      // carry out the triager's decision
 	actFix                          // run the fixer on a design PR head whose CI failed
+	actGroom                        // run the groomer on a groom issue
+	actFileGroom                    // file the accepted grooming result and close the groom issue
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "groom", "file-groom"}[k]
 }
 
 type action struct {
@@ -134,8 +142,12 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	case !o.groom && o.filing != 0 && o.pr == nil:
+		return action{kind: actWait, reason: fmt.Sprintf("grooming #%d is still filing", o.filing)}
 	case o.issue.HasLabel(labelStuck):
 		return upgrade(o, limits)
+	case o.groom:
+		return deriveGroom(o, limits)
 	}
 
 	last := o.ledger.last()
@@ -156,6 +168,27 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+// deriveGroom is derive for a groom issue. An accepted result is filed however
+// old it is, a release included, so that an index already filed never gets a
+// different draft.
+func deriveGroom(o observed, limits config.Limits) action {
+	if len(o.blockedBy) > 0 {
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	}
+	if o.ledger.accepted() != nil {
+		return action{kind: actFileGroom, reason: "grooming result not yet filed"}
+	}
+	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
+		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
+		return escalation(causeHarness, reason, reason)
+	}
+	if n := o.ledger.currentAttempts(config.RoleGroomer); n >= limits.Attempts {
+		reason := fmt.Sprintf("%d groomer attempts; none produced a result", n)
+		return escalation(causeBudget, reason, reason)
+	}
+	return action{kind: actGroom, reason: "the design is not groomed"}
 }
 
 // triageable reports whether triage may still decide a stop. An issue triage
@@ -194,7 +227,7 @@ func stopReason(o observed, limits config.Limits) string {
 // reason triage may now decide is triaged, and the label goes when the decision
 // is carried out. Any other hold becomes action needed.
 func upgrade(o observed, limits config.Limits) action {
-	if o.ledger.derivedHold() {
+	if !o.groom && o.ledger.derivedHold() {
 		switch last := o.ledger.last(); {
 		case last.Role == config.RoleTriager:
 			return triaged(o, limits)

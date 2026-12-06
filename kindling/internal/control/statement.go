@@ -70,6 +70,7 @@ func findStatement(comments []github.Comment, author string, raised time.Time) (
 //   - budget and harness: why kindling stopped
 //   - upgrade: the reason recorded for the old hold, or ""
 //   - independence: the role, the head and the configuration problem
+//   - groom: why the design cannot be groomed or its result filed
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
@@ -97,6 +98,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Blocks = fmt.Sprintf("The %s cannot start on head %s: %s.", role, shortSHA(head), facts[2])
 		st.Why = "The " + role + " must differ in model family from whoever wrote the head, and kindling never falls back to the same family."
 		st.Do = "Repair kindling's configuration, such as by restoring the model alias of the author's profile, and restart kindling."
+	case causeGroom:
+		st.Summary = "grooming cannot proceed"
+		st.Why = "The step is mechanical: kindling does not guess a design, drop a link or change what a result asked for."
+		st.Do = "Correct what is described above, on this issue or in the tracker. If the saved result itself is wrong, close this issue and open a new groom issue."
 	case causeUpgrade:
 		st.Summary = "a hold from before the upgrade"
 		st.Category = categoryInstallation

@@ -31,6 +31,10 @@ const (
 	kindBlocked   = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
 	kindOrigin    = "origin"    // in the body of an issue triage opened
 	kindStatement = "statement" // each comment saying what the maintainer must do
+	kindPart      = "groompart" // a part of an accepted grooming result
+	kindPartKey   = "groomkey"  // which part a comment holds
+	kindNote      = "groomnote" // a grooming note on an issue
+	kindClosing   = "closing"   // the comment that closes a groom issue
 	kindReady     = "ready"     // a pull request comment asking the maintainer to merge
 )
 
@@ -123,6 +127,7 @@ const (
 	outcomeChanges       = "changes"        // reviewer
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
 	outcomePlanned       = "planned"        // planner: wrote a plan
+	outcomeDrafted       = "drafted"        // groomer: its result was accepted and saved, to be filed
 	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
 	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
 	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
@@ -153,6 +158,7 @@ type Attempt struct {
 	SessionUsage []agent.Usage `json:"session_usage,omitempty"`
 	OtherModels  []string      `json:"other_models,omitempty"` // models used besides the profile's
 	Triage       *Triage       `json:"triage,omitempty"`       // triager: the decision
+	Groom        *groomRef     `json:"groom,omitempty"`        // groomer: where the accepted result is
 	// Final marks a stuck entry that triage has no further say in.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
@@ -180,6 +186,7 @@ const (
 	causeManual  = "manual"
 	// causeIndependence: no profile may judge a head under the family rule.
 	causeIndependence = "independence"
+	causeGroom        = "groom"
 )
 
 const categoryInstallation = "installation"
@@ -354,6 +361,16 @@ func (l Ledger) resolverGaveUp(head string) bool {
 		}
 	}
 	return false
+}
+
+// accepted returns the groomer attempt whose result is to be filed, or nil.
+func (l Ledger) accepted() *Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if l.Attempts[i].Groom != nil {
+			return &l.Attempts[i]
+		}
+	}
+	return nil
 }
 
 // lastPlanned returns the planner attempt that wrote the latest plan.

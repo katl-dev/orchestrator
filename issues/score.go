@@ -1,5 +1,6 @@
-// Package issues ranks issues by similarity of text. It reads and writes
-// nothing outside memory: the caller reads GitHub and passes the corpus in.
+// Package issues ranks issues by similarity of text and walks what blocks them.
+// It reads and writes nothing outside memory: the caller reads GitHub and passes
+// the data in.
 package issues
 
 import (

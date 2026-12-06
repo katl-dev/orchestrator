@@ -23,12 +23,18 @@ authors = []
 # older. Empty means no label ranks.
 # priority_labels = ["priority/high", "priority/medium"]
 
+# An open issue with this label names one design on its "**Design:**" line. The
+# groomer drafts the issues that design's unbuilt work needs and kindling files
+# them. It needs none of the labels above.
+groom_label = "kind/groom"
+
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # implementer or planner attempts per issue before it is stuck
 review_rounds = 3        # reviews asking for changes before the issue goes to triage
 triages = 2              # times a blocked issue is triaged before it is stuck
 attempt_timeout = "45m"  # one harness run, and one command run
+groom_drafts = 20        # most issues one grooming result may draft
 
 [commands]
 # Run in the repository's development shell at the work item's commit.
@@ -152,3 +158,9 @@ paths = ["docs/**", "AGENTS.md", "**/*.md"]
 instructions = "roles/triager.md"
 # Decides what unblocks an issue kindling cannot proceed with.
 profiles = ["claude/opus/medium", "codex/sol/medium"]
+
+[roles.groomer]
+instructions = "roles/groomer.md"
+# Reads one design and drafts the issues its unbuilt work needs. Escalated
+# through along the list when an attempt fails.
+profiles = ["claude/sonnet/low", "codex/sol/low"]

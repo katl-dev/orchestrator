@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -27,6 +28,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
 )
 
@@ -51,14 +53,20 @@ type Kindling struct {
 	drainOnce sync.Once
 	drained   chan struct{} // closed by Drain
 
-	mu       sync.Mutex
-	draining bool               // set by Drain
-	running  map[int]*job       // runtime state: jobs in flight, lost on restart
-	status   map[int]IssueState // the last decision per issue, for the API
-	waiting  map[int]bool       // issues that found no free slot
-	held     int                // slots held by agent attempts, at most cfg.Slots
-	claims   []*claim           // running jobs waiting for a slot
-	idle     string             // the idle summary last logged, or "" while there is work
+	// How an attempt's environment is loaded and its process built. Tests
+	// substitute both, since they have neither Nix nor bubblewrap.
+	loadEnv func(context.Context, string) (sandbox.Env, error)
+	command func(context.Context, sandbox.Box, []string) (*exec.Cmd, error)
+
+	mu           sync.Mutex
+	draining     bool                  // set by Drain
+	running      map[int]*job          // runtime state: jobs in flight, lost on restart
+	groomPending map[int]*groomAttempt // candidates waiting on a tracker read
+	status       map[int]IssueState    // the last decision per issue, for the API
+	waiting      map[int]bool          // issues that found no free slot
+	held         int                   // slots held by agent attempts, at most cfg.Slots
+	claims       []*claim              // running jobs waiting for a slot
+	idle         string                // the idle summary last logged, or "" while there is work
 
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
 	rankMu sync.Mutex
@@ -86,15 +94,20 @@ type IssueState struct {
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
 	s := &Kindling{
-		cfg:       cfg,
-		gh:        gh,
-		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
-		harnesses: harnesses,
-		log:       log,
-		drained:   make(chan struct{}),
-		running:   map[int]*job{},
-		status:    map[int]IssueState{},
-		waiting:   map[int]bool{},
+		cfg:          cfg,
+		gh:           gh,
+		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo},
+		harnesses:    harnesses,
+		log:          log,
+		drained:      make(chan struct{}),
+		running:      map[int]*job{},
+		groomPending: map[int]*groomAttempt{},
+		status:       map[int]IssueState{},
+		waiting:      map[int]bool{},
+		loadEnv:      sandbox.LoadEnv,
+		command: func(ctx context.Context, b sandbox.Box, argv []string) (*exec.Cmd, error) {
+			return b.Command(ctx, argv)
+		},
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
@@ -242,7 +255,7 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 // resync queues every selected issue. The queue deduplicates, so a resync
 // during a burst of job completions adds no work.
 func (s *Kindling) resync(ctx context.Context) {
-	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
+	issues, blockersOf, err := s.selectionGraph(ctx)
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
 	}
@@ -306,6 +319,27 @@ func (s *Kindling) resync(ctx context.Context) {
 	if !queued && s.queue.len() == 0 {
 		s.logIfIdle()
 	}
+}
+
+// selectionGraph lists the open issues that carry the required labels or the
+// groom label, with their open blockers. A groom issue needs none of the
+// required labels, so it takes a query of its own.
+func (s *Kindling) selectionGraph(ctx context.Context) ([]github.Issue, map[int][]github.Issue, error) {
+	issues, blockers, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
+	if err != nil || s.cfg.Issues.GroomLabel == "" {
+		return issues, blockers, err
+	}
+	groom, groomBlockers, err := s.gh.OpenIssueGraph(ctx, []string{s.cfg.Issues.GroomLabel})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, g := range groom {
+		if !slices.ContainsFunc(issues, func(i github.Issue) bool { return i.Number == g.Number }) {
+			issues = append(issues, g)
+		}
+	}
+	maps.Copy(blockers, groomBlockers)
+	return issues, blockers, nil
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
@@ -409,6 +443,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.handOver(ctx, o, *act.statement)
 	case actUnblock:
 		return s.unblock(ctx, o)
+	case actGroom:
+		return s.start(ctx, o, act, "groom", func(ctx context.Context) error { return s.groomJob(ctx, o) })
+	case actFileGroom:
+		// Inline, as unblock: it calls no model.
+		return s.fileGroom(ctx, o)
 	case actTriage:
 		return s.start(ctx, o, act, "triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
 	case actMerge:
@@ -635,14 +674,36 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
 		o.author = config.RoleDesigner
 	}
+	if o.groom = o.issue.HasLabel(s.cfg.Issues.GroomLabel); o.groom {
+		o.author = config.RoleGroomer
+	}
 	if o.ledger, err = readLedger(v.Comments, s.self); err != nil {
 		return o, err
 	}
 	if o.plan, err = latestPlan(v.Comments, s.self); err != nil {
 		return o, err
 	}
-	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	from, err := s.originOf(o.issue)
+	if err != nil {
+		return o, err
+	}
+	// Only what triage opened is kept from triage; a groomed draft is ordinary
+	// work.
+	o.spawned = from != nil && from.Index == 0
+	if from != nil && from.Index > 0 && o.issue.State == "open" {
+		source, err := s.gh.Issue(ctx, from.For)
+		if err != nil {
+			return o, err
+		}
+		// The source closes last, after every link of its batch is read back.
+		if source.State == "open" {
+			o.filing = source.Number
+		}
+	}
 	pr := v.PR
+	if o.groom {
+		pr = nil // grooming has no pull request
+	}
 	if pr == nil || !pr.Merged {
 		for _, b := range v.Blockers {
 			o.blockedBy = append(o.blockedBy, b.Number)

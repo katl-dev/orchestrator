@@ -7,7 +7,8 @@ none of the control plane, runners or store:
 
 - The control loop is code. Models are called only to implement an issue,
   plan an issue before it is implemented, review the result, decide
-  what unblocks an issue and write a design that blocks one.
+  what unblocks an issue, write a design that blocks one and draft the issues a
+  design's unbuilt work needs.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
 - Agents hold no authority. An attempt runs under bubblewrap and sees only its
@@ -79,6 +80,52 @@ does not pass ends the attempt, or makes the issue Action needed. A role's
 designer's example limits it to documentation. Kindling checks the worktree
 before the checks run, and a change outside them fails the round with a report
 naming the paths, which goes back to the designer.
+
+## Grooming a design
+
+Most of what the designs propose has no issue, and kindling works only from
+issues. To have a design's work filed, open an issue labelled
+`issues.groom_label` (`kind/groom`; create the label) with exactly one line
+naming one file under `docs/design/`, with a section if you like:
+
+```
+**Design:** `docs/design/issues.md#implementation-plan`
+```
+
+The link may be bare, in backticks or a Markdown link whose target is the path
+from the repository's root. A missing, ambiguous or invalid reference makes the
+issue Action needed. The issue needs none of `issues.labels`; the author,
+exclusion and blocker rules apply as to any issue. It gets no plan, no
+implementation and no pull request.
+
+The role needs a `[roles.groomer]` stanza, which a configuration written before
+the role existed must add; the example runs it on `claude/sonnet/medium`, then
+`codex/sol/medium`. It reads the default branch read-only, its commit history
+and the tracker tools, without web tools. It returns drafts (title, body, kind,
+`area/*` labels and what waits on what), a note for each open issue whose scope
+no longer matches the design, and a summary. A result that is not valid, such as
+one with more than `limits.groom_drafts` drafts (20), gets one repair turn; a
+second invalid result is a failed attempt, limited by `limits.attempts` like any
+other. Nobody reviews the drafts before they are filed.
+
+An accepted result is saved on the groom issue in kindling's comments before
+anything is filed, and every later pass files exactly that, after a restart or
+a release from Action needed too. Kindling:
+
+1. files the drafts in order, each with its kind's labels (a task gets
+   `kind/task` and `issues.labels`, a design `issues.design_label`, a spike
+   `kind/spike`) and areas, marked with the groom issue and its position, so a
+   repeat finds it, open or closed;
+2. records every blocked-by link the result asks for, removing none, and reads
+   each back;
+3. posts each note on its issue;
+4. posts a closing comment listing what was filed and the summary;
+5. closes the groom issue.
+
+No draft is started while its groom issue is open. A link that would close a
+cycle, or names an issue that is no longer open, makes the groom issue Action
+needed; what was filed and linked stays. Closing the groom issue by hand stops
+filing and frees its drafts as they stand.
 
 ## What it does with an issue
 
@@ -191,8 +238,9 @@ it. An issue is triaged at most `limits.triages` times between your releases,
 and an issue triage opened is not triaged itself.
 
 [docs/design/issues.md](../docs/design/issues.md) describes these states. Of its
-implementation plan kindling has steps 1 and 2; the typed need, intake and the
-rest are not implemented.
+implementation plan kindling has steps 1 and 2 and design grooming (step 12b);
+the typed need, intake and the rest are not implemented. Without intake, the
+groomer's own tracker search is all that keeps it from filing a duplicate.
 
 ## Known gaps
 

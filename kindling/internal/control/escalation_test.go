@@ -32,6 +32,57 @@ type ghState struct {
 	// effect and only its response is lost.
 	FailAt int
 	Lost   bool
+	// FailOn fails the next request that is exactly it, such as "POST issues".
+	FailOn string
+
+	Others []github.Issue // every issue besides Issue
+	Edges  map[int][]int  // an issue's number to the numbers blocking it
+	// HideEdges accepts new links for this waiting issue into Hidden.
+	HideEdges       int
+	Hidden          map[int][]int
+	ForeignBlockers map[int][]github.Issue
+	// ServeList answers the resync's issue list, which otherwise fails.
+	ServeList bool
+}
+
+// find returns the issue numbered n as GitHub reports it, or nil.
+func (st *ghState) find(n int) *github.Issue {
+	all := []*github.Issue{&st.Issue}
+	for k := range st.Others {
+		all = append(all, &st.Others[k])
+	}
+	for _, i := range all {
+		if i.Number == n {
+			return i
+		}
+	}
+	return nil
+}
+
+func (st *ghState) all() []github.Issue {
+	all := []github.Issue{st.view(st.Issue.Number)}
+	for _, i := range st.Others {
+		all = append(all, st.view(i.Number))
+	}
+	return all
+}
+
+func (st *ghState) view(n int) github.Issue {
+	i := *st.find(n)
+	for _, b := range st.blockers(n) {
+		if b.State == "open" {
+			i.Dependencies.BlockedBy++
+		}
+	}
+	return i
+}
+
+func (st *ghState) blockers(n int) []github.Issue {
+	found := []github.Issue{}
+	for _, b := range st.Edges[n] {
+		found = append(found, *st.find(b))
+	}
+	return found
 }
 
 func loadState(path string) *ghState {
@@ -107,10 +158,28 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
 
+	if r.Method == "GET" && st.FailOn == "GET "+route {
+		st.FailOn = ""
+		st.save(g.file)
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	}
 	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
 		vars := body["variables"].(map[string]any)
-		if _, ok := vars["ref"]; !ok { // the resync's issue list, which no test answers
-			http.Error(w, "unexpected issue list", http.StatusNotFound)
+		if _, ok := vars["ref"]; !ok { // the resync's issue list
+			if !st.ServeList {
+				http.Error(w, "unexpected issue list", http.StatusNotFound)
+				return
+			}
+			nodes := []map[string]any{}
+			for _, i := range st.all() {
+				if i.State == "open" {
+					nodes = append(nodes, gqlNode(st, i))
+				}
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issues": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes,
+			}}}})
 			return
 		}
 		out(map[string]any{"data": g.observe(st, vars)})
@@ -119,12 +188,48 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		st.Writes = append(st.Writes, r.Method+" "+route)
 		fail := len(st.Writes) == st.FailAt
+		if st.FailOn == r.Method+" "+route {
+			fail, st.FailOn = true, ""
+		}
 		if fail && !st.Lost {
 			st.save(g.file)
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
+		var answer any = map[string]any{}
 		switch {
+		case r.Method == "POST" && route == "issues":
+			// Issues opened in a test are numbered from 100.
+			n := 100
+			for st.find(n) != nil {
+				n++
+			}
+			i := github.Issue{
+				ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"},
+				Title: body["title"].(string), Body: body["body"].(string),
+			}
+			for _, l := range body["labels"].([]any) {
+				i.Labels = append(i.Labels, github.Label{Name: l.(string)})
+			}
+			st.Others = append(st.Others, i)
+			answer = i
+		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":
+			n, _ := strconv.Atoi(parts[1])
+			edges := &st.Edges
+			if st.HideEdges == n {
+				edges = &st.Hidden
+			}
+			if *edges == nil {
+				*edges = map[int][]int{}
+			}
+			for _, i := range st.all() {
+				if i.ID == int64(body["issue_id"].(float64)) {
+					(*edges)[n] = append((*edges)[n], i.Number)
+				}
+			}
+		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
+			n, _ := strconv.Atoi(parts[1])
+			st.find(n).State = body["state"].(string)
 		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
@@ -157,18 +262,30 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
-		out(map[string]any{})
+		out(answer)
 		return
 	}
 
 	switch {
-	case route == "issues/7":
-		out(st.Issue)
+	case route == "issues":
+		out(st.all())
+	case len(parts) == 2 && parts[0] == "issues":
+		n, _ := strconv.Atoi(parts[1])
+		if st.find(n) == nil {
+			http.Error(w, "no such issue", http.StatusNotFound)
+			return
+		}
+		out(st.view(n))
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
+		if st.find(n) == nil && (st.PR == nil || st.PR.Number != n) {
+			http.Error(w, "no such issue", http.StatusNotFound)
+			return
+		}
 		out(append([]github.Comment{}, st.Comments[n]...))
 	case strings.HasSuffix(route, "blocked_by"):
-		out([]github.Issue{})
+		n, _ := strconv.Atoi(parts[1])
+		out(append(st.blockers(n), st.ForeignBlockers[n]...))
 	case route == "pulls":
 		prs := []github.PR{}
 		if st.PR != nil {
@@ -205,17 +322,10 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	}
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
-	i := st.Issue
-	repo := map[string]any{
-		"issue": map[string]any{
-			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
-			"state": strings.ToUpper(i.State), "author": actor(i.User.Login), "labels": labels(i.Labels),
-			"issueDependenciesSummary": map[string]any{"blockedBy": 0},
-			"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
-			"comments":                 comments(i.Number),
-		},
-		"ref": nil,
-	}
+	i := st.view(int(vars["n"].(float64)))
+	node := gqlNode(st, i)
+	node["comments"] = comments(i.Number)
+	repo := map[string]any{"issue": node, "ref": nil}
 	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
 	if out, err := cmd.Output(); err == nil {
 		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}
@@ -239,6 +349,25 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	}
 	repo["pullRequests"] = map[string]any{"nodes": prs}
 	return map[string]any{"repository": repo}
+}
+
+// gqlNode is an issue with its blockers in GraphQL's terms.
+func gqlNode(st *ghState, i github.Issue) map[string]any {
+	fields := func(i github.Issue) map[string]any {
+		return map[string]any{
+			"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
+			"state": strings.ToUpper(i.State), "author": map[string]any{"__typename": "User", "login": i.User.Login},
+			"labels":                   map[string]any{"nodes": i.Labels},
+			"issueDependenciesSummary": map[string]any{"blockedBy": i.Dependencies.BlockedBy},
+		}
+	}
+	blockers := []map[string]any{}
+	for _, b := range st.blockers(i.Number) {
+		blockers = append(blockers, fields(st.view(b.Number)))
+	}
+	node := fields(i)
+	node["blockedBy"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": blockers}
+	return node
 }
 
 type fixture struct {

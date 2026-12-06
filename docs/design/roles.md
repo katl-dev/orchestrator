@@ -319,6 +319,8 @@ A role template also declares the paths its change may touch ([The format](#the-
 
 No role grooms a spike's report into issues. The Investigator returns the follow-ups, the reviewer judges them with the report, and the WorkItem controller files them through intake, moves the spike's dependants onto them and closes the spike last ([issues.md](issues.md#grooming)). The scheduled Groomer reads the filed issues like any other.
 
+Kindling's `groomer` is a different role from the scheduled Groomer: it reads one design when the maintainer asks and drafts the issues its unbuilt work needs, where the Groomer runs on a schedule and grooms issues that already exist ([issues.md](issues.md#12b-grooming-a-design-into-issues-kindling-now)).
+
 Every role that can fail to finish returns `stopped` with a typed need in place of a question. An authoring role whose own build, test and fix loop does not converge returns the `handover` need, and what it wrote is kept for the attempt that follows ([delivery.md](delivery.md#handing-over)). There is no preflight: an agent fetches a module when it needs one, and the `environment` need remains only for reloading the shell after it added a tool ([issues.md](issues.md#the-environment-need)).
 
 ### 7. One reviewer weighs correctness and structure together, and structure loses

@@ -13,11 +13,13 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
-// origin marks an issue triage opened: the issue it unblocks and the triage
-// that asked for it, which together detect a repeat.
+// origin marks an issue kindling opened, and detects a repeat. For triage it is
+// the issue unblocked and the triage that asked. For grooming it is the groom
+// issue and the draft's one-based Index, with no Started.
 type origin struct {
 	For     int       `json:"for"`
 	Started time.Time `json:"started"`
+	Index   int       `json:"index,omitempty"`
 }
 
 // triageJob asks the triager what unblocks an issue and records its attempt,
@@ -149,17 +151,31 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	return nil
 }
 
+// openIssueByNumber returns issue n, or in problem why it is not an open issue
+// of the repository. An error means that is unknown.
+func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue, problem string, err error) {
+	if i, err = s.gh.Issue(ctx, n); github.IsNotFound(err) {
+		return i, fmt.Sprintf("#%d does not exist.", n), nil
+	} else if err != nil {
+		return i, "", err
+	}
+	if i.State != "open" || i.PullRequest != nil {
+		problem = fmt.Sprintf("#%d is not an open issue.", n)
+	}
+	return i, problem, nil
+}
+
 // existingBlocker returns the open issue triage named, or why it cannot block
 // issue n.
 func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.Issue, string, error) {
 	if blocker == n || blocker <= 0 {
 		return github.Issue{}, fmt.Sprintf("Triage named issue %d as the blocker, which cannot block this one.", blocker), nil
 	}
-	i, err := s.gh.Issue(ctx, blocker)
+	i, problem, err := s.openIssueByNumber(ctx, blocker)
 	if err != nil {
 		return i, "", err
 	}
-	if i.State != "open" || i.PullRequest != nil {
+	if problem != "" {
 		return i, fmt.Sprintf("Triage named #%d as the blocker, which is not an open issue.", blocker), nil
 	}
 	back, err := s.openBlockers(ctx, blocker)
@@ -175,23 +191,37 @@ func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.
 // ensureBlockerIssue opens the issue a triage asked for, unless an open one
 // already carries its origin.
 func (s *Kindling) ensureBlockerIssue(ctx context.Context, from origin, t Triage) (github.Issue, error) {
-	marker, err := encodeMarker(kindOrigin, from)
-	if err != nil {
-		return github.Issue{}, err
-	}
 	open, err := s.gh.OpenIssues(ctx, nil)
 	if err != nil {
 		return github.Issue{}, err
-	}
-	for _, i := range open {
-		if i.User.Login == s.self && strings.Contains(i.Body, marker) {
-			return i, nil
-		}
 	}
 	labels := s.cfg.Issues.Labels
 	if t.Action == triageDesign {
 		labels = []string{s.cfg.Issues.DesignLabel}
 	}
-	body := fmt.Sprintf("%s\n\n_Opened by kindling to unblock #%d._\n\n%s\n", neutralise(t.Body), from.For, marker)
-	return s.gh.CreateIssue(ctx, neutralise(oneLine(t.Title, 200)), body, labels)
+	note := fmt.Sprintf("_Opened by kindling to unblock #%d._", from.For)
+	return s.ensureOriginIssue(ctx, open, from, oneLine(t.Title, 200), t.Body, note, labels)
+}
+
+// ensureOriginIssue returns the issue among known that kindling opened with this
+// origin, or opens it. A repeat is detected by the origin's exact marker in an
+// issue kindling wrote, so known must hold every issue that could carry it.
+// title and body are model text; note is kindling's own.
+func (s *Kindling) ensureOriginIssue(ctx context.Context, known []github.Issue, from origin, title, body, note string, labels []string) (github.Issue, error) {
+	marker, err := encodeMarker(kindOrigin, from)
+	if err != nil {
+		return github.Issue{}, err
+	}
+	for _, i := range known {
+		if i.PullRequest == nil && i.User.Login == s.self && strings.Contains(i.Body, marker) {
+			return i, nil
+		}
+	}
+	text := fmt.Sprintf("%s\n\n%s\n\n%s\n", neutralise(body), note, marker)
+	return s.gh.CreateIssue(ctx, neutralise(title), text, labels)
+}
+
+// originOf returns the origin of an issue kindling opened, or nil.
+func (s *Kindling) originOf(i github.Issue) (*origin, error) {
+	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.self, kindOrigin)
 }

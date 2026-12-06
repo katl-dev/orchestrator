@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -329,6 +330,19 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []s
 	}
 	var i Issue
 	return i, json.Unmarshal(out, &i)
+}
+
+// CloseIssue closes an issue. Closing a closed issue changes nothing.
+func (c *Client) CloseIssue(ctx context.Context, n int) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"state": "closed"})
+	return err
+}
+
+// IsNotFound reports whether a request failed because what it names does not
+// exist or was deleted.
+func IsNotFound(err error) bool {
+	var e *api.HTTPError
+	return errors.As(err, &e) && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone)
 }
 
 // RemoveLabel clears a label. GitHub refuses to remove one the issue does not

@@ -50,6 +50,9 @@ type Issues struct {
 	// DesignLabel marks design issues. An open one that blocks a selected
 	// issue is worked on too, by the designer in place of the implementer.
 	DesignLabel string `toml:"design_label"`
+	// GroomLabel marks issues that each name a design for the groomer to
+	// turn into issues. They need none of Labels.
+	GroomLabel string `toml:"groom_label"`
 }
 
 // Self describes kindling's own code in the target repository.
@@ -73,6 +76,8 @@ type Limits struct {
 	// Triages is how many times a blocked issue is triaged before it is
 	// stuck; zero hands every blocked issue to the maintainer.
 	Triages int `toml:"triages"`
+	// GroomDrafts is the most issues one grooming result may draft.
+	GroomDrafts int `toml:"groom_drafts"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -122,10 +127,11 @@ const (
 	RoleRechecker   = "rechecker" // judges whether a review still holds after a mechanical rebase
 	RoleDesigner    = "designer"  // writes a design issue's change in place of the implementer
 	RoleTriager     = "triager"   // decides what unblocks an issue that cannot proceed
+	RoleGroomer     = "groomer"   // drafts the issues a design's unbuilt work needs
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
+var roles = []string{RoleImplementer, RoleReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager, RoleGroomer}
 
 type Duration struct{ time.Duration }
 
@@ -141,8 +147,8 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2},
-		Issues:       Issues{DesignLabel: "kind/design"},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, GroomDrafts: 20},
+		Issues:       Issues{DesignLabel: "kind/design", GroomLabel: "kind/groom"},
 		StateDir:     "~/.local/share/kindling",
 	}
 	if _, err := toml.DecodeFile(path, c); err != nil {
@@ -181,7 +187,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 {
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.GroomDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	for _, p := range c.Self.Paths {
@@ -189,6 +195,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 		if p == "" || strings.HasPrefix(p, ":") {
 			return fmt.Errorf("self.paths: %q is not a path", p)
 		}
+	}
+	if c.Issues.GroomLabel == "" {
+		return fmt.Errorf("issues.groom_label must name a label")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

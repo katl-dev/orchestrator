@@ -92,6 +92,44 @@ var (
 }`)
 )
 
+var groomerSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["drafts", "notes", "summary"],
+  "properties": {
+    "drafts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "body", "kind", "areas", "after", "blocked_by", "blocks"],
+        "properties": {
+          "title": {"type": "string"},
+          "body": {"type": "string"},
+          "kind": {"type": "string", "enum": ["task", "design", "spike"]},
+          "areas": {"type": "array", "items": {"type": "string"}},
+          "after": {"type": "array", "items": {"type": "integer"}},
+          "blocked_by": {"type": "array", "items": {"type": "integer"}},
+          "blocks": {"type": "array", "items": {"type": "integer"}}
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["issue", "body"],
+        "properties": {
+          "issue": {"type": "integer"},
+          "body": {"type": "string"}
+        }
+      }
+    },
+    "summary": {"type": "string"}
+  }
+}`)
+
 type recheckerResult struct {
 	Verdict string `json:"verdict"`
 	Summary string `json:"summary"`
@@ -160,6 +198,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleRechecker:   recheckerSchema,
 		config.RoleDesigner:    implementerSchema,
 		config.RoleTriager:     triagerSchema,
+		config.RoleGroomer:     groomerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
@@ -178,7 +217,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 
 	runCtx, cancel := context.WithTimeout(ctx, s.cfg.Limits.AttemptTimeout.Duration)
 	defer cancel()
-	cmd, err := box.Command(runCtx, l.Argv)
+	cmd, err := s.command(runCtx, box, l.Argv)
 	if err != nil {
 		return agentRun{}, err
 	}
@@ -1030,7 +1069,7 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 	if diff, err = s.ws.diff(ctx, work, "origin/"+s.defaultBranch); err != nil {
 		return
 	}
-	env, err = sandbox.LoadEnv(ctx, work)
+	env, err = s.loadEnv(ctx, work)
 	return
 }
 
