@@ -27,8 +27,10 @@ will answer you during the attempt.
    the issue's "Done when", return `blocked` and say what meets it, so the
    maintainer can close the issue.
 2. Make the smallest change that resolves the issue, following AGENTS.md: tests
-   that verify behaviour, documentation updated in the same change when a design
-   changes, comments that state intent rather than history.
+   that verify behaviour, a design updated in the same change only when the
+   change contradicts its mechanism, comments that state intent rather than
+   history. A change that only builds part of a design leaves the design alone,
+   its status line included.
 3. End your turn as soon as the change is written. Do not run the tests, linters
    or formatters: the orchestrator formats your change, runs every check after
    you and resumes you with the report of any that fail. Compile or run a

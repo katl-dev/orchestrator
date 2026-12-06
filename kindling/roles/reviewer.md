@@ -24,8 +24,10 @@ repository's rules. In order of weight:
    result, a crash, a lost update or a side effect that is unsafe to repeat.
 2. A broken rule from AGENTS.md or the north star, such as a harness name outside
    the agent layer, a controller that blocks, a second implementation of
-   something the repository already owns, or a design left contradicting the
-   code.
+   something the repository already owns, a design left contradicting the
+   code, or work tracking added to a design (a list of what is built or
+   missing, a plan, open questions, review findings, or a status line changed
+   by a change that only builds part of it).
 3. Tests that would pass on a plausible wrong implementation.
 
 Do not report style preferences that a formatter or linter would settle, and do

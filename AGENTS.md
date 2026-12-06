@@ -14,6 +14,8 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
+The designs are held to the Documentation rules by `internal/designcheck`, a Go test that `scripts/check` runs with the other tests; `nix develop path:. -c go test ./internal/designcheck` runs it alone.
+
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.
 
 The orchestrator builds three commands, each a thin `main` under `cmd/<name>/`: `seter`, the maintainer's CLI, which also serves MCP as `seter mcp` and holds the commands that need no control plane (`seter attempt` and the commands that replace `katl-queue`); `seter-control-plane`, the only command in the image `ghcr.io/katl-dev/seter-control-plane`; and `seter-runner`, the runner on each local machine. The names, and the identities that carry the project's name, are fixed in [docs/design/human-interface.md](docs/design/human-interface.md#names). Add a command or rename one only by changing that design first. The repository, the Go module, the schema package `orchestrator.v1` and the `katl_orchestrator_` metric prefix keep their current names until the rename that design proposes.
@@ -64,7 +66,7 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 - A design says what the mechanism is and why. Work lives in issues: what is built, pending, blocked or undecided. A design holds no list of built or missing pieces, no plan of work, no open questions and no review findings.
 - A point a design leaves undecided is a design or spike issue that blocks the work depending on it. A problem found in a design is an issue too.
 - Such content leaves a design only in a change that names, for each item removed, the issue that now carries it.
-- Keep proposed behaviour and established behaviour distinct. A design's status line, and a section's where it differs, is one status word from [docs/README.md](docs/README.md) and nothing else. Change it only when that status changes, not with a change that builds part of the design.
+- Keep proposed behaviour and established behaviour distinct. A design's status line, and a section's where it differs, is one status word from [docs/README.md](docs/README.md) and nothing else. Change it only when that status changes, not with a change that builds part of the design. `scripts/check` fails on a status line, or a section for an implementation plan, build order, open questions or review findings, that breaks this rule.
 - A change that contradicts a design's mechanism updates the design in the same change. A change that only builds part of a design leaves the design alone.
 - A kindling change prompted by its observed behaviour files the lesson as an issue that names the design it bears on, with the issue or pull request as evidence, or says in its description why the lesson is kindling-only.
 
