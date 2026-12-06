@@ -170,8 +170,8 @@ func TestRoundsGiveUp(t *testing.T) {
 		giveUp:    func() string { return "the fixer could not make the checks pass" },
 		canResume: true,
 	}.run("brief", "")
-	if err != nil || calls != 1 || res.outcome != outcomeChecksFailed || !strings.Contains(res.detail, "fixer") {
-		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.outcome, res.detail, err)
+	if err != nil || calls != 1 || res.record.Outcome != outcomeChecksFailed || !strings.Contains(res.record.Detail, "fixer") {
+		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.record.Outcome, res.record.Detail, err)
 	}
 }
 

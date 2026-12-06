@@ -156,18 +156,19 @@ const (
 
 // Attempt is one ledger line.
 type Attempt struct {
-	Role    string    `json:"role"`
-	Profile string    `json:"profile"`
-	Session string    `json:"session,omitempty"`
-	Outcome string    `json:"outcome"`
-	Detail  string    `json:"detail,omitempty"` // question, failure or deferral reason
-	Rounds  int       `json:"rounds,omitempty"`
-	Plan    bool      `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
-	Head    string    `json:"head,omitempty"` // commit pushed or reviewed
-	From    string    `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
-	EnvID   string    `json:"env,omitempty"`
-	Cost    float64   `json:"cost"`
-	Started time.Time `json:"started"`
+	Role    string       `json:"role"`
+	Profile string       `json:"profile"`
+	Session string       `json:"session,omitempty"`
+	Outcome string       `json:"outcome"`
+	Detail  string       `json:"detail,omitempty"` // question, failure or deferral reason
+	Rounds  int          `json:"rounds,omitempty"`
+	Plan    bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
+	Head    string       `json:"head,omitempty"` // commit pushed or reviewed
+	From    string       `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
+	EnvID   string       `json:"env,omitempty"`
+	Cost    float64      `json:"cost"`
+	Started time.Time    `json:"started"`
+	Usage   []modelUsage `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
 	SessionUsage []agent.Usage `json:"session_usage,omitempty"`
@@ -176,6 +177,19 @@ type Attempt struct {
 	// Final marks a stuck entry that triage has no further say in.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
+}
+
+type modelUsage struct {
+	Tokens        agent.Usage `json:"tokens"`
+	Price         agent.Price `json:"price"`
+	FallbackModel string      `json:"fallback_model,omitempty"`
+}
+
+func addTokens(total *agent.Usage, delta agent.Usage) {
+	total.Input += delta.Input
+	total.CacheRead += delta.CacheRead
+	total.CacheWrite += delta.CacheWrite
+	total.Output += delta.Output
 }
 
 // Statement is what the maintainer is told when an issue becomes Action
@@ -563,7 +577,7 @@ func renderLedger(l Ledger) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("**Kindling ledger.** One line per attempt; kindling rewrites this comment.\n\n")
-	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Tokens (input / cached input / cache write / output) | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, a := range l.Attempts {
 		role := a.Role
 		if a.Plan {
@@ -573,8 +587,16 @@ func renderLedger(l Ledger) (string, error) {
 		if a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
 			need = "[statement](" + a.Statement.URL + ")"
 		}
-		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s | %d | $%.2f |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, a.Cost)
+		tokens := "No recorded rates"
+		if len(a.Usage) > 0 {
+			var total agent.Usage
+			for _, u := range a.Usage {
+				addTokens(&total, u.Tokens)
+			}
+			tokens = fmt.Sprintf("%d / %d / %d / %d", total.Input, total.CacheRead, total.CacheWrite, total.Output)
+		}
+		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s | %d | %s | $%.2f |\n",
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, tokens, a.Cost)
 	}
 	fmt.Fprintf(&b, "\nTotal: $%.2f\n\n%s\n", l.totalSpend(), marker)
 	return b.String(), nil

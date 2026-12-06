@@ -156,7 +156,8 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
-	if _, err := toml.DecodeFile(path, c); err != nil {
+	meta, err := toml.DecodeFile(path, c)
+	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
 	c.StateDir = expandHome(c.StateDir)
@@ -167,7 +168,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		h.Auth = expandHome(h.Auth)
 		c.Harnesses[name] = h
 	}
-	if err := c.validate(caps); err != nil {
+	if err := c.validate(caps, meta); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
@@ -188,7 +189,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 
 // validate rejects any setting a harness would silently ignore, so a role can
 // never run on a profile other than the one configured.
-func (c *Config) validate(caps map[string]agent.Capabilities) error {
+func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
@@ -223,7 +224,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 		} else if other := c.Models[first].Family; other != m.Family {
 			return fmt.Errorf("models %s and %s share the id %q and declare the families %q and %q", first, alias, m.ID, other, m.Family)
 		}
-		if m.Price == (agent.Price{}) {
+		if m.Price == (agent.Price{}) &&
+			!meta.IsDefined("models", alias, "price", "input") &&
+			!meta.IsDefined("models", alias, "price", "output") &&
+			!meta.IsDefined("models", alias, "price", "cache_read") &&
+			!meta.IsDefined("models", alias, "price", "cache_write") {
 			return fmt.Errorf("model %s has no price", alias)
 		}
 	}
@@ -309,9 +314,10 @@ func (c *Config) Profile(s string) (agent.Profile, Model) {
 }
 
 // Price returns the price of a model ID, and false when no configured model
-// has that ID.
+// has that ID. If aliases share an ID, the first alias by name supplies its rate.
 func (c *Config) Price(modelID string) (agent.Price, bool) {
-	for _, m := range c.Models {
+	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
+		m := c.Models[alias]
 		if m.ID == modelID {
 			return m.Price, true
 		}

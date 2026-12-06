@@ -36,8 +36,41 @@ func TestExampleLoads(t *testing.T) {
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
 	}
+	for id, want := range map[string]agent.Price{
+		"gpt-6.2-astra": {Input: 8, CacheRead: 0.40, CacheWrite: 8, Output: 40},
+		"gpt-6.2-sol":   {Input: 2, CacheRead: 0.10, CacheWrite: 2, Output: 10},
+		"gpt-6-luna":    {Input: 0.10, CacheRead: 0.01, CacheWrite: 0.10, Output: 0.50},
+	} {
+		if got, ok := c.Price(id); !ok || got != want {
+			t.Errorf("%s price = %+v, found = %t, want %+v", id, got, ok, want)
+		}
+	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
+}
+
+// A deliberately free model has a configured price and must load as such.
+func TestExplicitZeroPriceLoads(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kindling.toml")
+	example = append(example, []byte("\n[models.\"codex/free\"]\nid = \"free\"\nfamily = \"openai\"\nprice = { input = 0 }\n")...)
+	if err := os.WriteFile(path, example, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := c.Price("free"); !ok || p != (agent.Price{}) {
+		t.Errorf("free price = %+v, found = %t, want a configured zero price", p, ok)
 	}
 }
 
