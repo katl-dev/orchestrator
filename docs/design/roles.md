@@ -12,7 +12,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
 | Planner | WorkItem, before the first implementer attempt on an issue the Designer did not draft ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back |
-| Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-findings), finding 4; [template](../../roles/reviewer.md)) |
+| Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |
 | Re-checker | Review, for a new head after approval | Approval still holds: yes or no |
 | Journey runner | WorkItem and Release | Pass or fail, evidence path |
@@ -23,7 +23,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Release-notes check | Release, before each publishing step | At most ten corrections, each Prose with an optional Location ([releases.md](releases.md#the-release-notes-check)) |
 | Decision | Any controller | One answer from a fixed set, with a reason |
 
-The resolver and fixer of [delivery.md](delivery.md#review-findings) finding 5 and the roles of findings 6 and 7 below are proposed and have their rows there. No role reviews a brief or a plan: the plan is not reviewed ([delivery.md](delivery.md#delivery-loop)), and code builds every brief, so the Brief reviewer that katl's architect briefs needed has no work here and is gone.
+The resolver and fixer of [delivery.md](delivery.md#rebases) and the roles of [Further roles](#further-roles) are proposed and have their rows there. No role reviews a brief or a plan: the plan is not reviewed ([delivery.md](delivery.md#delivery-loop)), and code builds every brief, so the Brief reviewer that katl's architect briefs needed has no work here and is gone.
 
 **Briefs** hold the issue, the plan, the decision rules for this job ("if X fails, do Y; ask only if Z") and links, not pasted context. They carry only admitted text ([delivery.md](delivery.md#what-a-model-may-read)). Shared instructions come first and identical, the per-job brief last, so attempts of a role share a cache prefix.
 
@@ -35,7 +35,7 @@ The resolver and fixer of [delivery.md](delivery.md#review-findings) finding 5 a
 
 ## Role templates
 
-**Proposed.** This section settles [issue #11](https://github.com/katl-dev/orchestrator/issues/11). The implementer's and the reviewer's templates exist, as [roles/implementer.md](../../roles/implementer.md) and [roles/reviewer.md](../../roles/reviewer.md) with [roles/common.md](../../roles/common.md); each other role's template is written with the work that builds the role. No code reads them yet. Established today is kindling's arrangement: instructions under `kindling/roles/`, a hand-written JSON Schema per role in its code in which every property is required and an inapplicable one is an empty string, and a plan returned as one JSON string. Kindling moves to these templates in a change of its own.
+**Proposed.** A role's template lives under `roles/`, with `roles/common.md` for what every role shares, for example [roles/implementer.md](../../roles/implementer.md) and [roles/reviewer.md](../../roles/reviewer.md). Code reads the templates: it derives each role's result schema, caps and validation from them, and kindling reads its instructions and result types from them. Kindling's own arrangement is established: instructions under `kindling/roles/`, a hand-written JSON Schema per role in its code in which every property is required and an inapplicable one is an empty string, and a plan returned as one JSON string.
 
 **What a template fixes** is everything about an attempt that does not depend on the job, which is how policy holds by construction:
 
@@ -69,7 +69,7 @@ A template is Markdown with TOML front matter between `+++` lines, the conventio
 | `differ_from_author` | Boolean | Whether the role runs only on a model family other than that of the author of the head it judges ([Independence](#independence)). True requires `web = false` |
 | `paths` | Path classes, optional | The paths a change may touch, checked where the commit is made ([issues.md](issues.md#design-issues)). The target configuration's `[paths]` table maps each class to patterns ([target-repository.md](target-repository.md#the-file)), such as `documentation` to this repository's `docs/**`, `AGENTS.md` and `**/*.md`. Absent means any path; only a `write` role may have it |
 | `credentials` | List, optional | Credentials beyond the harness's own sign-in, from a fixed set: `other-sign-ins` and `scratch-tokens`. Only the Investigator's template has it ([issues.md](issues.md#what-this-accepts)) |
-| `[limits]` | `turn_runtime`, `handover_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values. Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#open-questions)) |
+| `[limits]` | `turn_runtime`, `handover_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values. Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#the-inner-loop)) |
 | `[[result]]` | Entries, in order | The result document |
 | `[[group.<name>]]` | Entries, in order | A group of fields that an entry names. `common.md` declares the groups that more than one role returns, `need` and `follow_up`; a role declares its own, and a name declared twice is an error |
 
@@ -147,7 +147,7 @@ A failure at any step gets the agent layer's one repair turn, with a message tha
 
 ### Results and files
 
-A document does not belong in a JSON string. A plan or a hand-back runs to thousands of characters; in a string every newline and quote is escaped, one wrong escape loses the whole result, the agent cannot revise the text with the tools it edits files with, and a repair turn must emit all of it again. The 15-line limit that [delivery.md](delivery.md#3-a-plan-does-not-fit-the-result) found a plan cannot meet is therefore withdrawn, and a result is a small document plus named files:
+A document does not belong in a JSON string. A plan or a hand-back runs to thousands of characters; in a string every newline and quote is escaped, one wrong escape loses the whole result, the agent cannot revise the text with the tools it edits files with, and a repair turn must emit all of it again. The 15-line limit, which a plan cannot meet, is therefore withdrawn, and a result is a small document plus named files:
 
 - **The output folder** belongs to the attempt. The runner creates it empty in the work item's `reports/` when the attempt starts and mounts it read-write at a fixed path in the sandbox, outside the worktree. Nothing in it reaches a commit, and a read role can return a file while its worktree stays read-only. It persists across the attempt's turns, so an agent revises its plan in place in a later turn; a new attempt starts with an empty one.
 - **The agent writes** each file its result needs under the name the template declares, before it ends the turn with the JSON document. Anything else it writes goes to the scratch folder.
@@ -171,49 +171,45 @@ The JSON document's size is bounded by its declaration, each field by its type's
 
 A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/`: `roles/` joins the paths it never merges, which in kindling are its `[self] paths`, and the maintainer merges such a pull request, which is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
 
-### Open questions
-
-- A result of an attempt granted under one template can arrive at a control plane deployed with another. Should the control plane keep the templates of its previous release by digest and validate against the one the line records, or let the attempt's result stand on the runner's validation alone?
-
 ## Profiles
 
-**Established** as configuration: [agent/roles.toml](../../agent/roles.toml) binds every row, and a test holds it to this table. Of the roles below, only those kindling runs are dispatched today. This table is also the one that kindling's bindings and katl's policy are compared against. It settles [issue #14](https://github.com/katl-dev/orchestrator/issues/14).
+**Established** as configuration: [agent/roles.toml](../../agent/roles.toml) binds every row, and a test holds it to this table.
 
-| Role | Profiles, in order | Must differ in family from | Kindling binds | katl ran |
-| --- | --- | --- | --- | --- |
-| Planner | `claude/opus/high`, `codex/sol/high` | — | `claude/opus/high` | Architect, `opus/medium` |
-| Implementer | `claude/sonnet/medium`, `claude/opus/medium`, `codex/sol/medium` | — | `claude/sonnet/medium`, `claude/opus/medium` | Engineer, `sonnet/medium` planned and `sonnet/high` unplanned; `codex/sol/medium` on request |
-| Mechanical implementer | `claude/haiku/low`, `codex/luna/low` | — | — | Engineer, `haiku` for mechanical steps |
-| Debugger | `claude/sonnet/high`, `claude/opus/medium`, `codex/astra/high` | — | — | Debugger, `sonnet/low`; `codex/astra/high` on request |
-| Reviewer | `claude/opus/medium`, `codex/astra/medium` | The author of the head | `claude/fable/medium`, `codex/astra/medium` | Reviewer, `fable/medium`; `codex/astra/medium` on request |
-| Risky-change reviewer | `claude/fable/medium`, `codex/astra/high` | The author of the head | — | Reviewer, `fable/medium` |
-| Architecture reviewer | `claude/opus/medium`, `codex/sol/medium` | The author of the head | — | — |
-| Scout | `claude/haiku/low`, `codex/luna/low` | — | — | — |
-| Resolver | `claude/haiku/low`, `codex/luna/low` | — | `claude/haiku/low`, `codex/luna/low` | `codex/terra/medium` on request |
-| Fixer | `claude/sonnet/low`, `codex/sol/low` | — | `claude/sonnet/low`, `codex/sol/low` | — |
-| Re-checker | `claude/sonnet/low`, `codex/sol/low` | The resolver or fixer that wrote the head | `claude/sonnet/low`, `codex/luna/low` | Reviewer, `sonnet/low` |
-| Design proposer | `claude/opus/medium` and `codex/astra/medium`, one attempt each | — | — | — |
-| Designer | `claude/fable/medium`, `claude/opus/high`, `codex/astra/high` | — | `claude/opus/high`, `claude/fable/medium` | Architect, `opus/medium` |
-| Investigator | `claude/opus/high`, `codex/sol/high` | — | — | — |
-| Spike reviewer | `claude/opus/medium`, `codex/astra/medium` | The Investigator | — | — |
-| Triager | `claude/opus/medium`, `codex/sol/medium` | — | `claude/opus/medium`, `codex/sol/high` | Coordinator, `opus/medium` |
-| Decision | `claude/opus/medium`, `codex/sol/medium` | — | — | Coordinator, `opus/medium` |
-| Journey runner | `claude/haiku/low`, `codex/luna/low` | — | — | Journey, `sonnet/low` |
-| Journey runner, exploratory | `claude/sonnet/low`, `codex/sol/low` | — | — | Journey, `sonnet/low` |
-| Journey judge | `claude/sonnet/low`, `codex/sol/low` | — | — | — |
-| Log reader | `claude/haiku/low`, `codex/luna/low` | — | — | `haiku` for searches, logs and gates |
-| Groomer | `claude/sonnet/low`, `codex/sol/low` | — | — | Planner and Washup, `sonnet/low` |
-| Release planner | `claude/opus/medium`, `codex/sol/medium` | — | — | Planner's milestone scoping, `sonnet/low`, and the Coordinator's scope decisions, `opus/medium` |
-| Release-notes check | `claude/sonnet/medium`, `codex/sol/medium` | — | — | Release agent, `opus/medium` |
+| Role | Profiles, in order | Must differ in family from | katl ran |
+| --- | --- | --- | --- |
+| Planner | `claude/opus/high`, `codex/sol/high` | — | Architect, `opus/medium` |
+| Implementer | `claude/sonnet/medium`, `claude/opus/medium`, `codex/sol/medium` | — | Engineer, `sonnet/medium` planned and `sonnet/high` unplanned; `codex/sol/medium` on request |
+| Mechanical implementer | `claude/haiku/low`, `codex/luna/low` | — | Engineer, `haiku` for mechanical steps |
+| Debugger | `claude/sonnet/high`, `claude/opus/medium`, `codex/astra/high` | — | Debugger, `sonnet/low`; `codex/astra/high` on request |
+| Reviewer | `claude/opus/medium`, `codex/astra/medium` | The author of the head | Reviewer, `fable/medium`; `codex/astra/medium` on request |
+| Risky-change reviewer | `claude/fable/medium`, `codex/astra/high` | The author of the head | Reviewer, `fable/medium` |
+| Architecture reviewer | `claude/opus/medium`, `codex/sol/medium` | The author of the head | — |
+| Scout | `claude/haiku/low`, `codex/luna/low` | — | — |
+| Resolver | `claude/haiku/low`, `codex/luna/low` | — | `codex/terra/medium` on request |
+| Fixer | `claude/sonnet/low`, `codex/sol/low` | — | — |
+| Re-checker | `claude/sonnet/low`, `codex/sol/low` | The resolver or fixer that wrote the head | Reviewer, `sonnet/low` |
+| Design proposer | `claude/opus/medium` and `codex/astra/medium`, one attempt each | — | — |
+| Designer | `claude/fable/medium`, `claude/opus/high`, `codex/astra/high` | — | Architect, `opus/medium` |
+| Investigator | `claude/opus/high`, `codex/sol/high` | — | — |
+| Spike reviewer | `claude/opus/medium`, `codex/astra/medium` | The Investigator | — |
+| Triager | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
+| Decision | `claude/opus/medium`, `codex/sol/medium` | — | Coordinator, `opus/medium` |
+| Journey runner | `claude/haiku/low`, `codex/luna/low` | — | Journey, `sonnet/low` |
+| Journey runner, exploratory | `claude/sonnet/low`, `codex/sol/low` | — | Journey, `sonnet/low` |
+| Journey judge | `claude/sonnet/low`, `codex/sol/low` | — | — |
+| Log reader | `claude/haiku/low`, `codex/luna/low` | — | `haiku` for searches, logs and gates |
+| Groomer | `claude/sonnet/low`, `codex/sol/low` | — | Planner and Washup, `sonnet/low` |
+| Release planner | `claude/opus/medium`, `codex/sol/medium` | — | Planner's milestone scoping, `sonnet/low`, and the Coordinator's scope decisions, `opus/medium` |
+| Release-notes check | `claude/sonnet/medium`, `codex/sol/medium` | — | Release agent, `opus/medium` |
 
-"Kindling binds" is kindling's live configuration as recorded on [issue #14](https://github.com/katl-dev/orchestrator/issues/14) on 5 December 2026; a dash means kindling has no such role. The committed `kindling/kindling.example.toml` binds the roles kindling runs as this table does; an operator's own copy changes only when they change it. "katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).
+"katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).
 
 ### Reading a list
 
 The first entry is the profile a role runs on. A list is read two ways, and both move forward only.
 
 - **Escalation.** The design that starts a role says which event moves its next attempt to the next entry: an authoring role that did not converge with its context, or whose fresh session on the same profile also failed ([delivery.md](delivery.md#handing-over)); the debugger after two failed fixes or an attempt limit, the scout after a miss on the same pull request ([delivery.md](delivery.md#when-the-scout-misses)). A role whose design names no such event does not escalate, and a list of one never does.
-- **Pool step-down.** When the first entry's pool has no headroom, the Budget controller moves the role to the next entry that draws on a pool with headroom ([budget.md](budget.md#review-findings), finding 1). Every list therefore ends on a profile from the other harness, so that the step-down has somewhere to go and one harness's outage or spent allowance does not stop a role. The design proposers are the exception, since their point is one attempt in each family.
+- **Pool step-down.** When the first entry's pool has no headroom, the Budget controller moves the role to the next entry that draws on a pool with headroom ([budget.md](budget.md)). Every list therefore ends on a profile from the other harness, so that the step-down has somewhere to go and one harness's outage or spent allowance does not stop a role. The design proposers are the exception, since their point is one attempt in each family.
 
 For a role that must differ in family, both readings consider only the entries whose family differs from the author's ([Independence](#independence)). When no such entry has headroom, the role waits for the pool to reset; it never steps into the author's family.
 
@@ -223,14 +219,14 @@ Entries past the first are not all stronger. The designer's second and third ent
 
 No list starts on Codex. Every authoring role starts on Claude, so every role that must differ in family runs on its Codex entry in practice, and Codex reviews each change that Claude wrote.
 
-The evidence does not yet support starting an authoring role on Codex, and it does not rule it out.
+The evidence does not support starting an authoring role on Codex, and it does not rule it out.
 
-- Kindling ran `codex/sol/medium` as its implementer, reviewed by `claude/opus/medium`, from 3 to 5 December. Issues [#7](https://github.com/katl-dev/orchestrator/issues/7), [#8](https://github.com/katl-dev/orchestrator/issues/8), [#10](https://github.com/katl-dev/orchestrator/issues/10) and [#26](https://github.com/katl-dev/orchestrator/issues/26) merged after one or two implementer attempts. [#9](https://github.com/katl-dev/orchestrator/issues/9) took five, which [delivery.md](delivery.md#review-findings) finding 4 traces to the reviewer and not to the implementer. On [#70](https://github.com/katl-dev/orchestrator/issues/70) and [#34](https://github.com/katl-dev/orchestrator/issues/34) it stopped on a step kindling lacked and on a missing design.
+- Kindling ran `codex/sol/medium` as its implementer, reviewed by `claude/opus/medium`, from 3 to 5 December. Issues [#7](https://github.com/katl-dev/orchestrator/issues/7), [#8](https://github.com/katl-dev/orchestrator/issues/8), [#10](https://github.com/katl-dev/orchestrator/issues/10) and [#26](https://github.com/katl-dev/orchestrator/issues/26) merged after one or two implementer attempts. [#9](https://github.com/katl-dev/orchestrator/issues/9) took five, which [delivery.md](delivery.md#review-convergence) traces to the reviewer and not to the implementer. On [#70](https://github.com/katl-dev/orchestrator/issues/70) and [#34](https://github.com/katl-dev/orchestrator/issues/34) it stopped on a step kindling lacked and on a missing design.
 - Since [PR #88](https://github.com/katl-dev/orchestrator/pull/88), kindling plans on `claude/opus/high` and implements on `claude/sonnet/medium`, reviewed by `codex/astra/medium`. #34 merged after two implementer attempts this way.
 - Kindling prices Codex models with placeholders, and [budget.md](budget.md) measures the Claude pool only. Neither family's dollars per merged PR can be compared from these ledgers.
 - katl ran Codex only when a brief asked for it.
 
-So the implementer's list starts where katl's policy and kindling's current runs agree. Moving `codex/sol/medium` to the front of it is a one-line change that needs nothing else, since the reviewers follow by the rule below with no change to their lists. The move is made when Codex has real prices and a measured pool (budget.md finding 1) and `codex/sol/medium` shows dollars per merged PR and implementer attempts per merge no worse than `claude/sonnet/medium` over comparable issues, by the per-profile measures of [budget.md](budget.md#measures).
+So the implementer's list starts where katl's policy and kindling's current runs agree. Moving `codex/sol/medium` to the front of it is a one-line change that needs nothing else, since the reviewers follow by the rule below with no change to their lists. The move is made when Codex has real prices and a measured pool (the pool step-down above) and `codex/sol/medium` shows dollars per merged PR and implementer attempts per merge no worse than `claude/sonnet/medium` over comparable issues, by the per-profile measures of [budget.md](budget.md#measures).
 
 ### Independence
 
@@ -248,7 +244,7 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 
 **Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families. Kindling's model table already does this.
 
-**The author.** The author is the attempt that wrote the head under review: the ledger line whose commit is the head, which names its profile ([control-plane.md](control-plane.md#fields-and-their-sources)). Earlier commits on the pull request were judged at their own heads by a profile independent of whoever wrote them, and a later review checks the diff since that head ([delivery.md](delivery.md#review-findings), finding 4). So a change that one family began and another finished is judged against the family that finished it, and the rule can always be met with two families. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
+**The author.** The author is the attempt that wrote the head under review: the ledger line whose commit is the head, which names its profile ([control-plane.md](control-plane.md#fields-and-their-sources)). Earlier commits on the pull request were judged at their own heads by a profile independent of whoever wrote them, and a later review checks the diff since that head ([delivery.md](delivery.md#review-convergence)). So a change that one family began and another finished is judged against the family that finished it, and the rule can always be met with two families. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
 
 **Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. `agent.SelectIndependent` implements this, and kindling uses it for the reviewer and the re-checker.
 
@@ -258,53 +254,21 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 - *At dispatch*, the controller that starts a covered role resolves the author's family and refuses to start a profile of that family. There is no fallback to the same family. If the author's family cannot be resolved, because the author's model alias is no longer configured, the role does not start either, and the item goes to Action needed with the category of the orchestrator's own installation ([issues.md](issues.md#the-maintainer-need)).
 - Start alone is not enough, because the author is known only at dispatch, and it changes with escalation and step-down. Dispatch alone is not enough, because it would find a bad list in the middle of a pull request instead of at start.
 
-The roles a template marks as covered are fixed by the template and not by configuration, so a change to the file cannot turn the rule off. Configuration chooses only the profiles. Until templates exist, the agent layer holds the five role keys itself: `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`.
-
-**What is wired.** The start check is established for all five covered roles in the agent layer's loader. Kindling's loader accepts only the roles it runs, so it checks the reviewer and the re-checker, and the dispatch check is established for those two. Kindling records a head's writer in its ledger before pushing it, so a crash before the attempt is recorded does not leave a model's head looking like one no attempt wrote. The risky-change reviewer, architecture reviewer and spike reviewer have no dispatch path yet; the production Review controller is [#35](https://github.com/katl-dev/orchestrator/issues/35). Kindling's ledger names no profile for a clean rebase, so a head it made counts as one no attempt wrote.
+The roles a template marks as covered are fixed by the template and not by configuration, so a change to the file cannot turn the rule off. Configuration chooses only the profiles. The covered roles are `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`.
 
 ### The fixer's profile
 
-The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonnet/medium`. Configuration does not check this as an ordering. To check it, every model and effort across both families would need a rank, which no provider publishes. The rank would have to be invented and kept current by hand, and a wrong rank would refuse a sound configuration. The choice is about cost, not safety. A fixer that fails pushes the rebase as it is, for the implementer to fix from CI ([delivery.md](delivery.md#review-findings), finding 5). A fixer on too dear a profile shows up in the per-role spend. "A tier below the implementer" is therefore a statement about this table and not a rule.
+The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonnet/medium`. Configuration does not check this as an ordering. To check it, every model and effort across both families would need a rank, which no provider publishes. The rank would have to be invented and kept current by hand, and a wrong rank would refuse a sound configuration. The choice is about cost, not safety. A fixer that fails pushes the rebase as it is, for the implementer to fix from CI ([delivery.md](delivery.md#rebases)). A fixer on too dear a profile shows up in the per-role spend. "A tier below the implementer" is therefore a statement about this table and not a rule.
 
-### Open questions
+## The Re-checker's comparison
 
-- Whether `codex/astra/high` is as strong a risky-change reviewer as `claude/fable/medium` was for katl. It reviews every Claude-written risky change, and nothing has measured it on one. Defects found after merge, counted by the profile that reviewed the change, would answer this. If it is weaker, Fable can review a risky change only when Codex wrote it, so the choice would be between implementing risky changes on Codex and a stronger Codex reviewer.
+**Proposed.** The runner gives the Re-checker the reviewed and current patches and an interdiff of the two computed from zero-context patches, with hunk line numbers and `index` lines removed, which is empty when the rebase kept the change. The Re-checker returns `holds` or `stale`, and is told to return `stale` when unsure, since a full review follows. A head that holds keeps its review, whatever that review's verdict. The heads it checks are those the resolver and fixer produce ([delivery.md](delivery.md#rebases)).
 
-## Review findings
+## Further roles
 
-Each finding is a problem found in review, followed by a proposed resolution. Unless a finding is marked resolved, its proposal is not yet agreed and is not reflected in the text above.
+### Designs, spikes and triage
 
-### 1. Today's Codex roles have no place in the table
-
-`policy.toml` in `katl-dev/katl` defines Codex profiles for delivery, review, debugging and rebase.
-
-**Resolved** in [Profiles](#profiles), which is part of the text above. Every list ends on a Codex profile, for escalation and pool step-down, and no list starts on one until the measures say so ([Where Codex comes first](#where-codex-comes-first)). The rebase role is the resolver and the fixer of [delivery.md](delivery.md#review-findings) finding 5.
-
-### 2. Reviewer independence can now be stated
-
-**Resolved** in [Independence](#independence), which is part of the text above. Each model declares its family, and the rule covers the five roles whose verdict lets another attempt's work merge or be filed. It is checked at start, where a covered role must list two families, and at dispatch, where no profile of the author's family starts. Which roles are covered is fixed by their templates and not marked in configuration.
-
-### 3. Results are capped at 15 lines, which some roles cannot meet
-
-**Resolved** in [Role templates](#role-templates), which is proposed above, on the lines of [delivery.md](delivery.md#review-findings) finding 3. A result is a JSON document whose fields the template declares by type, bounded by their caps and not by a line count, plus files the template names, which the agent writes to the attempt's output folder and the runner collects.
-
-### 4. A reviewer chosen afresh at each dispatch restarts the review
-
-Proposal 2 takes the first eligible profile at every dispatch, so when the implementer escalates into the reviewer's family the reviewer changes too. A new reviewer judges the change from the start and raises what the previous one had accepted, which keeps review rounds from converging ([delivery.md](delivery.md#review-findings), finding 4).
-
-**Resolved** in [Independence](#independence), *Kept while it holds*, for every covered role. Kindling implements this. The proposal also had a plan reviewed by the reviewer whose findings it answered. That no longer applies, because a plan is now written before the first attempt and is not reviewed ([delivery.md](delivery.md#delivery-loop)).
-
-### 5. The Re-checker needs a comparison that ignores the base
-
-The Re-checker decides whether an approval holds for a new head, but the table does not say what it compares. After a rebase, the PR's patch differs from the reviewed one in context lines, line numbers and blob hashes wherever the base changed near the change, so comparing the patches shows differences even when the change is the same, and the Re-checker cannot tell a kept change from an altered one.
-
-**Proposed.** The runner gives the Re-checker the reviewed and current patches and an interdiff of the two computed from zero-context patches, with hunk line numbers and `index` lines removed, which is empty when the rebase kept the change. The Re-checker returns `holds` or `stale`, and is told to return `stale` when unsure, since a full review follows. A head that holds keeps its review, whatever that review's verdict. The heads it checks are those the resolver and fixer produce, the rebase role of finding 1 split in two as [delivery.md](delivery.md#review-findings) finding 5 proposes. Kindling implements this.
-
-### 6. No role writes a design, investigates a spike or decides what unblocks a stopped issue
-
-The Planner plans one change. Nothing in the table writes the design a `kind/design` issue asks for or answers the question a `kind/spike` issue asks, so either one that blocks work waits for the maintainer, and a WorkItem that stops goes to a general Decision with no defined answers. Kindling's first run on [issue #70](https://github.com/katl-dev/orchestrator/issues/70) stopped on the design and Decision gaps, and four open spikes block designs and tasks with nothing to work them.
-
-**Proposed.** Add five rows, specified in [issues.md](issues.md). Finding 7 adds a sixth.
+**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The architectural review adds two more below.
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
@@ -320,11 +284,9 @@ No role grooms a spike's report into issues. The Investigator returns the follow
 
 Every role that can fail to finish returns `stopped` with a typed need in place of a question. An authoring role whose own build, test and fix loop does not converge returns the `handover` need, and what it wrote is kept for the attempt that follows ([delivery.md](delivery.md#handing-over)). There is no preflight: an agent fetches a module when it needs one, and the `environment` need remains only for reloading the shell after it added a tool ([issues.md](issues.md#the-environment-need)).
 
-### 7. One reviewer weighs correctness and structure together, and structure loses
+### The architectural review
 
-The reviewers in the table judge a change for correctness, and nothing asks separately whether the change does in a second way what the repository already does. In `katl-dev/katl` the reviewer was given both duties, and the evidence in [delivery.md](delivery.md#evidence) is that a duplicate it saw was recorded as a minor follow-up and merged.
-
-**Proposed.** Add two rows, specified in [delivery.md](delivery.md#architectural-review).
+**Proposed.** Two roles, specified in [delivery.md](delivery.md#architectural-review).
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
@@ -333,9 +295,7 @@ The reviewers in the table judge a change for correctness, and nothing asks sepa
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
 
-### 8. A strong model is paid to search
-
-Several roles on the stronger profiles begin by finding things: where something is done, which lines of a log matter, which files a change touches. That reading is wide and needs little judgment, and on a strong profile it is most of the attempt's input.
+## Where a strong model searches
 
 **Proposed.** Searching is a cheap attempt's job or code's, and a strong model is handed what was found, as places with excerpts that code cut, and opens more only when it must. The maintainer set this for the architectural review. It is applied where the search can be separated from the judgment, and not where reading is the work.
 
