@@ -1,8 +1,8 @@
 # Target repository
 
-Status: draft; everything below is proposed, except where a paragraph marks kindling's established behaviour · Part of [katl-orchestrator](../north-star.md)
+Status: draft · Part of [katl-orchestrator](../north-star.md)
 
-The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. It takes up [delivery.md](delivery.md#review-findings) finding 1 and [control-plane.md](control-plane.md#review-findings) finding 3, and answers the open question of [journeys.md](journeys.md#open-questions) on what a journey is.
+The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. Everything below is proposed, except where a paragraph marks kindling's established behaviour.
 
 ## Requirement
 
@@ -96,7 +96,7 @@ A command is an argument list, never a shell string, and a relative program path
 
 These rules hold for every operation, so the runner has one way to run a configured command and each operation adds only its input and output.
 
-- **Sandbox by operation, never by the file.** The orchestrator assigns each operation one of three profiles, and the file cannot move an operation between them. *Fetch*: the worktree and the work item's cache writable, the network, nothing else of the machine; it is what the attempt itself had. *Check*: the worktree and the work item's cache writable, no network ([runner.md](runner.md#review-findings), finding 3). *Host*: the trusted checkout read-only, the work item's journey artifacts read-only, the device and service paths of the VM tooling, no network beyond the VMs' own, and no worktree write access. No profile holds the runner's state, a GitHub credential or a harness sign-in. Which devices each profile exposes, and how, is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+- **Sandbox by operation, never by the file.** The orchestrator assigns each operation one of three profiles, and the file cannot move an operation between them. *Fetch*: the worktree and the work item's cache writable, the network, nothing else of the machine; it is what the attempt itself had. *Check*: the worktree and the work item's cache writable, no network ([runner.md](runner.md#checks-run-in-their-own-sandbox)). *Host*: the trusted checkout read-only, the work item's journey artifacts read-only, the device and service paths of the VM tooling, no network beyond the VMs' own, and no worktree write access. No profile holds the runner's state, a GitHub credential or a harness sign-in. Which devices each profile exposes, and how, is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
 - **Input on standard input.** An operation that takes input gets one JSON document on standard input and nothing appended to its arguments. A command that takes none gets an empty input.
 - **Output on standard output.** An operation that returns a document writes exactly that JSON document to standard output. Standard error is the log: the runner keeps it whole in the work item's `reports/` and passes its path, never its text, to whatever reads the report.
 - **Exit status.** 0 means the command ran and, for a check or gate, passed; 1 means it ran and found failures; any other status, a timeout or a document that does not validate is an *error*: the command could not say. An error is not evidence about the change. The runner turns it into a mechanical report that says the command could not run and quotes at most the last 40 lines of its log, and treats it as a failure of the round, because the change may have caused it (a broken build script is a change too). The same error twice is no progress, as for any failing set ([delivery.md](delivery.md#delivery-loop)).
@@ -118,7 +118,7 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `journeys.up` | After `build` | Trusted checkout | Host | Identifier, artifacts, setup | VMs and tools | No journeys |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host | The live identifiers | Exit status | No journeys |
 
-`prepare`, `refresh`, `fix` and `check` are what kindling runs today; the check report and the other operations are new.
+`prepare`, `refresh`, `fix` and `check` are the operations kindling runs from its own configuration ([Kindling](#kindling)).
 
 ### Context files
 
@@ -166,7 +166,7 @@ A gate is a named check that is slower or narrower than `check`: VM tests, image
 A journey is a task kind built into the orchestrator: the sequence of [journeys.md](journeys.md) (build, boot, use, record, replay, judge, tear down) is code here, and only the steps that touch the target's VM tooling are configured. A journey is therefore not a gate with a model step, which would put the model and the replay inside a target's command.
 
 - `journeys.build` builds what the VMs boot from the head and writes it under the work item's output folder. Input `{"id": "wi-123-j1"}`; output `{"artifacts": ["relative path", "..."]}`, each validated to lie under that folder.
-- `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. The runner's one VM command ([runner.md](runner.md#review-findings), finding 7) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `docs` are paths in the trusted checkout given to the agent read-only.
+- `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. The runner's one VM command ([runner.md](runner.md#the-journey-command-allowlist)) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `docs` are paths in the trusted checkout given to the agent read-only.
 - `journeys.clean` gets `{"live": ["id", "..."]}` and releases every VM, network, volume and image the tooling holds for an identifier not in the list. One command therefore serves both tear-down after a journey and the disk reconcile's sweep for orphans ([runner.md](runner.md#disk-lifecycle)), and repeating it is a no-op.
 
 `up` and `clean` run from the trusted checkout under the Host profile because they hold the VM tooling's privileges, which agent-written code must not reach. `build` runs from the head, because what it builds is the change, and in the Check profile, because it is agent-written code.
@@ -179,7 +179,7 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 ### Release
 
-The release tooling stays the target's, and the release design adds its operations to this file under the same rules when it specifies them. Nothing is defined for it yet.
+The release tooling stays the target's, and the release design adds its operations to this file under the same rules when it specifies them.
 
 ## Trust
 
@@ -205,10 +205,4 @@ What stays allowed: workflows that act on events and not on text (a push runs CI
 
 ## Kindling
 
-**Established.** Kindling reads `prepare`, `refresh`, `fix` and `check` from its own configuration's `[commands]` table, runs them in its sandbox in the development shell of the worktree, with the network for `prepare` and `refresh` and without it for the others, judges a check by its exit status alone, keeps the combined output as a log in the issue's reports, and passes its last 40 lines to the next round. The mechanical report for an error above is that behaviour. It has no context pack, focused check, gates or journeys. Kindling is not required to adopt the file. When it does, the first step is the check report, because the no-progress rule and the failure reports are what the exit status alone cannot give.
-
-## Open questions
-
-- The file's path waits on the project's name ([#5](https://github.com/katl-dev/orchestrator/issues/5)).
-- Are 50 context files and 50 failures the right caps? The measures of tool-result share ([delivery.md](delivery.md#delivery-loop)) decide.
-- Which devices and services the Host profile exposes, and whether a gate that requires `kvm` gets `/dev/kvm` in the check profile or runs its VMs through `journeys.up`, is the sandbox design's ([#18](https://github.com/katl-dev/orchestrator/issues/18)).
+**Established.** Kindling reads `prepare`, `refresh`, `fix` and `check` from its own configuration's `[commands]` table, runs them in its sandbox in the development shell of the worktree, with the network for `prepare` and `refresh` and without it for the others, judges a check by its exit status alone, keeps the combined output as a log in the issue's reports, and passes its last 40 lines to the next round. The mechanical report for an error above is that behaviour. Kindling is not required to adopt the file. When it does, the first step is the check report, because the no-progress rule and the failure reports are what the exit status alone cannot give.
