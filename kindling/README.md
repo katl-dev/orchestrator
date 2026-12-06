@@ -45,7 +45,8 @@ and each configured harness installed from Nix and signed in. It logs to
 stdout. While it runs:
 
 ```
-kindling status -config kindling/kindling.toml   # what each issue is waiting for
+kindling status -config kindling/kindling.toml      # running jobs: issue, role, last result, link
+kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
 

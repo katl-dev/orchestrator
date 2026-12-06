@@ -267,7 +267,9 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	cmd.Stdout = stream
 	cmd.Stderr = &stderr
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
+	s.noteAttempt(n, role, profile)
 	runErr := cmd.Run()
+	s.noteAttempt(n, "", "")
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
 	run := agentRun{resume: resume}

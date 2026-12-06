@@ -1,0 +1,119 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"text/tabwriter"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/control"
+)
+
+// printStatus writes what kindling is doing. The default is the running jobs
+// and their latest step; verbose adds every issue kindling tracks.
+func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
+	_, _ = fmt.Fprintf(out, "%s: %d of %d slots in use\n", st.Repo, st.SlotsUsed, st.Slots)
+	if st.Draining {
+		_, _ = fmt.Fprintln(out, "draining: running jobs finish, then kindling exits")
+	}
+
+	var running []control.IssueState
+	for _, is := range st.Issues {
+		if is.Job != nil {
+			running = append(running, is)
+		}
+	}
+	slices.SortFunc(running, func(a, b control.IssueState) int { return a.Number - b.Number })
+
+	_, _ = fmt.Fprintln(out)
+	if len(running) == 0 {
+		_, _ = fmt.Fprintln(out, "nothing running")
+	} else {
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ISSUE\tJOB\tROLE\tRUNNING\tSPEND\tLAST RESULT\tLINK")
+		for _, is := range running {
+			j := is.Job
+			role := "-"
+			if j.Role != "" {
+				role = j.Role + " (" + j.Profile + ")"
+			}
+			last := "-"
+			if is.Last != "" {
+				last = fmt.Sprintf("%s (%s ago)", truncate(is.Last, 60), age(now, is.LastAt))
+			}
+			_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t%s\t$%.2f\t%s\t%s\n", is.Number, j.Kind, role,
+				age(now, j.Started), is.Spend, last, issueURL(st.Repo, is.Number))
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	if !verbose {
+		return nil
+	}
+
+	// Each open epic is a heading, even with no issue in the table, followed by
+	// its issues in the snapshot's order; issues under no epic come last.
+	var total float64
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	row := func(is control.IssueState) {
+		total += is.Spend
+		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, truncate(is.Title, 40), is.Action, is.Spend, is.Reason)
+	}
+	section := func(heading string, issues []control.IssueState) {
+		_, _ = fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w, heading)
+		if len(issues) > 0 {
+			_, _ = fmt.Fprintln(w, "  ISSUE\tTITLE\tACTION\tSPEND\tREASON")
+		}
+		for _, is := range issues {
+			row(is)
+		}
+	}
+	for _, e := range st.Epics {
+		heading := fmt.Sprintf("epic #%d %s", e.Number, e.Title)
+		if e.Empty {
+			heading += " (empty)"
+		}
+		section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool { return is.Epic != e.Number }))
+	}
+	loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool {
+		return slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic })
+	})
+	if len(loose) > 0 {
+		section("no epic", loose)
+	}
+	_, _ = fmt.Fprintf(w, "\n\t\ttotal\t$%.2f\t\n", total)
+	if err := w.Flush(); err != nil {
+		return err
+	}
+
+	if len(st.Reports) > 0 {
+		_, _ = fmt.Fprintln(out)
+	}
+	for _, r := range st.Reports {
+		_, _ = fmt.Fprintf(out, "#%d: %s\n", r.Issue, r.Problem)
+	}
+	return nil
+}
+
+func issueURL(repo string, n int) string {
+	return fmt.Sprintf("https://github.com/%s/issues/%d", repo, n)
+}
+
+func age(now, t time.Time) string {
+	d := max(now.Sub(t), 0)
+	if d < time.Minute {
+		return d.Round(time.Second).String()
+	}
+	return d.Round(time.Minute).String()
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}

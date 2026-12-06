@@ -8,7 +8,7 @@
 // Usage:
 //
 //	kindling run -config kindling.toml     run the control loop, logging to stdout
-//	kindling status -config kindling.toml  print what the running kindling is doing
+//	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 package main
 
@@ -24,9 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -42,6 +40,8 @@ func main() {
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	configPath := fs.String("config", "kindling.toml", "configuration file")
+	verbose := fs.Bool("v", false, "status: list every issue, not only the running jobs")
+	fs.BoolVar(verbose, "verbose", false, "same as -v")
 	_ = fs.Parse(os.Args[2:])
 
 	var err error
@@ -49,7 +49,7 @@ func main() {
 	case "run":
 		err = run(*configPath)
 	case "status":
-		err = status(*configPath)
+		err = status(*configPath, *verbose)
 	case "resync":
 		err = resync(*configPath)
 	default:
@@ -62,7 +62,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync [-v] [-config kindling.toml]")
 	os.Exit(2)
 }
 
@@ -126,7 +126,7 @@ func client(configPath string) (*http.Client, error) {
 	}, nil
 }
 
-func status(configPath string) error {
+func status(configPath string, verbose bool) error {
 	c, err := client(configPath)
 	if err != nil {
 		return err
@@ -140,52 +140,7 @@ func status(configPath string) error {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %d of %d slots in use\n\n", st.Repo, st.SlotsUsed, st.Slots)
-	if st.Draining {
-		fmt.Print("draining: running jobs finish, then kindling exits\n\n")
-	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ISSUE\tACTION\tJOB\tSPEND\tREASON")
-	var total float64
-	row := func(is control.IssueState) {
-		total += is.Spend
-		j := "-"
-		if is.Job != nil {
-			j = fmt.Sprintf("%s for %s", is.Job.Kind, time.Since(is.Job.Started).Round(time.Second))
-		}
-		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, is.Action, j, is.Spend, is.Reason)
-	}
-	// Each open epic is a heading, even with no issue in the table, followed by
-	// its issues in the snapshot's order; issues under no epic come last.
-	for _, e := range st.Epics {
-		heading := fmt.Sprintf("epic #%d %s", e.Number, e.Title)
-		if e.Empty {
-			heading += " (empty)"
-		}
-		_, _ = fmt.Fprintln(w, heading)
-		for _, is := range st.Issues {
-			if is.Epic == e.Number {
-				row(is)
-			}
-		}
-	}
-	_, _ = fmt.Fprintln(w, "no epic")
-	for _, is := range st.Issues {
-		if !slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic }) {
-			row(is)
-		}
-	}
-	_, _ = fmt.Fprintf(w, "\t\ttotal\t$%.2f\t\n", total)
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	if len(st.Reports) > 0 {
-		fmt.Println()
-	}
-	for _, r := range st.Reports {
-		fmt.Printf("#%d: %s\n", r.Issue, r.Problem)
-	}
-	return nil
+	return printStatus(os.Stdout, st, verbose, time.Now())
 }
 
 func resync(configPath string) error {
