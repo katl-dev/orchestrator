@@ -24,8 +24,31 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      # Compiling and linting from cold is most of a run, so Go's build, module and
+      # lint caches are kept. Only main saves them: a pull request reads the default
+      # branch's cache but cannot share its own with another, so saving from one
+      # would only use up the repository's cache quota. The key names the toolchain
+      # and dependencies; the build cache is content addressed, so a restore from an
+      # older key still saves most of the work.
+      - id: gocache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.cache/golangci-lint
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'flake.lock') }}
+          restore-keys: go-${{ runner.os }}-
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.cache/golangci-lint
+          key: ${{ steps.gocache.outputs.cache-primary-key }}
 
   publish:
     name: Publish control plane image
