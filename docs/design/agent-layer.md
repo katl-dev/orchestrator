@@ -16,7 +16,7 @@ Three constraints come from the rest of the system. The runner supervises attemp
 | --- | --- |
 | Call provider APIs and run our own tool loop | Rejected. It rebuilds a harness, which is a non-goal, and cannot use subscription sign-ins. |
 | One launcher script per harness with a shared command-line contract (`codex-role` and a `claude-role` twin) | Rejected as the end state. The contract would live in shell in another repository, each script would parse and classify on its own, and the runner still could not read usage or sessions uniformly. |
-| A standard agent protocol (Agent Client Protocol) spoken by every harness through its adapter | Not chosen yet. It would delegate the interface to a standard, but whether it carries effort, usage, resume and structured results in headless use is unverified. It can later be one implementation of the interface below. |
+| A standard agent protocol (Agent Client Protocol) spoken by every harness through its adapter | Not chosen. It would delegate the interface to a standard, and it can later be one implementation of the interface below. |
 | A Go interface in the runner with one in-tree adapter per harness | Proposed. |
 
 ## Terms
@@ -114,7 +114,7 @@ The runtime limit and the spend cap apply to each turn as well as to the attempt
 
 ### Usage for the measures
 
-Status: the price table half is built with [budget.md](budget.md#measures): the `cache_write_long` rate, its start-up error, and pricing of the three write kinds. The split of Usage, Load events and the request usage capability are proposed. The tables above describe the adapters as built: one cache-write count and no event that marks a request. The budget measures need three additions, each harness-neutral.
+The budget measures need three additions, each harness-neutral.
 
 **Cache writes by retention.** A Usage event carries three cache-write counts in place of one: `short` for the provider's standard retention, `long` for an extended one, and `unstated` for writes whose retention the stream did not give. Each write token is in exactly one. Where a stream reports writes more than once or in more than one form, the adapter reconciles them by the rule in [budget.md](budget.md#cache-writes-by-retention), so that a token given with its retention by one record and without it by another is counted once. The `prices` table gains `cache_write_long`; `cache_write` remains the rate for `short`. A model with a `cache_write` rate that omits `cache_write_long` is a start-up error, and `unstated` writes are priced at the higher of the two.
 
@@ -128,14 +128,14 @@ Status: the price table half is built with [budget.md](budget.md#measures): the 
 
 | | Claude Code adapter | Codex adapter |
 | --- | --- | --- |
-| Cache writes by retention | The stream gives both retentions on each assistant record and in the closing per-model totals, as kindling's recorded streams show | The stream gives one cache-write count and no retention. The adapter reports it as `short` if the provider charges one rate for a write whatever its retention, which is to be confirmed against the provider's pricing when the adapter is changed, and as `unstated` otherwise |
+| Cache writes by retention | The stream gives both retentions on each assistant record and in the closing per-model totals, as kindling's recorded streams show | The stream gives one cache-write count and no retention. The adapter reports it as `short` if the provider charges one rate for a write whatever its retention, and as `unstated` otherwise |
 | Request usage | Yes. Input and cache counts arrive once per assistant message ID, which is one request | No. `turn.completed` gives thread totals only |
 
 The runner reports whether loads and compactions were observed as two booleans taken from the capabilities, so nothing past the agent layer learns which harness ran. The conformance suite gains recorded streams that reject an adapter which counts a write under two retentions, and one which marks a second request as a load.
 
 ### Plan usage
 
-Status: proposed; nothing is built. [budget.md](budget.md#plan-usage) records the source for each harness, the reading's fields, and what the Budget controller does with it.
+[budget.md](budget.md#plan-usage) records the source for each harness, the reading's fields, and what the Budget controller does with it.
 
 **Plan usage** is a declared capability. An adapter that has it adds two pure translations in the shape of `Prepare` and `Decode`. The first returns the `Launch` of a probe that runs in the sandbox with the harness's `Needs` and no worktree, role or brief. The second decodes the probe's output into a reading: rows of window (`session`, `weekly` or `other`), scope as the vendor's label, percent used and reset time. A probe makes no model request.
 
@@ -145,7 +145,7 @@ Status: proposed; nothing is built. [budget.md](budget.md#plan-usage) records th
 
 | | Claude Code adapter | Codex adapter |
 | --- | --- | --- |
-| Plan usage | Proposed, to be verified on the maintainer's account. Print mode with streaming JSON and `/usage` as the prompt. The adapter decodes `usage_report.rate_limits.limits` from the assistant message, and classifies each row by `kind`, never by its label. It requires the browser sign-in, not a `setup-token` token | Proposed, to be verified on the maintainer's account. `codex app-server` over stdio with `initialize`, `initialized` and `account/rateLimits/read`. The adapter classifies each window by `windowDurationMins`, never by its slot, and reads the limits in `rateLimitsByLimitId` as scoped rows |
+| Plan usage | Proposed. Print mode with streaming JSON and `/usage` as the prompt. The adapter decodes `usage_report.rate_limits.limits` from the assistant message, and classifies each row by `kind`, never by its label. It requires the browser sign-in, not a `setup-token` token | Proposed. `codex app-server` over stdio with `initialize`, `initialized` and `account/rateLimits/read`. The adapter classifies each window by `windowDurationMins`, never by its slot, and reads the limits in `rateLimitsByLimitId` as scoped rows |
 
 The conformance suite gains recorded probe outputs. They must reject an adapter that reads a missing window as zero, and one that names a Codex window by its slot.
 
@@ -213,38 +213,31 @@ The `--tools` list excludes `WebSearch` and `WebFetch` on fresh and resumed atte
 
 The recorded CLI streams contain `model_usage_since_last_result`, which the adapter uses for terminal per-model totals. If the CLI returns only `modelUsage`, decoding reports an error and preserves the usage events already emitted because the session totals can include earlier attempts. [Stream message reference](https://code.claude.com/docs/en/agent-sdk/typescript), [usage tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking), [effort levels](https://code.claude.com/docs/en/model-config).
 
-On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CONFIG_DIR` as writable and persistent so Claude Code can save transcripts and reuse them on resume. The runner supplies the existing subscription sign-in at the declared credential path, `$CLAUDE_CONFIG_DIR/.credentials.json`. The attempt needs HTTPS to `api.anthropic.com` for model calls and `platform.claude.com` for OAuth refresh. Initial browser sign-in takes place outside the attempt. The launch disables nonessential traffic and Claude.ai MCP connectors. Coordination of credential refresh across sandboxes sharing one sign-in remains unverified. [Credential storage](https://code.claude.com/docs/en/authentication), [network requirements](https://code.claude.com/docs/en/network-config).
+On Linux, the runner mounts its dedicated configuration directory at `CLAUDE_CONFIG_DIR` as writable and persistent so Claude Code can save transcripts and reuse them on resume. The runner supplies the existing subscription sign-in at the declared credential path, `$CLAUDE_CONFIG_DIR/.credentials.json`. The attempt needs HTTPS to `api.anthropic.com` for model calls and `platform.claude.com` for OAuth refresh. Initial browser sign-in takes place outside the attempt. The launch disables nonessential traffic and Claude.ai MCP connectors. [Credential storage](https://code.claude.com/docs/en/authentication), [network requirements](https://code.claude.com/docs/en/network-config).
 
 #### Codex
 
 The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
 
-The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts. This disables the provider-side web search tool, including its page retrieval actions, and is established behaviour. Proposed: when `Spec.Web` is set the adapter enables it instead; the setting that does so is to be confirmed against the configuration reference when the adapter is changed ([delivery.md](delivery.md#equipped-attempts)).
+The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts, which disables the provider-side web search tool, including its page retrieval actions, and `-c 'web_search="live"'` instead when `Spec.Web` is set ([delivery.md](delivery.md#equipped-attempts)).
 
 | Capability | Codex adapter |
 | --- | --- |
 | Resume | Yes. The adapter retains the thread ID and final usage totals in the resume reference after a successful attempt. `codex exec resume` uses that thread ID with the current schema and new brief. The runner retains the local session state. |
 | Compaction events | No. The CLI has compaction hooks, but `exec --json` does not expose compactions in its event stream. The adapter uses the report-based fallback. |
-| Native structured result | Yes. `--output-schema` applies to the final response. The adapter reads the final agent message on `turn.completed`. The schema must meet OpenAI's strict structured outputs: the root is an object, every property is required and `additionalProperties` is false, an optional value is a union with `null`, and arrays take `minItems` and `maxItems` while strings take no `maxLength` ([supported schemas](https://developers.openai.com/api/docs/guides/structured-outputs)). These rules bound the derived schema of [roles.md](roles.md#what-code-derives-from-it); kindling's schemas already keep the first three. |
+| Native structured result | Yes. `--output-schema` applies to the final response. The adapter reads the final agent message on `turn.completed`. The schema must meet OpenAI's strict structured outputs: the root is an object, every property is required and `additionalProperties` is false, an optional value is a union with `null`, and arrays take `minItems` and `maxItems` while strings take no `maxLength` ([supported schemas](https://developers.openai.com/api/docs/guides/structured-outputs)). These rules bound the derived schema of [roles.md](roles.md#what-code-derives-from-it) |
 | Streaming usage | No. The adapter subtracts the resume reference's baseline from the thread totals in `turn.completed` and emits usage for the attempt. The runtime limit applies during the turn. |
 | Read-only access | Yes. The adapter selects `read-only` for read-only roles and `workspace-write` with writable extra directories for write roles. Proposed: a read-only role whose template declares a file has its output folder writable in `Spec.Dirs` ([roles.md](roles.md#results-and-files)), so the adapter selects `workspace-write` with that folder as the writable directory, and the runner's read-only mount keeps the worktree unchanged. |
 | Subagent control | Yes. The adapter disables `features.multi_agent` and `features.multi_agent_v2`. |
 
 The CLI documentation describes JSONL mode, schema-constrained output, and resume. The Codex CLI 0.172.0 event processor establishes which notifications reach JSONL and how it reports token totals. [Non-interactive mode](https://developers.openai.com/codex/noninteractive) · [JSONL event processor](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs) · [Feature flags](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/features/src/lib.rs)
 
-The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It declares `chatgpt.com` for model requests and `auth.openai.com` for OAuth refresh. The runner supplies a dedicated writable Codex home for the credential, its lock, and runner-local session state. Codex refreshes credentials in place and uses a sibling lock to coordinate commits. Sharing rotated credentials across separately staged copies is a runner design question. [Codex authentication](https://developers.openai.com/codex/auth) · [Model endpoint](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/model-provider-info/src/lib.rs) · [OAuth refresh](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/manager.rs) · [Credential storage lock](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/storage_commit.rs)
+The adapter uses a pre-existing ChatGPT sign-in in `$CODEX_HOME/auth.json`. It declares `chatgpt.com` for model requests and `auth.openai.com` for OAuth refresh. The runner supplies a dedicated writable Codex home for the credential, its lock, and runner-local session state. Codex refreshes credentials in place and uses a sibling lock to coordinate commits. [Codex authentication](https://developers.openai.com/codex/auth) · [Model endpoint](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/model-provider-info/src/lib.rs) · [OAuth refresh](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/manager.rs) · [Credential storage lock](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/storage_commit.rs)
 
 ## Standalone use
 
-The agent layer is usable without the control plane: `seter attempt` ([human-interface.md](human-interface.md#commands)) takes a profile, a role, a brief and a directory, runs one attempt and prints the result and usage as JSON. This is the first deliverable, because today's agents can call it in place of `scripts/codex-role`, which gives usage per attempt before any controller exists ([migration.md](migration.md)).
+The agent layer is usable without the control plane: `seter attempt` ([human-interface.md](human-interface.md#commands)) takes a profile, a role, a brief and a directory, runs one attempt and prints the result and usage as JSON.
 
 ## Testing
 
-One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools; once `Spec.Web` exists it checks both settings. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
-
-## Open questions
-
-- Does the Agent Client Protocol carry effort, usage, resume and structured results well enough to replace the per-harness adapters?
-- Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
-- Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account. The north star now states this, and with the network in the attempt it is an accepted risk.
-- Which Codex setting turns provider-side web search on for one launch, and does a resumed launch honour it?
+One conformance suite runs against every adapter using recorded output streams and asserts the event sequence, the usage totals and the end reason. The suite also checks that fresh and resumed launches of each real harness disable its provider-side web tools, and checks both settings of `Spec.Web`. A fake harness, a small program that plays a scripted stream, is a full adapter: the runner's tests use it, and it keeps the interface from taking the shape of whichever real harness was written first.
