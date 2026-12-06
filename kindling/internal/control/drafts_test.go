@@ -386,3 +386,61 @@ func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
 		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
 	}
 }
+
+// Wrong implementations: linking the task to the new design issue, which
+// releases it when the design merges and before the work is built, and filing
+// the new design issue or the acceptance task under the outer epic instead of
+// the new one.
+func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
+	t.Run("filing", func(t *testing.T) {
+		f := newFiling(t, "kind/design")
+		started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+		a := designed(outcomeDone, "h1")
+		a.Started = started
+		mergedDesign(f, a)
+		f.addEpic(41)
+		epic := draft{Key: "lease-storage", Title: "Deliver durable lease storage", Kind: draftEpic, Parent: 41, Body: formBody("Leases survive a restart of the control plane.", "a restarted control plane reads back every lease it held.")}
+		design := draft{Key: "decide-storage", Title: "Choose where leases are stored", Kind: draftDesign, ParentDraft: 1, Body: formBody("Decide between a file and a table for stored leases.", "the choice and its reason are in a design.")}
+		acceptance := draft{Key: "accept-storage", Title: "Show leases surviving a restart", Kind: draftTask, ParentDraft: 1, Accepts: true, Body: formBody("Restart the control plane in a test and read the leases back.", "the restart test passes in scripts/check.")}
+		task := draft{Key: "renew-leases", Title: "Renew leases before they expire", Kind: draftTask, After: []int{1}, Body: formBody("Extend a lease that its holder still uses.", "a used lease is extended before it expires.")}
+		f.postDrafts(started, epic, design, acceptance, task)
+
+		f.must()
+
+		const e, d, acc, tk = 100, 101, 102, 103
+		for child, parent := range map[int]int{e: 41, d: e, acc: e, tk: 40} {
+			if got := f.parentOf(child); got != parent {
+				t.Errorf("#%d has parent %d, want %d", child, got, parent)
+			}
+		}
+		st := f.state()
+		if got := st.Edges[tk]; !slices.Equal(got, []int{e}) {
+			t.Errorf("task #%d blocked by %v, want only the epic #%d", tk, got, e)
+		}
+		if got := st.Edges[acc]; !slices.Equal(got, []int{d}) {
+			t.Errorf("acceptance task #%d blocked by %v, want the design #%d", acc, got, d)
+		}
+		if st.Issue.State != "closed" {
+			t.Errorf("design issue is %s, want closed", st.Issue.State)
+		}
+	})
+
+	// The task as filed waits on the epic until it closes; the epic closes only
+	// once its sub-issues have, the acceptance task last.
+	t.Run("waiting", func(t *testing.T) {
+		f := newFixture(t, "kind/task")
+		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", SubIssues: github.SubIssuesSummary{Total: 3}}
+		blockedBy := func(i github.Issue) { f.edit(func(st *ghState) { st.Blockers = []github.Issue{i} }) }
+
+		blockedBy(epic) // whatever has closed under it, the epic has not
+		if act := f.next(); act.kind != actWait || !strings.Contains(act.reason, "#100") {
+			t.Errorf("with the epic open: %v %q, want a wait on #100", act.kind, act.reason)
+		}
+
+		epic.State = "closed"
+		blockedBy(epic)
+		if act := f.next(); act.kind != actPlan {
+			t.Errorf("with the epic closed: %v %q, want a plan", act.kind, act.reason)
+		}
+	})
+}

@@ -35,9 +35,9 @@ you; you do not need to.
 
 A fix may also show work outside the issue's "Done when" that is needed. Return
 it in `drafts` as an implementer does: at most `limits.author_followups` (3 by
-default), each with a `key`, a `kind` of `task`, `design` or `spike`, a `title`,
-`areas` and a `body` that states a `**Done when:**`, and `parent` 0, which means
-the issue's parent. A follow-up is not for a rare failure an operator can clear, and remaining
+default), each with a `key`, a `kind` of `task`, `design` or `spike` (never `epic`, which only a designer
+drafts), a `title`, `areas` and a `body` that states a `**Done when:**`, `parent`
+and `parent_draft` 0, which means the issue's parent, and `accepts` false. A follow-up is not for a rare failure an operator can clear, and remaining
 work is never written into a design or any other file.
 
 Your follow-ups are added to those the brief shows in force, so do not repeat
