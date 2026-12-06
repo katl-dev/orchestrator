@@ -29,7 +29,9 @@ holds the change to it, so state each of these as a decision, not a menu:
 - the plausible wrong implementation that a test must reject, and the test that
   does, so the tests falsify something specific;
 - what is out of scope, so the change stays within the issue;
-- the design documents to update in the same change, when it contradicts one.
+- the design documents to update in the same change, when it contradicts one. A
+  plan never updates a design to record what the change builds: a change that
+  only builds part of a design leaves it alone, its status line included.
 
 Plan only what the issue asks for. Do not write the code.
 
