@@ -6,7 +6,7 @@ The binding limit for an account is its plan allowance, shared by every runner s
 
 Each harness account is its own pool with its own allowance and reset, and the controller paces each pool separately. The sections below describe the Claude pool, which is the only one measured so far.
 
-**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by duration, model; the agent layer has one cache-write count today, and [Cache writes by retention](#cache-writes-by-retention) proposes the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available. Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars weekly.
+**Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by duration, model; the agent layer has one cache-write count today, and [Cache writes by retention](#cache-writes-by-retention) proposes the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Under the proposed recovery design in [control-plane.md](control-plane.md#recovery-after-losing-the-store), each attempt's usage is recorded in the ledger on the issue it served and the controller prices and sums it from the ledgers, so pacing and the per-PR caps survive losing the store. Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
 
 **Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
 
@@ -28,6 +28,77 @@ Each harness account is its own pool with its own allowance and reset, and the c
 **Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead: startup tokens, re-read tokens and failed attempts as a share of all spend, the part that is not useful work. These replace the hand-built cost reports. [Measures](#measures) proposes how the first three and the overhead shares are computed and who reports their inputs. It replaces re-read tokens with reload tokens, one of the [changes to stated requirements](#changes-to-stated-requirements) it marks for the maintainer.
 
 **Terms.** Check that each plan's terms cover running an unattended fleet of headless sessions on one subscription before building on it.
+
+## Plan usage
+
+Status of this section: proposed. Nothing is built. The sources below come from each vendor's published documentation and source code, read on 2026-12-05. None has been observed on the maintainer's accounts yet: [issues.md](issues.md#spikes) gives that observation to an Investigator, and [Still to verify](#still-to-verify) lists what it must confirm. This section answers [#3](https://github.com/katl-dev/orchestrator/issues/3).
+
+### Requirement
+
+The Budget controller paces each pool, and each separately limited model inside a pool, against the allowance the vendor counts. The vendor shows that allowance as bars: the share of a window used, and when the window resets. A **plan usage reading** is those bars, read by a runner without a person and without a model call. Four constraints apply:
+
+- **Harness-neutral.** A reading reaches the control plane in neutral terms, and only the agent layer knows how a harness gives one.
+- **Not an attempt.** A reading is no model turn and no role. Principle 1 forbids spending tokens to learn how many tokens are left.
+- **The vendor's harness, not its private API.** The runner uses the harness's own sign-in, held for that harness, so the reading comes from a documented harness surface ([agent-layer.md](agent-layer.md#requirement)). Calling an endpoint the harness happens to call would make this repository a second client of an undocumented API.
+- **Pacing never depends on a reading.** When a reading is missing, stale or malformed, pacing falls back to the priced proxy and loses accuracy, not safety.
+
+### Sources by harness
+
+| Harness | Surface | What it gives | Verdict |
+| --- | --- | --- | --- |
+| Claude Code | `/usage` sent as the prompt of a print-mode session with streaming JSON output. The assistant message that answers it carries `usage_report`, typed `SDKUsageReport` ([Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript)) | `rate_limits.limits`: the server's rows, each with a `kind` (`session`, `weekly_all`, `weekly_scoped`), a `group`, `percent` used from 0 to 100, `resets_at` in ISO 8601, and for a scoped row the model or surface it covers. A weekly limit for one model, such as Fable's on the Ultra plan, is a `weekly_scoped` row with that model in its scope. `rate_limits` is `null` when Claude Code could not get the plan's usage | **Chosen.** Documented, typed and complete, and it covers the separate model limit. The documentation marks the type experimental. It is attached only to a session signed in with a claude.ai credential that has a known plan type or the `user:profile` scope, on an account not billed by usage. The browser sign-in the runner holds ([agent-layer.md](agent-layer.md#claude-code)) is such a credential; a `claude setup-token` token is not, because it carries only `user:inference` |
+| Claude Code | `rate_limit_event` messages in the streaming JSON of every attempt | `rate_limit_info` with `status` (`allowed`, `allowed_warning`, `rejected`), `rateLimitType` and `resetsAt`. Utilization has been reported only near a threshold, and in some versions under a `unifiedWindows` field that the SDK's types do not declare ([anthropics/claude-code#77018](https://github.com/anthropics/claude-code/issues/77018), closed as not planned) | Rejected as the source of readings: the percentage is not declared and varies by version. It is free and arrives during work, so it may later serve as a hint that a reading is due, once a declared field carries the percentage |
+| Claude Code | `rate_limits` in the JSON a status line command receives ([status line](https://code.claude.com/docs/en/statusline)) | `five_hour` and `seven_day`, each with `used_percentage` and `resets_at` | Rejected. The status line runs only in an interactive session, and it has no row for a separately limited model |
+| Claude Code | The OAuth usage endpoint that Claude Code itself calls | The same rows | Rejected. It is undocumented, and calling it is a direct API call with the harness's credential |
+| Codex | `account/rateLimits/read` on `codex app-server` over stdio, after `initialize` and `initialized` ([app-server](https://developers.openai.com/codex/app-server)) | `rateLimits`, with `primary` and `secondary` windows, each with `usedPercent`, `windowDurationMins` and `resetsAt` in Unix seconds, and `rateLimitsByLimitId` for limits kept apart from the main one, with `limitId` and `limitName`; also `planType` and `credits` | **Chosen.** Documented in the app-server reference and in the protocol source (`RateLimitSnapshot` in [protocol.rs](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/protocol/src/protocol.rs)), whose message schema the project calls unstable. It needs a ChatGPT sign-in, which the runner holds, and refuses an API key. Each call reaches the backend's usage endpoint and makes no model request |
+| Codex | `codex exec --json`, which the adapter runs | Nothing. The JSONL events carry token totals and no rate limits ([exec_events.rs](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/exec_events.rs)) | None available |
+| Codex | `token_count` records in the session rollout files under `$CODEX_HOME/sessions` | `rate_limits` with the same windows, refreshed from each model response | Rejected. The rollout file is an internal format, and it updates only while an attempt runs, so a pool with no work in flight has no reading |
+
+Two facts apply to both chosen sources. A window is identified by what it is, never by its slot: Codex has put a Pro account's weekly window in `primary` with `secondary` null ([openai/codex#32707](https://github.com/openai/codex/issues/32707)), so the adapter classifies a Codex window by `windowDurationMins` and a Claude row by `kind`. And a missing window means the vendor gave nothing for it, never that it is at zero.
+
+### The reading
+
+**In the agent layer.** Plan usage is an optional capability ([agent-layer.md](agent-layer.md#plan-usage)). An adapter that has it adds two pure translations in the shape of `Prepare` and `Decode`: one returns the `Launch` of a probe, and the other decodes the probe's output into a reading. The probe runs in the attempt sandbox with the harness's declared `Needs` and nothing else: no worktree, no role and no brief. A reading is:
+
+| Field | Meaning |
+| --- | --- |
+| Observed at | The runner's clock when the probe ended |
+| Limits | One row per window the vendor reported |
+| Row: window | `session`, `weekly` or `other`, from the vendor's kind or window length |
+| Row: scope | Empty for a limit on the whole account, or the vendor's own label for what a narrower limit covers, such as a model's display name or a Codex limit ID |
+| Row: used | Percent of the window used, from 0 to 100 |
+| Row: resets at | When the window resets, when the vendor says |
+
+A probe that fails, or whose output decodes to no rows, yields no reading. Nothing is estimated in its place.
+
+**In configuration.** Each pool of [finding 1](#1-pacing-needs-a-price-for-every-model-and-a-pool-for-every-account) lists the limits it paces, each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
+
+**Who reads, and when.** The Budget controller wants a reading of each pool at most 30 minutes old, and one at start. When the newest is older, it names the pool in the sync answer to one runner whose adapters include the pool's harness. That runner runs the probe outside its attempt slots and uploads the reading keyed by pool and observation time. The store keeps the newest reading per pool, so a repeated or late upload changes nothing. Readings live in the store alone: after a store loss the controller asks for one at start, which the recovery table in [control-plane.md](control-plane.md#recovery-after-losing-the-store) already assumes. 30 minutes is a starting value. Each Codex read reaches the vendor's backend, and half an hour is small beside a weekly window.
+
+### Pacing from a reading
+
+For each configured limit, used now is the reading's figure plus the priced spend of the ledger lines that ended after the reading, converted at that limit's calibration. The **calibration** of a limit is percent of the window per list-price dollar, taken from two consecutive readings in the same window: the change in used over the priced spend of the lines that ended between them. A pair that straddles a reset, a change of `resets at`, or a pair with too little spend between them to divide by, leaves the calibration as it was. The controller keeps the last calibration per limit in the store, as it already does for the manual one.
+
+This replaces the weekly manual calibration for a pool whose harness has the capability. The manual calibration remains the fallback for a pool whose harness lacks it, and for any pool whose newest reading is older than four hours or whose limit has no matching row. Then the controller uses the last calibration with ledger sums alone, as today's design does. A reading below the one before it in the same window is accepted, because the vendor's figure is the one that binds.
+
+The proxy still prices every attempt and the measures are unchanged: dollars per merged PR stay at list price ([Measures](#measures)). Readings decide only how close each pool is to its limit.
+
+### Alternatives
+
+| Considered | Outcome |
+| --- | --- |
+| Read plan usage passively from each attempt's stream | Rejected. Neither harness declares the percentage there: Claude Code's `rate_limit_event` does not, and Codex's `exec` stream has none. A pool with no work in flight would also have no reading |
+| A probe per pool on a timer in the runner | Rejected. Every runner signed in to the pool would probe it, and the timing would belong to each runner. The controller owns when a pool needs reading and asks one runner |
+| Call the vendors' usage endpoints from the runner or the control plane | Rejected. They are undocumented, and calling them would make the orchestrator a client of a provider API with the harness's credential |
+| Pacing on the priced proxy alone, with a weekly manual calibration | Kept as the fallback. Both harnesses have a documented source, so neither pool has to rely on it |
+
+### Still to verify
+
+These are the Investigator's checks for [#3](https://github.com/katl-dev/orchestrator/issues/3) on the maintainer's accounts. If any check fails, that harness does not declare the capability, and its pool uses the fallback until it passes.
+
+- **Claude Code:** `/usage` in print mode returns `usage_report` with `rate_limits` on the runner's browser sign-in. It makes no model request and adds nothing to the account's usage. The Ultra plan's Fable limit appears as a `weekly_scoped` row naming the model. The minimum CLI version that attaches the field is noted with the adapter.
+- **Codex:** a probe that writes `initialize`, `initialized` and `account/rateLimits/read` to the app-server's stdin gets an answer that is not empty and then exits. Some clients wait after `initialize` because an early read has come back empty. Which windows the maintainer's plan reports, and whether any limit sits in `rateLimitsByLimitId`.
+- **Both:** a reading taken before and after one recorded attempt moves by an amount consistent with that attempt's priced usage, which checks the calibration rule on real numbers.
 
 ## Measures
 
@@ -329,7 +400,8 @@ Three statements here differ from what the design said before, and the maintaine
 
 ## Open questions
 
-- Can runners read plan usage reliably, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
+- Do the plan usage sources hold on the maintainer's accounts ([Still to verify](#still-to-verify))? Until they are observed, the design rests on each vendor's documentation, and both sources are marked unstable or experimental there.
+- Which issue builds the plan usage capability, its probes and the controller's request for a reading? None does yet.
 - Does each plan's terms cover an unattended fleet of headless sessions on one subscription?
 - Does the maintainer accept the three [changes to stated requirements](#changes-to-stated-requirements) in the measures?
 - What step of priced usage makes the runner send a snapshot before a round ends? It trades ledger writes, which count against GitHub's limits on content changes, against how much of a lost runner's usage the ledger misses. A starting value of $0.50 is proposed and nothing has measured it.
