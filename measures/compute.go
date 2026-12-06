@@ -155,7 +155,6 @@ type attempt struct {
 	lines   []Line
 	row     *AttemptRow
 	class   Class
-	spend   float64
 	inexact []Reason
 }
 
@@ -167,8 +166,8 @@ type share struct {
 
 // Compute derives the figures at now. It reads no clock and counts no events,
 // so computing the same records again gives the same figures.
-func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, error) {
-	attempts, err := collectAttempts(r, prices)
+func Compute(r Records, now time.Time) (Figures, error) {
+	attempts, err := collectAttempts(r)
 	if err != nil {
 		return Figures{}, err
 	}
@@ -208,7 +207,7 @@ func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, 
 			}
 			for _, w := range windows {
 				if within(a.primary.Ended, now, w.length) {
-					f.ChargedDollars[WindowLaneCharge{w.name, line.Lane, charge}] += a.spend / float64(line.Shares)
+					f.ChargedDollars[WindowLaneCharge{w.name, line.Lane, charge}] += a.primary.Spend / float64(line.Shares)
 				}
 			}
 		}
@@ -217,7 +216,7 @@ func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, 
 	prs := slices.SortedFunc(slices.Values(r.MergedPRs), func(a, b MergedPR) int { return cmp.Compare(a.Number, b.Number) })
 	for _, w := range windows {
 		f.addMergedPRs(w.name, w.length, prs, attributed, now)
-		f.addEnded(w.name, w.length, attempts, prices, now)
+		f.addEnded(w.name, w.length, attempts, now)
 	}
 	return f, nil
 }
@@ -244,7 +243,7 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 		}
 		own := map[*attempt]bool{}
 		for _, s := range attributed[pr.Number] {
-			role, dollars := s.attempt.primary.Role, s.attempt.spend/float64(s.line.Shares)
+			role, dollars := s.attempt.primary.Role, s.attempt.primary.Spend/float64(s.line.Shares)
 			f.MergedPRDollars[WindowLaneRole{window, lane, role}] += dollars
 			// The per-PR figure is published once, over the longest window.
 			if window == Window28Days {
@@ -260,7 +259,7 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 }
 
 // addEnded adds the figures grouped by when an attempt ended.
-func (f *Figures) addEnded(window Window, length time.Duration, attempts []*attempt, prices map[string]agent.Price, now time.Time) {
+func (f *Figures) addEnded(window Window, length time.Duration, attempts []*attempt, now time.Time) {
 	ended := map[*attempt]bool{}
 	for _, a := range attempts {
 		if a.class == ClassRunning || !within(a.primary.Ended, now, length) {
@@ -269,7 +268,7 @@ func (f *Figures) addEnded(window Window, length time.Duration, attempts []*atte
 		ended[a] = true
 		role := WindowRole{window, a.primary.Role}
 		profile := WindowRoleProfile{window, a.primary.Role, a.primary.Profile}
-		f.SpendDollars[WindowRoleClass{window, a.primary.Role, a.class}] += a.spend
+		f.SpendDollars[WindowRoleClass{window, a.primary.Role, a.class}] += a.primary.Spend
 		f.Attempts[WindowRoleProfileClass{window, a.primary.Role, a.primary.Profile, a.class}]++
 
 		// Adding zero keeps a series for a group that nothing was measured in,
@@ -298,15 +297,22 @@ func (f *Figures) addEnded(window Window, length time.Duration, attempts []*atte
 		if a.row == nil || !a.row.LoadsObserved || len(a.inexact) > 0 {
 			continue
 		}
-		f.StartupDollars[role] += loadDollars(a.row.Loads[LoadStart], prices)
-		f.StartupCohortDollars[role] += a.spend
+		startup, ok := loadDollars(a.row.Loads[LoadStart], a.primary.Rates)
+		if !ok {
+			continue
+		}
+		f.StartupDollars[role] += startup
+		f.StartupCohortDollars[role] += a.primary.Spend
 		if !compactions {
 			continue
 		}
-		for _, kind := range []LoadKind{LoadResume, LoadCompaction} {
-			f.ReloadDollars[WindowRoleKind{window, role.Role, kind}] += loadDollars(a.row.Loads[kind], prices)
+		resume, resumePriced := loadDollars(a.row.Loads[LoadResume], a.primary.Rates)
+		compaction, compactionPriced := loadDollars(a.row.Loads[LoadCompaction], a.primary.Rates)
+		if resumePriced && compactionPriced {
+			f.ReloadDollars[WindowRoleKind{window, role.Role, LoadResume}] += resume
+			f.ReloadDollars[WindowRoleKind{window, role.Role, LoadCompaction}] += compaction
+			f.ReloadCohortDollars[role] += a.primary.Spend
 		}
-		f.ReloadCohortDollars[role] += a.spend
 	}
 	f.addInexact(InexactKey{Figure: FigureSpendDollars, Window: window}, ended)
 	// Spend by charge sums the lines of the same attempts.
@@ -330,7 +336,7 @@ func (f *Figures) addInexact(key InexactKey, summed map[*attempt]bool) {
 
 // collectAttempts joins lines and rows by attempt ID, in a fixed order so that
 // sums of floating-point dollars repeat exactly.
-func collectAttempts(r Records, prices map[string]agent.Price) ([]*attempt, error) {
+func collectAttempts(r Records) ([]*attempt, error) {
 	lines := map[string][]Line{}
 	for _, line := range r.Lines {
 		if err := validate(line); err != nil {
@@ -353,7 +359,7 @@ func collectAttempts(r Records, prices map[string]agent.Price) ([]*attempt, erro
 			}
 		}
 		a := &attempt{primary: primary, lines: own, row: rows[id], class: classOf(primary)}
-		a.spend, a.inexact = spendOf(primary, prices)
+		a.inexact = spendOf(primary)
 		attempts = append(attempts, a)
 	}
 	return attempts, nil
@@ -427,20 +433,13 @@ func chargeOf(line Line, granted time.Time, merges []MergedPR, r Records) (Charg
 	}
 }
 
-// spendOf prices a line's usage. A model without a price is left out and
-// reported, never priced at zero as if that were its price.
-func spendOf(line Line, prices map[string]agent.Price) (float64, []Reason) {
-	var spend float64
+// spendOf classifies the coverage of a line's recorded spend.
+func spendOf(line Line) []Reason {
 	var unpriced, retention bool
-	for _, model := range slices.Sorted(maps.Keys(line.Usage)) {
-		tokens := line.Usage[model]
+	for model, tokens := range line.Usage {
 		retention = retention || tokens.CacheWriteUnstated > 0
-		price, ok := prices[model]
-		if !ok {
-			unpriced = true
-			continue
-		}
-		spend += price.Cost(tokens)
+		_, priced := line.Rates[model]
+		unpriced = unpriced || !priced && tokens != (agent.Tokens{})
 	}
 	var inexact []Reason
 	if line.UsageSequence == 0 {
@@ -454,20 +453,26 @@ func spendOf(line Line, prices map[string]agent.Price) (float64, []Reason) {
 	if retention {
 		inexact = append(inexact, ReasonRetention)
 	}
-	return spend, inexact
+	return inexact
 }
 
 // loadDollars prices the input side of load requests; their output is work.
-// Loads are part of the usage of an attempt whose spend is exact, so every
-// model here has a price.
-func loadDollars(loads map[string]agent.Tokens, prices map[string]agent.Price) float64 {
+// If any input-side tokens lack a recorded rate, the load is unmeasured.
+func loadDollars(loads map[string]agent.Tokens, rates map[string]agent.Price) (float64, bool) {
 	var dollars float64
 	for _, model := range slices.Sorted(maps.Keys(loads)) {
 		tokens := loads[model]
 		tokens.Output = 0
-		dollars += prices[model].Cost(tokens)
+		if tokens == (agent.Tokens{}) {
+			continue
+		}
+		price, ok := rates[model]
+		if !ok {
+			return 0, false
+		}
+		dollars += price.Cost(tokens)
 	}
-	return dollars
+	return dollars, true
 }
 
 // within reports whether t is in the half-open window [now-length, now).

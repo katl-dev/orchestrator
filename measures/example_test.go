@@ -20,43 +20,42 @@ func at(day, hour, minute int) time.Time {
 	return time.Date(2026, time.December, day, hour, minute, 0, 0, time.UTC)
 }
 
-func examplePrices() map[string]agent.Price {
-	return map[string]agent.Price{
-		large: {Input: 5, Output: 25, CacheRead: 0.5, CacheWrite: 6.25, CacheWriteLong: 10},
-		small: {Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25, CacheWriteLong: 2},
-	}
-}
+var (
+	largeRates = agent.Price{Input: 5, Output: 25, CacheRead: 0.5, CacheWrite: 6.25, CacheWriteLong: 10}
+	smallRates = agent.Price{Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25, CacheWriteLong: 2}
+)
 
 func tokens(input, output, read, short, long int64) agent.Tokens {
 	return agent.Tokens{Input: input, Output: output, CacheRead: read, CacheWriteShort: short, CacheWriteLong: long}
 }
 
 // settled is an applied, successful attempt on one issue with final usage.
-func settled(id string, issue, generation int, role, profile, model string, granted, ended time.Time, usage agent.Tokens) measures.Line {
+func settled(id string, issue, generation int, role, profile, model string, granted, ended time.Time, usage agent.Tokens, rates agent.Price, spend float64) measures.Line {
 	return measures.Line{
 		Issue: issue, AttemptID: id, Generation: generation, Role: role, Profile: profile,
 		Lane: "b", Shares: 1, PrimaryIssue: issue,
 		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
 		Granted: granted, Ended: ended,
 		Usage: map[string]agent.Tokens{model: usage}, UsageSequence: 1, UsageFinal: true,
+		Rates: map[string]agent.Price{model: rates}, Spend: spend,
 	}
 }
 
 func exampleRecords() measures.Records {
 	a1 := settled("A1", 500, 1, "planner", "fake/large/high", large, at(8, 9, 0), at(8, 9, 10),
-		tokens(2000, 3000, 40000, 0, 30000))
+		tokens(2000, 3000, 40000, 0, 30000), largeRates, 0.4050)
 	a2 := settled("A2", 500, 2, "implementer", "fake/small/medium", small, at(8, 9, 15), at(8, 10, 40),
-		tokens(5000, 20000, 600000, 80000, 20000))
+		tokens(5000, 20000, 600000, 80000, 20000), smallRates, 0.3050)
 	a2.Outcome = measures.OutcomeFailed
 	a3 := settled("A3", 500, 3, "triager", "fake/small/low", small, at(8, 11, 0), at(8, 11, 5),
-		tokens(4000, 2000, 0, 16000, 0))
+		tokens(4000, 2000, 0, 16000, 0), smallRates, 0.0340)
 	a3.Shares, a3.PrimaryIssue = 4, 498
 	a4 := settled("A4", 500, 4, "implementer", "fake/large/medium", large, at(8, 11, 10), at(9, 15, 30),
-		tokens(10000, 40000, 1500000, 0, 120000))
+		tokens(10000, 40000, 1500000, 0, 120000), largeRates, 3.0000)
 	a5 := settled("A5", 500, 5, "reviewer", "fake/small/high", small, at(9, 15, 40), at(9, 16, 10),
-		tokens(3000, 6000, 200000, 50000, 0))
+		tokens(3000, 6000, 200000, 50000, 0), smallRates, 0.1155)
 	a6 := settled("A6", 500, 6, "implementer", "fake/large/medium", large, at(11, 9, 0), at(11, 9, 20),
-		tokens(1000, 2000, 100000, 0, 10000))
+		tokens(1000, 2000, 100000, 0, 10000), largeRates, 0.2050)
 
 	lines := []measures.Line{a1, a2, a3, a4, a5, a6}
 	for _, issue := range []int{498, 499, 501} {

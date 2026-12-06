@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,13 +121,14 @@ type reviewerResult struct {
 
 // agentRun is one harness process, already classified.
 type agentRun struct {
-	outcome string // "" when it ended with a valid result, else failed or timeout
-	detail  string
-	session string
-	result  json.RawMessage
-	usage   []agent.Usage // cumulative for the session
-	cost    float64       // of this run alone
-	other   []string      // models used besides the profile's
+	outcome    string // "" when it ended with a valid result, else failed or timeout
+	detail     string
+	session    string
+	result     json.RawMessage
+	usage      []agent.Usage // cumulative for the session
+	cost       float64       // of this run alone
+	other      []string      // models used besides the profile's
+	accounting []modelAccounting
 }
 
 // runAgent runs one harness process in a sandbox and waits for it. baseline is
@@ -196,7 +199,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	runErr := cmd.Run()
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
-	run := agentRun{}
+	run := agentRun{session: resume}
 	var ended, failed bool
 	var message string
 	if _, err := stream.Seek(0, 0); err != nil {
@@ -220,7 +223,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	}); err != nil {
 		return agentRun{}, err
 	}
-	run.cost, run.other = s.price(run.usage, baseline, model.ID)
+	run.cost, run.other, run.accounting = s.price(run.usage, baseline, model.ID)
 
 	switch {
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
@@ -240,26 +243,35 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 
 // price prices usage beyond baseline. A model other than the profile's is a
 // policy violation, recorded and priced at its own rate when configured.
-func (s *Kindling) price(usage, baseline []agent.Usage, profileModel string) (float64, []string) {
+func (s *Kindling) price(usage, baseline []agent.Usage, profileModel string) (float64, []string, []modelAccounting) {
+	prior := make(map[string]agent.Usage, len(baseline))
+	for _, u := range baseline {
+		prior[u.Model] = u
+	}
+	current := make(map[string]agent.Usage, len(usage))
+	for _, u := range usage {
+		current[u.Model] = u
+	}
+
 	var cost float64
 	var other []string
-	for _, u := range usage {
-		for _, b := range baseline {
-			if b.Model == u.Model {
-				u = u.Sub(b)
-			}
+	var accounting []modelAccounting
+	for _, model := range slices.Sorted(maps.Keys(current)) {
+		u := current[model].Sub(prior[model])
+		if model != profileModel {
+			other = append(other, model)
 		}
-		if u.Model != profileModel {
-			other = append(other, u.Model)
-		}
-		price, ok := s.cfg.Price(u.Model)
+		rates, ok := s.cfg.Price(model)
+		entry := modelAccounting{Usage: u, Rates: rates}
 		if !ok {
-			price, _ = s.cfg.Price(profileModel)
-			s.log.Warn("no price for model; priced as the profile's", "model", u.Model, "profile_model", profileModel)
+			entry.Rates, _ = s.cfg.Price(profileModel)
+			entry.FallbackModel = profileModel
+			s.log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
 		}
-		cost += price.Cost(u)
+		cost += entry.Rates.Cost(u)
+		accounting = append(accounting, entry)
 	}
-	return cost, other
+	return cost, other, accounting
 }
 
 // box returns the sandbox shared by every command on a work item: the commit's
@@ -312,7 +324,8 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
 	max       int
-	attempt   func(brief, resume string) (agentRun, error)
+	attempt   func(brief, resume string, baseline []agent.Usage) (agentRun, error)
+	baseline  []agent.Usage // cumulative usage of the initial resumed session
 	check     func() (bool, string, error)
 	canResume bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
@@ -322,26 +335,45 @@ type rounds struct {
 }
 
 type roundsResult struct {
-	outcome string
-	detail  string
-	rounds  int
-	run     agentRun // the last run
-	result  implementerResult
-	cost    float64
-	report  string // the last failing check report
+	outcome    string
+	detail     string
+	rounds     int
+	run        agentRun // the last run
+	result     implementerResult
+	cost       float64
+	accounting []modelAccounting
+	report     string // the last failing check report
 }
 
-func (r rounds) run(brief, resume string) (roundsResult, error) {
-	var res roundsResult
+func (r rounds) run(brief, resume string) (res roundsResult, err error) {
 	var prevReport string
+	baseline := r.baseline
+	accounting := map[string]modelAccounting{}
+	defer func() {
+		for _, model := range slices.Sorted(maps.Keys(accounting)) {
+			res.accounting = append(res.accounting, accounting[model])
+		}
+	}()
 	firstBrief := brief
 	for res.rounds = 1; ; res.rounds++ {
-		run, err := r.attempt(brief, resume)
+		if resume == "" {
+			baseline = nil
+		}
+		run, err := r.attempt(brief, resume, baseline)
 		if err != nil {
 			return res, err
 		}
+		if len(run.usage) == 0 && run.session == resume {
+			run.usage = baseline
+		}
 		res.run = run
 		res.cost += run.cost
+		// All rounds use one profile and the same configured rates.
+		for _, entry := range run.accounting {
+			model := entry.Usage.Model
+			entry.Usage = addUsage(entry.Usage, accounting[model].Usage)
+			accounting[model] = entry
+		}
 		if run.outcome != "" {
 			res.outcome, res.detail = run.outcome, run.detail
 			return res, nil
@@ -377,7 +409,7 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 		prevReport = report
 		fix := "The checks failed after your last turn.\n\n" + report + "\n\nFix the cause, then end your turn with the result again."
 		if r.canResume && run.session != "" {
-			brief, resume = fix, run.session
+			brief, resume, baseline = fix, run.session, run.usage
 		} else {
 			brief, resume = firstBrief+"\n\n## Previous round\n\n"+fix, ""
 		}
@@ -623,7 +655,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	started := time.Now()
 	res, err := rounds{
 		max: 1,
-		attempt: func(brief, _ string) (agentRun, error) {
+		attempt: func(brief, _ string, _ []agent.Usage) (agentRun, error) {
 			return s.runAgent(ctx, n, role, profile, env, work, brief, "", nil, files)
 		},
 		check: check,
@@ -634,7 +666,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	rec := Attempt{
 		Role: role, Profile: profile, Session: res.run.session, Outcome: res.outcome, Detail: res.detail,
 		Rounds: res.rounds, EnvID: env.ID, Cost: res.cost, Started: started,
-		SessionUsage: res.run.usage, OtherModels: res.run.other,
+		SessionUsage: res.run.usage, OtherModels: res.run.other, ModelAccounting: res.accounting,
 	}
 	if err != nil {
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
@@ -747,14 +779,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 
 	var fixes []Attempt
 	var fixerFailure string
-	baseline := o.ledger.sessionBaseline(d.resume)
 	p, _ := s.cfg.Profile(d.profile)
 	res, err := rounds{
-		max: s.cfg.Limits.Rounds,
-		attempt: func(brief, resume string) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
-			baseline = run.usage
-			return run, err
+		max:      s.cfg.Limits.Rounds,
+		baseline: o.ledger.sessionBaseline(d.resume),
+		attempt: func(brief, resume string, baseline []agent.Usage) (agentRun, error) {
+			return s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
 		},
 		check: func() (bool, string, error) {
 			// The turn may have declared a tool or a dependency: the checks,
@@ -807,7 +837,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	rec := Attempt{
 		Role: o.authorRole(), Profile: d.profile, Session: res.run.session,
 		Outcome: res.outcome, Detail: res.detail, Rounds: res.rounds, EnvID: env.ID,
-		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other,
+		Cost: res.cost, Started: started, SessionUsage: res.run.usage, OtherModels: res.run.other, ModelAccounting: res.accounting,
 	}
 	// Once a model has run, every way out records the attempt, so its spend
 	// counts and the attempt limit holds even when kindling's own step fails.
@@ -881,7 +911,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 
 	rec := Attempt{
 		Role: config.RoleReviewer, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other, ModelAccounting: run.accounting,
 	}
 	var result reviewerResult
 	if run.outcome == "" {
@@ -930,7 +960,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 
 	rec := Attempt{
 		Role: config.RolePlanner, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other, ModelAccounting: run.accounting,
 	}
 	var result plannerResult
 	if run.outcome == "" {
@@ -993,6 +1023,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 
 	rec.Session, rec.Outcome, rec.Detail = run.session, run.outcome, run.detail
 	rec.Cost, rec.SessionUsage, rec.OtherModels = run.cost, run.usage, run.other
+	rec.ModelAccounting = run.accounting
 	var result recheckerResult
 	if run.outcome == "" {
 		if err := json.Unmarshal(run.result, &result); err != nil {

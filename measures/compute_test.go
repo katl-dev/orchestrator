@@ -11,7 +11,7 @@ import (
 
 func compute(t *testing.T, records measures.Records) measures.Figures {
 	t.Helper()
-	figures, err := measures.Compute(records, examplePrices(), now)
+	figures, err := measures.Compute(records, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func near(t *testing.T, name string, got, want float64) {
 // line is an attempt of one million small input tokens, which costs $1.
 func line(id string, issue, generation int, granted, ended time.Time) measures.Line {
 	return settled(id, issue, generation, "implementer", "fake/small/medium", small, granted, ended,
-		tokens(1e6, 0, 0, 0, 0))
+		tokens(1e6, 0, 0, 0, 0), smallRates, 1)
 }
 
 func TestReopenedIssueChargesEachLineOnce(t *testing.T) {
@@ -72,8 +72,10 @@ func TestBatchedAttemptIsReadFromItsPrimaryLine(t *testing.T) {
 	primary := line("batch", 1, 1, at(7, 0, 0), at(7, 1, 0))
 	primary.Shares = 2
 	primary.Usage = map[string]agent.Tokens{small: tokens(1e6, 0, 7, 0, 0)}
+	primary.Spend = 1.0000007
 	secondary := primary
 	secondary.Issue, secondary.Ended, secondary.Role, secondary.Usage = 2, time.Time{}, "other", nil
+	secondary.Spend, secondary.Rates = 50, nil
 
 	// The secondary line comes first, so the order of lines decides nothing.
 	figures := compute(t, measures.Records{Lines: []measures.Line{secondary, primary}})
@@ -99,23 +101,24 @@ func TestInexactSpend(t *testing.T) {
 
 	free := line("free", 5, 1, at(7, 0, 0), at(7, 1, 0))
 	free.Usage = map[string]agent.Tokens{"free": tokens(1e6, 0, 0, 0, 0)}
+	free.Rates, free.Spend = map[string]agent.Price{"free": {}}, 0
 
 	missing := line("missing", 2, 1, at(7, 0, 0), at(7, 1, 0))
 	missing.State, missing.Settlement, missing.Outcome = measures.StateExpired, "", ""
 	missing.Usage, missing.UsageSequence, missing.UsageFinal = nil, 0, false
+	missing.Rates, missing.Spend = nil, 0
 
 	partial := line("partial", 3, 1, at(7, 0, 0), at(7, 1, 0))
 	partial.UsageFinal = false
 
 	unstated := line("unstated", 4, 1, at(7, 0, 0), at(7, 1, 0))
 	unstated.Usage = map[string]agent.Tokens{small: {CacheWriteUnstated: 1e6}}
+	unstated.Spend = 2
 
-	prices := examplePrices()
-	prices["free"] = agent.Price{}
 	figures, err := measures.Compute(measures.Records{
 		Lines:    []measures.Line{unpriced, free, missing, partial, unstated},
 		Attempts: []measures.AttemptRow{{AttemptID: "partial", LoadsObserved: true, CompactionsObserved: true}},
-	}, prices, now)
+	}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,4 +181,62 @@ func TestSecondaryShareUsesThePrimaryGrantTime(t *testing.T) {
 	})
 	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2, Lane: "b", Role: "implementer"}], 0)
 	near(t, "open", figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen}], 1)
+}
+
+// Repricing from recorded rates would change spend. Sharing one model's
+// rates across attempts would change load dollars and their coverage.
+func TestHistoricalSpendAndLoadRates(t *testing.T) {
+	old := line("old", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	old.Rates[small], old.Spend = agent.Price{Input: 2, Output: 5}, 19
+	newer := line("newer", 1, 2, at(9, 0, 0), at(9, 1, 0))
+	newer.Rates[small], newer.Spend = agent.Price{Input: 6, Output: 10}, 23
+	legacy := line("legacy", 1, 3, at(10, 0, 0), at(10, 1, 0))
+	legacy.Rates, legacy.Spend = nil, 9
+
+	loads := map[measures.LoadKind]map[string]agent.Tokens{
+		measures.LoadStart:  {small: {Input: 250000, Output: 10000}},
+		measures.LoadResume: {small: {Input: 500000}},
+	}
+	row := func(id string) measures.AttemptRow {
+		return measures.AttemptRow{AttemptID: id, Loads: loads, LoadsObserved: true, CompactionsObserved: true}
+	}
+	figures := compute(t, measures.Records{
+		Lines:    []measures.Line{old, newer, legacy},
+		Attempts: []measures.AttemptRow{row("old"), row("newer"), row("legacy")},
+	})
+	role := measures.WindowRole{Window: measures.Window7Days, Role: "implementer"}
+	near(t, "recorded spend", figures.SpendDollars[measures.WindowRoleClass{
+		Window: role.Window, Role: role.Role, Class: measures.ClassUseful,
+	}], 51)
+	near(t, "startup dollars", figures.StartupDollars[role], 2)
+	near(t, "startup cohort", figures.StartupCohortDollars[role], 42)
+	near(t, "resume dollars", figures.ReloadDollars[measures.WindowRoleKind{
+		Window: role.Window, Role: role.Role, Kind: measures.LoadResume,
+	}], 4)
+	near(t, "reload cohort", figures.ReloadCohortDollars[role], 42)
+	if got := figures.Inexact[measures.InexactKey{
+		Figure: measures.FigureSpendDollars, Window: role.Window, Reason: measures.ReasonUnpriced,
+	}]; got != 1 {
+		t.Errorf("unpriced attempts = %d, want 1", got)
+	}
+}
+
+// An exact primary line does not make a load priced when its row names
+// another model with input tokens and no recorded rate.
+func TestUnpricedLoadExcludesReloadCohort(t *testing.T) {
+	a := line("a", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	figures := compute(t, measures.Records{
+		Lines: []measures.Line{a},
+		Attempts: []measures.AttemptRow{{
+			AttemptID: "a", LoadsObserved: true, CompactionsObserved: true,
+			Loads: map[measures.LoadKind]map[string]agent.Tokens{
+				measures.LoadStart:  {small: {Input: 250000}},
+				measures.LoadResume: {"unknown": {Input: 500000}},
+			},
+		}},
+	})
+	role := measures.WindowRole{Window: measures.Window7Days, Role: "implementer"}
+	near(t, "startup dollars", figures.StartupDollars[role], 0.25)
+	near(t, "startup cohort", figures.StartupCohortDollars[role], 1)
+	near(t, "reload cohort", figures.ReloadCohortDollars[role], 0)
 }

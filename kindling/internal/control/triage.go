@@ -48,7 +48,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 
 	rec := Attempt{
 		Role: config.RoleTriager, Profile: profile, Session: run.session, Outcome: run.outcome, Detail: run.detail,
-		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
+		EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other, ModelAccounting: run.accounting,
 	}
 	if run.outcome == "" {
 		var t Triage

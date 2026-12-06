@@ -9,7 +9,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/deploy/grafana"
 )
 
@@ -58,8 +57,8 @@ func NewExporter() *Exporter {
 }
 
 // Update recomputes the figures. On an error the previous figures stay.
-func (e *Exporter) Update(r Records, prices map[string]agent.Price, now time.Time) error {
-	figures, err := Compute(r, prices, now)
+func (e *Exporter) Update(r Records, now time.Time) error {
+	figures, err := Compute(r, now)
 	if err != nil {
 		return err
 	}

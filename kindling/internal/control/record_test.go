@@ -1,13 +1,18 @@
 package control
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -72,9 +77,9 @@ func TestRounds(t *testing.T) {
 
 	// script returns an attempt func that records its calls and a check func
 	// that returns the given reports in order ("" means passed).
-	script := func(reports ...string) (*[]call, func(string, string) (agentRun, error), func() (bool, string, error)) {
+	script := func(reports ...string) (*[]call, func(string, string, []agent.Usage) (agentRun, error), func() (bool, string, error)) {
 		var calls []call
-		attempt := func(brief, resume string) (agentRun, error) {
+		attempt := func(brief, resume string, _ []agent.Usage) (agentRun, error) {
 			calls = append(calls, call{brief, resume})
 			return agentRun{session: "sess", result: done, cost: 1}, nil
 		}
@@ -126,7 +131,7 @@ func TestRounds(t *testing.T) {
 	})
 
 	t.Run("a question stops before the checks", func(t *testing.T) {
-		attempt := func(string, string) (agentRun, error) {
+		attempt := func(string, string, []agent.Usage) (agentRun, error) {
 			return agentRun{result: json.RawMessage(`{"status":"blocked","question":"A or B?"}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
@@ -137,7 +142,7 @@ func TestRounds(t *testing.T) {
 	})
 
 	t.Run("a failed run is reported as is", func(t *testing.T) {
-		attempt := func(string, string) (agentRun, error) {
+		attempt := func(string, string, []agent.Usage) (agentRun, error) {
 			return agentRun{outcome: outcomeTimeout, detail: "runtime limit"}, nil
 		}
 		res, _ := rounds{max: 3, attempt: attempt}.run("brief", "")
@@ -195,5 +200,215 @@ func TestRenderStripsMarkersAfterAdmission(t *testing.T) {
 	}
 	if got, ok := s.render("outsider", "text "+marker); ok {
 		t.Errorf("render(outsider) = %q, admitted", got)
+	}
+}
+
+func pricingKindling() *Kindling {
+	return &Kindling{
+		cfg: &config.Config{Models: map[string]config.Model{
+			"profile":   {ID: "profile", Price: agent.Price{Input: 2, Output: 3, CacheRead: 4, CacheWrite: 5}},
+			"secondary": {ID: "secondary", Price: agent.Price{Input: 7, Output: 11, CacheRead: 13, CacheWrite: 17}},
+		}},
+		log: slog.Default(),
+	}
+}
+
+// Cumulative snapshots would overcharge the resume, and keeping only the
+// final round would lose tokens and spend from the first.
+func TestRoundAccountingOnResume(t *testing.T) {
+	s := pricingKindling()
+	prior := Ledger{Attempts: []Attempt{{Session: "session", SessionUsage: []agent.Usage{
+		{Model: "profile", Input: 100000, Output: 200000, CacheRead: 300000, CacheWrite: 400000},
+		{Model: "secondary", Input: 10000, Output: 20000, CacheRead: 30000, CacheWrite: 40000},
+		{Model: "unknown", Input: 5000, Output: 6000, CacheRead: 7000, CacheWrite: 8000},
+	}}}}
+	snapshots := [][]agent.Usage{
+		{
+			{Model: "unknown", Input: 8000, Output: 10000, CacheRead: 12000, CacheWrite: 14000},
+			{Model: "secondary", Input: 12000, Output: 23000, CacheRead: 34000, CacheWrite: 45000},
+			{Model: "profile", Input: 101000, Output: 202000, CacheRead: 303000, CacheWrite: 404000},
+		},
+		{
+			{Model: "secondary", Input: 19000, Output: 31000, CacheRead: 43000, CacheWrite: 55000},
+			{Model: "profile", Input: 106000, Output: 208000, CacheRead: 310000, CacheWrite: 412000},
+			{Model: "unknown", Input: 17000, Output: 20000, CacheRead: 23000, CacheWrite: 26000},
+		},
+	}
+	i := 0
+	res, err := rounds{
+		max:       2,
+		canResume: true,
+		baseline:  prior.sessionBaseline("session"),
+		attempt: func(_ string, resume string, baseline []agent.Usage) (agentRun, error) {
+			if resume != "session" {
+				t.Fatalf("resume = %q, want session", resume)
+			}
+			usage := snapshots[i]
+			i++
+			cost, other, accounting := s.price(usage, baseline, "profile")
+			return agentRun{
+				session: resume, usage: usage, cost: cost, other: other, accounting: accounting,
+				result: json.RawMessage("{\"status\":\"done\"}"),
+			}, nil
+		},
+		check: func() (bool, string, error) { return i == 2, "check failed", nil },
+	}.run("brief", "session")
+	if err != nil || res.outcome != outcomeDone || res.rounds != 2 {
+		t.Fatalf("rounds = %+v, err = %v", res, err)
+	}
+
+	body, err := renderLedger(Ledger{Attempts: []Attempt{{
+		Session: res.run.session, SessionUsage: res.run.usage, Cost: res.cost, ModelAccounting: res.accounting,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := readLedger([]github.Comment{{User: github.User{Login: "k"}, Body: body}}, "k")
+	if err != nil || len(ledger.Attempts) != 1 {
+		t.Fatalf("ledger = %+v, err = %v", ledger, err)
+	}
+	line := ledger.Attempts[0]
+	want := []modelAccounting{
+		{
+			Usage: agent.Usage{Model: "profile", Input: 6000, Output: 8000, CacheRead: 10000, CacheWrite: 12000},
+			Rates: agent.Price{Input: 2, Output: 3, CacheRead: 4, CacheWrite: 5},
+		},
+		{
+			Usage: agent.Usage{Model: "secondary", Input: 9000, Output: 11000, CacheRead: 13000, CacheWrite: 15000},
+			Rates: agent.Price{Input: 7, Output: 11, CacheRead: 13, CacheWrite: 17},
+		},
+		{
+			Usage:         agent.Usage{Model: "unknown", Input: 12000, Output: 14000, CacheRead: 16000, CacheWrite: 18000},
+			Rates:         agent.Price{Input: 2, Output: 3, CacheRead: 4, CacheWrite: 5},
+			FallbackModel: "profile",
+		},
+	}
+	if !reflect.DeepEqual(line.ModelAccounting, want) {
+		t.Errorf("model accounting = %+v, want %+v", line.ModelAccounting, want)
+	}
+	if math.Abs(line.Cost-0.964) > 1e-9 {
+		t.Errorf("recorded cost = %v, want 0.964", line.Cost)
+	}
+	if baseline := ledger.sessionBaseline("session"); !reflect.DeepEqual(baseline, snapshots[1]) {
+		t.Errorf("session baseline = %+v, want %+v", baseline, snapshots[1])
+	}
+}
+
+// A fresh retry can report lower counts for the same model. Its whole
+// snapshot is new usage. A subsequent resume without usage preserves it.
+func TestRoundAccountingOnFreshRetry(t *testing.T) {
+	s := pricingKindling()
+	snapshots := []agent.Usage{
+		{Model: "profile", Input: 5000, Output: 6000, CacheRead: 7000, CacheWrite: 8000},
+		{Model: "profile", Input: 1000, Output: 2000, CacheRead: 3000, CacheWrite: 4000},
+	}
+	i := 0
+	res, err := rounds{
+		max: 2,
+		attempt: func(_ string, resume string, baseline []agent.Usage) (agentRun, error) {
+			usage := []agent.Usage{snapshots[i]}
+			session := []string{"first", "retry"}[i]
+			i++
+			cost, other, accounting := s.price(usage, baseline, "profile")
+			return agentRun{
+				session: session, usage: usage, cost: cost, other: other, accounting: accounting,
+				result: json.RawMessage("{\"status\":\"done\"}"),
+			}, nil
+		},
+		check: func() (bool, string, error) { return i == 2, "check failed", nil },
+	}.run("brief", "")
+	if err != nil || res.outcome != outcomeDone || len(res.accounting) != 1 {
+		t.Fatalf("rounds = %+v, err = %v", res, err)
+	}
+	want := agent.Usage{Model: "profile", Input: 6000, Output: 8000, CacheRead: 10000, CacheWrite: 12000}
+	if got := res.accounting[0].Usage; got != want || math.Abs(res.cost-0.136) > 1e-9 {
+		t.Errorf("retry accounting = %+v, cost %v, want %+v and 0.136", got, res.cost, want)
+	}
+	if res.run.session != "retry" || !reflect.DeepEqual(res.run.usage, snapshots[1:]) {
+		t.Errorf("final session = %q, usage %+v, want retry and %+v", res.run.session, res.run.usage, snapshots[1:])
+	}
+
+	noUsage, err := rounds{
+		max:      1,
+		baseline: res.run.usage,
+		attempt: func(_ string, resume string, baseline []agent.Usage) (agentRun, error) {
+			cost, other, accounting := s.price(nil, baseline, "profile")
+			return agentRun{session: resume, outcome: outcomeTimeout, cost: cost, other: other, accounting: accounting}, nil
+		},
+	}.run("brief", "retry")
+	if err != nil || noUsage.outcome != outcomeTimeout || noUsage.cost != 0 || len(noUsage.accounting) != 0 ||
+		!reflect.DeepEqual(noUsage.run.usage, snapshots[1:]) {
+		t.Errorf("resume without a usage report = %+v, err = %v", noUsage, err)
+	}
+}
+
+// Reloading after a configuration change must preserve dollars and rates.
+// A legacy cumulative snapshot can seed a resume but supplies no attempt tokens.
+func TestLedgerKeepsHistoricalSpendAndRates(t *testing.T) {
+	s := pricingKindling()
+	cost, _, accounting := s.price([]agent.Usage{{
+		Model: "unknown", Input: 1000, Output: 2000, CacheRead: 3000, CacheWrite: 4000,
+	}}, nil, "profile")
+	body, err := renderLedger(Ledger{Attempts: []Attempt{{Cost: cost, ModelAccounting: accounting}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := s.cfg.Models["profile"]
+	model.Price = agent.Price{Input: 20, Output: 30, CacheRead: 40, CacheWrite: 50}
+	s.cfg.Models["profile"] = model
+
+	legacyJSON := `{"attempts":[{"role":"implementer","profile":"fake/profile/high","session":"legacy","outcome":"done","cost":1.25,"started":"2026-12-05T00:00:00Z","session_usage":[{"model":"profile","input":9000,"output":0,"cache_read":0,"cache_write":0}]}]}`
+	legacyBody := "<!-- kindling:ledger " + base64.StdEncoding.EncodeToString([]byte(legacyJSON)) + " -->"
+	read := func(body string) Ledger {
+		t.Helper()
+		l, err := readLedger([]github.Comment{{User: github.User{Login: "k"}, Body: body}}, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	old, legacy := read(body), read(legacyBody)
+	if len(old.Attempts) != 1 || len(legacy.Attempts) != 1 {
+		t.Fatalf("historical ledger = %+v, legacy ledger = %+v", old, legacy)
+	}
+	if got := legacy.sessionBaseline("legacy"); !reflect.DeepEqual(got, []agent.Usage{{Model: "profile", Input: 9000}}) {
+		t.Errorf("legacy baseline = %+v, want 9000 cumulative input tokens", got)
+	}
+	cost, _, accounting = s.price([]agent.Usage{{
+		Model: "profile", Input: 1000, Output: 2000, CacheRead: 3000, CacheWrite: 4000,
+	}}, nil, "profile")
+	ledger := Ledger{Attempts: []Attempt{
+		legacy.Attempts[0], old.Attempts[0], {Cost: cost, ModelAccounting: accounting},
+	}}
+
+	rendered, err := renderLedger(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"| — | Not recorded | $1.25 |",
+		"| 1000 / 2000 / 3000 / 4000 | Profile fallback | $0.04 |",
+		"| 1000 / 2000 / 3000 / 4000 | Recorded | $0.40 |",
+		"Total: $1.69",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("ledger is missing %q", want)
+		}
+	}
+	got := read(rendered)
+	if len(got.Attempts) != 3 {
+		t.Fatalf("rewritten ledger = %+v", got)
+	}
+	if a := got.Attempts[0]; a.ModelAccounting != nil || a.Cost != 1.25 {
+		t.Errorf("legacy line changed: %+v", a)
+	}
+	if a := got.Attempts[1]; a.Cost != 0.04 || len(a.ModelAccounting) != 1 ||
+		a.ModelAccounting[0].FallbackModel != "profile" ||
+		a.ModelAccounting[0].Rates != (agent.Price{Input: 2, Output: 3, CacheRead: 4, CacheWrite: 5}) {
+		t.Errorf("historical accounting changed: %+v", a)
+	}
+	if a := got.Attempts[2]; a.Cost != 0.40 || len(a.ModelAccounting) != 1 ||
+		a.ModelAccounting[0].Rates != (agent.Price{Input: 20, Output: 30, CacheRead: 40, CacheWrite: 50}) {
+		t.Errorf("new accounting = %+v, want new rates and 0.40", a)
 	}
 }

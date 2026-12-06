@@ -56,11 +56,19 @@ jobs' context and kills each child's process group, which abandons what a crash
 would, and the next run recovers it from GitHub. Children run in their own
 process group, so a terminal's Ctrl+C reaches kindling alone.
 
-Spend is reported, never enforced. Each attempt's cost, priced from the
-harness's token usage and the configured model prices, is in the `attempt
-ended` log line and the issue's ledger comment, and `status` totals it per
-issue and across the issues kindling has seen since it started. The limits
-that stop work are the attempt, round and runtime limits.
+Kindling reports spend and stops work at the attempt, round and runtime
+limits. Each attempt's cost is in the issue's ledger comment, and the
+`attempt ended` log line reports the cost of each run. The `status` command
+totals recorded spend per issue and across the issues kindling has seen
+since it started.
+
+The ledger shows the attempt's tokens in input / output / cache read / cache
+write order alongside its stored cost. The comment marker holds the attempt's
+tokens and applied rates per model, and names the profile model when its rates
+were used as a fallback. It also keeps the final session's cumulative usage
+as the baseline for a resume. Price changes apply to future attempts. Older
+lines keep their original cost and display a dash for tokens and **Not recorded**
+for rates.
 
 Kindling works on every open issue that carries all of `issues.labels` and
 none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
@@ -205,7 +213,6 @@ kindling does not close:
   `CODEX_HOME` is mounted, including its global `AGENTS.md`.
 - Attempts are child processes, so stopping kindling abandons them. The next run
   starts them again from GitHub, which costs the abandoned attempt's tokens.
-- Prices for Codex models in the example configuration are placeholders.
 - Kindling acts as the merge queue, which holds only while it is the only
   merger. A pull request merged by hand between kindling's up-to-date check and
   its merge lands kindling's change on a default branch its CI never saw.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -162,7 +163,7 @@ func TestRoundsGiveUp(t *testing.T) {
 	calls := 0
 	res, err := rounds{
 		max: 3,
-		attempt: func(brief, resume string) (agentRun, error) {
+		attempt: func(brief, resume string, _ []agent.Usage) (agentRun, error) {
 			calls++
 			return agentRun{result: json.RawMessage(`{"status":"done"}`), session: "s"}, nil
 		},

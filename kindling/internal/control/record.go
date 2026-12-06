@@ -150,12 +150,28 @@ type Attempt struct {
 	Started time.Time `json:"started"`
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
-	SessionUsage []agent.Usage `json:"session_usage,omitempty"`
-	OtherModels  []string      `json:"other_models,omitempty"` // models used besides the profile's
-	Triage       *Triage       `json:"triage,omitempty"`       // triager: the decision
+	SessionUsage    []agent.Usage     `json:"session_usage,omitempty"`
+	ModelAccounting []modelAccounting `json:"model_accounting,omitempty"`
+	OtherModels     []string          `json:"other_models,omitempty"` // models used besides the profile's
+	Triage          *Triage           `json:"triage,omitempty"`       // triager: the decision
 	// Final marks a stuck entry that triage has no further say in.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
+}
+
+// modelAccounting holds the attempt's own tokens and their applied rates.
+type modelAccounting struct {
+	Usage         agent.Usage `json:"usage"`
+	Rates         agent.Price `json:"rates"`
+	FallbackModel string      `json:"fallback_model,omitempty"`
+}
+
+func addUsage(total, delta agent.Usage) agent.Usage {
+	total.Input += delta.Input
+	total.Output += delta.Output
+	total.CacheRead += delta.CacheRead
+	total.CacheWrite += delta.CacheWrite
+	return total
 }
 
 // Statement is what the maintainer is told when an issue becomes Action
@@ -473,11 +489,14 @@ func (l Ledger) authorStarted(head, role string) time.Time {
 	return time.Time{}
 }
 
-// sessionBaseline returns a session's cumulative usage when it last ended.
+// sessionBaseline returns the most recent cumulative usage reported for a session.
 func (l Ledger) sessionBaseline(session string) []agent.Usage {
+	if session == "" {
+		return nil
+	}
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Session == session {
-			return l.Attempts[i].SessionUsage
+		if a := l.Attempts[i]; a.Session == session && len(a.SessionUsage) > 0 {
+			return a.SessionUsage
 		}
 	}
 	return nil
@@ -490,7 +509,8 @@ func renderLedger(l Ledger) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("**Kindling ledger.** One line per attempt; kindling rewrites this comment.\n\n")
-	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Cost |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("Tokens are shown as input / output / cache read / cache write.\n\n")
+	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Tokens | Rates | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, a := range l.Attempts {
 		role := a.Role
 		if a.Plan {
@@ -500,8 +520,20 @@ func renderLedger(l Ledger) (string, error) {
 		if a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
 			need = "[statement](" + a.Statement.URL + ")"
 		}
-		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s | %d | $%.2f |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, a.Cost)
+		tokens, rates := "—", "Not recorded"
+		if len(a.ModelAccounting) > 0 {
+			rates = "Recorded"
+			var total agent.Usage
+			for _, m := range a.ModelAccounting {
+				total = addUsage(total, m.Usage)
+				if m.FallbackModel != "" {
+					rates = "Profile fallback"
+				}
+			}
+			tokens = fmt.Sprintf("%d / %d / %d / %d", total.Input, total.Output, total.CacheRead, total.CacheWrite)
+		}
+		fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s | %d | %s | %s | $%.2f |\n",
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, tokens, rates, a.Cost)
 	}
 	fmt.Fprintf(&b, "\nTotal: $%.2f\n\n%s\n", l.totalSpend(), marker)
 	return b.String(), nil

@@ -27,6 +27,15 @@ func TestExampleLoads(t *testing.T) {
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
 	}
+	for model, want := range map[string]agent.Price{
+		"gpt-6.2-astra": {Input: 8, Output: 40, CacheRead: 0.40, CacheWrite: 8},
+		"gpt-6.2-sol":   {Input: 2, Output: 10, CacheRead: 0.10, CacheWrite: 2},
+		"gpt-6-luna":    {Input: 0.10, Output: 0.50, CacheRead: 0.01, CacheWrite: 0.10},
+	} {
+		if got, ok := c.Price(model); !ok || got != want {
+			t.Errorf("%s rates = %+v, %v, want %+v", model, got, ok, want)
+		}
+	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
 	}

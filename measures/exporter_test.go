@@ -76,7 +76,7 @@ next:
 
 func TestWorkedExample(t *testing.T) {
 	exporter := measures.NewExporter()
-	if err := exporter.Update(exampleRecords(), examplePrices(), now); err != nil {
+	if err := exporter.Update(exampleRecords(), now); err != nil {
 		t.Fatal(err)
 	}
 	samples := scrape(t, exporter)
@@ -137,7 +137,7 @@ func TestUpdateReplacesSeries(t *testing.T) {
 	records := exampleRecords()
 	render := func() string {
 		t.Helper()
-		if err := exporter.Update(records, examplePrices(), now); err != nil {
+		if err := exporter.Update(records, now); err != nil {
 			t.Fatal(err)
 		}
 		_, _, body := get(t, exporter, "/metrics")
@@ -150,7 +150,7 @@ func TestUpdateReplacesSeries(t *testing.T) {
 
 	bad := exampleRecords()
 	bad.Lines[0].Shares = 0
-	if err := exporter.Update(bad, examplePrices(), now); err == nil {
+	if err := exporter.Update(bad, now); err == nil {
 		t.Error("update accepted a line shared between no issues")
 	}
 	if _, _, body := get(t, exporter, "/metrics"); body != first {
@@ -166,7 +166,7 @@ func TestUpdateReplacesSeries(t *testing.T) {
 
 func TestDashboard(t *testing.T) {
 	exporter := measures.NewExporter()
-	if err := exporter.Update(exampleRecords(), examplePrices(), now); err != nil {
+	if err := exporter.Update(exampleRecords(), now); err != nil {
 		t.Fatal(err)
 	}
 	status, contentType, body := get(t, exporter, "/grafana/measures.json")
@@ -221,7 +221,7 @@ func TestDashboard(t *testing.T) {
 func TestMergedPRWithoutLinesShowsZeroDollars(t *testing.T) {
 	exporter := measures.NewExporter()
 	records := measures.Records{MergedPRs: []measures.MergedPR{{Number: 7, Issue: 6, Merged: at(10, 0, 0)}}}
-	if err := exporter.Update(records, examplePrices(), now); err != nil {
+	if err := exporter.Update(records, now); err != nil {
 		t.Fatal(err)
 	}
 	samples := scrape(t, exporter)

@@ -71,6 +71,8 @@ type Line struct {
 	Granted      time.Time
 	Ended        time.Time               // zero until the attempt ends
 	Usage        map[string]agent.Tokens // by model ID
+	Rates        map[string]agent.Price  // applied rates by model ID
+	Spend        float64                 // recorded dollars for the whole attempt
 	// UsageSequence is zero while the line holds no usage.
 	UsageSequence int64
 	UsageFinal    bool
@@ -93,7 +95,7 @@ type MergedPR struct {
 	Merged time.Time
 }
 
-// Records are the inputs of Compute other than the price table.
+// Records are the recorded inputs of Compute.
 type Records struct {
 	Lines     []Line
 	Attempts  []AttemptRow
