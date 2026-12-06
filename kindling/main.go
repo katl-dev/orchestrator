@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -146,7 +147,7 @@ func status(configPath string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ISSUE\tACTION\tJOB\tSPEND\tREASON")
 	var total float64
-	for _, is := range st.Issues {
+	row := func(is control.IssueState) {
 		total += is.Spend
 		j := "-"
 		if is.Job != nil {
@@ -154,8 +155,37 @@ func status(configPath string) error {
 		}
 		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, is.Action, j, is.Spend, is.Reason)
 	}
+	// Each open epic is a heading, even with no issue in the table, followed by
+	// its issues in the snapshot's order; issues under no epic come last.
+	for _, e := range st.Epics {
+		heading := fmt.Sprintf("epic #%d %s", e.Number, e.Title)
+		if e.Empty {
+			heading += " (empty)"
+		}
+		_, _ = fmt.Fprintln(w, heading)
+		for _, is := range st.Issues {
+			if is.Epic == e.Number {
+				row(is)
+			}
+		}
+	}
+	_, _ = fmt.Fprintln(w, "no epic")
+	for _, is := range st.Issues {
+		if !slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic }) {
+			row(is)
+		}
+	}
 	_, _ = fmt.Fprintf(w, "\t\ttotal\t$%.2f\t\n", total)
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(st.Reports) > 0 {
+		fmt.Println()
+	}
+	for _, r := range st.Reports {
+		fmt.Printf("#%d: %s\n", r.Issue, r.Problem)
+	}
+	return nil
 }
 
 func resync(configPath string) error {

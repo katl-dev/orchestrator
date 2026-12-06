@@ -214,3 +214,29 @@ func TestAddSubIssuePostsTheChildID(t *testing.T) {
 		t.Errorf("%s %v", path, body)
 	}
 }
+
+// GitHub answers a type it will not set with an issue that has none, so the
+// caller must get the answered issue's type, not the one it asked for.
+func TestSetIssueTypePatchesTheTypeAndReturnsTheAnswer(t *testing.T) {
+	var method, path, raw string
+	answer := `{"number":7,"type":{"name":"Epic"}}`
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		method, path = r.Method, r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		raw = string(b)
+		return jsonResponse(200, answer, nil)
+	})
+
+	i, err := c.SetIssueType(context.Background(), 7, "Epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "PATCH" || path != "/repos/o/r/issues/7" || raw != `{"type":"Epic"}` || i.Type == nil || i.Type.Name != "Epic" {
+		t.Errorf("sent %s %s %s, got type %+v", method, path, raw, i.Type)
+	}
+
+	answer = `{"number":7,"type":null}`
+	if i, err = c.SetIssueType(context.Background(), 7, "Epic"); err != nil || i.Type != nil {
+		t.Errorf("dropped type: %+v, %v", i.Type, err)
+	}
+}

@@ -42,6 +42,7 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `kind/task` | A change to deliver | The maintainer; the control loop on a task it files | The maintainer | Selected for work, by configuration (`issues.labels`) |
 | `kind/design` | A decision to write into a design | The maintainer; the control loop on a design issue it files | The maintainer | Worked by the designer when it blocks selected work |
 | `kind/spike` | A question to investigate | The maintainer; the control loop on a spike that a spike's report asks for | The maintainer | Worked by the investigator when it blocks selected work ([Spikes](#spikes)) |
+| `kind/epic` | An epic: a deliverable whose issues are its sub-issues | The maintainer; the control loop on an issue of type Epic | The control loop, from an issue of another type; the maintainer | Read once, to give an issue that has no type the type Epic. It decides nothing: the type does ([Epics](#epics)) |
 | `area/*` | The part concerned | The maintainer; copied by the control loop from an issue to the issues it files for it | The maintainer | Not read |
 | Priority (the intake configuration's `priority: ` prefix) | How soon the work is planned and admitted | The maintainer; the control loop on found work it files, below the top priority ([releases.md](releases.md#found-work)) | The maintainer; the Groomer on issues the App filed, never one the maintainer set | Orders planning and admission. An open issue at the top priority holds its release's cut |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
@@ -70,6 +71,7 @@ An issue's state is derived on every pass from GitHub and never stored. The firs
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
 | Action needed | It carries `kindling/action-needed` | Nothing: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the ledger entry that records the hold |
 | Parent | It has a sub-issue, open or closed, and is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
+| Epic | Its type is Epic, it has no sub-issue and it is not held | Nothing; it stays open ([Epics](#epics)) |
 | Escalating | The ledger's last entry calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
 | Carrying out | The ledger's last entry is a triage decision | Files or finds the blocker, links it, records the outcome |
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
@@ -138,6 +140,28 @@ Otherwise kindling closes the parent as completed, with a comment listing its su
 **Creating.** When the control loop splits an issue or files the parts of one, it links each part to the issue as a sub-issue, by reading the issue's sub-issues first and adding the link only when it is missing, since GitHub refuses a repeat. This applies to the designer's issue changes, to a triage `task` that files a part of the issue rather than a prerequisite, and to grooming. A prerequisite is a blocker and not a part, so it is linked as a blocker.
 
 **An issue that becomes a parent after work started.** A running job finishes and no further step is taken. An open pull request on its branch is left for the maintainer to close.
+
+## Epics
+
+Kindling does what this section says. An epic groups the issues of one deliverable as its sub-issues.
+
+**The type is the authority.** An issue of type Epic gets `kind/epic` and loses any other `kind/*` label. An issue that carries `kind/epic` and has no type gets the type Epic, once, and the type is checked in GitHub's answer because GitHub drops a type it will not set without an error; a missing type is logged as an error naming the access, push access, that the sign-in needs. After that the type decides: `kind/epic` on an issue of another type is removed. Kindling never reads the label to decide anything, so an issue that only carries the label is not an epic, for filing or anything else, until the next pass gives it the type. Each write is decided from a fresh listing of the open issues and skipped when the issue already matches, so a repeated pass writes nothing. The pass covers the issues the configured authors filed that do not carry `kindling/skip`, whatever their other labels, because an epic normally lacks the label that selects work.
+
+**An epic is never worked.** It gets no planner, implementer or designer, whatever its labels, and also when it has no sub-issues. An epic with sub-issues is a parent and closes as [Sub-issues](#sub-issues) says; an epic with none stays open.
+
+**Done when and acceptance.** An epic's body states a `**Done when:**` as behaviour that can be observed. One of its sub-issues is its acceptance task: a task, blocked by the epic's other sub-issues, whose change shows the Done-when with a test or journey that `scripts/check` runs. The epic closes as any parent does, so the acceptance task is the last sub-issue to close. Kindling builds nothing to judge an epic complete. It recognises the acceptance task by an `**Accepts:** #<epic>` line in its body, and reads that line only to report an epic that has none.
+
+**Reported, not repaired.** `kindling status` and the log name each of these cases, and kindling changes no link, type, label or state of the issues concerned:
+
+- an open epic with an open pull request from kindling;
+- an epic closed while a sub-issue is open;
+- an issue that is not an epic and has sub-issues;
+- an open epic with no `**Done when:**`;
+- an open epic that has sub-issues and no acceptance task, in any state, so that a closed acceptance task is not misreported.
+
+The log names a case once, when it first appears.
+
+**Status.** `kindling status` groups open issues by their nearest open epic ancestor, so a task under a sub-parent still groups under its epic. Each open epic is a heading, with ` (empty)` when it has no sub-issues, and issues under no epic follow. The reported cases follow the table.
 
 ## Why an attempt stops
 

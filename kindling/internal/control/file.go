@@ -45,6 +45,8 @@ const (
 
 	labelDuplicate = "duplicate"
 
+	doneWhenHeading = "**Done when:**"
+
 	// recentlyClosed is how long a closed issue still counts as a duplicate of
 	// a draft: an older fix would otherwise stop its own regression from being
 	// filed.
@@ -81,13 +83,10 @@ type refusal string
 
 func (r refusal) Error() string { return string(r) }
 
-// isEpic reports whether i is an epic: its type says so, or it has no type and
-// carries the epic label.
+// isEpic reports whether i is an epic: its type says so. The label decides
+// nothing.
 func isEpic(i github.Issue) bool {
-	if i.Type != nil {
-		return i.Type.Name == typeEpic
-	}
-	return i.HasLabel(labelEpic)
+	return i.Type != nil && i.Type.Name == typeEpic
 }
 
 // openIssueByNumber returns issue n, or in problem why it is not an open issue
@@ -376,12 +375,17 @@ func (s *Kindling) commentDraft(ctx context.Context, source int, d draft, on git
 // doneWhen returns the text of a body from its Done-when heading up to the
 // design line, or the whole body when it has no Done-when.
 func doneWhen(body string) string {
-	_, rest, found := strings.Cut("\n"+body, "\n**Done when:**")
+	_, rest, found := strings.Cut("\n"+body, "\n"+doneWhenHeading)
 	if !found {
 		return strings.TrimSpace(body)
 	}
 	rest, _, _ = strings.Cut(rest, "\n**Design:**")
-	return "**Done when:**" + strings.TrimRight(rest, " \t\n")
+	return doneWhenHeading + strings.TrimRight(rest, " \t\n")
+}
+
+// hasDoneWhen reports whether body has a Done-when heading.
+func hasDoneWhen(body string) bool {
+	return strings.Contains("\n"+body, "\n"+doneWhenHeading)
 }
 
 // createDraft opens the issue for d. A repeat is detected by the next pass,

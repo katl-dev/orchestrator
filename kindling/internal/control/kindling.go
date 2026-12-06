@@ -60,6 +60,11 @@ type Kindling struct {
 	claims   []*claim           // running jobs waiting for a slot
 	idle     string             // the idle summary last logged, or "" while there is work
 
+	// epicOf, epics and reports are what the last resync found about epics.
+	epicOf  map[int]int // an issue to its nearest open epic ancestor
+	epics   []EpicState
+	reports []Report
+
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
 	rankMu sync.Mutex
 	ranks  map[int]rankKey // the order issues take slots in, as last resynced
@@ -81,6 +86,7 @@ type IssueState struct {
 	Reason  string    `json:"reason"`
 	Spend   float64   `json:"spend"`
 	Job     *job      `json:"job,omitempty"`
+	Epic    int       `json:"epic,omitempty"` // the nearest open epic above the issue
 	Updated time.Time `json:"updated"`
 }
 
@@ -261,6 +267,9 @@ func (s *Kindling) resync(ctx context.Context) {
 		if n, ok := branchIssue(p.Head.Ref); ok {
 			withPR[n] = true
 		}
+	}
+	if err := s.keepEpics(ctx, withPR); err != nil {
+		s.log.Error("keep epics", "err", err)
 	}
 	var chosen, ready []github.Issue
 	blockedBy := map[int][]int{}
@@ -1116,18 +1125,22 @@ type Status struct {
 	SlotsUsed int          `json:"slots_used"`
 	Draining  bool         `json:"draining"`
 	Issues    []IssueState `json:"issues"`
+	Epics     []EpicState  `json:"epics"`
+	Reports   []Report     `json:"reports"`
 }
 
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining}
+	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
 			is.Job = j
 		} else {
 			is.Job = nil
 		}
+		is.Epic = s.epicOf[is.Number]
 		st.Issues = append(st.Issues, is)
 	}
 	// Issues with a step to take come first, in the order they take slots; the

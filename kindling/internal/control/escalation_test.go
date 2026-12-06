@@ -55,6 +55,23 @@ type ghState struct {
 	// it. HideParent accepts writes under that parent and shows none.
 	Parents    map[int]int
 	HideParent int
+	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
+	// sign-in without the access.
+	DropType bool
+}
+
+// update changes issue n, whether it is issue 7 or one of Others.
+func (st *ghState) update(n int, change func(*github.Issue)) {
+	if n == st.Issue.Number {
+		change(&st.Issue)
+		return
+	}
+	o, ok := st.Others[n]
+	if !ok {
+		return
+	}
+	change(&o.Issue)
+	st.Others[n] = o
 }
 
 // find returns the issue numbered n, or false.
@@ -266,7 +283,16 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
-			st.Issue.State, st.Issue.StateReason = body["state"].(string), body["state_reason"].(string)
+			n, _ := strconv.Atoi(parts[1])
+			st.update(n, func(i *github.Issue) {
+				if state, ok := body["state"].(string); ok {
+					i.State, i.StateReason = state, body["state_reason"].(string)
+				}
+				if typ, ok := body["type"].(string); ok && !st.DropType {
+					i.Type = &github.IssueType{Name: typ}
+				}
+			})
+			answer = st.view(n)
 		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
@@ -286,13 +312,19 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case r.Method == "POST" && parts[len(parts)-1] == "labels":
+			n, _ := strconv.Atoi(parts[1])
 			l := body["labels"].([]any)[0].(string)
-			if !st.Issue.HasLabel(l) {
-				st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: l})
-			}
+			st.update(n, func(i *github.Issue) {
+				if !i.HasLabel(l) {
+					i.Labels = append(i.Labels, github.Label{Name: l})
+				}
+			})
 		case r.Method == "DELETE":
+			n, _ := strconv.Atoi(parts[1])
 			l := strings.ReplaceAll(parts[len(parts)-1], "%2F", "/")
-			st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(x github.Label) bool { return x.Name == l })
+			st.update(n, func(i *github.Issue) {
+				i.Labels = slices.DeleteFunc(i.Labels, func(x github.Label) bool { return x.Name == l })
+			})
 		}
 		st.save(g.file)
 		if fail {
@@ -305,7 +337,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case route == "issues":
-		out(st.all())
+		all := st.all()
+		if r.URL.Query().Get("state") == "open" {
+			all = slices.DeleteFunc(all, func(i github.Issue) bool { return i.State != "open" })
+		}
+		out(all)
 	case len(parts) == 2 && parts[0] == "issues":
 		n, _ := strconv.Atoi(parts[1])
 		if _, ok := st.find(n); !ok {
@@ -354,7 +390,12 @@ func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) m
 	for _, b := range blockers {
 		nodes = append(nodes, issueNode(b, b.SubIssues.Total, 0, nil))
 	}
+	var typeNode any
+	if i.Type != nil {
+		typeNode = map[string]any{"name": i.Type.Name}
+	}
 	return map[string]any{
+		"issueType":      typeNode,
 		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title,
 		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
 		"subIssuesSummary": map[string]any{"total": subIssues}, "parent": parentNode,

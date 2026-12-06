@@ -183,11 +183,11 @@ func TestIssueGraphMapsSubIssueFields(t *testing.T) {
 	var vars map[string]any
 	c, _ := graphQLServer(t, func(v map[string]any) string {
 		vars = v
-		return `{"repository":{"issue":{"fullDatabaseId":"7","number":7,"title":"t","state":"CLOSED","stateReason":"NOT_PLANNED",
+		return `{"repository":{"issue":{"fullDatabaseId":"7","number":7,"title":"t","state":"CLOSED","stateReason":"NOT_PLANNED","issueType":{"name":"Epic"},
 		  "subIssuesSummary":{"total":2},"parent":{"number":9},"author":{"__typename":"User","login":"me"},
 		  "labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":1},
 		  "blockedBy":{"pageInfo":{"hasNextPage":false},"nodes":[
-		    {"fullDatabaseId":"5","number":5,"title":"open","state":"OPEN","parent":null,"labels":{"nodes":[]}},
+		    {"fullDatabaseId":"5","number":5,"title":"open","issueType":null,"state":"OPEN","parent":null,"labels":{"nodes":[]}},
 		    {"fullDatabaseId":"4","number":4,"title":"done","state":"CLOSED","labels":{"nodes":[]}}]}}}}`
 	}, nil)
 
@@ -201,6 +201,9 @@ func TestIssueGraphMapsSubIssueFields(t *testing.T) {
 	}
 	if i.StateReason != "not_planned" || i.SubIssues.Total != 2 || i.Parent != 9 {
 		t.Errorf("issue = %+v, want reason not_planned, 2 sub-issues, parent 9", i)
+	}
+	if i.Type == nil || i.Type.Name != "Epic" || len(blockers) == 0 || blockers[0].Type != nil {
+		t.Errorf("types = %+v, blockers %+v, want Epic and none", i.Type, blockers)
 	}
 	if len(blockers) != 1 || blockers[0].Number != 5 || blockers[0].Parent != 0 {
 		t.Errorf("blockers = %+v, want only the open #5", blockers)
