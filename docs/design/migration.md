@@ -15,6 +15,6 @@ No long-lived agent survives the move; each becomes a controller, a worker or a 
 | Escalation table | Controller rules, with Decision as the fallback |
 | Checkpoint files | Orchestrator SQLite and the event log |
 | `scripts/codex-role` | The agent layer's Codex adapter |
-| `katl-queue` | Moved into this repository slice by slice, as the `issues` and `queue` packages the controllers and kindling use; katl's copy is deleted as each slice is cut over ([issues.md](issues.md#moving-katl-queue)) |
+| `katl-queue` | Moved into this repository slice by slice, as the `issues` and `queue` packages the controllers use; katl's copy is deleted as each slice is cut over ([issues.md](issues.md#moving-katl-queue)) |
 
 The agent team keeps `scripts/katl-issue` and `scripts/katl-queue` throughout: each becomes a wrapper around this repository's command when its slice is cut over ([issues.md](issues.md#moving-katl-queue)).
