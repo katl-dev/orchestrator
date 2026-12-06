@@ -45,3 +45,54 @@ func TestPrintStatus(t *testing.T) {
 		t.Errorf("verbose output lacks the idle issue:\n%s", full.String())
 	}
 }
+
+// Work that waits on CI or review has no job but is still in progress, and an
+// issue that never started is not.
+func TestPrintStatusListsStartedWork(t *testing.T) {
+	var st control.Status
+	err := json.Unmarshal([]byte(`{"repo":"o/r","slots":3,"issues":[
+		{"number":7,"title":"waiting on CI","action":"wait","reason":"CI running on abc","started":true,"pr":31,"spend":2},
+		{"number":9,"title":"not started","action":"implement","reason":"no pull request"}]}`), &st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := printStatus(&out, st, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"nothing running", "#7", "#31", "CI running on abc"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "#9") {
+		t.Errorf("output lists an issue that has not started:\n%s", out.String())
+	}
+}
+
+// Status is not printed from a half-built view: it waits for the sync, says so
+// once, and returns the first status that is synced.
+func TestAwaitSyncedWaitsAndSaysSo(t *testing.T) {
+	calls := 0
+	fetch := func() (control.Status, error) {
+		calls++
+		return control.Status{Repo: "o/r", Synced: calls == 3}, nil
+	}
+
+	var out bytes.Buffer
+	st, err := awaitSynced(fetch, &out, time.Millisecond)
+
+	if err != nil || !st.Synced || calls != 3 {
+		t.Fatalf("got synced=%v after %d fetches, err %v", st.Synced, calls, err)
+	}
+	if got := strings.Count(out.String(), "syncing..."); got != 1 {
+		t.Errorf("said syncing %d times:\n%s", got, out.String())
+	}
+
+	out.Reset()
+	if _, err := awaitSynced(func() (control.Status, error) { return control.Status{Synced: true}, nil }, &out, time.Millisecond); err != nil || out.Len() != 0 {
+		t.Errorf("a synced kindling printed %q, err %v", out.String(), err)
+	}
+}

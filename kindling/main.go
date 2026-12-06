@@ -131,13 +131,17 @@ func status(configPath string, verbose bool) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.Get("http://kindling/status")
-	if err != nil {
-		return err
+	fetch := func() (control.Status, error) {
+		var st control.Status
+		resp, err := c.Get("http://kindling/status")
+		if err != nil {
+			return st, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return st, json.NewDecoder(resp.Body).Decode(&st)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	var st control.Status
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+	st, err := awaitSynced(fetch, os.Stderr, time.Second)
+	if err != nil {
 		return err
 	}
 	return printStatus(os.Stdout, st, verbose, time.Now())

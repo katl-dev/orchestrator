@@ -60,6 +60,12 @@ type Kindling struct {
 	claims   []*claim           // running jobs waiting for a slot
 	idle     string             // the idle summary last logged, or "" while there is work
 
+	// awaiting holds the issues the first resync queued that are not yet
+	// reconciled, nil until that resync has chosen them; synced is true once it
+	// is done and every one of them has been reconciled.
+	awaiting map[int]bool
+	synced   bool
+
 	// epicOf, epics and reports are what the last resync found about epics.
 	epicOf  map[int]int // an issue to its nearest open epic ancestor
 	epics   []EpicState
@@ -94,13 +100,17 @@ func (s *Kindling) noteAttempt(n int, role, profile string) {
 
 // IssueState is what the API reports for one issue.
 type IssueState struct {
-	Number int     `json:"number"`
-	Title  string  `json:"title"`
-	Action string  `json:"action"`
-	Reason string  `json:"reason"`
-	Spend  float64 `json:"spend"`
-	Job    *job    `json:"job,omitempty"`
-	Epic   int     `json:"epic,omitempty"` // the nearest open epic above the issue
+	Number int `json:"number"`
+	// Started is true while the issue has a pull request or recorded attempts and
+	// is open and selected; PR is that pull request, 0 when none is open.
+	Started bool    `json:"started,omitempty"`
+	PR      int     `json:"pr,omitempty"`
+	Title   string  `json:"title"`
+	Action  string  `json:"action"`
+	Reason  string  `json:"reason"`
+	Spend   float64 `json:"spend"`
+	Job     *job    `json:"job,omitempty"`
+	Epic    int     `json:"epic,omitempty"` // the nearest open epic above the issue
 	// Last is the result of the issue's latest ledger entry, LastAt when it began.
 	Last    string    `json:"last,omitempty"`
 	LastAt  time.Time `json:"last_at,omitzero"`
@@ -223,6 +233,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)
 		}
+		s.reconciled(n)
 		if s.queue.len() == 0 {
 			s.logIfIdle()
 		}
@@ -353,6 +364,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	// Ranked before anything is queued, so the queue never orders by stale keys.
 	s.setRanks(rankKeys(chosen, withPR, withSubIssueEdges(blockedBy, chosen), s.cfg.Issues.PriorityLabels))
+	s.awaitFirstSync(ready)
 	for _, i := range ready {
 		s.queue.add(i.Number)
 	}
@@ -363,6 +375,33 @@ func (s *Kindling) resync(ctx context.Context) {
 	if !queued && s.queue.len() == 0 {
 		s.logIfIdle()
 	}
+}
+
+// awaitFirstSync records the issues the first resync is about to queue, so that
+// status can say when kindling has looked at each of them once. It must run
+// before they are queued, or one could be reconciled before it is awaited.
+func (s *Kindling) awaitFirstSync(ready []github.Issue) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.awaiting != nil {
+		return
+	}
+	s.awaiting = map[int]bool{}
+	for _, i := range ready {
+		s.awaiting[i.Number] = true
+	}
+	s.synced = len(s.awaiting) == 0
+}
+
+// reconciled notes that issue n has been reconciled once since start.
+func (s *Kindling) reconciled(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.synced || s.awaiting == nil {
+		return
+	}
+	delete(s.awaiting, n)
+	s.synced = len(s.awaiting) == 0
 }
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
@@ -487,6 +526,7 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	for n, st := range s.status {
 		if !selected[n] && s.running[n] == nil && (st.Action != actNone.String() || st.Reason == reasonActionNeeded) {
 			st.Action, st.Reason, st.Updated = actNone.String(), "no longer open and selected", time.Now()
+			st.Started, st.PR = false, 0
 			s.status[n] = st
 		}
 	}
@@ -504,6 +544,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	}
 	s.status[i.Number] = IssueState{
 		Number: i.Number, Title: i.Title, Action: actWait.String(),
+		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
 		Reason: reason,
 		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
 	}
@@ -1112,6 +1153,7 @@ func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	changed := !seen || prev.Action != act.kind.String() || prev.Reason != act.reason
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
+		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr),
 		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
@@ -1159,6 +1201,7 @@ type Status struct {
 	Slots     int          `json:"slots"`
 	SlotsUsed int          `json:"slots_used"`
 	Draining  bool         `json:"draining"`
+	Synced    bool         `json:"synced"` // the first resync is done and its issues are reconciled
 	Issues    []IssueState `json:"issues"`
 	Epics     []EpicState  `json:"epics"`
 	Reports   []Report     `json:"reports"`
@@ -1167,7 +1210,7 @@ type Status struct {
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining}
+	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
@@ -1289,4 +1332,11 @@ func (q *queue) get(ctx context.Context) (int, bool) {
 		case <-q.ready:
 		}
 	}
+}
+
+func prNumber(pr *github.PR) int {
+	if pr == nil {
+		return 0
+	}
+	return pr.Number
 }

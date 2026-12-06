@@ -45,10 +45,12 @@ and each configured harness installed from Nix and signed in. It logs to
 stdout. While it runs:
 
 ```
-kindling status -config kindling/kindling.toml      # running jobs: issue, role, last result, link
+kindling status -config kindling/kindling.toml      # running jobs, and every issue with a pull request or recorded attempts
 kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
+
+`status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
 Stop it with Ctrl+C or SIGTERM. The first signal drains: no job takes a slot,
 no further issue is taken, the resync loop stops, and every running job

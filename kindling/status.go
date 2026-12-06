@@ -49,6 +49,31 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			return err
 		}
 	}
+	// Started work waits on CI, review or the maintainer between jobs, so it is
+	// listed whether or not a job runs.
+	var started []control.IssueState
+	for _, is := range st.Issues {
+		if is.Started {
+			started = append(started, is)
+		}
+	}
+	slices.SortFunc(started, func(a, b control.IssueState) int { return a.Number - b.Number })
+	if len(started) > 0 {
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out, "in progress (a pull request or recorded attempts):")
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "  ISSUE\tPR\tACTION\tSPEND\tREASON")
+		for _, is := range started {
+			pr := "-"
+			if is.PR != 0 {
+				pr = fmt.Sprintf("#%d", is.PR)
+			}
+			_, _ = fmt.Fprintf(w, "  #%d\t%s\t%s\t$%.2f\t%s\n", is.Number, pr, is.Action, is.Spend, is.Reason)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
 	if !verbose {
 		return nil
 	}
@@ -116,4 +141,23 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// awaitSynced fetches the status until kindling has looked at every issue its
+// first resync chose, saying so once while it waits. Before then the issues
+// are only those reconciled so far, and a table of them would read as all of
+// the work in progress.
+func awaitSynced(fetch func() (control.Status, error), out io.Writer, every time.Duration) (control.Status, error) {
+	announced := false
+	for {
+		st, err := fetch()
+		if err != nil || st.Synced {
+			return st, err
+		}
+		if !announced {
+			_, _ = fmt.Fprintln(out, "syncing...")
+			announced = true
+		}
+		time.Sleep(every)
+	}
 }
