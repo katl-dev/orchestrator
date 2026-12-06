@@ -43,6 +43,7 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `kind/design` | A decision to write into a design | The maintainer; the control loop on a design issue it files | The maintainer | Worked by the designer when it blocks selected work |
 | `kind/spike` | A question to investigate | The maintainer; the control loop on a spike that a spike's report asks for | The maintainer | Worked by the investigator when it blocks selected work ([Spikes](#spikes)) |
 | `area/*` | The part concerned | The maintainer; copied by the control loop from an issue to the issues it files for it | The maintainer | Not read |
+| Priority (the intake configuration's `priority: ` prefix) | How soon the work is planned and admitted | The maintainer; the control loop on found work it files, below the top priority ([releases.md](releases.md#found-work)) | The maintainer; the Groomer on issues the App filed, never one the maintainer set | Orders planning and admission. An open issue at the top priority holds its release's cut |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
 | `kindling/action-needed` | The maintainer must act before anything else happens | The control loop; the maintainer, as a hold | The maintainer only | Terminal: nothing is done with the issue while it is set |
 | `kindling/maintainer-merge` | On a pull request: it changes kindling, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([Rebuilding kindling](#changes-to-kindling-are-merged-by-the-maintainer)) |
@@ -220,7 +221,7 @@ The heading is the need's Line and the three middle parts are Prose fields of th
 
 **Leaving.** When the label is gone and the ledger ends with `escalated`, the maintainer has released the issue. The control loop writes `released`, which resets the attempt and triage counts, and the issue is derived afresh. A label the maintainer adds by hand is recorded the same way, without a statement, and released the same way.
 
-**In the orchestrator** this state is how an Approval, or a Decision that defaulted to escalation, appears on its issue, and entering it is what [human-interface.md](human-interface.md) notifies on. The App adds the label there, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the ledger.
+**In the orchestrator** this state is how an Approval or any other escalation of [releases.md](releases.md#the-escalation-set) appears on its issue, and entering it is what [human-interface.md](human-interface.md) notifies on. A Decision does not escalate at its deadline; it takes its default ([control-plane.md](control-plane.md#controllers)). The App adds the label there, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the ledger.
 
 ## The status comment
 

@@ -84,6 +84,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Target repository | [design/target-repository.md](design/target-repository.md) | The configuration and commands a target repository provides, their inputs and outputs, how they run, and what its automation must not do with the App's text |
 | Budget | [design/budget.md](design/budget.md) | Usage, pacing, caps, caching rules, measures |
 | Human interface | [design/human-interface.md](design/human-interface.md) | API, CLI, MCP server, Approvals, notifications |
+| Releases | [design/releases.md](design/releases.md) | The escalation set and its criterion, release planning, the cut, release evidence, found work and its admission, bounds on the loop, steering |
 | Deployment | [design/deployment.md](design/deployment.md) | Running the control plane in the home cluster |
 | Migration | [design/migration.md](design/migration.md) | Mapping from today's team, phases and exit tests |
 
@@ -98,7 +99,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | No CRDs: the orchestrator keeps its own store, with GitHub and runners as sources of truth | Decided; CRDs for rebuildable state can be added later for `kubectl` |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
 | What `katl-queue` does in `katl-dev/katl` (issue intake, the issue graph, the merge queue) becomes part of the orchestrator | Decided; packages and order proposed in [design/issues.md](design/issues.md#moving-katl-queue) |
-| The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set and the mechanism are open in [#64](https://github.com/katl-dev/orchestrator/issues/64) |
+| The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set, its criterion and the mechanism are proposed in [design/releases.md](design/releases.md) |
 | Every authoring role has the network and its harness's web tools, in kindling and in the orchestrator, against katl included; authority stays outside the attempt and checks stay offline (principle 10) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#equipped-attempts) |
 | An implementer hands over a change it has seen work, and stops with a handover when its own build, test and fix loop does not converge (principle 2) | Decided; mechanism proposed in [design/delivery.md](design/delivery.md#the-inner-loop) |
 | A pull request gets an explicit architectural review, separate from the correctness review, whose answers include leaving a duplication in place (principle 11) | Direction decided; the principle's wording and the mechanism are proposed in [design/delivery.md](design/delivery.md#architectural-review) |

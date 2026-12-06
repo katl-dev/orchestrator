@@ -7,7 +7,7 @@ No long-lived agent survives the move; each becomes a controller, a worker or a 
 | Today | Becomes |
 | --- | --- |
 | Main (front desk, relay) | `seter` and `seter mcp`; reads on request, never woken |
-| Coordinator | Scope and Budget controllers, Decisions, maintainer Approvals |
+| Coordinator | Scope, Budget and Release controllers, the Release planner, Decisions, and the escalation set of [releases.md](releases.md#the-escalation-set) in place of its approvals |
 | Team A and Team B leads | WorkItem and Review controllers, configured per lane |
 | Release agent | Release controller plus Decision, release-notes and implementer workers |
 | Engineers, debuggers, reviewers, journeys, planner | Worker templates; the Engineer itself splits into the WorkItem controller, the runner's delivery job and implementer workers |
@@ -23,7 +23,7 @@ Migrate in five phases. Each runs alongside the current setup and has an exit te
 2. **Runner and WorkItem controller for Lane B.** Orchestrator in kube with SQLite and its backup, runners registering, WorkItem controller driving Lane B issues end to end; the Team B lead stops. Exit: a week of Lane B at equal or better merge rate and lower dollars per PR than Lane A.
 3. **Review and Merge controllers.** Reviews route to PR owners; the Merge controller queues both lanes through the `queue` package, which by then holds what `katl-queue` did; the Team A lead stops. Exit: no review or merge step needs a lead for a week.
 4. **Scope, Budget, Decisions, client.** The Coordinator and Main stop; `seter` and `seter mcp` go live. Exit: a week with every pool's limits paced to its reset and every escalation recorded as a Decision or Approval.
-5. **Release controller.** Run the next release with the controller and the Release agent side by side, the agent having the final say. Exit: one release where the controller's steps match the agent's; then the agent stops.
+5. **Release controller.** Run the next release with the controller and the Release agent side by side, the agent having the final say. Exit: one release where the controller's steps match the agent's; then the agent stops. Before the controller publishes a final alone, katl's `release` environment answers its approval through the App's deployment protection rule ([releases.md](releases.md#evidence)), a change in `katl-dev/katl`.
 
 The current setup keeps working at every phase, so stopping halfway costs nothing but the unfinished phases.
 
