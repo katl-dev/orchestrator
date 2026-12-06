@@ -446,7 +446,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		// The resolver gets the base's environment: conflict markers can keep
 		// the replayed tree's own declarations from loading.
-		if env, err = sandbox.LoadEnv(ctx, work); err != nil {
+		if env, _, err = s.loadEnv(ctx, n, work); err != nil {
 			return err
 		}
 		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
@@ -461,7 +461,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			return s.withSlot(ctx, n, func() error {
 				return s.deliver(ctx, o, delivery{
 					work: work, expected: from, profile: profile, brief: brief,
-					conflicted: conflicted, files: files, baseEnv: env,
+					conflicted: conflicted, files: files,
 				})
 			})
 		}
@@ -469,8 +469,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 
 	// A conflicted tree is prepared only once it is resolved, because the
 	// prepare command cannot parse a file that holds conflict markers.
+	var unloadable string
 	if clean {
-		if env, err = s.prepare(ctx, n, work); err != nil {
+		if env, unloadable, err = s.prepare(ctx, n, work); err != nil {
 			return err
 		}
 	}
@@ -512,7 +513,10 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		// A resolution that cannot be prepared is the resolver's failure, so it
 		// is recorded and the conflict goes to the implementer.
 		if err == nil && rec.Outcome == outcomeDone {
-			env, err = s.prepare(ctx, n, work)
+			var report string
+			if env, report, err = s.prepare(ctx, n, work); err == nil && report != "" {
+				err = errors.New(report)
+			}
 		}
 		if err != nil {
 			rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
@@ -530,9 +534,14 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 	}
 
-	passed, report, err := s.checkWork(ctx, n, env, work, nil)
-	if err != nil {
-		return record(err)
+	// A shell that does not load fails the checks the way a failing check does:
+	// the fixer repairs it in the base's shell.
+	passed, report := false, unloadable
+	if unloadable == "" {
+		passed, report, err = s.checkWork(ctx, n, env, work, nil)
+		if err != nil {
+			return record(err)
+		}
 	}
 	fixerWrote := false
 	if !passed {
@@ -555,7 +564,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 					return false, "", err
 				}
 				fixerChanged = before != after
-				return s.checkWork(ctx, n, env, work, nil)
+				return s.checkReloaded(ctx, n, &env, work, nil)
 			})
 			return err
 		})
@@ -642,38 +651,69 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	return rec, err
 }
 
+// loadEnv loads the development shell of work, and every load of a worktree's
+// shell goes through it. A shell that does not load is a defect of the change
+// in work, not a failure of the job: failing the job would repeat it at every
+// resync, and the roles that can repair the declaration need a shell to start
+// in. The environment is then the default branch's, and the report says why
+// work's own does not load. Only a default branch whose shell does not load
+// fails the job.
+func (s *Kindling) loadEnv(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
+	env, err = sandbox.LoadEnv(ctx, work)
+	if err == nil || ctx.Err() != nil {
+		return env, "", err
+	}
+	report = "The development shell no longer loads:\n\n" + err.Error()
+	base, err := s.ws.checkoutBase(ctx, n, "origin/"+s.defaultBranch)
+	if err != nil {
+		return env, "", err
+	}
+	env, err = sandbox.LoadEnv(ctx, base)
+	if err != nil {
+		return env, "", fmt.Errorf("the default branch's development shell: %w", err)
+	}
+	return env, report, nil
+}
+
 // prepare loads the worktree's environment and runs the prepare command in it,
-// with network, so the checks that follow can run without it. No model may have
-// run on a failure the caller returns as the job's: the issue then retries at
-// the next resync.
-func (s *Kindling) prepare(ctx context.Context, n int, work string) (sandbox.Env, error) {
-	env, err := sandbox.LoadEnv(ctx, work)
-	if err != nil || len(s.cfg.Commands.Prepare) == 0 {
-		return env, err
+// with network, so the checks that follow can run without it. A non-empty
+// report says why the worktree's shell does not load; the prepare command is
+// then not run. No model may have run on a failure the caller returns as the
+// job's: the issue then retries at the next resync.
+func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
+	env, report, err = s.loadEnv(ctx, n, work)
+	if err != nil || report != "" || len(s.cfg.Commands.Prepare) == 0 {
+		return env, report, err
 	}
-	ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
+	ok, out, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
 	if err == nil && !ok {
-		err = fmt.Errorf("prepare failed: %s", lastLines(report, 3))
+		err = fmt.Errorf("prepare failed: %s", lastLines(out, 3))
 	}
-	return env, err
+	return env, "", err
 }
 
 // refresh loads the worktree's development shell and fetches what it declares.
 // A non-empty report says why the worktree's own declarations do not work,
 // which is for the agent to fix.
 func (s *Kindling) refresh(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
-	env, err := sandbox.LoadEnv(ctx, work)
-	if err != nil {
-		if ctx.Err() != nil {
-			return env, "", ctx.Err()
-		}
-		return env, "The development shell no longer loads:\n\n" + err.Error(), nil
+	env, report, err := s.loadEnv(ctx, n, work)
+	if err != nil || report != "" || len(s.cfg.Commands.Refresh) == 0 {
+		return env, report, err
 	}
-	if len(s.cfg.Commands.Refresh) == 0 {
-		return env, "", nil
-	}
-	_, report, err := s.runCommand(ctx, n, "refresh", s.cfg.Commands.Refresh, env, work, true)
+	_, report, err = s.runCommand(ctx, n, "refresh", s.cfg.Commands.Refresh, env, work, true)
 	return env, report, err
+}
+
+// checkReloaded loads the shell work declares now, which a fixer may have
+// repaired or broken, and checks work in it. env is left at the last shell that
+// loaded.
+func (s *Kindling) checkReloaded(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
+	next, report, err := s.loadEnv(ctx, n, work)
+	if err != nil || report != "" {
+		return false, report, err
+	}
+	*env = next
+	return s.checkWork(ctx, n, next, work, conflicted)
 }
 
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
@@ -709,9 +749,6 @@ type delivery struct {
 	// started; a marker left in one fails the checks.
 	conflicted []string
 	files      map[string]string // extra files for the launch folder
-	// baseEnv starts an attempt on a conflicted tree whose own environment
-	// does not load.
-	baseEnv sandbox.Env
 }
 
 // deliver runs the issue's author with check-and-fix rounds and, if the checks
@@ -719,15 +756,21 @@ type delivery struct {
 func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
-	env, err := sandbox.LoadEnv(ctx, d.work)
+	env, unloadable, err := s.loadEnv(ctx, n, d.work)
 	if err != nil {
-		if len(d.conflicted) == 0 || ctx.Err() != nil {
-			return err
-		}
-		s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n, "err", err)
-		env = d.baseEnv
+		return err
 	}
-	if len(s.cfg.Commands.Prepare) > 0 {
+	first := d.brief
+	if unloadable != "" {
+		// Conflict markers can keep a tree's declarations from loading; the
+		// implementer is there to remove them.
+		if len(d.conflicted) == 0 {
+			first += "\n\n" + unloadable + "\n\nYour tools come from the default branch's shell until the declarations load."
+		} else {
+			s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
+		}
+	}
+	if len(s.cfg.Commands.Prepare) > 0 && unloadable == "" {
 		ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
@@ -793,7 +836,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		},
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
-	}.run(d.brief, d.resume)
+	}.run(first, d.resume)
 
 	// The fixer's attempts ran inside this one, so they are recorded first.
 	if ctx.Err() == nil {
@@ -1030,7 +1073,8 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 	if diff, err = s.ws.diff(ctx, work, "origin/"+s.defaultBranch); err != nil {
 		return
 	}
-	env, err = sandbox.LoadEnv(ctx, work)
+	// A head whose shell does not load is judged in the base's: the diff shows why.
+	env, _, err = s.loadEnv(ctx, n, work)
 	return
 }
 
@@ -1124,13 +1168,16 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	env, err := s.prepare(ctx, n, work)
+	env, unloadable, err := s.prepare(ctx, n, work)
 	if err != nil {
 		return err
 	}
 	var failures strings.Builder
 	for _, job := range act.fix.ci {
 		fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+	}
+	if unloadable != "" {
+		failures.WriteString(unloadable + "\n\n")
 	}
 	brief, err := s.checkFixBrief(ctx, o, failures.String())
 	if err != nil {
@@ -1140,7 +1187,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}
-		return s.checkWork(ctx, n, env, work, nil)
+		return s.checkReloaded(ctx, n, &env, work, nil)
 	})
 	rec.From = head
 	if err == nil && rec.Outcome == outcomeDone {

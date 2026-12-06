@@ -10,7 +10,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
-	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 // origin marks an issue triage opened: the issue it unblocks and the triage
@@ -33,7 +32,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	env, err := sandbox.LoadEnv(ctx, work)
+	env, _, err := s.loadEnv(ctx, n, work)
 	if err != nil {
 		return err
 	}
