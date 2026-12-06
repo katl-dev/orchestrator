@@ -35,7 +35,7 @@ The resolver and fixer of [delivery.md](delivery.md#rebases) and the roles of [F
 
 ## Role templates
 
-**Proposed.** A role's template lives under `roles/`, with `roles/common.md` for what every role shares, for example [roles/implementer.md](../../roles/implementer.md) and [roles/reviewer.md](../../roles/reviewer.md). Code reads the templates: it derives each role's result schema, caps and validation from them, and kindling reads its instructions and result types from them. Kindling's own arrangement is established: instructions under `kindling/roles/`, a hand-written JSON Schema per role in its code in which every property is required and an inapplicable one is an empty string, and a plan returned as one JSON string.
+**Proposed.** A role's template lives under `roles/`, with `roles/common.md` for what every role shares, for example [roles/implementer.md](../../roles/implementer.md) and [roles/reviewer.md](../../roles/reviewer.md). Code reads the templates: it derives each role's result schema, caps and validation from them.
 
 **What a template fixes** is everything about an attempt that does not depend on the job, which is how policy holds by construction:
 
@@ -169,7 +169,7 @@ The JSON document's size is bounded by its declaration, each field by its type's
 
 ### Changing a template
 
-A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/`: `roles/` joins the paths it never merges, which in kindling are its `[self] paths`, and the maintainer merges such a pull request, which is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
+A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/`: `roles/` is one of the orchestrator's own paths ([issues.md](issues.md#the-maintainer-merges-them)), and the maintainer merges such a pull request, which is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
 
 ## Profiles
 
@@ -219,14 +219,14 @@ Entries past the first are not all stronger. The designer's second and third ent
 
 No list starts on Codex. Every authoring role starts on Claude, so every role that must differ in family runs on its Codex entry in practice, and Codex reviews each change that Claude wrote.
 
-The evidence does not support starting an authoring role on Codex, and it does not rule it out.
+The evidence, from kindling's runs on this repository, does not support starting an authoring role on Codex, and it does not rule it out.
 
-- Kindling ran `codex/sol/medium` as its implementer, reviewed by `claude/opus/medium`, from 3 to 5 December. Issues [#7](https://github.com/katl-dev/orchestrator/issues/7), [#8](https://github.com/katl-dev/orchestrator/issues/8), [#10](https://github.com/katl-dev/orchestrator/issues/10) and [#26](https://github.com/katl-dev/orchestrator/issues/26) merged after one or two implementer attempts. [#9](https://github.com/katl-dev/orchestrator/issues/9) took five, which [delivery.md](delivery.md#review-convergence) traces to the reviewer and not to the implementer. On [#70](https://github.com/katl-dev/orchestrator/issues/70) and [#34](https://github.com/katl-dev/orchestrator/issues/34) it stopped on a step kindling lacked and on a missing design.
-- Since [PR #88](https://github.com/katl-dev/orchestrator/pull/88), kindling plans on `claude/opus/high` and implements on `claude/sonnet/medium`, reviewed by `codex/astra/medium`. #34 merged after two implementer attempts this way.
-- Kindling prices Codex models with placeholders, and [budget.md](budget.md) measures the Claude pool only. Neither family's dollars per merged PR can be compared from these ledgers.
+- `codex/sol/medium` ran as the implementer, reviewed by `claude/opus/medium`, from 3 to 5 December. Issues [#7](https://github.com/katl-dev/orchestrator/issues/7), [#8](https://github.com/katl-dev/orchestrator/issues/8), [#10](https://github.com/katl-dev/orchestrator/issues/10) and [#26](https://github.com/katl-dev/orchestrator/issues/26) merged after one or two implementer attempts. [#9](https://github.com/katl-dev/orchestrator/issues/9) took five, which [delivery.md](delivery.md#review-convergence) traces to the reviewer and not to the implementer. On [#70](https://github.com/katl-dev/orchestrator/issues/70) and [#34](https://github.com/katl-dev/orchestrator/issues/34) it stopped on a step the control loop lacked and on a missing design.
+- Since [PR #88](https://github.com/katl-dev/orchestrator/pull/88), the planner runs on `claude/opus/high` and the implementer on `claude/sonnet/medium`, reviewed by `codex/astra/medium`. #34 merged after two implementer attempts this way.
+- Those runs price Codex models with placeholders, and [budget.md](budget.md) measures the Claude pool only. Neither family's dollars per merged PR can be compared from these ledgers.
 - katl ran Codex only when a brief asked for it.
 
-So the implementer's list starts where katl's policy and kindling's current runs agree. Moving `codex/sol/medium` to the front of it is a one-line change that needs nothing else, since the reviewers follow by the rule below with no change to their lists. The move is made when Codex has real prices and a measured pool (the pool step-down above) and `codex/sol/medium` shows dollars per merged PR and implementer attempts per merge no worse than `claude/sonnet/medium` over comparable issues, by the per-profile measures of [budget.md](budget.md#measures).
+So the implementer's list starts where katl's policy and the current runs agree. Moving `codex/sol/medium` to the front of it is a one-line change that needs nothing else, since the reviewers follow by the rule below with no change to their lists. The move is made when Codex has real prices and a measured pool (the pool step-down above) and `codex/sol/medium` shows dollars per merged PR and implementer attempts per merge no worse than `claude/sonnet/medium` over comparable issues, by the per-profile measures of [budget.md](budget.md#measures).
 
 ### Independence
 
@@ -242,11 +242,11 @@ So the implementer's list starts where katl's policy and kindling's current runs
 
 No other role is covered. The scout judges nothing. The triager and a Decision choose what happens next, and their errors lead to another attempt or to the maintainer, within the triage budget. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
 
-**Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families. Kindling's model table already does this.
+**Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families.
 
 **The author.** The author is the attempt that wrote the head under review: the ledger line whose commit is the head, which names its profile ([control-plane.md](control-plane.md#fields-and-their-sources)). Earlier commits on the pull request were judged at their own heads by a profile independent of whoever wrote them, and a later review checks the diff since that head ([delivery.md](delivery.md#review-convergence)). So a change that one family began and another finished is judged against the family that finished it, and the rule can always be met with two families. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
 
-**Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. `agent.SelectIndependent` implements this, and kindling uses it for the reviewer and the re-checker.
+**Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. `agent.SelectIndependent` implements this.
 
 **Where it is checked: both at start and at dispatch.**
 
