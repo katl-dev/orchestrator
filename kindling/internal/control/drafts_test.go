@@ -150,7 +150,7 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 	if got, w := marshal(t, comments[0].Drafts), marshal(t, want); got != w {
 		t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
 	}
-	if body := f.state().PRBody; !strings.HasPrefix(body, "Refs #7.") || strings.Contains(body, "Closes #7") {
+	if body := f.state().PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
 		t.Errorf("pull request body %q, want a reference that does not close", body)
 	}
 }

@@ -63,7 +63,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		if got, w := marshal(t, comments[0].Drafts), marshal(t, want); got != w {
 			t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
 		}
-		if body := f.state().PRBody; !strings.HasPrefix(body, "Refs #7.") || strings.Contains(body, "Closes #7") {
+		if body := f.state().PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
 			t.Errorf("pull request body %q, want a reference that does not close", body)
 		}
 	})
@@ -78,7 +78,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		if f.lastAttempt(config.RoleImplementer).Head == "" || len(f.draftComments()) != 0 {
 			t.Errorf("ledger %q, %d drafts comments; want a head and no comment", f.outcomes(), len(f.draftComments()))
 		}
-		if body := f.state().PRBody; !strings.HasPrefix(body, "Refs #7.") || strings.Contains(body, "Closes #7") {
+		if body := f.state().PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
 			t.Errorf("pull request body %q, want a reference that does not close", body)
 		}
 	})

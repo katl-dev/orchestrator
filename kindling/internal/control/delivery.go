@@ -1274,13 +1274,12 @@ func (s *Kindling) family(profile string) string {
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it.
-// The pull request refers to the issue without closing it, since kindling closes
-// it once the drafts the change leaves are filed.
+// The pull request names the issue in its trailer without closing it, since
+// kindling closes it once the drafts the change leaves are filed.
 func (s *Kindling) ensurePR(ctx context.Context, o observed, summary string) error {
 	issue := o.issue
 	title := issue.Title
-	link := fmt.Sprintf("Refs #%d. Kindling closes the issue after the merge, once the issues this change drafts are filed.", issue.Number)
-	body := fmt.Sprintf("%s\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", link, neutralise(summary))
+	body := fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes #%d after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issue.Number, issueTrailer(issue.Number))
 	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
 	if err != nil {
 		return err

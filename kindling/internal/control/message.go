@@ -16,7 +16,7 @@ import (
 
 // commitMessage renders the implementer's message for a commit on issue n's
 // branch: its subject on one line, its body wrapped at 72 columns by fmt, and
-// a reference to the issue.
+// the trailer that names the issue.
 func commitMessage(ctx context.Context, subject, body string, n int) (string, error) {
 	subject = strings.Join(strings.Fields(subject), " ")
 	var b strings.Builder
@@ -32,18 +32,30 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 		}
 		b.WriteString(strings.TrimSpace(string(wrapped)) + "\n\n")
 	}
-	fmt.Fprintf(&b, "Refs #%d\n", n)
+	b.WriteString(issueTrailer(n) + "\n")
 	return b.String(), nil
 }
 
+// issueTrailer names the issue that a kindling commit or pull request works on.
+// It is kindling's own trailer rather than a plain "Refs #N", so nobody copies
+// it into a change made by hand: such a change has no kindling to close its
+// issue and says "Closes #N" instead. "Kindling-Refs" is no closing keyword,
+// so a merge closes nothing, and kindling closes the issue once the drafts the
+// change leaves are filed.
+func issueTrailer(n int) string {
+	return fmt.Sprintf("Kindling-Refs: #%d", n)
+}
+
 // squashMessage turns the head commit's message into the title and message of
-// the squash commit that merges pull request pr. The message only refers to the
-// issue, because kindling closes it once the drafts the change leaves are filed.
+// the squash commit that merges pull request pr, ending in the issue's trailer.
+// A head may end in a plain "Refs #N" line instead, as kindling once wrote, and
+// the trailer replaces that line too.
 func squashMessage(head string, issue, pr int) (title, message string) {
 	subject, body, _ := strings.Cut(strings.TrimSpace(head), "\n")
 	body = strings.TrimSpace(body)
+	ref := issueTrailer(issue)
+	body = strings.TrimSpace(strings.TrimSuffix(body, ref))
 	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", issue)))
-	ref := fmt.Sprintf("Refs #%d", issue)
 	if body == "" {
 		return fmt.Sprintf("%s (#%d)", subject, pr), ref
 	}

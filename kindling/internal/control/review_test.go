@@ -114,7 +114,7 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 		pr := openPR(head, true)
 		pr.Head.Ref = "kindling/issue-7"
 		st.PR = pr
-		st.Message = "Change it\n\nRefs #7\n"
+		st.Message = "Change it\n\nKindling-Refs: #7\n"
 	})
 	if earlier {
 		body, err := renderReview(Review{
