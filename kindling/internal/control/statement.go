@@ -71,6 +71,7 @@ func findStatement(comments []github.Comment, author string, raised time.Time) (
 //   - upgrade: the reason recorded for the old hold, or ""
 //   - independence: the role, the head and the configuration problem
 //   - parent: the sub-issues closed without being done
+//   - drafts: what keeps the design's drafts from being filed
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
@@ -102,6 +103,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "a sub-issue was closed without being done"
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
 		st.Do = "If dropping it was right, close this issue yourself or remove the sub-issue link. Otherwise reopen the sub-issue or add one that carries its requirements."
+	case causeDrafts:
+		st.Summary = "the design's drafts cannot be filed"
+		st.Why = "The design has merged, and kindling closes this issue only once the issues it creates are filed, so that nothing waiting on it starts early."
+		st.Do = "Correct what is described above, such as by reopening the issue it names, and remove the label to file again. Or file the work yourself and close this issue."
 	case causeUpgrade:
 		st.Summary = "a hold from before the upgrade"
 		st.Category = categoryInstallation

@@ -738,3 +738,39 @@ func TestActionNeededIsTerminal(t *testing.T) {
 		}
 	}
 }
+
+// Wrong implementation: treating every merged PR alike, which would leave a
+// design issue's drafts unfiled, or placing the filing case before the hold
+// cases, which would file under a label that stops everything.
+func TestMergedDesignFilesItsDrafts(t *testing.T) {
+	merged := &github.PR{Number: 70, State: "closed", Merged: true}
+	drafts := &designDrafts{Drafts: []draft{{Key: "a"}, {Key: "b"}}}
+	design := func(labels ...string) observed {
+		return observed{author: config.RoleDesigner, issue: openIssue(labels...), pr: merged, drafts: drafts}
+	}
+
+	if got := derive(design(), testLimits); got.kind != actFileDrafts {
+		t.Errorf("merged design with drafts: %v (%s), want file-drafts", got.kind, got.reason)
+	}
+
+	held := design(labelActionNeeded)
+	if got := derive(held, testLimits); got.kind != actRecordHold {
+		t.Errorf("merged design with the label, unrecorded: %v, want record-hold", got.kind)
+	}
+	held.ledger = Ledger{Attempts: []Attempt{{Role: "kindling", Outcome: outcomeEscalated}}}
+	if got := derive(held, testLimits); got.kind != actNone {
+		t.Errorf("merged design with the label, recorded: %v, want none", got.kind)
+	}
+
+	missing := design()
+	missing.drafts = nil
+	got := derive(missing, testLimits)
+	if got.kind != actEscalate || got.statement.Cause != causeDrafts {
+		t.Errorf("merged design without drafts: %v %+v, want an escalation for the drafts", got.kind, got.statement)
+	}
+
+	ordinary := observed{issue: openIssue(), pr: merged}
+	if got := derive(ordinary, testLimits); got.kind != actNone {
+		t.Errorf("merged implementer PR: %v, want none", got.kind)
+	}
+}

@@ -21,10 +21,14 @@ with a structured result. Nobody will answer you during the attempt.
 1. Identify the requirement and constraints the issue must settle,
    independently of the current text and code, and compare materially
    different approaches.
-2. Write the decision into the design it belongs to, keeping its status line
-   true and keeping proposed behaviour, established behaviour and open
-   questions distinct. Change documentation only: do not write code, and do
-   not run tests or builds, which kindling runs.
+2. Write the decision into the design it belongs to, keeping proposed
+   behaviour and established behaviour distinct. The status line is one
+   status word from `/work/docs/README.md`. A design says what the mechanism
+   is and why: it holds no list of what is built or missing, no plan of work,
+   no open questions and no review findings. The work the design creates, and
+   each point it leaves undecided, go in your result's drafts, never in the
+   design. Change documentation only: do not write code, and do not run tests
+   or builds, which kindling runs.
 3. Return `blocked` with one precise question when the choice belongs to the
    maintainer: it changes a stated requirement or contradicts the north star.
 
@@ -35,6 +39,33 @@ When the brief includes review findings or a plan, address them.
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
 When an absolute requirement ("never", "always", "every") is what makes a design need heavy machinery, do not just build the machinery: return `blocked` and say what the requirement costs and what relaxing it would give.
 
+## Drafts
+
+- Kindling files your drafts once your design merges, with this design issue
+  as their source. Each becomes a sibling of this issue under its parent,
+  never a sub-issue of it. Kindling then closes this issue, and the issues
+  that wait on it keep waiting until then.
+- Draft a `task` for each piece of work the design creates. For each point it
+  leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
+  to establish. A task that cannot start until such a point is settled lists
+  that draft in `after`, by its one-based position in your list.
+- Each body is in this repository's form and states a `**Done when:**` as
+  behaviour a test or a reader can observe. A task's body says what to build
+  and what is out of scope.
+- Search the tracker first. Do not draft work that an open issue already
+  covers: a task that needs it names that issue in `blocked_by`. When the work
+  belongs to another epic, name the one issue in that epic that the task
+  needs, never the epic.
+- Name in `blocks` each open issue that waits on this design issue and cannot
+  start until the draft is done.
+- `key` is a short slug for the draft's content, such as `lease-renewal`, and
+  stays the same when you run again. `parent` is 0, which puts the draft under
+  this issue's parent. Name an open epic only when the work belongs to that
+  epic.
+- When your brief shows drafts in force, your result replaces them whole.
+- When kindling reports that a draft cannot be filed, correct the drafts and
+  end your turn with the result again.
+
 ## Result
 
 - `status`: `done` when the design is written, otherwise `blocked`.
@@ -43,3 +74,5 @@ When an absolute requirement ("never", "always", "every") is what makes a design
   number and no prefix.
 - `commit_body`: prose paragraphs explaining why, without hard line breaks.
 - `question`: when blocked, the question and the options; otherwise empty.
+- `drafts`: the issues to file once the design merges, as above; empty when the
+  design creates no work and leaves nothing undecided.

@@ -58,6 +58,8 @@ type ghState struct {
 	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
 	// sign-in without the access.
 	DropType bool
+	// PRBody is the body of the pull request as last created or edited.
+	PRBody string
 }
 
 // update changes issue n, whether it is issue 7 or one of Others.
@@ -237,6 +239,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var answer any = map[string]any{}
 		switch {
+		case r.Method == "POST" && route == "pulls", r.Method == "PATCH" && parts[0] == "pulls":
+			st.PRBody, _ = body["body"].(string)
 		case r.Method == "POST" && route == "issues":
 			// Issues opened in a test are numbered from 100.
 			n := 100
