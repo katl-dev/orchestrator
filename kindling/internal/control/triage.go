@@ -157,7 +157,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		return err
 	}
 	// A new blocker is only worked on once a resync selects it.
-	go s.resync(ctx)
+	s.jobs.Go(func() { s.resync(ctx) })
 	return nil
 }
 

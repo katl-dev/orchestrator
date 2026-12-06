@@ -500,7 +500,7 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	}
 	reason := blockedReason(i, blockers, unworked)
 	if prev := s.status[i.Number]; prev.Reason != reason {
-		s.log.Info("blocked", "issue", i.Number, "reason", reason)
+		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
 	}
 	s.status[i.Number] = IssueState{
 		Number: i.Number, Title: i.Title, Action: actWait.String(),
@@ -546,7 +546,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	act := derive(o, s.cfg.Limits)
 	if s.setStatus(o, act, nil) {
-		s.log.Info("next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
+		// Waiting and nothing to do are observations; every other step is work.
+		level := slog.LevelInfo
+		if act.kind == actNone || act.kind == actWait {
+			level = slog.LevelDebug
+		}
+		s.log.Log(ctx, level, "next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
 	}
 
 	switch act.kind {
@@ -664,7 +669,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 			s.waiting[n] = true
 			s.mu.Unlock()
 			if !already {
-				s.log.Info("no free slot", "issue", n, "job", kind)
+				s.log.Debug("no free slot", "issue", n, "job", kind)
 			}
 			return nil
 		}
@@ -1150,7 +1155,10 @@ func (s *Kindling) logIfIdle() {
 	case len(waiting) == 0:
 		msg = "idle: every selected issue is blocked"
 	}
-	s.log.Info(msg, "blocked", blocked, "waiting", strings.Join(waiting, "; "))
+	s.log.Info(msg, "blocked", blocked, "waiting", len(waiting))
+	if len(waiting) > 0 {
+		s.log.Debug("waiting on", "issues", strings.Join(waiting, "; "))
+	}
 }
 
 // Status is the API's view of kindling.
