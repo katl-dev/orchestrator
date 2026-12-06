@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,13 +12,6 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
-
-// origin marks an issue triage opened: the issue it unblocks and the triage
-// that asked for it, which together detect a repeat.
-type origin struct {
-	For     int       `json:"for"`
-	Started time.Time `json:"started"`
-}
 
 // triageJob asks the triager what unblocks an issue and records its attempt,
 // from which derive carries the decision out or hands the issue over.
@@ -104,14 +98,38 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		if problem != "" {
 			return refuse(problem)
 		}
+		// A repeat finds the link GitHub already records.
+		if !slices.Contains(o.blockedBy, b.Number) {
+			if err := s.gh.AddBlockedBy(ctx, n, b.ID); err != nil {
+				return err
+			}
+		}
 		blocker = &b
 	case triageTask, triageDesign:
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
 			return refuse("Triage asked for an issue without a title and a body.")
 		}
-		b, err := s.ensureBlockerIssue(ctx, origin{For: n, Started: last.Started}, t)
-		if err != nil {
+		// The operation links the issue that stands for the draft, reads the link
+		// back, and finds an earlier filing of this triage by its key.
+		var areas []string
+		for _, l := range o.issue.Labels {
+			if strings.HasPrefix(l.Name, "area/") {
+				areas = append(areas, l.Name)
+			}
+		}
+		filed, err := s.fileDrafts(ctx, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
+			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
+			Kind: t.Action, Areas: areas, Blocks: []int{n},
+		}})
+		var refused refusal
+		if errors.As(err, &refused) {
+			return refuse(refused.Error())
+		} else if err != nil {
 			return err
+		}
+		b := filed[0].Issue
+		if b.State != "open" {
+			return refuse(fmt.Sprintf("Triage asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
 		blocker = &b
 	default:
@@ -120,11 +138,6 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 
 	text := "**Unblocked: retrying.**\n\n" + neutralise(t.Reason)
 	if blocker != nil {
-		if !slices.Contains(o.blockedBy, blocker.Number) {
-			if err := s.gh.AddBlockedBy(ctx, n, blocker.ID); err != nil {
-				return err
-			}
-		}
 		text = fmt.Sprintf("**Blocked by #%d.** Kindling continues when it closes.\n\n%s", blocker.Number, neutralise(t.Reason))
 	}
 	if err := s.stateBlocked(ctx, n, text); err != nil {
@@ -169,28 +182,4 @@ func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.
 		return i, fmt.Sprintf("Triage named #%d as the blocker, which this issue already blocks.", blocker), nil
 	}
 	return i, "", nil
-}
-
-// ensureBlockerIssue opens the issue a triage asked for, unless an open one
-// already carries its origin.
-func (s *Kindling) ensureBlockerIssue(ctx context.Context, from origin, t Triage) (github.Issue, error) {
-	marker, err := encodeMarker(kindOrigin, from)
-	if err != nil {
-		return github.Issue{}, err
-	}
-	open, err := s.gh.OpenIssues(ctx, nil)
-	if err != nil {
-		return github.Issue{}, err
-	}
-	for _, i := range open {
-		if i.User.Login == s.self && strings.Contains(i.Body, marker) {
-			return i, nil
-		}
-	}
-	labels := s.cfg.Issues.Labels
-	if t.Action == triageDesign {
-		labels = []string{s.cfg.Issues.DesignLabel}
-	}
-	body := fmt.Sprintf("%s\n\n_Opened by kindling to unblock #%d._\n\n%s\n", neutralise(t.Body), from.For, marker)
-	return s.gh.CreateIssue(ctx, neutralise(oneLine(t.Title, 200)), body, labels)
 }

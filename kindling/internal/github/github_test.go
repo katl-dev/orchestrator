@@ -159,3 +159,58 @@ func TestCloseIssueClosesAsCompleted(t *testing.T) {
 		t.Errorf("sent %s %s %v, want a PATCH closing issue 7 as completed", method, path, body)
 	}
 }
+
+// A parent in another repository is not an issue of this one: an
+// implementation that takes the last path segment of any URL returns 7.
+func TestParentOfReadsOnlyThisRepository(t *testing.T) {
+	c := newTestClient(t, func(*http.Request) *http.Response { return jsonResponse(404, `{}`, nil) })
+	for url, want := range map[string]int{
+		"https://api.github.com/repos/o/r/issues/30":     30,
+		"https://api.github.com/repos/other/r/issues/7":  0,
+		"https://api.github.com/repos/o/rx/issues/7":     0,
+		"https://api.github.com/repos/o/r/issues/7/x":    0,
+		"https://api.github.com/repos/o/r/issues/second": 0,
+		"": 0,
+	} {
+		if got := c.ParentOf(Issue{ParentURL: url}); got != want {
+			t.Errorf("ParentOf(%q) = %d, want %d", url, got, want)
+		}
+	}
+	if got := c.ParentOf(Issue{Parent: 9}); got != 9 {
+		t.Errorf("a GraphQL parent: got %d", got)
+	}
+}
+
+func TestCreateIssueSendsATypeOnlyWhenGiven(t *testing.T) {
+	var bodies []map[string]any
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		return jsonResponse(201, `{"number":5}`, nil)
+	})
+	for _, typ := range []string{"", "Epic"} {
+		if _, err := c.CreateIssue(context.Background(), "t", "b", []string{"l"}, typ); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := bodies[0]["type"]; ok || bodies[1]["type"] != "Epic" {
+		t.Errorf("requests %v", bodies)
+	}
+}
+
+func TestAddSubIssuePostsTheChildID(t *testing.T) {
+	var path string
+	var body map[string]any
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		path = r.Method + " " + r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		return jsonResponse(201, `{}`, nil)
+	})
+	if err := c.AddSubIssue(context.Background(), 30, 7000); err != nil {
+		t.Fatal(err)
+	}
+	if path != "POST /repos/o/r/issues/30/sub_issues" || body["sub_issue_id"] != float64(7000) {
+		t.Errorf("%s %v", path, body)
+	}
+}

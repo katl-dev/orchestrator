@@ -24,6 +24,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" {
 		t.Error("role instructions not read")
 	}
+	if c.Limits.FiledDrafts != 20 {
+		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
+	}
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
 	}
@@ -40,6 +43,7 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
+		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},
 		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},

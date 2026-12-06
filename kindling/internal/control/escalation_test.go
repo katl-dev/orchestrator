@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +40,70 @@ type ghState struct {
 	// effect and only its response is lost.
 	FailAt int
 	Lost   bool
+	// FailOn fails the next request that is exactly it, such as "POST issues".
+	FailOn string
+
+	// Edges maps an issue's number to the numbers of the issues blocking it.
+	// HideEdges accepts new links of that waiting issue into Hidden, which no
+	// read shows. ForeignBlockers are blockers GitHub lists from other
+	// repositories.
+	Edges           map[int][]int
+	HideEdges       int
+	Hidden          map[int][]int
+	ForeignBlockers map[int][]github.Issue
+	// Parents maps an issue's number to its parent's, as a sub-issue write set
+	// it. HideParent accepts writes under that parent and shows none.
+	Parents    map[int]int
+	HideParent int
+}
+
+// find returns the issue numbered n, or false.
+func (st *ghState) find(n int) (github.Issue, bool) {
+	if n == st.Issue.Number {
+		return st.Issue, true
+	}
+	o, ok := st.Others[n]
+	return o.Issue, ok
+}
+
+// all returns every issue as the REST list shows it, issue 7 first.
+func (st *ghState) all() []github.Issue {
+	all := []github.Issue{st.view(st.Issue.Number)}
+	for _, n := range slices.Sorted(maps.Keys(st.Others)) {
+		all = append(all, st.view(n))
+	}
+	return all
+}
+
+// view returns issue n as REST shows it: with its parent and the count of its
+// open blockers.
+func (st *ghState) view(n int) github.Issue {
+	i, _ := st.find(n)
+	parent := st.Parents[n]
+	switch {
+	case parent == 0 && n == st.Issue.Number:
+		parent = st.Parent
+	case parent == 0:
+		parent = st.Others[n].Parent
+	}
+	if parent != 0 && i.ParentURL == "" {
+		i.ParentURL = "https://api.github.com/repos/o/r/issues/" + strconv.Itoa(parent)
+	}
+	for _, b := range st.blockers(n) {
+		if b.State == "open" {
+			i.Dependencies.BlockedBy++
+		}
+	}
+	return i
+}
+
+func (st *ghState) blockers(n int) []github.Issue {
+	found := []github.Issue{}
+	for _, b := range st.Edges[n] {
+		i, _ := st.find(b)
+		found = append(found, i)
+	}
+	return found
 }
 
 type otherIssue struct {
@@ -120,6 +185,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
 
+	if r.Method == "GET" && st.FailOn == "GET "+route {
+		st.FailOn = ""
+		st.save(g.file)
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	}
 	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
 		vars := body["variables"].(map[string]any)
 		_, observing := vars["ref"]
@@ -139,12 +210,61 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		st.Writes = append(st.Writes, r.Method+" "+route)
 		fail := len(st.Writes) == st.FailAt
+		if st.FailOn == r.Method+" "+route {
+			fail, st.FailOn = true, ""
+		}
 		if fail && !st.Lost {
 			st.save(g.file)
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
+		var answer any = map[string]any{}
 		switch {
+		case r.Method == "POST" && route == "issues":
+			// Issues opened in a test are numbered from 100.
+			n := 100
+			for _, ok := st.find(n); ok; _, ok = st.find(n) {
+				n++
+			}
+			i := github.Issue{
+				ID: int64(n) * 1000, Number: n, State: "open", User: github.User{Login: "me"},
+				Title: body["title"].(string), Body: body["body"].(string),
+			}
+			for _, l := range body["labels"].([]any) {
+				i.Labels = append(i.Labels, github.Label{Name: l.(string)})
+			}
+			if typ, ok := body["type"].(string); ok {
+				i.Type = &github.IssueType{Name: typ}
+			}
+			if st.Others == nil {
+				st.Others = map[int]otherIssue{}
+			}
+			st.Others[n] = otherIssue{Issue: i}
+			answer = i
+		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
+			parent, _ := strconv.Atoi(parts[1])
+			for _, i := range st.all() {
+				if i.ID == int64(body["sub_issue_id"].(float64)) && st.HideParent != parent {
+					if st.Parents == nil {
+						st.Parents = map[int]int{}
+					}
+					st.Parents[i.Number] = parent
+				}
+			}
+		case r.Method == "POST" && parts[len(parts)-1] == "blocked_by":
+			n, _ := strconv.Atoi(parts[1])
+			edges := &st.Edges
+			if st.HideEdges == n {
+				edges = &st.Hidden
+			}
+			if *edges == nil {
+				*edges = map[int][]int{}
+			}
+			for _, i := range st.all() {
+				if i.ID == int64(body["issue_id"].(float64)) {
+					(*edges)[n] = append((*edges)[n], i.Number)
+				}
+			}
 		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
 			st.Issue.State, st.Issue.StateReason = body["state"].(string), body["state_reason"].(string)
 		case route == "graphql":
@@ -179,16 +299,20 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "injected failure", http.StatusInternalServerError)
 			return
 		}
-		out(map[string]any{})
+		out(answer)
 		return
 	}
 
 	switch {
-	case route == "issues/7":
-		out(st.Issue)
+	case route == "issues":
+		out(st.all())
 	case len(parts) == 2 && parts[0] == "issues":
 		n, _ := strconv.Atoi(parts[1])
-		out(st.Others[n].Issue)
+		if _, ok := st.find(n); !ok {
+			http.Error(w, "no such issue", http.StatusNotFound)
+			return
+		}
+		out(st.view(n))
 	case len(parts) == 3 && parts[2] == "sub_issues":
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Issue{}, st.SubIssues[n]...))
@@ -196,7 +320,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Comment{}, st.Comments[n]...))
 	case strings.HasSuffix(route, "blocked_by"):
-		out([]github.Issue{})
+		n, _ := strconv.Atoi(parts[1])
+		out(append(st.blockers(n), st.ForeignBlockers[n]...))
 	case route == "pulls":
 		prs := []github.PR{}
 		if st.PR != nil {

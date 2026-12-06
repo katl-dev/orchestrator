@@ -28,6 +28,7 @@ rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # implementer or planner attempts per issue before it is stuck
 review_rounds = 3        # reviews asking for changes before the issue goes to triage
 triages = 2              # times a blocked issue is triaged before it is stuck
+filed_drafts = 20        # the most drafts one filing may hold; a longer batch is refused
 attempt_timeout = "45m"  # one harness run, and one command run
 
 [commands]
