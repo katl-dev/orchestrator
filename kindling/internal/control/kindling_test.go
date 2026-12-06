@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -181,5 +182,63 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 	}
 	if strings.Contains(reason, "#11") || strings.Contains(reason, "#12") {
 		t.Errorf("reason = %q names a sub-issue kindling works or that is a parent", reason)
+	}
+}
+
+// Started work stays visible between jobs: a pull request or a recorded attempt
+// marks it, an untouched issue is not, and finishing an issue clears the mark.
+func TestStatusMarksStartedWork(t *testing.T) {
+	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	wait := action{kind: actWait, reason: "CI running on abc"}
+	fresh := openIssue()
+	withPR := github.Issue{Number: 8, State: "open"}
+	withAttempt := github.Issue{Number: 9, State: "open"}
+
+	s.setStatus(observed{issue: fresh}, wait, nil)
+	s.setStatus(observed{issue: withPR, pr: &github.PR{Number: 31}}, wait, nil)
+	s.setStatus(observed{issue: withAttempt, ledger: Ledger{Attempts: []Attempt{{Role: "implementer"}}}}, wait, nil)
+
+	got := map[int]IssueState{}
+	for _, is := range s.snapshot().Issues {
+		got[is.Number] = is
+	}
+	if got[7].Started || !got[8].Started || got[8].PR != 31 || !got[9].Started || got[9].PR != 0 {
+		t.Errorf("started marks wrong: %+v", got)
+	}
+
+	s.finishUnselected(map[int]bool{})
+	for _, is := range s.snapshot().Issues {
+		if is.Started || is.PR != 0 {
+			t.Errorf("#%d is still in progress after leaving the selection: %+v", is.Number, is)
+		}
+	}
+}
+
+// A restarted kindling is synced only once its first resync is done and every
+// issue that resync queued has been reconciled; a status read before then must
+// not pass for the whole picture.
+func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
+	s := &Kindling{cfg: &config.Config{}, status: map[int]IssueState{}, running: map[int]*job{}}
+	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
+
+	s.reconciled(1)
+	if s.snapshot().Synced {
+		t.Fatal("synced before the first resync chose anything")
+	}
+
+	s.awaitFirstSync([]github.Issue{one, two})
+	s.reconciled(1)
+	if s.snapshot().Synced {
+		t.Fatal("synced with #2 not yet reconciled")
+	}
+	s.reconciled(2)
+	if !s.snapshot().Synced {
+		t.Fatal("not synced with every queued issue reconciled")
+	}
+
+	s = &Kindling{cfg: &config.Config{}, status: map[int]IssueState{}, running: map[int]*job{}}
+	s.awaitFirstSync(nil)
+	if !s.snapshot().Synced {
+		t.Error("a resync that queued nothing leaves kindling unsynced for ever")
 	}
 }
