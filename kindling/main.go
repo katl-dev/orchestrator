@@ -7,7 +7,7 @@
 //
 // Usage:
 //
-//	kindling run -config kindling.toml     run the control loop, logging to stdout
+//	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 package main
@@ -40,14 +40,14 @@ func main() {
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	configPath := fs.String("config", "kindling.toml", "configuration file")
-	verbose := fs.Bool("v", false, "status: list every issue, not only the running jobs")
+	verbose := fs.Bool("v", false, "run: log every observation, not only what kindling does; status: list every issue, not only the running jobs")
 	fs.BoolVar(verbose, "verbose", false, "same as -v")
 	_ = fs.Parse(os.Args[2:])
 
 	var err error
 	switch cmd {
 	case "run":
-		err = run(*configPath)
+		err = run(*configPath, *verbose)
 	case "status":
 		err = status(*configPath, *verbose)
 	case "resync":
@@ -66,12 +66,16 @@ func usage() {
 	os.Exit(2)
 }
 
-func run(configPath string) error {
+func run(configPath string, verbose bool) error {
 	cfg, err := config.Load(configPath, agent.Known())
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	level := slog.LevelInfo
+	if verbose {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	harnesses, err := harnesses(cfg)
 	if err != nil {
 		return err

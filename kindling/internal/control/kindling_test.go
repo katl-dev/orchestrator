@@ -72,7 +72,7 @@ func TestBranchIssue(t *testing.T) {
 
 func TestLogsOnlyChanges(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	ci := action{kind: actWait, reason: "CI running on abc"}
 	o := observed{issue: openIssue()}
 
@@ -107,7 +107,7 @@ func TestLogsOnlyChanges(t *testing.T) {
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(&out, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	merge := action{kind: actMerge, reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
 		s.setStatus(observed{issue: github.Issue{Number: n, State: "open"}}, merge, nil)

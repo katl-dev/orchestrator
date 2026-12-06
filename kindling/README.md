@@ -41,8 +41,8 @@ from the commit an attempt works on. The built binary is what runs, so a merged
 change to `kindling/` takes effect only when you rebuild it.
 
 It needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
-and each configured harness installed from Nix and signed in. It logs to
-stdout. While it runs:
+and each configured harness installed from Nix and signed in. It logs what it does to
+stdout, and every issue it observes too with `kindling run -v`. While it runs:
 
 ```
 kindling status -config kindling/kindling.toml      # running jobs: issue, role, last result, link

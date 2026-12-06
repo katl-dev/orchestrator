@@ -489,6 +489,8 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 			}
 		}
 	})
+	// A resync that a step started must end before the state file goes.
+	t.Cleanup(f.s.jobs.Wait)
 	return f
 }
 
