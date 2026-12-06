@@ -22,6 +22,14 @@ authors = []
 # one more open selected issues wait on, directly or through others, then the
 # older. Empty means no label ranks.
 # priority_labels = ["priority/high", "priority/medium"]
+# A blocker carrying design_label can join the selection for the designer.
+# design_kind identifies design blockers that still need design_label, and
+# spike_label identifies spike blockers to do by hand in the stall report.
+# For example, set design_label to "ready/design" to require that label on
+# a "kind/design" blocker before kindling picks it up.
+# design_label = "kind/design"
+# design_kind = "kind/design"
+# spike_label = "kind/spike"
 
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt

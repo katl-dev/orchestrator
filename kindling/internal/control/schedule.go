@@ -1,9 +1,11 @@
 package control
 
 import (
+	"maps"
 	"math"
 	"slices"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -32,10 +34,10 @@ func (a rankKey) before(b rankKey) bool {
 // rankKeys ranks the selected issues. blockedBy maps an issue to the numbers of
 // the open issues blocking it.
 func rankKeys(selected []github.Issue, started map[int]bool, blockedBy map[int][]int, priorityLabels []string) map[int]rankKey {
-	unblocks := dependants(blockedBy)
+	unblocks := issues.Dependants(blockedBy, slices.Collect(maps.Keys(blockedBy)), nil)
 	keys := make(map[int]rankKey, len(selected))
 	for _, i := range selected {
-		k := rankKey{number: i.Number, started: started[i.Number], priority: math.MaxInt, unblocks: unblocks[i.Number]}
+		k := rankKey{number: i.Number, started: started[i.Number], priority: math.MaxInt, unblocks: len(unblocks[i.Number].Roots)}
 		for p, l := range priorityLabels {
 			if i.HasLabel(l) {
 				k.priority = p
@@ -45,26 +47,6 @@ func rankKeys(selected []github.Issue, started map[int]bool, blockedBy map[int][
 		keys[i.Number] = k
 	}
 	return keys
-}
-
-// dependants counts, for each issue, the issues that wait on it directly or
-// through other issues. blockedBy maps an issue to the issues blocking it.
-func dependants(blockedBy map[int][]int) map[int]int {
-	count := map[int]int{}
-	for waiter := range blockedBy {
-		seen := map[int]bool{waiter: true}
-		for stack := slices.Clone(blockedBy[waiter]); len(stack) > 0; {
-			b := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if seen[b] {
-				continue
-			}
-			seen[b] = true
-			count[b]++
-			stack = append(stack, blockedBy[b]...)
-		}
-	}
-	return count
 }
 
 // rank returns an issue's key; an issue resync has not ranked sorts after every

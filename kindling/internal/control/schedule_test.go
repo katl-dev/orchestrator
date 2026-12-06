@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"maps"
 	"math/rand"
 	"slices"
 	"sync"
@@ -149,13 +148,5 @@ func TestSlotGoesByRank(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDependants(t *testing.T) {
-	got := dependants(map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {12}, 12: {11}})
-	want := map[int]int{9: 2, 5: 1, 4: 1, 11: 1, 12: 1}
-	if !maps.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
 	}
 }

@@ -1,5 +1,5 @@
-// Package issues ranks issues by similarity of text. It reads and writes
-// nothing outside memory: the caller reads GitHub and passes the corpus in.
+// Package issues analyzes issue dependencies and ranks issues by text
+// similarity. The caller reads GitHub and passes in the graph or corpus.
 package issues
 
 import (

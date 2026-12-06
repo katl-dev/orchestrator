@@ -40,22 +40,22 @@ const noComments = `{"pageInfo":{"hasNextPage":false},"nodes":[]}`
 
 func observeAnswer(issueComments, prs string) string {
 	return `{"repository":{
-	  "issue":{"fullDatabaseId":"6754418578","number":7,"title":"T","body":"B","state":"OPEN",
+	  "issue":{"fullDatabaseId":"6754418578","number":7,"title":"T","body":"B","state":"OPEN","url":"https://github.com/o/r/issues/7",
 	    "author":{"__typename":"User","login":"me"},"labels":{"nodes":[{"name":"kind/task"}]},
 	    "issueDependenciesSummary":{"blockedBy":1},
 	    "blockedBy":{"pageInfo":{"hasNextPage":false},"nodes":[
-	      {"fullDatabaseId":"11","number":11,"title":"open one","state":"OPEN","author":{"__typename":"User","login":"me"},"labels":{"nodes":[{"name":"kind/design"}]},"issueDependenciesSummary":{"blockedBy":0}},
+	      {"fullDatabaseId":"11","number":11,"title":"open one","state":"OPEN","url":"https://github.com/o/other/issues/11","author":{"__typename":"User","login":"me"},"labels":{"nodes":[{"name":"kind/design"}]},"issueDependenciesSummary":{"blockedBy":0}},
 	      {"fullDatabaseId":"10","number":10,"title":"closed one","state":"CLOSED","author":{"__typename":"User","login":"me"},"labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":0}}]},
 	    "comments":` + issueComments + `},
 	  "ref":{"target":{"oid":"abc"}},
 	  "pullRequests":{"nodes":` + prs + `}}}`
 }
 
-func prNode(number int, owner, state, mergeable, comments string) string {
+func prNode(number int, repo, state, mergeable, comments string) string {
 	return fmt.Sprintf(`{"number":%d,"id":"PR_%d","state":%q,"isDraft":true,"merged":%t,"mergedAt":null,
 	  "headRefName":"kindling/issue-7","headRefOid":"h%d","url":"u","mergeable":%q,"mergeStateStatus":"DIRTY",
-	  "headRepositoryOwner":{"login":%q},"labels":{"nodes":[]},"comments":%s}`,
-		number, number, state, state == "MERGED", number, mergeable, owner, comments)
+	  "headRepository":{"nameWithOwner":%q},"labels":{"nodes":[]},"comments":%s}`,
+		number, number, state, state == "MERGED", number, mergeable, repo, comments)
 }
 
 func TestObserveReadsAsREST(t *testing.T) {
@@ -63,9 +63,9 @@ func TestObserveReadsAsREST(t *testing.T) {
 	  {"fullDatabaseId":"4000000001","author":{"__typename":"Bot","login":"ci"},"body":"hi","url":"cu","createdAt":"2026-12-05T00:00:00Z"}]}`
 	prComment := `{"pageInfo":{"hasNextPage":false},"nodes":[
 	  {"fullDatabaseId":"5","author":{"__typename":"User","login":"me"},"body":"on 8","url":"pu","createdAt":"2026-12-05T00:00:00Z"}]}`
-	prs := "[" + prNode(9, "someone-else", "OPEN", "MERGEABLE", noComments) + "," +
-		prNode(8, "O", "OPEN", "CONFLICTING", prComment) + "," +
-		prNode(5, "o", "MERGED", "UNKNOWN", noComments) + "]"
+	prs := "[" + prNode(9, "o/fork", "OPEN", "MERGEABLE", noComments) + "," +
+		prNode(8, "O/R", "OPEN", "CONFLICTING", prComment) + "," +
+		prNode(5, "o/r", "MERGED", "UNKNOWN", noComments) + "]"
 	var vars map[string]any
 	c, _ := graphQLServer(t, func(v map[string]any) string { vars = v; return observeAnswer(botComment, prs) }, nil)
 
@@ -103,7 +103,7 @@ func TestObserveReadsAsREST(t *testing.T) {
 
 func TestObserveMergedPullRequestIsClosedAndMerged(t *testing.T) {
 	c, _ := graphQLServer(t, func(map[string]any) string {
-		return observeAnswer(noComments, "["+prNode(5, "o", "MERGED", "UNKNOWN", noComments)+"]")
+		return observeAnswer(noComments, "["+prNode(5, "o/r", "MERGED", "UNKNOWN", noComments)+"]")
 	}, nil)
 
 	o, err := c.Observe(context.Background(), 7, "kindling/issue-7")
@@ -174,5 +174,42 @@ func TestOpenIssueGraph(t *testing.T) {
 	}
 	if _, ok := blockers[1]; ok {
 		t.Errorf("#1 has no blockers but has an entry")
+	}
+}
+
+// The same blocker and branch may be read from either API. Both preserve
+// identity even when a fork under the same owner uses the branch name.
+func TestDependencyIdentityAcrossAPIs(t *testing.T) {
+	const branch = "kindling/issue-7"
+	c, _ := graphQLServer(t, func(map[string]any) string {
+		return observeAnswer(noComments, "["+prNode(9, "o/fork", "OPEN", "MERGEABLE", noComments)+","+prNode(8, "O/R", "OPEN", "MERGEABLE", noComments)+"]")
+	}, map[string]string{
+		"/repos/o/r/issues/7/dependencies/blocked_by": `[{"id":11,"number":11,"state":"open","html_url":"https://github.com/o/other/issues/11"}]`,
+		"/repos/o/r/pulls": `[
+		  {"number":9,"head":{"ref":"kindling/issue-7","sha":"h9","repo":{"full_name":"o/fork"}}},
+		  {"number":8,"head":{"ref":"kindling/issue-7","sha":"h8","repo":{"full_name":"O/R"}}}
+		]`,
+	})
+	ctx := context.Background()
+	o, err := c.Observe(ctx, 7, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockers, err := c.BlockedBy(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prs, err := c.OpenPRs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(blockers) != 1 || len(o.Blockers) != 1 || blockers[0].ID != o.Blockers[0].ID || blockers[0].HTMLURL != o.Blockers[0].HTMLURL ||
+		c.ExternalIssueRepository(blockers[0]) != "o/other" || o.Issue.HTMLURL != "https://github.com/o/r/issues/7" ||
+		c.ExternalIssueRepository(o.Issue) != "" {
+		t.Errorf("blocker identity differs across APIs: REST %+v, GraphQL %+v", blockers, o.Blockers)
+	}
+	if len(prs) != 1 || o.PR == nil || prs[0].Number != 8 || o.PR.Number != 8 || prs[0].Head != o.PR.Head {
+		t.Errorf("branch identity differs across APIs: REST %+v, GraphQL %+v", prs, o.PR)
 	}
 }

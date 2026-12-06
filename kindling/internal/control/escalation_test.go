@@ -234,7 +234,7 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 			"number": p.Number, "id": "PR_70", "state": state, "isDraft": p.Draft, "merged": p.Merged,
 			"mergedAt": p.MergedAt, "headRefName": p.Head.Ref, "headRefOid": p.Head.SHA, "url": p.HTMLURL,
 			"mergeable": mergeable, "mergeStateStatus": strings.ToUpper(p.MergeableState),
-			"headRepositoryOwner": map[string]any{"login": "o"}, "labels": labels(p.Labels), "comments": comments(p.Number),
+			"headRepository": map[string]any{"nameWithOwner": "o/r"}, "labels": labels(p.Labels), "comments": comments(p.Number),
 		})
 	}
 	repo["pullRequests"] = map[string]any{"nodes": prs}

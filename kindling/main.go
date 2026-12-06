@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -139,11 +140,24 @@ func status(configPath string) error {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %d of %d slots in use\n\n", st.Repo, st.SlotsUsed, st.Slots)
-	if st.Draining {
-		fmt.Print("draining: running jobs finish, then kindling exits\n\n")
+	return printStatus(os.Stdout, st)
+}
+
+func printStatus(out io.Writer, st control.Status) error {
+	if _, err := fmt.Fprintf(out, "%s: %d of %d slots in use\n\n", st.Repo, st.SlotsUsed, st.Slots); err != nil {
+		return err
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	if st.Draining {
+		if _, err := fmt.Fprint(out, "draining: running jobs finish, then kindling exits\n\n"); err != nil {
+			return err
+		}
+	}
+	if st.Stalled {
+		if _, err := fmt.Fprint(out, "selection stalled\n\n"); err != nil {
+			return err
+		}
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ISSUE\tACTION\tJOB\tSPEND\tREASON")
 	var total float64
 	for _, is := range st.Issues {
@@ -155,7 +169,20 @@ func status(configPath string) error {
 		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, is.Action, j, is.Spend, is.Reason)
 	}
 	_, _ = fmt.Fprintf(w, "\t\ttotal\t$%.2f\t\n", total)
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(st.DeadEnds) > 0 {
+		if _, err := fmt.Fprintf(out, "\nDead ends:\n%s\n", strings.Join(st.DeadEnds, "\n")); err != nil {
+			return err
+		}
+	}
+	if len(st.Cycles) > 0 {
+		if _, err := fmt.Fprintf(out, "\nCycles:\n%s\n", strings.Join(st.Cycles, "\n")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func resync(configPath string) error {

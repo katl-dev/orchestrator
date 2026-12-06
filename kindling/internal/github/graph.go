@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number title url state author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
@@ -50,6 +50,7 @@ type gqlIssue struct {
 	Number         int       `json:"number"`
 	Title          string    `json:"title"`
 	Body           string    `json:"body"`
+	URL            string    `json:"url"`
 	State          string    `json:"state"`
 	Author         *gqlActor `json:"author"`
 	Labels         struct {
@@ -71,7 +72,7 @@ func (g gqlIssue) issue() (Issue, error) {
 		return Issue{}, fmt.Errorf("issue %d id %q: %w", g.Number, g.FullDatabaseID, err)
 	}
 	return Issue{
-		ID: id, Number: g.Number, Title: g.Title, Body: g.Body,
+		ID: id, Number: g.Number, Title: g.Title, Body: g.Body, HTMLURL: g.URL,
 		State: strings.ToLower(g.State), User: g.Author.user(), Labels: g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
 	}, nil
@@ -208,7 +209,7 @@ const observeQuery = `query($owner: String!, $name: String!, $n: Int!, $branch: 
     pullRequests(first: 20, headRefName: $branch, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
         number id state isDraft merged mergedAt headRefName headRefOid url mergeable mergeStateStatus
-        headRepositoryOwner { login }
+        headRepository { nameWithOwner }
         labels(first: 50) { nodes { name } }
         ` + commentFields + `
       }
@@ -229,19 +230,21 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 			} `json:"ref"`
 			PullRequests struct {
 				Nodes []struct {
-					Number         int       `json:"number"`
-					ID             string    `json:"id"`
-					State          string    `json:"state"`
-					IsDraft        bool      `json:"isDraft"`
-					Merged         bool      `json:"merged"`
-					MergedAt       *string   `json:"mergedAt"`
-					HeadRefName    string    `json:"headRefName"`
-					HeadRefOID     string    `json:"headRefOid"`
-					URL            string    `json:"url"`
-					Mergeable      string    `json:"mergeable"`
-					MergeStateStat string    `json:"mergeStateStatus"`
-					HeadOwner      *gqlActor `json:"headRepositoryOwner"`
-					Labels         struct {
+					Number         int     `json:"number"`
+					ID             string  `json:"id"`
+					State          string  `json:"state"`
+					IsDraft        bool    `json:"isDraft"`
+					Merged         bool    `json:"merged"`
+					MergedAt       *string `json:"mergedAt"`
+					HeadRefName    string  `json:"headRefName"`
+					HeadRefOID     string  `json:"headRefOid"`
+					URL            string  `json:"url"`
+					Mergeable      string  `json:"mergeable"`
+					MergeStateStat string  `json:"mergeStateStatus"`
+					HeadRepository *struct {
+						NameWithOwner string `json:"nameWithOwner"`
+					} `json:"headRepository"`
+					Labels struct {
 						Nodes []Label `json:"nodes"`
 					} `json:"labels"`
 					Comments gqlComments `json:"comments"`
@@ -272,11 +275,10 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 
 	// headRefName matches a branch of that name in any fork; only this
 	// repository's branch is the issue's.
-	owner, _, _ := strings.Cut(c.Repo, "/")
 	var prs []PR
 	comments := map[int]gqlComments{}
 	for _, p := range resp.Repository.PullRequests.Nodes {
-		if p.HeadOwner == nil || !strings.EqualFold(p.HeadOwner.Login, owner) {
+		if p.HeadRepository == nil || !c.sameRepository(p.HeadRepository.NameWithOwner) {
 			continue
 		}
 		pr := PR{
@@ -287,6 +289,7 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 			pr.State = "open"
 		}
 		pr.Head.Ref, pr.Head.SHA = p.HeadRefName, p.HeadRefOID
+		pr.Head.Repo.FullName = p.HeadRepository.NameWithOwner
 		switch p.Mergeable { // UNKNOWN until GitHub has computed it, as REST's null
 		case "MERGEABLE":
 			pr.Mergeable = new(true)

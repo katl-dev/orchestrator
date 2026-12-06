@@ -66,6 +66,18 @@ Kindling works on every open issue that carries all of `issues.labels` and
 none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
 links set the order. Label an issue `kindling/skip` to keep kindling off it.
 
+`kindling status` prints `selection stalled` when the selection is nonempty,
+no unheld selected issue can start or continue through an open branch pull
+request, and no job is running. **Dead ends** lists each reachable blocker
+that kindling cannot advance, all selected issues waiting on it directly or
+through other tasks, and the action that clears it. **Cycles** lists the
+blocked-by links among mutually blocked issues. A local blocker with a job in
+flight or an open branch pull request ends the walk along that path.
+
+The next complete resync refreshes the report. If a blocker read fails, status
+keeps the previous report. Kindling warns when the selection becomes stalled
+and when it first sees a dead end or cycle or its reported line changes.
+
 An open `issues.design_label` issue (`kind/design`) that blocks a selected issue
 is worked on too. The designer writes it in place of the implementer: its
 attempts are limited by `limits.attempts`, escalated and resumed like the

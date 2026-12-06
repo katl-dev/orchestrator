@@ -56,13 +56,14 @@ func New(repo string, transport http.RoundTripper) (*Client, error) {
 }
 
 type Issue struct {
-	ID     int64   `json:"id"` // what the dependencies API names an issue by
-	Number int     `json:"number"`
-	Title  string  `json:"title"`
-	Body   string  `json:"body"`
-	State  string  `json:"state"`
-	User   User    `json:"user"`
-	Labels []Label `json:"labels"`
+	ID      int64   `json:"id"` // what the dependencies API names an issue by
+	Number  int     `json:"number"`
+	Title   string  `json:"title"`
+	Body    string  `json:"body"`
+	HTMLURL string  `json:"html_url"`
+	State   string  `json:"state"`
+	User    User    `json:"user"`
+	Labels  []Label `json:"labels"`
 	// Set when the issue is a pull request; the issues API returns both.
 	PullRequest  *IssuePR     `json:"pull_request"`
 	Dependencies Dependencies `json:"issue_dependencies_summary"`
@@ -86,6 +87,24 @@ func (i Issue) HasLabel(name string) bool {
 	return false
 }
 
+// ExternalIssueRepository returns the repository in an external issue's web
+// URL. An issue from the client's own repository needs no qualifier.
+func (c *Client) ExternalIssueRepository(i Issue) string {
+	u, err := url.Parse(i.HTMLURL)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(parts) != 4 || parts[2] != "issues" {
+		return ""
+	}
+	repo := parts[0] + "/" + parts[1]
+	if c.sameRepository(repo) {
+		return ""
+	}
+	return repo
+}
+
 type User struct {
 	Login string `json:"login"`
 }
@@ -101,8 +120,11 @@ type PR struct {
 	Draft  bool   `json:"draft"`
 	Merged bool   `json:"merged"`
 	Head   struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	MergedAt *string `json:"merged_at"`
 	HTMLURL  string  `json:"html_url"`
@@ -284,9 +306,14 @@ func choosePR(prs []PR) *PR {
 	return found
 }
 
-// OpenPRs lists the open pull requests.
+func (c *Client) sameRepository(name string) bool {
+	return strings.EqualFold(c.Repo, name)
+}
+
+// OpenPRs lists open pull requests whose head branches are in the repository.
 func (c *Client) OpenPRs(ctx context.Context) ([]PR, error) {
-	return list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
+	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
+	return slices.DeleteFunc(prs, func(p PR) bool { return !c.sameRepository(p.Head.Repo.FullName) }), err
 }
 
 // PR reads one pull request, including its mergeability.
