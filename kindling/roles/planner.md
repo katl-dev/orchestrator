@@ -38,6 +38,11 @@ requirement, contradicts the north star or picks between options that the
 issue and designs leave open, return `blocked` with one precise question and
 the options you see. Do not choose for them.
 
+## Proportion
+
+For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
+Do not plan mechanism to prevent a remote failure that an operator step or a retry settles; name it as an accepted limit in the plan. When a requirement as written forces heavy machinery for such a case, ask about the requirement instead of planning to meet it.
+
 ## Result
 
 - `status`: `plan` or `blocked`.

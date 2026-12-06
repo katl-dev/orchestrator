@@ -31,6 +31,11 @@ repository's rules. In order of weight:
 Do not report style preferences that a formatter or linter would settle, and do
 not ask for work the issue does not call for.
 
+## Proportion
+
+For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
+A finding is blocking when the failure is likely enough, or harmful enough, to justify the code that would prevent it. A remote failure that an operator step or a later pass settles is a `nit`, even when you can describe a concrete sequence for it. Do not ask for new machinery to close such a case.
+
 ## Report everything in one pass
 
 Each round of review costs a fix and another review, so a first review reports
