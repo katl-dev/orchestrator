@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -676,5 +677,118 @@ func TestTriageFilesThroughTheOperation(t *testing.T) {
 
 	if len(f.created()) != 1 || !slices.Equal(f.state().Edges[7], []int{made[0].Number}) {
 		t.Errorf("issues filed %d, edges %v, writes %q", len(f.created()), f.state().Edges, f.state().Writes)
+	}
+}
+
+// triagedDefect is a triage entry for the action that says what kind of defect
+// the issue it files fixes.
+func (f *fixture) triagedDefect(action, defect string) Attempt {
+	d := leaseDraft()
+	a := f.triaged(triageStart, action, d.Title, d.Body)
+	a.Triage.Defect = defect
+	return a
+}
+
+// createdLabels is the sorted label set of the one issue a test's triage opened.
+func (f *fixture) createdLabels() []string {
+	f.t.Helper()
+	made := f.created()
+	if len(made) != 1 {
+		f.t.Fatalf("%d issues filed", len(made))
+	}
+	var names []string
+	for _, l := range f.state().view(made[0].Number).Labels {
+		names = append(names, l.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Each case rejects an implementation that mislabels it: every filing a bug, a
+// missing value read as a defect, every defect given the top priority, the
+// wrong or every priority, or labelling only the task path.
+func TestTriageLabelsADefect(t *testing.T) {
+	for name, tt := range map[string]struct {
+		action, defect string
+		want           []string
+	}{
+		"none":                  {triageTask, defectNone, []string{"kind/task", "kindling"}},
+		"a ledger entry before": {triageTask, "", []string{"kind/task", "kindling"}},
+		"merged":                {triageTask, defectMerged, []string{"bug", "kind/task", "kindling"}},
+		"fails a check":         {triageTask, defectFailsCheck, []string{"bug", "kind/task", "kindling", "priority/p0"}},
+		"a design that fails":   {triageDesign, defectFailsCheck, []string{"bug", "kind/design", "priority/p0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.s.cfg.Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
+			f.record(f.triagedDefect(tt.action, tt.defect))
+
+			f.must()
+
+			if got := f.createdLabels(); !slices.Equal(got, tt.want) {
+				t.Errorf("labels %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Rejects a hard-coded priority label and indexing an empty list.
+func TestDefectPriorityComesFromConfiguration(t *testing.T) {
+	for name, tt := range map[string]struct {
+		priorities []string
+		want       []string
+	}{
+		"the first configured": {[]string{"priority/high", "priority/p0"}, []string{"bug", "kind/task", "kindling", "priority/high"}},
+		"none configured":      {nil, []string{"bug", "kind/task", "kindling"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			f.s.cfg.Issues.PriorityLabels = tt.priorities
+			f.record(f.triagedDefect(triageTask, defectFailsCheck))
+
+			f.must()
+
+			if got := f.createdLabels(); !slices.Equal(got, tt.want) {
+				t.Errorf("labels %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Rejects adding the labels to whatever issue stands for the draft, which would
+// overrule a priority the maintainer set.
+func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
+	f := newFiling(t)
+	f.s.cfg.Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
+	d := leaseDraft()
+	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}})
+	f.record(f.triagedDefect(triageTask, defectFailsCheck))
+
+	f.must()
+
+	st := f.state()
+	var labels []string
+	for _, l := range st.view(50).Labels {
+		labels = append(labels, l.Name)
+	}
+	if len(f.created()) != 0 || !slices.Equal(st.Edges[7], []int{50}) || !slices.Equal(labels, []string{"priority/p1"}) {
+		t.Errorf("created %d, edges %v, labels %v", len(f.created()), st.Edges, labels)
+	}
+	for _, w := range st.Writes {
+		if strings.Contains(w, "issues/50/labels") {
+			t.Errorf("wrote %q", w)
+		}
+	}
+}
+
+// Rejects a json:"defect" tag on draft, through which a designer could file
+// top-priority work.
+func TestDesignerDraftCannotCarryADefect(t *testing.T) {
+	var d draft
+	if err := json.Unmarshal([]byte(`{"key":"a","title":"A","kind":"task","defect":"fails_check"}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Defect != "" {
+		t.Errorf("Defect = %q", d.Defect)
 	}
 }

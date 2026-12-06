@@ -257,7 +257,12 @@ operation below, which records it as blocking this one, and uses an issue the
 request repeats instead of opening another. The issue waits, and continues with a fresh attempt
 allowance when the blocker closes. One comment on the issue says what blocks
 it. An issue is triaged at most `limits.triages` times between your releases,
-and an issue triage opened is not triaged itself.
+and an issue triage opened is not triaged itself. When triage files an
+issue for a defect in merged code, its body states the root cause or what is
+needed to find it, kindling labels it `bug`, and, when the defect fails a check
+on the default branch, also with the first of `issues.priority_labels`, so it
+takes the next free slot ahead of unstarted work. An issue a request repeats
+keeps its labels.
 
 ### Filing
 

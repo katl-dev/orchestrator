@@ -44,6 +44,7 @@ const (
 	typeEpic = "Epic"
 
 	labelDuplicate = "duplicate"
+	labelBug       = "bug"
 
 	doneWhenHeading = "**Done when:**"
 
@@ -70,6 +71,10 @@ type draft struct {
 	After       []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
 	BlockedBy   []int    `json:"blocked_by"`             // open issues it waits on
 	Blocks      []int    `json:"blocks"`                 // open issues that wait on it
+	// Defect is one of the defect constants, set only by triage. The json:"-"
+	// tag keeps it out of a designer's result and out of the stored drafts
+	// comment, so a designer's draft can never carry it.
+	Defect string `json:"-"`
 }
 
 // standing is the issue that stands for a draft.
@@ -408,6 +413,14 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 		labels = []string{labelSpike}
 	case draftEpic:
 		labels, typ = []string{labelEpic}, typeEpic
+	}
+	// Labels ride on the create, whose repeat the origin marker detects; an
+	// issue that already stands for the draft is never relabelled.
+	if d.Defect == defectMerged || d.Defect == defectFailsCheck {
+		labels = append(labels, labelBug)
+	}
+	if d.Defect == defectFailsCheck && len(s.cfg.Issues.PriorityLabels) > 0 {
+		labels = append(labels, s.cfg.Issues.PriorityLabels[0])
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
 		return l == labelActionNeeded || l == labelStuck || l == labelDuplicate
