@@ -1,6 +1,6 @@
 # Human interface
 
-Status: draft; the names under [Names](#names) are settled, and the renames listed there that have not yet been made are proposed · Part of [seter](../north-star.md)
+Status: draft · Part of [seter](../north-star.md)
 
 The maintainer leads the orchestrator from GitHub and reads its status through a client when they want it. They steer with the inputs of [releases.md](releases.md#steering), act only on what the escalation set of [releases.md](releases.md#the-escalation-set) sends them, and are never a step in routine work. Nothing relays progress.
 
@@ -34,7 +34,7 @@ The split follows where each binary runs and what authority it holds, not how th
 
 - **The control plane has its own binary** so that its image holds only what the control plane imports. The network policy enforces that the control plane never calls a model. A separate binary also keeps the runner and every harness adapter out of the image. Proposed: a test of `seter-control-plane`'s import graph fails if the graph reaches the runner or an adapter package of the agent layer.
 - **The runner has its own binary** because it is a service with its own lifecycle. When it restarts it adopts the running attempt units. Its configuration holds the runner's token, while the CLI's configuration holds the maintainer's token. `systemctl --user` and the logs show it under its own name.
-- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, none of them needs the control plane, and katl must obtain both while its team still runs. Putting them in one binary answers the [open question](issues.md#open-questions) of how katl obtains them once, for all of them. The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
+- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, none of them needs the control plane, and katl must obtain both while its team still runs. Putting them in one binary means katl obtains them once, for all of them. The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
 - **The CLI is `seter`, not `katlop`.** The command the maintainer types most carries the project's name, as kindling's does (`kindling status`). `katlop` named the target repository, which is configuration.
 
 | Alternative | Outcome |
@@ -61,19 +61,3 @@ Every identity in this table is renamed before anything outside this repository 
 | Attempt units | `katl-attempt-<id>`, in the design only | `seter-attempt-<id>` | Settled in [runner.md](runner.md) |
 
 Names that belong to the target repository keep their katl names: the runner's mirror of it, `katl-check`, `scripts/katl-issue` and `scripts/katl-queue`. The dated records under [background/](../background/) are not updated.
-
-## Review findings
-
-Each finding is a problem found in review, followed by a proposed resolution. Unless a finding is marked taken up, its proposal is not yet agreed and is not reflected in the text above.
-
-### 1. Approvals put the maintainer in the path of a routine release
-
-The north star now has the orchestrator run a release cycle on its own, and its principle 7 keeps routine work from waiting on the maintainer. The Approvals above gated candidate and final publication, scope changes after a cut and milestone merges, which every release passes through, and [control-plane.md](control-plane.md) had a Release created by maintainer approval. No design said how a release is planned or how the maintainer steers without approving.
-
-**Taken up** in [releases.md](releases.md), which settles [#64](https://github.com/katl-dev/orchestrator/issues/64) and is itself proposed, and in the text above. An action escalates only when it cannot be undone from the repository, exceeds a limit the maintainer set, or needs authority the orchestrator was not given. Publication ships on recorded evidence, a soak and the maintainer's hold; a Release planner plans each release; and every steering input and every answer has a GitHub form.
-
-### 2. The maintainer cannot see on GitHub what needs them, or why
-
-An Approval or an escalated Decision is a row behind the API. The maintainer steers through GitHub, where nothing marks the issue, and kindling's equivalent on [issue #70](https://github.com/katl-dev/orchestrator/issues/70) was a label with its reason cut short in a table.
-
-**Taken up** in the text above, as [issues.md](issues.md#action-needed) proposes it: every Approval and every hold sets `kindling/action-needed` on its issue and posts one new comment that states what blocks it, why the orchestrator cannot resolve it and exactly what to do. Removing the label is the maintainer's answer, on GitHub, and a choice between options is written in a comment first or recorded with `seter approve` or `decide`; no code path removes the label. The notification is sent when the label is set, and `seter watch` lists the issues that carry it. A Decision no longer escalates at its deadline, so only the escalation set reaches the label.
