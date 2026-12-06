@@ -560,7 +560,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		title, body := squashMessage(msg, n, o.pr.Number)
+		title, body := squashMessage(msg, n, o.pr.Number, !o.design())
 		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body); err != nil {
 			return err
 		}
@@ -569,7 +569,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actCloseParent:
 		return s.closeParent(ctx, o)
 	case actOpenPR:
-		return s.ensurePR(ctx, o.issue, "")
+		return s.ensurePR(ctx, o, "")
+	case actFileDrafts:
+		return s.fileDesign(ctx, o)
 	case actImplement:
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
@@ -780,6 +782,11 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		return o, err
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	if o.design() {
+		if o.drafts, err = s.draftsInForce(v.Comments, o.ledger); err != nil {
+			return o, err
+		}
+	}
 	pr := v.PR
 	if pr == nil || !pr.Merged {
 		for _, b := range v.Blockers {
@@ -969,6 +976,10 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 	for i, p := range o.own {
 		paths[i] = "`" + neutralise(p) + "`"
 	}
+	merge := fmt.Sprintf("The merge closes #%d.", o.issue.Number)
+	if o.design() {
+		merge = fmt.Sprintf("Kindling closes #%d once the issues the design creates are filed.", o.issue.Number)
+	}
 	body := fmt.Sprintf(`**This pull request changes kindling and is ready for you to merge.** It is approved by `+"`%s`"+` and green. It changes these paths of kindling's own: %s.
 
 Kindling runs outside the sandbox with your sign-in, so it never merges a change to itself. It acts as you on GitHub, so GitHub offers you no approving review here: your merge is the approval. Kindling keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
@@ -977,10 +988,10 @@ To accept it, squash-merge it:
 
     gh pr merge %d --repo %s --squash
 
-The merge closes #%d. For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
 
 %s
-`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, o.issue.Number, marker)
+`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, merge, marker)
 	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
 	return s.gh.CreateComment(ctx, o.pr.Number, body)
 }

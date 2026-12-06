@@ -1,0 +1,388 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// designerHarness stands in for the designer: each run writes a documentation
+// file, keeps the brief it was given, and ends its turn with the next of
+// results, the last one repeating.
+type designerHarness struct {
+	dir     string
+	results []string
+	calls   int
+}
+
+func (*designerHarness) Name() string                     { return "two" }
+func (*designerHarness) Capabilities() agent.Capabilities { return agent.Capabilities{} }
+
+func (h *designerHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	h.calls++
+	if err := os.WriteFile(h.brief(h.calls), []byte(spec.Brief), 0o644); err != nil {
+		return agent.Launch{}, err
+	}
+	return agent.Launch{Argv: []string{"bash", "-ec", "mkdir -p docs && printf 'a design\\n' > docs/design.md\nprintf 'done\\n'"}}, nil
+}
+
+func (h *designerHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		return err
+	}
+	if string(out) != "done\n" {
+		return fmt.Errorf("fake attempt did not finish: %q", out)
+	}
+	result := h.results[min(h.calls, len(h.results))-1]
+	if err := emit(agent.Event{Kind: agent.EventResult, Result: json.RawMessage(result)}); err != nil {
+		return err
+	}
+	return emit(agent.Event{Kind: agent.EventEnd})
+}
+
+func (h *designerHarness) brief(call int) string {
+	return filepath.Join(h.dir, fmt.Sprintf("brief-%d.md", call))
+}
+
+func (h *designerHarness) readBrief(t *testing.T, call int) string {
+	t.Helper()
+	b, err := os.ReadFile(h.brief(call))
+	if err != nil {
+		t.Fatalf("brief %d: %v", call, err)
+	}
+	return string(b)
+}
+
+// designResult is a designer's result that ends its turn with drafts.
+func designResult(t *testing.T, drafts ...draft) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{
+		"status": "done", "summary": "Designed it.", "commit_subject": "Design the leases",
+		"commit_body": "", "question": "", "drafts": append([]draft{}, drafts...),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// newDesign is a fixture for design issue 7 whose designer is the fake harness.
+func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
+	t.Helper()
+	f := newFiling(t, "kind/design")
+	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.cfg.Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
+	h := &designerHarness{dir: t.TempDir(), results: results}
+	f.fakeDelivery(h)
+	return f, h
+}
+
+// runDesigner runs one designer attempt on issue 7, as reconcile does.
+func (f *fixture) runDesigner() error {
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		return err
+	}
+	return f.s.implementJob(context.Background(), o, action{kind: actImplement})
+}
+
+func (f *fixture) draftComments() []designDrafts {
+	f.t.Helper()
+	found, err := findMarkers[designDrafts](f.state().Comments[7], "me", kindDrafts)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return found
+}
+
+func marshal(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func branchPushed(f *fixture) bool {
+	return exec.Command("git", "-C", f.repo.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branchName(7)).Run() == nil
+}
+
+// Wrong implementations: drafts that are not recorded, drafts keyed to anything
+// but the attempt, and a pull request that closes the design issue.
+func TestDesignerResultRecordsDrafts(t *testing.T) {
+	want := []draft{leaseDraft(), tableDraft()}
+	f, _ := newDesign(t, designResult(t, want...))
+
+	if err := f.runDesigner(); err != nil {
+		t.Fatal(err)
+	}
+
+	var designer *Attempt
+	for _, a := range f.ledger() {
+		if a.Role == config.RoleDesigner {
+			designer = &a
+		}
+	}
+	if designer == nil || designer.Outcome != outcomeDone || designer.Head == "" {
+		t.Fatalf("ledger %q, want a done designer attempt that pushed a head", f.outcomes())
+	}
+	comments := f.draftComments()
+	if len(comments) != 1 {
+		t.Fatalf("%d drafts comments, want 1", len(comments))
+	}
+	if !comments[0].Started.Equal(designer.Started) {
+		t.Errorf("comment keyed to %v, the attempt started %v", comments[0].Started, designer.Started)
+	}
+	if got, w := marshal(t, comments[0].Drafts), marshal(t, want); got != w {
+		t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
+	}
+	if body := f.state().PRBody; !strings.HasPrefix(body, "Refs #7.") || strings.Contains(body, "Closes #7") {
+		t.Errorf("pull request body %q, want a reference that does not close", body)
+	}
+}
+
+// Wrong implementation: validating the drafts only when filing, after the
+// design has merged, so that a design whose drafts cannot be filed is pushed.
+func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
+	for _, tt := range []struct {
+		rounds  int
+		outcome string
+	}{{3, outcomeNoProgress}, {1, outcomeChecksFailed}} {
+		t.Run(tt.outcome, func(t *testing.T) {
+			bad := leaseDraft()
+			bad.BlockedBy = []int{30}
+			f, h := newDesign(t, designResult(t, bad))
+			f.s.cfg.Limits.Rounds = tt.rounds
+			f.add(github.Issue{Number: 30, Title: "Already done", State: "closed"})
+
+			if err := f.runDesigner(); err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.rounds > 1 {
+				if second := h.readBrief(t, 2); !strings.Contains(second, "Your result's drafts cannot be filed") || !strings.Contains(second, "#30 is not an open issue") {
+					t.Errorf("the second brief does not carry the refusal:\n%s", second)
+				}
+			}
+			if first := h.readBrief(t, 1); strings.Contains(first, "cannot be filed") {
+				t.Errorf("the first brief carries a refusal:\n%s", first)
+			}
+			if last := f.ledger()[len(f.ledger())-1]; last.Outcome != tt.outcome || last.Head != "" {
+				t.Errorf("last attempt %+v, want %s without a head", last, tt.outcome)
+			}
+			if branchPushed(f) || f.writes("POST pulls") != 0 || len(f.draftComments()) != 0 {
+				t.Errorf("pushed %v, writes %q, drafts comments %d; want nothing", branchPushed(f), f.state().Writes, len(f.draftComments()))
+			}
+		})
+	}
+
+	t.Run("a comment that cannot hold the drafts", func(t *testing.T) {
+		f, _ := newDesign(t, "")
+		long := leaseDraft()
+		long.Body = formBody(strings.Repeat("x", 70000), "it fits.")
+
+		report, err := f.s.checkResultDrafts(context.Background(), 7, []draft{long})
+		if err != nil || !strings.Contains(report, "65536") {
+			t.Errorf("report %q, err %v; want one naming 65536", report, err)
+		}
+		if report, err := f.s.checkResultDrafts(context.Background(), 7, []draft{leaseDraft()}); report != "" || err != nil {
+			t.Errorf("fileable drafts: report %q, err %v", report, err)
+		}
+	})
+}
+
+// mergedDesign makes issue 7 a design under epic 40 whose pull request merged,
+// after the given designer attempts.
+func mergedDesign(f *fixture, attempts ...Attempt) {
+	f.t.Helper()
+	f.addEpic(40)
+	f.edit(func(st *ghState) {
+		pr := &github.PR{Number: 70, State: "closed", Merged: true}
+		pr.Head.Ref, pr.Head.SHA = branchName(7), "h1"
+		st.PR, st.Parent = pr, 40
+	})
+	f.record(attempts...)
+}
+
+func (f *fixture) postDrafts(started time.Time, drafts ...draft) {
+	f.t.Helper()
+	body, err := renderDrafts(designDrafts{Started: started, Drafts: drafts})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.edit(func(st *ghState) { st.comment(7, "me", body) })
+}
+
+// fourDrafts is a design to settle and three tasks, the first two waiting on it.
+func fourDrafts() []draft {
+	format := draft{Key: "decide-format", Title: "Choose the lease format", Kind: draftDesign, Body: formBody("Decide between a line format and a binary format for stored leases.", "the choice and its reason are in a design.")}
+	encode := named(leaseDraft(), "encode", "Encode the leases")
+	decode := named(tableDraft(), "decode", "Decode the leases")
+	encode.After, decode.After = []int{1}, []int{1}
+	return []draft{format, encode, decode, budgetDraft()}
+}
+
+func named(d draft, key, title string) draft {
+	d.Key, d.Title = key, title
+	return d
+}
+
+// Wrong implementations: filing sub-issues of the design issue, filing the
+// drafts of an earlier attempt, and linking nothing. The fixture never ran the
+// designer, so the drafts also survive a restart.
+func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	s0, s1 := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	a0, a1 := designed(outcomeDone, "h0"), designed(outcomeDone, "h1")
+	a0.Started, a1.Started = s0, s1
+	mergedDesign(f, a0, a1)
+	stale := draft{Key: "stale-thing", Title: "Remove the obsolete cache", Kind: draftTask, Body: formBody("Delete the cache that nothing reads.", "no cache remains.")}
+	f.postDrafts(s0, stale)
+	f.postDrafts(s1, fourDrafts()...)
+
+	f.must()
+
+	created := f.created()
+	if len(created) != 4 {
+		t.Fatalf("%d issues filed: %+v", len(created), created)
+	}
+	for _, i := range created {
+		o, err := f.s.originOf(i)
+		if err != nil || o == nil || o.For != 7 {
+			t.Errorf("#%d origin %+v, %v; want one for #7", i.Number, o, err)
+		}
+		if i.Title == stale.Title {
+			t.Errorf("#%d files the drafts of an earlier attempt", i.Number)
+		}
+		if p := f.parentOf(i.Number); p != 40 {
+			t.Errorf("#%d has parent %d, want the design issue's parent 40", i.Number, p)
+		}
+	}
+	st := f.state()
+	if got := st.Edges[101]; !slices.Equal(got, []int{100}) {
+		t.Errorf("#101 blocked by %v, want #100", got)
+	}
+	if got := st.Edges[102]; !slices.Equal(got, []int{100}) {
+		t.Errorf("#102 blocked by %v, want #100", got)
+	}
+	if got := st.Edges[103]; len(got) != 0 {
+		t.Errorf("#103 blocked by %v, want nothing", got)
+	}
+	if st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
+		t.Errorf("design issue is %s (%s), want closed as completed", st.Issue.State, st.Issue.StateReason)
+	}
+	closing := f.commentsOn(7, markerPrefix(kindClosing))
+	if len(closing) != 1 {
+		t.Fatalf("%d closing comments, want 1", len(closing))
+	}
+	for _, n := range []string{"#100", "#101", "#102", "#103"} {
+		if !strings.Contains(closing[0], n) {
+			t.Errorf("closing comment does not name %s:\n%s", n, closing[0])
+		}
+	}
+}
+
+// Wrong implementations: filing before the merge, closing once a write was
+// accepted without reading it back, and filing or closing twice.
+func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	head := f.approvedPR(write(t, "docs/design.md"))
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	attempt := designed(outcomeDone, head)
+	attempt.Started = started
+	f.edit(func(st *ghState) { st.Comments = map[int][]github.Comment{} })
+	f.addEpic(40)
+	f.edit(func(st *ghState) { st.Parent = 40 })
+	f.record(attempt)
+	f.postDrafts(started, fourDrafts()...)
+
+	f.must() // the open pull request is merged by the queue, not filed from
+	if f.writes("POST issues") != 0 {
+		t.Fatalf("filed before the merge: %q", f.state().Writes)
+	}
+
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
+	if err := f.reconcile(); err == nil {
+		t.Fatal("reconcile succeeded though no parent could be read back")
+	}
+	if f.state().Issue.State != "open" || f.writes("PATCH issues/7") != 0 || len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
+		t.Fatalf("closed on an unread write: state %s, writes %q", f.state().Issue.State, f.state().Writes)
+	}
+
+	f.edit(func(st *ghState) { st.HideParent = 0 })
+	f.must()
+	if f.state().Issue.State != "closed" {
+		t.Fatalf("design issue not closed once the drafts were read back; writes %q", f.state().Writes)
+	}
+
+	f.must()
+	f.must()
+	if got := f.writes("POST issues"); got != 4 {
+		t.Errorf("%d issues created, want 4", got)
+	}
+	if got := f.writes("PATCH issues/7"); got != 1 {
+		t.Errorf("%d close writes, want 1", got)
+	}
+	if got := len(f.commentsOn(7, markerPrefix(kindClosing))); got != 1 {
+		t.Errorf("%d closing comments, want 1", got)
+	}
+}
+
+// Wrong implementation: treating a missing comment as no drafts, which would
+// close the issue and drop the work.
+func TestMissingDraftsMakeTheDesignActionNeeded(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	a := designed(outcomeDone, "h1")
+	a.Started = time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	mergedDesign(f, a)
+
+	f.must()
+	f.must()
+
+	if len(f.statements()) != 1 || !slices.Contains(f.labels(), labelActionNeeded) {
+		t.Errorf("%d statements, labels %q; want one statement and the label", len(f.statements()), f.labels())
+	}
+	if f.state().Issue.State != "open" || f.writes("POST issues") != 0 {
+		t.Errorf("state %s, writes %q; want the issue open and nothing filed", f.state().Issue.State, f.state().Writes)
+	}
+}
+
+// Wrong implementation: a later designer attempt that is not shown the drafts
+// its result replaces, which drops them, or one that shows them on every issue.
+func TestDesignFixBriefCarriesDraftsInForce(t *testing.T) {
+	f := newFiling(t)
+	design := observed{
+		author: config.RoleDesigner, issue: openIssue(), pr: openPR("h1", false),
+		drafts: &designDrafts{Drafts: []draft{named(leaseDraft(), "lease-parser", "Parse"), named(tableDraft(), "status-table", "Render")}},
+	}
+	fix := &fixInput{head: "h1", asked: true}
+
+	brief, err := f.s.implementBrief(context.Background(), design, fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Drafts in force", `"key": "lease-parser"`, `"key": "status-table"`, "replace these whole"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("design brief lacks %q:\n%s", want, brief)
+		}
+	}
+
+	ordinary := observed{issue: openIssue(), pr: openPR("h1", false)}
+	if brief, err := f.s.implementBrief(context.Background(), ordinary, fix); err != nil || strings.Contains(brief, "Drafts in force") {
+		t.Errorf("implementer brief: err %v, drafts section %v", err, strings.Contains(brief, "Drafts in force"))
+	}
+}

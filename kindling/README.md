@@ -17,8 +17,8 @@ none of the control plane, runners or store:
   (`nix print-dev-env`), never from the host.
 - State lives on GitHub. Each issue's phase is derived from the issue, its
   pull request, CI and kindling's comments: a ledger of attempts on the issue,
-  rewritten in place, and one comment per plan and review, so
-  their history stays on the issue and the pull request. The latest of each is
+  rewritten in place, and one comment per plan, review and designer attempt's
+  drafts, so their history stays on the issue and the pull request. The latest of each is
   the one in force. A restart loses nothing but the attempts in flight.
 
 Nothing outside `kindling/` imports it, and it fixes no interface for the real
@@ -80,6 +80,21 @@ designer's example limits it to documentation. Kindling checks the worktree
 before the checks run, and a change outside them fails the round with a report
 naming the paths, which goes back to the designer.
 
+The designer's result also carries drafts for the work the design creates, and
+for each point it leaves undecided as a design or spike issue that blocks the
+tasks depending on it. Each attempt that pushes a head posts its drafts as a
+comment on the design issue before the push, and the drafts in force are those
+of the latest designer attempt that pushed a head, so a restart reads them back
+from the issue. At the end of the turn kindling checks that the drafts can be
+filed and that the comment holds them; a report goes back to the designer within
+its turn and nothing is pushed. The pull request refers to the design issue
+(`Refs #N`) and does not close it. After the pull request merges, kindling files
+the drafts as siblings of the design issue under its parent, never as its
+sub-issues, reads every parent and link back, posts a closing comment and only
+then closes the design issue, so the issues waiting on it start once the work
+exists. A refusal at that point, or a merged design with no comment for its
+drafts, makes the issue Action needed.
+
 ## What it does with an issue
 
 On each pass, kindling works out the issue's next step from GitHub, takes at
@@ -99,7 +114,8 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
-| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` |
+| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks, except on a design issue, which kindling closes once its drafts are filed. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` (except on a design issue, which keeps `Refs #N`) |
+| A design issue's pull request merged | File the drafts of the designer attempt that wrote the design, read every parent and link back, post the closing comment and close the issue; Action needed when a draft is refused or the drafts' comment is missing |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
@@ -229,7 +245,9 @@ and an issue triage opened is not triaged itself.
 
 ### Filing
 
-Every issue kindling opens goes through one operation, triage's included. A
+Every issue kindling opens goes through one operation, triage's and the
+designer's included: the designer's drafts are filed after its design merges,
+with the design issue as their source. A
 draft has a title, a body in this repository's form, a kind (task, design,
 spike or epic), `area/*` labels, a parent, and what it waits on and what waits
 on it.

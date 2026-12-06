@@ -57,18 +57,19 @@ const (
 
 var keyRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// draft is one issue to file.
+// draft is one issue to file. It is also a designer's result item and what the
+// comment that keeps a designer attempt's drafts stores.
 type draft struct {
-	Key         string   // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
-	Title       string   // one line, not empty
-	Body        string   // not empty
-	Kind        string   // task, design, spike or epic
-	Areas       []string // each area/<name>
-	Parent      int      // an open epic by number, or 0
-	ParentDraft int      // one-based index of an earlier draft of kind epic, or 0; not with Parent
-	After       []int    // one-based indexes of earlier drafts it waits on
-	BlockedBy   []int    // open issues it waits on
-	Blocks      []int    // open issues that wait on it
+	Key         string   `json:"key"`                    // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
+	Title       string   `json:"title"`                  // one line, not empty
+	Body        string   `json:"body"`                   // not empty
+	Kind        string   `json:"kind"`                   // task, design, spike or epic
+	Areas       []string `json:"areas"`                  // each area/<name>
+	Parent      int      `json:"parent"`                 // an open epic by number, or 0
+	ParentDraft int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
+	After       []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
+	BlockedBy   []int    `json:"blocked_by"`             // open issues it waits on
+	Blocks      []int    `json:"blocks"`                 // open issues that wait on it
 }
 
 // standing is the issue that stands for a draft.

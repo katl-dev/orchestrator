@@ -38,7 +38,14 @@ const (
 	// done elsewhere, which keeps the closure from reading as a dropped
 	// requirement; on a parent it lists the sub-issues.
 	kindClosing = "closing"
+	// kindDrafts marks the comment on a design issue that holds one designer
+	// attempt's drafts. It is not kindDraft, which marks the comment on an issue
+	// that a draft repeats.
+	kindDrafts = "drafts"
 )
+
+// maxCommentBody is GitHub's limit on the length of a comment body.
+const maxCommentBody = 65536
 
 // Closing is the payload of a closing marker.
 type Closing struct {
@@ -195,6 +202,8 @@ const (
 	causeIndependence = "independence"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
+	// causeDrafts: the drafts of a merged design cannot be filed.
+	causeDrafts = "drafts"
 )
 
 const categoryInstallation = "installation"
@@ -375,6 +384,18 @@ func (l Ledger) resolverGaveUp(head string) bool {
 func (l Ledger) lastPlanned() *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		if a := &l.Attempts[i]; authored(*a, config.RolePlanner) && a.Outcome == outcomePlanned {
+			return a
+		}
+	}
+	return nil
+}
+
+// lastDesigned returns the latest attempt in the whole ledger, not only the
+// current one, that pushed a designer head, or nil. Its drafts are the ones in
+// force.
+func (l Ledger) lastDesigned() *Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if a := &l.Attempts[i]; authored(*a, config.RoleDesigner) && a.Outcome == outcomeDone && a.Head != "" {
 			return a
 		}
 	}

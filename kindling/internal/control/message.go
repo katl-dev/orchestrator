@@ -37,14 +37,18 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 }
 
 // squashMessage turns the head commit's message into the title and message of
-// the squash commit that merges pull request pr, whose merge closes issue.
-func squashMessage(head string, issue, pr int) (title, message string) {
+// the squash commit that merges pull request pr. The merge closes issue when
+// closes is set; otherwise the message only refers to it.
+func squashMessage(head string, issue, pr int, closes bool) (title, message string) {
 	subject, body, _ := strings.Cut(strings.TrimSpace(head), "\n")
 	body = strings.TrimSpace(body)
 	body = strings.TrimSpace(strings.TrimSuffix(body, fmt.Sprintf("Refs #%d", issue)))
-	closes := fmt.Sprintf("Closes #%d", issue)
-	if body == "" {
-		return fmt.Sprintf("%s (#%d)", subject, pr), closes
+	ref := fmt.Sprintf("Refs #%d", issue)
+	if closes {
+		ref = fmt.Sprintf("Closes #%d", issue)
 	}
-	return fmt.Sprintf("%s (#%d)", subject, pr), body + "\n\n" + closes
+	if body == "" {
+		return fmt.Sprintf("%s (#%d)", subject, pr), ref
+	}
+	return fmt.Sprintf("%s (#%d)", subject, pr), body + "\n\n" + ref
 }

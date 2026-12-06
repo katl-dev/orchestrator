@@ -108,6 +108,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		}
 	}
 	writePlan(&b, o.plan)
+	if fix != nil {
+		writeDrafts(&b, o.drafts)
+	}
 	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
 		if li := o.ledger.lastAuthor(o.authorRole()); li != nil && li.Outcome != outcomeDone {
 			fmt.Fprintf(&b, "\n## Hand-back from the previous attempt\n\n%s\n", handback)
@@ -134,6 +137,7 @@ branch with the pull request's whole change applied on top, uncommitted.
 Resolve the conflicts so that the result keeps everything the default branch
 changed and still does what the pull request intended.
 `, o.pr.Number)
+	writeDrafts(&b, o.drafts)
 	if len(conflicted) > 0 {
 		b.WriteString("\nThese files hold conflict markers:\n\n")
 		for _, f := range conflicted {

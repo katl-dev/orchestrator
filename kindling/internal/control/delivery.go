@@ -14,7 +14,6 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
-	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
@@ -31,6 +30,39 @@ var (
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
     "question": {"type": "string"}
+  }
+}`)
+	// designerSchema is the implementer's with the drafts of the issues the design
+	// creates.
+	designerSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "commit_subject", "commit_body", "question", "drafts"],
+  "properties": {
+    "status": {"type": "string", "enum": ["done", "blocked"]},
+    "summary": {"type": "string"},
+    "commit_subject": {"type": "string"},
+    "commit_body": {"type": "string"},
+    "question": {"type": "string"},
+    "drafts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "title", "body", "kind", "areas", "parent", "after", "blocked_by", "blocks"],
+        "properties": {
+          "key": {"type": "string"},
+          "title": {"type": "string"},
+          "body": {"type": "string"},
+          "kind": {"type": "string", "enum": ["task", "design", "spike"]},
+          "areas": {"type": "array", "items": {"type": "string"}},
+          "parent": {"type": "integer"},
+          "after": {"type": "array", "items": {"type": "integer"}},
+          "blocked_by": {"type": "array", "items": {"type": "integer"}},
+          "blocks": {"type": "array", "items": {"type": "integer"}}
+        }
+      }
+    }
   }
 }`)
 	reviewerSchema = json.RawMessage(`{
@@ -111,6 +143,8 @@ type implementerResult struct {
 	CommitSubject string `json:"commit_subject"`
 	CommitBody    string `json:"commit_body"`
 	Question      string `json:"question"`
+	// Drafts is the designer's: only its schema asks for it.
+	Drafts []draft `json:"drafts,omitempty"`
 }
 
 type reviewerResult struct {
@@ -160,7 +194,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		config.RoleResolver:    implementerSchema,
 		config.RoleFixer:       implementerSchema,
 		config.RoleRechecker:   recheckerSchema,
-		config.RoleDesigner:    implementerSchema,
+		config.RoleDesigner:    designerSchema,
 		config.RoleTriager:     triagerSchema,
 	}[role]
 	l, err := h.Prepare(agent.Spec{
@@ -313,8 +347,11 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // rounds is the inner loop of one author attempt: the agent works, the
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
-	max       int
-	attempt   func(brief, resume string) (agentRun, error)
+	max     int
+	attempt func(brief, resume string) (agentRun, error)
+	// validate, when set, judges a done result before the checks run. A non-empty
+	// report fails the round as a failed check would, and the checks do not run.
+	validate  func(implementerResult) (string, error)
 	check     func() (bool, string, error)
 	canResume bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
@@ -348,6 +385,7 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 			res.outcome, res.detail = run.outcome, run.detail
 			return res, nil
 		}
+		res.result = implementerResult{}
 		if err := json.Unmarshal(run.result, &res.result); err != nil {
 			res.outcome, res.detail = outcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
@@ -357,9 +395,17 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 			return res, nil
 		}
 
-		passed, report, err := r.check()
-		if err != nil {
-			return res, err
+		var passed bool
+		var report string
+		if r.validate != nil {
+			if report, err = r.validate(res.result); err != nil {
+				return res, err
+			}
+		}
+		if report == "" {
+			if passed, report, err = r.check(); err != nil {
+				return res, err
+			}
 		}
 		res.report = report
 		switch {
@@ -794,7 +840,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	var fixerFailure string
 	baseline := o.ledger.sessionBaseline(d.resume)
 	p, _ := s.cfg.Profile(d.profile)
-	res, err := rounds{
+	r := rounds{
 		max: s.cfg.Limits.Rounds,
 		attempt: func(brief, resume string) (agentRun, error) {
 			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
@@ -838,7 +884,11 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		},
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
-	}.run(first, d.resume)
+	}
+	if o.design() {
+		r.validate = func(res implementerResult) (string, error) { return s.checkResultDrafts(ctx, n, res.Drafts) }
+	}
+	res, err := r.run(first, d.resume)
 
 	// The fixer's attempts ran inside this one, so they are recorded first.
 	if ctx.Err() == nil {
@@ -883,6 +933,18 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		return s.appendAttempt(ctx, n, rec)
 	}
+	if o.design() {
+		// The drafts are posted before the push so that no pushed designer head
+		// lacks them. Each attempt posts once, and a crash before the push leaves a
+		// comment that no ledger entry names, which nothing reads.
+		comment, err := renderDrafts(designDrafts{Started: started, Drafts: res.result.Drafts})
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.gh.CreateComment(ctx, n, comment); err != nil {
+			return fail(err)
+		}
+	}
 	if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
 		return fail(err)
 	}
@@ -892,7 +954,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	return s.ensurePR(ctx, o.issue, res.result.Summary)
+	return s.ensurePR(ctx, o, res.result.Summary)
 }
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -1132,9 +1194,16 @@ func (s *Kindling) family(profile string) string {
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
 // It looks the pull request up by branch first, so a repeat finds it.
-func (s *Kindling) ensurePR(ctx context.Context, issue github.Issue, summary string) error {
+// A design issue's pull request refers to the issue without closing it, since
+// kindling closes it once the design's drafts are filed.
+func (s *Kindling) ensurePR(ctx context.Context, o observed, summary string) error {
+	issue := o.issue
 	title := issue.Title
-	body := fmt.Sprintf("Closes #%d.\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", issue.Number, neutralise(summary))
+	link := fmt.Sprintf("Closes #%d.", issue.Number)
+	if o.design() {
+		link = fmt.Sprintf("Refs #%d. Kindling closes the issue once the issues this design creates are filed.", issue.Number)
+	}
+	body := fmt.Sprintf("%s\n\n%s\n\n_Opened by kindling. The ledger of attempts is on the issue._\n", link, neutralise(summary))
 	pr, err := s.gh.PRForBranch(ctx, branchName(issue.Number))
 	if err != nil {
 		return err

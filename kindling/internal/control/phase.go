@@ -60,6 +60,10 @@ type observed struct {
 	// when no sub-issue is open.
 	accounted map[int]bool
 	movedOpen map[int]int
+	// drafts is the drafts in force on a design issue: those of its latest
+	// designer attempt that pushed a head, or nil when it has none or their
+	// comment is missing.
+	drafts *designDrafts
 }
 
 type actionKind int
@@ -82,10 +86,11 @@ const (
 	actUnblock                       // carry out the triager's decision
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
+	actFileDrafts                    // a design merged: file its drafts, then close the issue
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "file-drafts"}[k]
 }
 
 type action struct {
@@ -135,7 +140,7 @@ func derive(o observed, limits config.Limits) action {
 	switch {
 	case o.issue.State != "open":
 		return action{kind: actNone, reason: "issue closed"}
-	case o.pr != nil && o.pr.Merged:
+	case o.pr != nil && o.pr.Merged && !o.design():
 		return action{kind: actNone, reason: fmt.Sprintf("PR #%d merged", o.pr.Number)}
 	// Nothing below may come before these: while the label is set kindling
 	// does nothing but complete the record of the hold.
@@ -145,6 +150,10 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	// A merged design is filed after the holds, so a hold on it is recorded and
+	// respected like any other.
+	case o.pr != nil && o.pr.Merged:
+		return filing(o)
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	case o.issue.SubIssues.Total > 0:
 		return parent(o)
@@ -172,6 +181,17 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+// filing decides a design issue whose pull request merged: its drafts are filed
+// and the issue closed, unless the comment that keeps them is missing, in which
+// case closing would drop the work silently.
+func filing(o observed) action {
+	if o.drafts == nil {
+		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are not on the issue", o.pr.Number)
+		return escalation(causeDrafts, reason, reason)
+	}
+	return action{kind: actFileDrafts, reason: fmt.Sprintf("design PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.drafts.Drafts))}
 }
 
 // parent decides a parent from its sub-issues. It closes once every sub-issue

@@ -56,9 +56,18 @@ func TestSquashMessage(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		title, message := squashMessage(tt.head, 6, 52)
+		title, message := squashMessage(tt.head, 6, 52, true)
 		if title != tt.title || message != tt.message {
 			t.Errorf("%s: got %q, %q", tt.name, title, message)
 		}
+	}
+}
+
+// Wrong implementation: a design's squash message that closes the issue, which
+// would close it before its drafts are filed.
+func TestSquashMessageThatDoesNotClose(t *testing.T) {
+	title, message := squashMessage("Add the design\n\nWhy.\n\nRefs #7\n", 7, 70, false)
+	if title != "Add the design (#70)" || message != "Why.\n\nRefs #7" || strings.Contains(message, "Closes") {
+		t.Errorf("got %q, %q", title, message)
 	}
 }
