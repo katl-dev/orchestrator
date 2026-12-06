@@ -4,7 +4,7 @@ Status: proposal; kindling implements steps 1, 2, 8 and 9 of the [implementation
 
 This design says which states an issue can be in, which labels and records carry them, what happens when work on an issue cannot continue, what the maintainer is shown when they are needed, how design issues and spikes are worked, how an issue is filed without creating a duplicate, and how what `katl-queue` does in `katl-dev/katl` becomes part of this repository.
 
-Kindling implements it first, and the WorkItem and Scope controllers follow the same rules. Where the two differ, the section says so. Kindling is where these rules meet real issues, so it is improved as it is used and as what it teaches changes: its present form was enough to start on the orchestrator and is neither frozen nor built to be discarded. A lesson from running it is recorded in the design it bears on, which is how it reaches the orchestrator. The [implementation plan](#implementation-plan) says which parts kindling builds now and which wait for the orchestrator.
+Kindling implements it first, and the WorkItem and Scope controllers follow the same rules. Where the two differ, the section says so. Kindling is where these rules meet real issues, so it is improved as it is used and as what it teaches changes: its present form was enough to start on the orchestrator and is neither frozen nor built to be discarded. A lesson from running it is filed as an issue that names the design it bears on, which is how it reaches the orchestrator. The [implementation plan](#implementation-plan) says which parts kindling builds now and which wait for the orchestrator.
 
 ## Requirement
 
