@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -33,18 +34,20 @@ type observed struct {
 	// pr is the branch's open pull request, else its merged one, else nil. A
 	// pull request closed without merging is ignored, so the next attempt
 	// opens a new one.
-	pr         *github.PR
-	branchHead string // kindling branch's commit, or empty when it does not exist
-	blockedBy  []int  // open issues GitHub records as blocking this one; read until the PR merges
-	conflict   bool   // the open PR conflicts with its base
-	behind     bool   // the open PR's head lacks commits the default branch has
-	ledger     Ledger
-	reviews    []Review // every review of the PR, oldest first
-	review     *Review  // the latest review, of whichever head
-	plan       *Plan    // the planner's latest plan, or nil
-	ci         ciState
-	ciFailed   []github.Job // the failing Actions jobs, when ci is ciFailure
-	spawned    bool         // triage opened this issue
+	pr           *github.PR
+	branchHead   string // kindling branch's commit, or empty when it does not exist
+	blockedBy    []int  // open issues GitHub records as blocking this one; read until the PR merges
+	conflict     bool   // the open PR conflicts with its base
+	behind       bool   // the open PR's head lacks commits the default branch has
+	ledger       Ledger
+	reviews      []Review // every review of the PR, oldest first
+	review       *Review  // the latest review, of whichever head
+	plan         *Plan    // the plan in force, if its comment exists
+	replan       *Attempt // the latest accepted triage decision
+	latestReview *Review  // prior review for triage and profile selection, regardless of plan
+	ci           ciState
+	ciFailed     []github.Job // the failing Actions jobs, when ci is ciFailure
+	spawned      bool         // triage opened this issue
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR the maintainer's to merge.
 	own []string
@@ -79,7 +82,7 @@ const (
 	actEscalate                      // make the issue action needed
 	actRelease                       // the maintainer removed kindling/action-needed: record the release
 	actImplement                     // run the implementer, fresh or to fix the PR head
-	actOpenPR                        // the branch holds a finished attempt but no PR
+	actOpenPR                        // open or recover the PR for a checked delivery
 	actReview                        // run the reviewer on the PR head
 	actRebase                        // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
 	actMerge                         // approved, green and up to date: merge it
@@ -252,7 +255,7 @@ func triageable(o observed, limits config.Limits) bool {
 // and a decision for the maintainer, or no decision, is handed over.
 func triaged(o observed, limits config.Limits) action {
 	last := o.ledger.last()
-	if last.Outcome != outcomeTriaged {
+	if last.Outcome != outcomeTriaged || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
 		return escalation(causeTriage, reason, stopReason(o, limits)+"\n\nTriage did not finish: "+last.Detail)
 	}
@@ -302,6 +305,29 @@ func step(o observed, limits config.Limits) action {
 		return escalation(causeHarness, reason, reason)
 	}
 
+	if o.replan != nil {
+		if o.replan.Triage.Action == triageSplit && len(o.blockedBy) > 0 {
+			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+		if !o.planInForce() {
+			return plan(o, limits)
+		}
+		if o.applyingPlan() {
+			target := o.replan.TriageTarget
+			if o.replan.Triage.PRDisposition == prKeep {
+				if o.pr == nil || o.pr.Number != target.PR {
+					return escalation(causeTriage, "the pull request kept by triage is no longer open", "The pull request kept by triage is no longer open.")
+				}
+			} else if o.pr != nil {
+				return escalation(causeTriage, "a pull request opened before delivery of the replacement plan", "A pull request opened before delivery of the replacement plan.")
+			}
+			return implement(o, limits, nil, "apply the replacement plan")
+		}
+		if o.pendingKeptUpdate() != nil {
+			return action{kind: actOpenPR, reason: "update the kept pull request for the replacement plan"}
+		}
+	}
+
 	if o.pr == nil {
 		if li := o.ledger.lastAuthor(o.authorRole()); o.branchHead != "" && li != nil && li.Outcome == outcomeDone && li.Head == o.branchHead {
 			return action{kind: actOpenPR, reason: "branch holds a finished attempt"}
@@ -336,7 +362,7 @@ func step(o observed, limits config.Limits) action {
 	case o.asked:
 		return implement(o, limits, &fixInput{head: head, asked: true}, "the maintainer asked for changes")
 	// A design change is not reviewed, whatever review the PR holds.
-	case !o.design() && !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head):
+	case !o.design() && !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope()):
 		// A cheap check that the rebase kept the change replaces a full review.
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
 	case !o.design() && !reviewed:
@@ -375,12 +401,43 @@ func needsPlan(o observed) bool {
 // without its comment means the plan was lost in between and is written again.
 // Earlier ledgers recorded the planner as the architect, which counts.
 func (o observed) planInForce() bool {
+	if o.replan != nil {
+		// observe only supplies the plan named by the ledger after a replan.
+		return o.plan != nil
+	}
 	planned := o.ledger.lastPlanned()
 	return o.plan != nil && (planned == nil || o.plan.Started.Equal(planned.Started))
 }
 
+// planScope identifies the replacement plan for deliveries and reviews. Older
+// records have a zero scope and remain usable on issues without a replan.
+func (o observed) planScope() time.Time {
+	if o.replan != nil && o.plan != nil {
+		return o.plan.Started
+	}
+	return time.Time{}
+}
+
+func (o observed) applyingPlan() bool {
+	return o.replan != nil && o.ledger.planApplication(o.planScope()) == nil
+}
+
+// pendingKeptUpdate recovers the PR edit if the checked author delivery
+// reached the ledger before the PR displayed its new scope.
+func (o observed) pendingKeptUpdate() *Attempt {
+	if o.replan == nil || o.pr == nil || o.replan.TriageTarget == nil || o.replan.TriageTarget.PR != o.pr.Number {
+		return nil
+	}
+	a := o.ledger.planApplication(o.planScope())
+	if a == nil || a.KeptPRSummary == nil || a.Head != o.pr.Head.SHA ||
+		strings.TrimSpace(o.pr.Body) == strings.TrimSpace(deliveryPRBody(o.issue.Number, *a.KeptPRSummary)) {
+		return nil
+	}
+	return a
+}
+
 func plan(o observed, limits config.Limits) action {
-	if n := o.ledger.currentAttempts(config.RolePlanner); n >= limits.Attempts {
+	if n := o.ledger.currentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
 	}
@@ -392,7 +449,7 @@ func plan(o observed, limits config.Limits) action {
 // reviewer asks for a design; then the reviews did not converge and the issue
 // stops for triage, since another implementer attempt would repeat them.
 func fixReview(o observed, limits config.Limits, head string) action {
-	verdicts := o.ledger.rejections()
+	verdicts := o.ledger.rejections(o.planScope())
 	switch {
 	case len(verdicts) > 0 && verdicts[len(verdicts)-1] == outcomeDesign:
 		reason := "the reviews did not converge: the latest asks for a design"
@@ -412,7 +469,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 		return action{kind: actRebase, reason: reason}
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.currentAttempts(o.authorRole()); n >= limits.Attempts {
+	if n := o.ledger.currentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
 		return escalation(causeBudget, reason, reason)
 	}
@@ -428,7 +485,7 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.currentAttempts(o.authorRole()); n >= limits.Attempts {
+	if n := o.ledger.currentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts) {
 		last := o.ledger.lastAuthor(o.authorRole())
 		reason = fmt.Sprintf("%d %s attempts; the last ended %s", n, o.authorRole(), last.Outcome)
 		return escalation(causeBudget, reason, reason)

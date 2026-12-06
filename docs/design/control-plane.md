@@ -148,22 +148,26 @@ This section comes with [budget.md](budget.md#measures), which defines the measu
 
 One pure function computes a WorkItem's phase from GitHub, the ledger and the runners' reports. The store may cache its value, and no controller acts on a phase the function would not give. It orders events by the ledger's generations and by the heads that plans and reviews name, never by comparing clocks.
 
-The **review in force** for a head is the App's latest review of it, or of an earlier head that the latest Re-checker line for this head says holds. A **current plan** is the latest plan, when the head it names is still the pull request's head, or when it names none and no pull request exists.
+The **review in force** for a head is the App's latest review of it for the applied plan, or a review of an earlier head for that plan that the latest Re-checker line for this head says holds. After a triage replan the **current plan** is the posted plan whose marker matches the successful Planner entry after the latest completion. An open pull request can await that plan or its first checked author delivery. The superseded plan and reviews remain in GitHub history.
 
 The first rule that holds gives the phase:
 
 1. The issue is closed: done.
-2. Its latest pull request merged: done, unless the issue was reopened after the merge, which makes it ready again from the default branch.
-3. Its latest pull request was closed without merging and the issue is open: ready again from the default branch.
+2. An Action needed hold is in force: wait for the maintainer.
+3. Its latest pull request merged: done, unless the issue was reopened after the merge, which makes it ready again from the default branch.
 4. The ledger has an `open` line, or a runner reports a result for the item not yet acknowledged: that attempt's role is at work.
 5. A Decision or Approval on the issue or pull request is unanswered: waiting for the answer.
-6. The target repository's queue reports the pull request: queued.
-7. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once posted ([delivery.md](delivery.md#delivery-loop)).
-8. The review in force has the `design` verdict, or reviewer lines asking for changes since the latest Planner line reach the lane's limit: stopped, to triage.
-9. The review in force asks for changes, or a required check failed on the head that no Journey judge line for the head calls a flake or the environment: to fix.
-10. The review in force approves and the head's required checks passed: ready to merge.
-11. A pull request exists: waiting for its checks or its review.
-12. Otherwise: ready, to plan or to implement by the item's risk class.
+6. A triage replan decision is pending: apply it and record its completion.
+7. A completed split still has open blockers: wait, even when its pull request is open.
+8. A replan has no matching posted plan: plan from the default branch. If the plan is posted and no checked author delivery applies it, deliver it in a fresh attempt on the kept pull request or from the default branch. The checked result and pull request description must both reflect the new delivery before review resumes.
+9. Its latest pull request was closed without merging and the issue is open: ready again from the default branch.
+10. The target repository's queue reports the pull request: queued.
+11. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once posted ([delivery.md](delivery.md#delivery-loop)).
+12. The review in force has the `design` verdict, or reviewer lines asking for changes under the same plan reach the lane's limit: stopped, to triage.
+13. The review in force asks for changes, or a required check failed on the head that no Journey judge line for the head calls a flake or the environment: to fix.
+14. The review in force approves and the head's required checks passed: ready to merge.
+15. A pull request exists: waiting for its checks or its review.
+16. Otherwise: ready, to plan or to implement by the item's risk class.
 
 The phase says what kind of step is next, and the ledger and configuration say which: whether "to fix" starts the implementer again, a debugger or the debugger's next profile. Because every attempt has a line from its grant and a result is acknowledged only once GitHub shows its effects, no step's effect is invisible to the function.
 
@@ -258,17 +262,19 @@ A checkpoint that records the object a step created replaces its lookup. A missi
 | Ledger lines, including resets and the control loop's entries | Ledger writer | Keyed record per issue; each line keyed by its attempt ID or by the entry it follows | [The ledger](#the-ledger): lines move only forward, the writer reads GitHub and merges, an entry is written only if the ledger does not already end with it, and the ledger is the union of the App's ledger comments, so a second comment is harmless |
 | Status comment | WorkItem controller | Keyed record; key: the issue | Found by marker on the issue and rewritten only when the rendering differs ([issues.md](issues.md#the-status-comment)) |
 | Pull request | WorkItem controller | Keyed create; key: the issue and the attempt whose commit opens it | The App's pull requests from the WorkItem's branch. An open one is the WorkItem's and is updated, not opened again; one closed with this key means the phase function has already sent the item back to the default branch. GitHub also refuses a second open pull request for one head and base |
+| Replan issue body and temporary split marker | WorkItem controller | Set, from the triage decision | Reads back the body and preserves controller metadata. The split marker keeps the source scheduled until the ledger records completion or refusal |
+| Replan pull request closure and branch deletion | WorkItem controller | Explanation keyed to the triage entry, then close and delete the recorded branch head | Finds the explanation by marker, verifies the pull request closed unmerged and treats an absent ref as done. A lease binds deletion to the recorded head |
 | Pull request title, body, draft state | WorkItem controller | Set | Rendered and compared with GitHub's before writing |
 | Creating the WorkItem's branch, moving it to an attempt's commit | WorkItem controller ([runner.md](runner.md#pushes-and-fencing)) | Set | The ref is read first, and a ref at the commit is left. Which commit may move it is the lease fence's ([The ledger](#the-ledger)) and [#17](https://github.com/katl-dev/orchestrator/issues/17)'s |
 | Pushing or deleting an attempt ref | Runner | Set | Pushing the commit the ref holds changes nothing, and deleting an absent ref is taken as done |
-| Review, with its verdict and inline findings | Review controller | Keyed create; key: the pull request and the reviewer attempt, with the head in the record | The App's reviews of the pull request. The review, its event and its inline comments are one call, so no partial review exists to find |
+| Review, with its verdict and inline findings | Review controller | Keyed create; key: the pull request and the reviewer attempt, with the head and plan in the record | The App's reviews of the pull request. The review, its event and its inline comments are one call, so no partial review exists to find |
 | Dismissing a review of an older head | Review controller | Set | The review's state is read first |
 | Gate result on a head | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; one found is updated |
 | Evidence of a head | WorkItem controller | Keyed record; key: the pull request and the head | The pull request's comments |
 | Plan | WorkItem controller | Keyed create; key: the issue and the Planner attempt | The issue's comments |
 | Architecture reviewer's instance, Debugger's cause | Review and WorkItem controllers | Keyed create; key: the pull request, the attempt and the item's position | The pull request's comments |
 | A design issue's proposals; a designer's `settled` answer | WorkItem controller | Keyed create; key: the design issue and the attempt | The design issue's comments ([issues.md](issues.md#design-issues)) |
-| Filed issue: a follow-up, a planned issue, an architecture `issue`, a triage `task` or `design`, a spike's follow-up, an unknown filed as a spike, a designer's new issue | The controller that carries out the result, through intake | Keyed create; key: the source it is filed for and the key the drafting role gave the draft, which does not change when the role runs again | The App's issues, open and closed, since the earliest grant on the source that could have filed it, so one filed by an earlier attempt, or filed and quickly closed, is not filed again ([issues.md](issues.md#filing-an-issue)) |
+| Filed issue: a follow-up, a planned issue, an architecture `issue`, a triage `task`, `design` or `split`, a spike's follow-up, an unknown filed as a spike, a designer's new issue | The controller that carries out the result, through intake | Keyed create; key: the source it is filed for and the key the drafting role gave the draft, which does not change when the role runs again | The App's issues, open and closed, since the earliest grant on the source that could have filed it, so one filed by an earlier attempt, or filed and quickly closed, is not filed again ([issues.md](issues.md#filing-an-issue)) |
 | A draft posted on the issue intake resolved it to | The same | Keyed create; the key the filed issue would have had | That issue's comments |
 | Blocked-by link | WorkItem controller | Set | The issue's blockers are read first ([issues.md](issues.md#repeats-and-crashes)) |
 | Labels, including `kindling/action-needed`, `kindling/maintainer-merge`, the labels of a filed issue and the queue's state labels; milestone; assignee; removing a retired label | The controller that owns the label | Set | Read first; an absent label removed or a present one added is taken as done |

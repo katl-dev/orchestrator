@@ -124,7 +124,8 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | --- | --- |
 | The issue has a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
-| An implementer issue, not a design issue, with no pull request and no plan in force | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
+| An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
+| A replacement plan awaits its first delivery | Implement in a fresh session with that plan. Use the kept pull request's head or start from the default branch. A split waits for its blockers before either planning or delivery |
 | No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. A clean rebase that passes is pushed by kindling and keeps the review. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. A clean rebase that passed the checks keeps its review. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model of another family than whichever of them wrote the head (chosen, kept and refused as the reviewer is), compares the change as reviewed with the change now and carries the review over if the rebase kept the change; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
@@ -132,7 +133,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | CI running | Wait |
 | Head not reviewed, on an issue other than a design issue | Review, by the PR's previous reviewer while its model family still differs from that of the attempt that wrote the head, otherwise by the first reviewer profile whose family does; a head no attempt wrote gets the first profile. If the writer's model alias is no longer configured, or no profile differs, nothing reviews it and the issue is Action needed. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding, and each one names its ground (the issue's Done-when unmet, a regression, or a broken rule in ordinary operation); a result without a ground gets one repair turn in the same session. A later one gets the earlier review, numbered, and the diff since it. Its blocking finding must carry an earlier blocking finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. A finding worth an issue of its own that the Done-when does not ask for may be returned as a follow-up, with a draft: it does not block, so a review with follow-ups and no blocking finding is an approval, at most `limits.review_followups` (3) are allowed, and a result over the limit, with a draft that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
 | Review asks for changes | Implement a fix, with the findings in the brief |
-| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
+| Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
 | The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer and those of the last review of the merged head), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's drafts comment is missing |
@@ -260,7 +261,23 @@ Kindling carries the decision out: it files the issue through the filing
 operation below, which records it as blocking this one, and uses an issue the
 request repeats instead of opening another. The issue waits, and continues with a fresh attempt
 allowance when the blocker closes. One comment on the issue says what blocks
-it. An issue is triaged at most `limits.triages` times between your releases,
+it.
+
+A `change` revises a readable plan with triage's guidance and the latest review of the recorded pull request. A
+`redo` starts the plan afresh. A `split` files the first part as a sibling or
+standalone blocker and plans the remainder once the blockers close. All
+three rewrite the issue body and leave the prior plan comments readable.
+When a pull request is open, triage chooses whether to keep it for delivery
+under the replacement plan or close it with a reason and delete its branch.
+A kept pull request gets a full review after delivery, even when the head
+is unchanged.
+
+Each completed replan adds one planner attempt. A change or redo adds one
+author attempt and a split adds two after the blocker closes. Spent attempts
+still count and the replacement plan begins with zero rejecting reviews.
+A maintainer release renews the budgets and preserves the accepted scope and
+disposition. Failed triage runs count toward `limits.triages`.
+An issue is triaged at most `limits.triages` times between your releases,
 and an issue triage opened is not triaged itself. When triage files an
 issue for a defect in merged code, its body states the root cause or what is
 needed to find it, kindling labels it `bug`, and, when the defect fails a check
@@ -313,8 +330,12 @@ task or has no epic as parent, are refused with the other malformed drafts.
 A batch over `limits.filed_drafts` (20), a malformed draft, and a parent or link
 that is not an open issue of the right kind are refused before anything is
 filed, and the source becomes Action needed with the reason. When the issue that
-stands for triage's request is closed, it unblocks nothing, and the source
-becomes Action needed too.
+stands for an ordinary triage task or design is closed, the source becomes
+Action needed too. An explicit split skips similarity matching. Its
+origin key recovers the first part even after it closes, and the closed
+part settles the wait. A marker in the source body keeps it scheduled
+between filing and completion, and the ledger records the decision and
+its completion.
 
 [docs/design/issues.md](../docs/design/issues.md) describes these states. What
 of it kindling does not yet implement is tracked in the sub-issues of #171.

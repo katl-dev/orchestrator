@@ -79,6 +79,17 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	var b strings.Builder
 	b.WriteString(text)
+	if o.applyingPlan() {
+		b.WriteString("\n# Task\n\nImplement the replacement plan for this issue.")
+		if o.pr != nil {
+			fmt.Fprintf(&b, " /work holds the head of pull request #%d. Update that change to satisfy the plan.", o.pr.Number)
+		} else {
+			b.WriteString(" /work holds a clean checkout of the default branch.")
+		}
+		b.WriteString("\n")
+		writePlan(&b, o.plan)
+		return b.String(), nil
+	}
 	if fix != nil {
 		comments, err := s.gh.Comments(ctx, o.pr.Number)
 		if err != nil {
@@ -106,6 +117,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			b.WriteString("\n## Review findings\n")
 			writeReview(&b, fix.review)
 		}
+	}
+	if o.plan != nil {
+		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
 	}
 	writePlan(&b, o.plan)
 	if fix != nil {
@@ -177,7 +191,7 @@ the default branch is in /launch/diff.patch.
 	writePlan(&b, o.plan)
 	writeDrafts(&b, o.followUps, reviewDraftsNote)
 	if o.review == nil {
-		b.WriteString("\nThis is the first review of the pull request: report every blocking finding.\n")
+		b.WriteString("\nThis is a full review. Report every blocking finding.\n")
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
@@ -237,7 +251,7 @@ func writeReview(b *strings.Builder, r *Review) {
 // force once posted.
 func writePlan(b *strings.Builder, p *Plan) {
 	if p != nil {
-		fmt.Fprintf(b, "\n## Plan\n\nA planner wrote this plan for the issue before any code existed. Follow it; the review holds the change to it.\n\n%s\n", strings.TrimSpace(p.Text))
+		fmt.Fprintf(b, "\n## Plan\n\n%s\n", strings.TrimSpace(p.Text))
 	}
 }
 
@@ -247,7 +261,46 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return text + "\n# Task\n\nPlan this issue. /work holds the default branch, read-only. No code exists for the issue yet.\n", nil
+	if o.replan == nil {
+		return text + "\n# Task\n\nPlan this issue. /work holds the default branch, read-only. No code exists for the issue yet.\n", nil
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
+	t, target := o.replan.Triage, o.replan.TriageTarget
+	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
+	if t.Action != triageChange {
+		b.WriteString("\nPlan afresh from the rewritten issue and the triage guidance.\n")
+		return b.String(), nil
+	}
+
+	comments, err := s.gh.Comments(ctx, o.issue.Number)
+	if err != nil {
+		return "", err
+	}
+	old, err := latestPlan(comments, s.self, target.PlanStarted)
+	if err != nil {
+		return "", err
+	}
+	if old == nil || strings.TrimSpace(old.Text) == "" {
+		return "", fmt.Errorf("the plan selected for revision is missing from issue #%d", o.issue.Number)
+	}
+	fmt.Fprintf(&b, "\n## Prior plan for revision\n\nRevise this plan using the issue and triage guidance.\n\n%s\n", old.Text)
+	if target.PR != 0 {
+		comments, err := s.gh.Comments(ctx, target.PR)
+		if err != nil {
+			return "", err
+		}
+		review, err := findMarker[Review](comments, s.self, kindReview)
+		if err != nil {
+			return "", err
+		}
+		if review != nil {
+			b.WriteString("\n## Latest review of the prior work\n\n")
+			writeReview(&b, review)
+		}
+	}
+	return b.String(), nil
 }
 
 // rebaseFixBrief asks the fixer to make a rebased PR pass the checks again.
