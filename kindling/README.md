@@ -325,6 +325,8 @@ not close:
   `CODEX_HOME` is mounted, including its global `AGENTS.md`.
 - Attempts are child processes, so stopping kindling abandons them. The next run
   starts them again from GitHub, which costs the abandoned attempt's tokens.
+- One build cache is shared by every issue, so an attempt or a check on one
+  issue can write what another issue's check reads.
 - Prices for Codex models in the example configuration are placeholders.
 - Kindling acts as the merge queue, which holds only while it is the only
   merger. A pull request merged by hand between kindling's up-to-date check and
