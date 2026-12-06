@@ -63,7 +63,10 @@ type observed struct {
 	// drafts is the drafts in force on a design issue: those of its latest
 	// designer attempt that pushed a head, or nil when it has none or their
 	// comment is missing.
-	drafts *designDrafts
+	drafts *attemptDrafts
+	// followUps is the follow-ups in force on an issue that is not a design,
+	// those of the attempts Ledger.followUpAttempts names, joined.
+	followUps []draft
 }
 
 type actionKind int
@@ -86,7 +89,7 @@ const (
 	actUnblock                       // carry out the triager's decision
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
-	actFileDrafts                    // a design merged: file its drafts, then close the issue
+	actFileDrafts                    // the pull request merged: file its drafts, then close the issue
 )
 
 func (k actionKind) String() string {
@@ -140,8 +143,6 @@ func derive(o observed, limits config.Limits) action {
 	switch {
 	case o.issue.State != "open":
 		return action{kind: actNone, reason: "issue closed"}
-	case o.pr != nil && o.pr.Merged && !o.design():
-		return action{kind: actNone, reason: fmt.Sprintf("PR #%d merged", o.pr.Number)}
 	// Nothing below may come before these: while the label is set kindling
 	// does nothing but complete the record of the hold.
 	case o.issue.HasLabel(labelActionNeeded) && !o.ledger.escalated():
@@ -150,7 +151,7 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
-	// A merged design is filed after the holds, so a hold on it is recorded and
+	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
 	case o.pr != nil && o.pr.Merged:
 		return filing(o)
@@ -183,15 +184,27 @@ func derive(o observed, limits config.Limits) action {
 	return act
 }
 
-// filing decides a design issue whose pull request merged: its drafts are filed
-// and the issue closed, unless the comment that keeps them is missing, in which
-// case closing would drop the work silently.
+// filing decides an issue whose pull request merged: its drafts are filed and
+// the issue closed. A design whose comment of drafts is missing is the
+// exception, because closing would drop the work silently.
 func filing(o observed) action {
-	if o.drafts == nil {
+	if o.design() && o.drafts == nil {
 		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are not on the issue", o.pr.Number)
 		return escalation(causeDrafts, reason, reason)
 	}
-	return action{kind: actFileDrafts, reason: fmt.Sprintf("design PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.drafts.Drafts))}
+	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.authorDrafts()))}
+}
+
+// authorDrafts returns the drafts in force: a design's, or the follow-ups of any
+// other issue.
+func (o observed) authorDrafts() []draft {
+	if o.design() {
+		if o.drafts == nil {
+			return nil
+		}
+		return o.drafts.Drafts
+	}
+	return o.followUps
 }
 
 // parent decides a parent from its sub-issues. It closes once every sub-issue

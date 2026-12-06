@@ -402,6 +402,33 @@ func (l Ledger) lastDesigned() *Attempt {
 	return nil
 }
 
+// followUpAttempts returns the attempts of an issue that is not a design whose
+// follow-ups are in force, oldest first: the latest implementer attempt in the
+// whole ledger, not only the current one, that pushed a head, which replaces
+// the set, then each fixer attempt that pushed a head after it, which adds to
+// it.
+func (l Ledger) followUpAttempts() []Attempt {
+	pushed := func(a Attempt, role string) bool {
+		return a.Role == role && a.Outcome == outcomeDone && a.Head != ""
+	}
+	start := -1
+	for i := len(l.Attempts) - 1; i >= 0 && start < 0; i-- {
+		if pushed(l.Attempts[i], config.RoleImplementer) {
+			start = i
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	found := []Attempt{l.Attempts[start]}
+	for _, a := range l.Attempts[start+1:] {
+		if pushed(a, config.RoleFixer) {
+			found = append(found, a)
+		}
+	}
+	return found
+}
+
 // lastAuthor returns the latest attempt of the authoring role since the issue
 // was last stuck.
 func (l Ledger) lastAuthor(role string) *Attempt {

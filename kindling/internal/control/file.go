@@ -115,13 +115,14 @@ func (s *Kindling) originOf(i github.Issue) (*origin, error) {
 // repeats stands for it and gets the draft's links and its Done-when in a
 // comment. Drafts are filed in order, put under their parents and then linked,
 // and every parent and link is read back before the call returns without error.
-// No link is removed.
+// A draft without a parent goes under the parent of home, the issue being
+// closed, which source may not be: a pull request has none. No link is removed.
 //
 // A refusal means no retry can carry the batch out. Any other error is retried
 // by repeating the call, which is safe: each step looks for its own earlier
 // effect first, and the corpus each draft is compared with does not depend on
 // what an earlier pass filed.
-func (s *Kindling) fileDrafts(ctx context.Context, source int, note string, drafts []draft) ([]standing, error) {
+func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string, drafts []draft) ([]standing, error) {
 	if len(drafts) == 0 {
 		return nil, nil
 	}
@@ -152,7 +153,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source int, note string, draf
 	for n, i := range known {
 		parents[n] = s.gh.ParentOf(i)
 	}
-	sourceParent := parents[source]
+	homeParent := parents[home]
 
 	stood := make([]standing, len(drafts))
 	resolved := make([]*github.Issue, len(drafts))
@@ -166,10 +167,10 @@ func (s *Kindling) fileDrafts(ctx context.Context, source int, note string, draf
 		case d.ParentDraft != 0:
 			p := stood[d.ParentDraft-1].Issue
 			resolved[k] = &p
-		case sourceParent != 0:
-			p, ok := known[sourceParent]
+		case homeParent != 0:
+			p, ok := known[homeParent]
 			if !ok {
-				if p, _, err = s.openIssueByNumber(ctx, sourceParent); err != nil {
+				if p, _, err = s.openIssueByNumber(ctx, homeParent); err != nil {
 					return nil, err
 				}
 			}
@@ -189,7 +190,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source int, note string, draf
 
 		corpus := map[int]issues.Text{}
 		for _, i := range all {
-			if s.comparableTo(i, d, source, parent, now) && !s.ownedByBatch(i, source, batch) {
+			if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
 				corpus[i.Number] = issueText(i)
 			}
 		}
@@ -332,11 +333,11 @@ func (s *Kindling) filedFor(source int, known map[int]github.Issue) map[string]g
 }
 
 // comparableTo reports whether issue i may be compared with draft d: an admitted
-// author's, open or recently closed, of the same epic-ness, and neither the
-// source nor the draft's parent.
-func (s *Kindling) comparableTo(i github.Issue, d draft, source, parent int, now time.Time) bool {
+// author's, open or recently closed, of the same epic-ness, and none of the
+// source, home and the draft's parent.
+func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent int, now time.Time) bool {
 	switch {
-	case i.PullRequest != nil, i.Number == source, i.Number == parent:
+	case i.PullRequest != nil, i.Number == source, i.Number == home, i.Number == parent:
 		return false
 	case i.User.Login != s.self && !slices.Contains(s.authors, i.User.Login):
 		return false

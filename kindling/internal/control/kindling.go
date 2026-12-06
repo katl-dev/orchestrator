@@ -560,7 +560,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		title, body := squashMessage(msg, n, o.pr.Number, !o.design())
+		title, body := squashMessage(msg, n, o.pr.Number)
 		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body); err != nil {
 			return err
 		}
@@ -571,7 +571,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actOpenPR:
 		return s.ensurePR(ctx, o, "")
 	case actFileDrafts:
-		return s.fileDesign(ctx, o)
+		return s.fileMerged(ctx, o)
 	case actImplement:
 		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
@@ -786,6 +786,8 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 		if o.drafts, err = s.draftsInForce(v.Comments, o.ledger); err != nil {
 			return o, err
 		}
+	} else if o.followUps, err = s.followUpsInForce(v.Comments, o.ledger); err != nil {
+		return o, err
 	}
 	pr := v.PR
 	if pr == nil || !pr.Merged {
@@ -976,10 +978,7 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 	for i, p := range o.own {
 		paths[i] = "`" + neutralise(p) + "`"
 	}
-	merge := fmt.Sprintf("The merge closes #%d.", o.issue.Number)
-	if o.design() {
-		merge = fmt.Sprintf("Kindling closes #%d once the issues the design creates are filed.", o.issue.Number)
-	}
+	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.issue.Number)
 	body := fmt.Sprintf(`**This pull request changes kindling and is ready for you to merge.** It is approved by `+"`%s`"+` and green. It changes these paths of kindling's own: %s.
 
 Kindling runs outside the sandbox with your sign-in, so it never merges a change to itself. It acts as you on GitHub, so GitHub offers you no approving review here: your merge is the approval. Kindling keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.

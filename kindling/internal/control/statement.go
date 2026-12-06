@@ -104,8 +104,8 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
 		st.Do = "If dropping it was right, close this issue yourself or remove the sub-issue link. Otherwise reopen the sub-issue or add one that carries its requirements."
 	case causeDrafts:
-		st.Summary = "the design's drafts cannot be filed"
-		st.Why = "The design has merged, and kindling closes this issue only once the issues it creates are filed, so that nothing waiting on it starts early."
+		st.Summary = "the drafts of the merged pull request cannot be filed"
+		st.Why = "The pull request has merged, and kindling closes this issue only once the issues the change drafts are filed, so that nothing waiting on it starts early."
 		st.Do = "Correct what is described above, such as by reopening the issue it names, and remove the label to file again. Or file the work yourself and close this issue."
 	case causeUpgrade:
 		st.Summary = "a hold from before the upgrade"

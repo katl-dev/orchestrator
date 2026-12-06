@@ -49,6 +49,33 @@ When you are resumed with failing checks, fix the cause. Do not weaken or delete
 a test to make it pass unless the test itself is wrong, and say so in the
 summary if it is.
 
+## Follow-ups
+
+Your result's `drafts` are follow-ups: work outside the issue's "Done when"
+that your change showed is needed, and what the change cannot show before it
+merges, such as a behaviour that only a later release exercises. Kindling files
+them once your pull request merges, under this issue's parent, then closes this
+issue.
+
+- A follow-up is not a rare failure an operator can clear, and it is not a way
+  to leave out part of the "Done when". If you cannot meet the "Done when",
+  return `blocked`.
+- Return at most `limits.author_followups` of them (3 by default). A result
+  with more is sent back with the limit named.
+- Each has a `key` (lower-case words joined by hyphens, unique in your list), a
+  `kind` of `task`, `design` or `spike`, a `title`, `areas`, and a `body` in
+  this repository's form that states a `**Done when:**` as behaviour a test or a
+  reader can observe. `parent` is 0, which means this issue's parent. Use
+  `after` for the one-based position of a draft of yours that it waits on, and
+  leave `blocked_by` and `blocks` empty unless an open issue requires them.
+- Search the tracker first and do not draft what an open issue already covers.
+- Remaining work is never written into a design or any other file of the
+  change: a design holds what is decided, and a follow-up is where the rest
+  goes.
+- When your brief shows drafts in force, your result replaces them whole: return
+  each one that still applies, with its key unchanged. Without a brief that
+  shows them, return only your own.
+
 ## Result
 
 End with the structured result:
@@ -67,3 +94,4 @@ resolution, the summary and commit message replace the earlier ones, so they
 describe the pull request's whole change, not the fix.
 - `question`: when blocked, the one question and the options you see; otherwise
   empty.
+- `drafts`: the follow-ups, as above; empty when there are none.

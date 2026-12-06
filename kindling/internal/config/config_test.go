@@ -27,6 +27,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
+	if c.Limits.AuthorFollowUps != 3 {
+		t.Errorf("author_followups = %d", c.Limits.AuthorFollowUps)
+	}
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
 	}
@@ -44,6 +47,7 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 		name, old, new, want string
 	}{
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},
+		{"negative follow-ups", "author_followups = 3", "author_followups = -1", "author_followups must not be negative"},
 		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},

@@ -36,38 +36,30 @@ func TestSquashMessage(t *testing.T) {
 		name, head, title, message string
 	}{
 		{
-			name:    "the issue reference becomes a closing one",
+			name:    "the issue reference stays a reference",
 			head:    "Add the agent package\n\nWhy it exists.\n\nRefs #6\n",
 			title:   "Add the agent package (#52)",
-			message: "Why it exists.\n\nCloses #6",
+			message: "Why it exists.\n\nRefs #6",
 		},
 		{
 			name:    "a subject alone",
 			head:    "Add the agent package\n\nRefs #6\n",
 			title:   "Add the agent package (#52)",
-			message: "Closes #6",
+			message: "Refs #6",
 		},
 		{
-			// Only kindling's trailer for this issue is replaced.
 			name:    "a reference to another issue stays",
 			head:    "Fix it\n\nSee #5.\n\nRefs #6",
 			title:   "Fix it (#52)",
-			message: "See #5.\n\nCloses #6",
+			message: "See #5.\n\nRefs #6",
 		},
 	}
+	// Wrong implementation: a squash message that closes the issue, which would
+	// close it before the drafts the change leaves are filed.
 	for _, tt := range tests {
-		title, message := squashMessage(tt.head, 6, 52, true)
-		if title != tt.title || message != tt.message {
+		title, message := squashMessage(tt.head, 6, 52)
+		if title != tt.title || message != tt.message || strings.Contains(message, "Closes") {
 			t.Errorf("%s: got %q, %q", tt.name, title, message)
 		}
-	}
-}
-
-// Wrong implementation: a design's squash message that closes the issue, which
-// would close it before its drafts are filed.
-func TestSquashMessageThatDoesNotClose(t *testing.T) {
-	title, message := squashMessage("Add the design\n\nWhy.\n\nRefs #7\n", 7, 70, false)
-	if title != "Add the design (#70)" || message != "Why.\n\nRefs #7" || strings.Contains(message, "Closes") {
-		t.Errorf("got %q, %q", title, message)
 	}
 }

@@ -54,7 +54,7 @@ func (f *fixture) addEpic(n int) {
 
 // fileDrafts files drafts from issue 7.
 func (f *fixture) fileDrafts(drafts ...draft) ([]standing, error) {
-	return f.s.fileDrafts(context.Background(), 7, note, drafts)
+	return f.s.fileDrafts(context.Background(), 7, 7, note, drafts)
 }
 
 func (f *fixture) mustFile(drafts ...draft) []standing {

@@ -87,13 +87,29 @@ comment on the design issue before the push, and the drafts in force are those
 of the latest designer attempt that pushed a head, so a restart reads them back
 from the issue. At the end of the turn kindling checks that the drafts can be
 filed and that the comment holds them; a report goes back to the designer within
-its turn and nothing is pushed. The pull request refers to the design issue
-(`Refs #N`) and does not close it. After the pull request merges, kindling files
+its turn and nothing is pushed. After the pull request merges, kindling files
 the drafts as siblings of the design issue under its parent, never as its
 sub-issues, reads every parent and link back, posts a closing comment and only
 then closes the design issue, so the issues waiting on it start once the work
 exists. A refusal at that point, or a merged design with no comment for its
 drafts, makes the issue Action needed.
+
+No pull request closes its issue. Each says `Refs #N`, and kindling closes the
+issue after the merge, once the drafts in force are filed, exactly as it does for
+a design. The implementer's and the fixer's results carry follow-ups in the same
+`drafts` field: work outside the issue's Done-when that the change showed is
+needed, and what the change cannot show before it merges. A result may carry at
+most `limits.author_followups` (3) of them, checked at the end of the turn like
+the designer's, and a fixer's may not reuse a key already in force. An
+implementer attempt that returns follow-ups posts them on the issue before its
+push, and a fixer whose rebase fix is pushed does the same; an attempt with none
+posts nothing. The follow-ups in force are those of the latest implementer
+attempt that pushed a head, which replace the earlier set, followed by those of
+each fixer attempt that pushed a head after it, which add to it. They are filed
+when the pull request merges, with the pull request as their source and under the
+parent of the issue it closes. Nothing is filed for a pull request that closes
+unmerged. A merged pull request with nothing to file still gets the closing
+comment and is closed by kindling.
 
 ## What it does with an issue
 
@@ -103,7 +119,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | What GitHub shows | Next step |
 | --- | --- |
 | The issue has a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
-| No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; the blocker's merged PR closes it |
+| No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
 | An implementer issue, not a design issue, with no pull request and no plan in force | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, and what is out of scope. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
 | No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
@@ -114,8 +130,8 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. The issue is triaged (below), with that said; kindling plans nothing after a review |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
-| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit, which closes the issue and unblocks the issues it blocks, except on a design issue, which kindling closes once its drafts are filed. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Closes #N` in place of `Refs #N` (except on a design issue, which keeps `Refs #N`) |
-| A design issue's pull request merged | File the drafts of the designer attempt that wrote the design, read every parent and link back, post the closing comment and close the issue; Action needed when a draft is refused or the drafts' comment is missing |
+| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and `Refs #N`: the merge closes no issue |
+| The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's drafts comment is missing |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
@@ -205,7 +221,7 @@ nothing and kindling puts it back.
 It is otherwise treated like any pull request: checked, reviewed, fixed and
 rebased. When it is approved, green and up to date, kindling takes it out of
 draft and posts one comment on it asking you to merge it with
-`gh pr merge <number> --repo <repository> --squash`; the merge closes the issue.
+`gh pr merge <number> --repo <repository> --squash`; kindling closes the issue after your merge, once its drafts are filed.
 A rebase posts nothing further, and a head the author changed is asked about
 again. To have it changed instead, comment on the pull request after that
 request: the head goes back to the author with your comment. Rebuild and
@@ -245,10 +261,11 @@ and an issue triage opened is not triaged itself.
 
 ### Filing
 
-Every issue kindling opens goes through one operation, triage's and the
-designer's included: the designer's drafts are filed after its design merges,
-with the design issue as their source. A
-draft has a title, a body in this repository's form, a kind (task, design,
+Every issue kindling opens goes through one operation, triage's, the
+designer's and the follow-ups' included. The designer's drafts are filed after its
+design merges, with the design issue as their source; the follow-ups of any other
+issue are filed after its pull request merges, with the pull request as their
+source. A draft has a title, a body in this repository's form, a kind (task, design,
 spike or epic), `area/*` labels, a parent, and what it waits on and what waits
 on it.
 
@@ -263,7 +280,7 @@ match shows as that comment on an issue the source now waits for. Issues under
 the draft's parent are compared first, and an epic is compared only with epics.
 
 A draft may name an open epic, or an earlier epic draft, as its parent. One that
-names none becomes a sub-issue of the source's parent when the source has one. An
+names none becomes a sub-issue of the parent of the issue being closed (the source for a design and triage, the issue the pull request closes for follow-ups) when it has one, and is never compared with that issue. An
 epic is filed with the issue type Epic. A filed issue that someone moved to
 another parent keeps it. Drafts are filed in order, then linked as blocked by what
 they wait on; no link is removed, and a link that would close a cycle makes the

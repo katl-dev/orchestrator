@@ -75,6 +75,9 @@ type Limits struct {
 	Triages int `toml:"triages"`
 	// FiledDrafts is the most drafts one filing may hold.
 	FiledDrafts int `toml:"filed_drafts"`
+	// AuthorFollowUps is the most follow-ups one implementer or fixer result may
+	// carry; zero allows none.
+	AuthorFollowUps int `toml:"author_followups"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -143,7 +146,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20},
+		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
 		Issues:       Issues{DesignLabel: "kind/design"},
 		StateDir:     "~/.local/share/kindling",
 	}
@@ -191,6 +194,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities) error {
 		if p == "" || strings.HasPrefix(p, ":") {
 			return fmt.Errorf("self.paths: %q is not a path", p)
 		}
+	}
+	if c.Limits.AuthorFollowUps < 0 {
+		return fmt.Errorf("limits.author_followups must not be negative")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")
