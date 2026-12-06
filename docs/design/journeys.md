@@ -16,7 +16,7 @@ A journey boots the branch in temporary VMs and uses it as a user would, to catc
 
 **Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms, the setup (one node or a cluster, starting config), steps as actions not commands, what the user should see, and two or three things to try that could go wrong. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
 
-**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so, enforced by a command allowlist ([runner.md](runner.md#the-journey-command-allowlist), on where it is enforced).
+**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so: its sandbox mounts no worktree, and the runner applies a command allowlist to every command it runs in a VM ([runner.md](runner.md#the-journey-command-allowlist)).
 
 **Result**: pass or fail per expected outcome, a list of surprises (command, observed, expected, severity), and the evidence path.
 
