@@ -27,6 +27,38 @@ jobs:
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
 
+  publish:
+    name: Publish control plane image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - run: nix build path:.#seter-control-plane-image --out-link "$RUNNER_TEMP/control-plane-image"
+      - name: Push the commit-tagged OCI image
+        shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          credentials=$(mktemp -d "$RUNNER_TEMP/ghcr.XXXXXX")
+          trap 'rm -rf "$credentials"' EXIT
+          printf '%s\n' "$GITHUB_TOKEN" |
+            skopeo login --authfile "$credentials/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GITHUB_TOKEN
+
+          # Reruns target the same full-SHA tag.
+          image="ghcr.io/katl-dev/seter-control-plane:${GITHUB_SHA}"
+          skopeo copy --preserve-digests --dest-authfile "$credentials/auth.json" --digestfile "$credentials/digest" \
+            "oci:$RUNNER_TEMP/control-plane-image:control-plane" "docker://$image"
+          printf 'Published %s at %s\n' "$image" "$(cat "$credentials/digest")"
+
   # The one check a ruleset requires, so adding a job never means editing it.
   result:
     name: CI

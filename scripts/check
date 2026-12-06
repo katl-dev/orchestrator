@@ -25,4 +25,30 @@ go vet ./...
 golangci-lint run ./...
 go test -race ./...
 
+# The closed check uses the prepared Go module cache and the release assembler.
+binary="$generated/seter-control-plane"
+layout="$generated/control-plane"
+architecture=$(go env GOARCH)
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$binary" ./cmd/seter-control-plane
+scripts/build-control-plane-image "$binary" "$architecture" "$layout"
+
+manifest=$(jq -er '.manifests[] | select(.annotations["org.opencontainers.image.ref.name"] == "control-plane") | .digest' "$layout/index.json")
+manifest="$layout/blobs/sha256/${manifest#sha256:}"
+config=$(jq -er '.config.digest' "$manifest")
+layer=$(jq -er '.layers | select(length == 1) | .[0].digest' "$manifest")
+jq -e --arg arch "$architecture" '
+  .os == "linux" and .architecture == $arch and
+  (.config |
+    .User == "65532:65532" and
+    .Entrypoint == ["/bin/seter-control-plane"] and (.Cmd // []) == [] and
+    .Env == ["TMPDIR=/data"] and (.Volumes | keys) == ["/data"] and
+    .Labels["org.opencontainers.image.source"] == "https://github.com/katl-dev/orchestrator")
+' "$layout/blobs/sha256/${config#sha256:}"
+
+layer="$layout/blobs/sha256/${layer#sha256:}"
+LC_ALL=C tar --list --verbose --numeric-owner --file="$layer" >"$generated/layer-files"
+grep -Eq '^-rwxr-xr-x +0/0 +[0-9]+ +[^ ]+ +[^ ]+ +bin/seter-control-plane$' "$generated/layer-files"
+grep -Eq '^drwxr-xr-x +65532/65532 +[0-9]+ +[^ ]+ +[^ ]+ +data/$' "$generated/layer-files"
+tar --extract --to-stdout --file="$layer" bin/seter-control-plane | cmp "$binary" -
+
 lychee --offline --include-fragments --no-progress README.md AGENTS.md docs

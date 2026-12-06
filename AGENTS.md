@@ -14,6 +14,8 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
+Build the control plane OCI layout with `nix build path:.#seter-control-plane-image`. The closed check, `nix develop path:. -c scripts/check`, builds the static binary and runs the same image assembler before inspecting the layout. Run the image with a read-only root filesystem and a writable mount at `/data` that grants UID and GID 65532 access to the database and SQLite sidecar files.
+
 The designs are held to the Documentation rules by `internal/designcheck`, a Go test that `scripts/check` runs with the other tests; `nix develop path:. -c go test ./internal/designcheck` runs it alone.
 
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.

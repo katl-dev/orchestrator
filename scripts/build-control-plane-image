@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 3 ]; then
+  echo "Usage: $0 <static-binary> <go-architecture> <new-oci-layout>" >&2
+  exit 2
+fi
+binary=$1
+architecture=$2
+layout=$3
+image="$layout:control-plane"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+install -d -m 0755 "$stage/root/bin" "$stage/root/data"
+install -m 0755 "$binary" "$stage/root/bin/seter-control-plane"
+
+# Set numeric owners in the archive so assembly needs no chown privileges.
+tar_options=(--format=ustar --sort=name --mtime=@0 --numeric-owner --directory="$stage/root" --file="$stage/rootfs.tar")
+tar "${tar_options[@]}" --create --owner=0 --group=0 bin
+tar "${tar_options[@]}" --append --owner=65532 --group=65532 data
+
+umoci init --layout "$layout"
+umoci new --image "$image"
+umoci raw add-layer --image "$image" --compress gzip --no-history "$stage/rootfs.tar"
+umoci config --image "$image" --no-history \
+  --created 1970-01-01T00:00:00Z --os linux --architecture "$architecture" \
+  --config.user 65532:65532 --config.entrypoint /bin/seter-control-plane \
+  --config.env TMPDIR=/data --config.volume /data \
+  --config.label org.opencontainers.image.source=https://github.com/katl-dev/orchestrator
+umoci gc --layout "$layout"
