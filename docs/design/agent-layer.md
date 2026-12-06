@@ -75,7 +75,7 @@ type Launch struct {
 }
 ```
 
-`Prepare` and `Decode` hold no process and no memory between calls. The runner persists the attempt's original `Spec.Resume` with its stream so it can replay both after a restart. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place.
+`Prepare` and `Decode` hold no process and no memory between calls. The runner persists the attempt's original `Spec.Resume` with its stream so it can replay both after a restart. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place. The runner filters no destination: it publishes the declared destinations for an operator who restricts where attempts connect, and checks the declared credentials' values against what it publishes ([runner.md](runner.md#network)).
 
 ### Events
 
@@ -246,5 +246,5 @@ One conformance suite runs against every adapter using recorded output streams a
 
 - Does the Agent Client Protocol carry effort, usage, resume and structured results well enough to replace the per-harness adapters?
 - Is the `ask` task kind (Decisions, triage) an attempt on a harness with tools disabled, or a separate adapter that makes a single model call? The interface allows either.
-- Does a harness need its sign-in credential readable inside the sandbox? If so, an agent can read the model credential, and principle 3 holds for GitHub but not for the model account. The north star now states this, and with the network in the attempt it is an accepted risk.
+- Can runners read plan usage reliably from each harness, or does the Budget controller rely on the list-price proxy plus a weekly manual calibration?
 - Which Codex setting turns provider-side web search on for one launch, and does a resumed launch honour it?

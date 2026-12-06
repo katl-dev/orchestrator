@@ -16,7 +16,7 @@ A journey boots the branch in temporary VMs and uses it as a user would, to catc
 
 **Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms, the setup (one node or a cluster, starting config), steps as actions not commands, what the user should see, and two or three things to try that could go wrong. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
 
-**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so, enforced by a command allowlist ([runner.md](runner.md), review finding 7, on where it is enforced).
+**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so, enforced by a command allowlist. The runner applies it: the agent reaches the VM only through the runner's `journey-exec`, which checks each command, runs it as the user and records it as evidence, and the allowlist comes from the journey configuration on the default branch, so a change cannot widen its own ([runner.md](runner.md#journey-commands)). The VM tooling must give guests no login without the runner's key.
 
 **Result**: pass or fail per expected outcome, a list of surprises (command, observed, expected, severity), and the evidence path.
 
@@ -34,4 +34,4 @@ A journey boots the branch in temporary VMs and uses it as a user would, to catc
 
 ## Open questions
 
-- Journey allowlist: proposed, the target repository maintains it, as the `tools` and `docs` that `journeys.up` returns. Does one list serve every journey, or does a spec narrow it?
+- Journey allowlist: proposed, the target repository maintains it, as the `tools` and `docs` that `journeys.up` returns. Does one list serve every journey, or does a spec narrow it, and which named sets, such as debugging tools, may a spec ask for? The list is the target repository's configuration on its default branch.

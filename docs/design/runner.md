@@ -68,36 +68,192 @@ This way spend goes on the work itself. What remains as overhead is each attempt
 ├── trusted/main/                    # read-only worktree at origin/main; the target's trusted commands run here
 ├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
 ├── work/wi-<n>/                     # one per work item
-│   ├── src/                         # git worktree on the branch
+│   ├── src/                         # git worktree on the branch; its metadata stays in the mirror
 │   ├── job.json                     # current lease and job spec
-│   ├── reports/                     # check results, failure reports, bundles
+│   ├── reports/                     # check results, failure reports, bundles; written by the runner
+│   │   ├── out/<attempt>/           # the one folder an attempt writes; only declared files are read
+│   │   └── check/<run>/             # the one folder a check writes
+│   ├── session/<harness>/           # this work item's harness sessions
+│   ├── cache/agent/                 # written by this work item's attempts only
+│   ├── cache/check/                 # written by this work item's fetch and checks only
 │   └── context-pack.json            # files, dependencies, commands for the worker
 ├── review/<pr>-<sha>/               # shared read-only worktree per PR head
 ├── env/<tree>                       # Nix profile per realised shell, a GC root for its environment output
 └── state/runner.db                  # leases, attempts, session index, worktree index
-~/.cache/seter-runner/<identity>/    # the target's shared build cache per environment identity (for katl: Go, mkosi, VM images); safe to delete
+~/.cache/seter-runner/<identity>/    # the target's shared build cache per environment identity (for katl: Go, mkosi, VM images); written by trusted builds only; safe to delete
 ```
 
-- Workers launch in `roles/<harness>/<role>/` with the worktree made available as an extra directory, so the launch folder and instructions match across attempts and the startup prefix is shared. Sessions collect per role, and a resume starts from the same folder.
+- Workers launch in `roles/<harness>/<role>/` with the worktree made available as an extra directory, so the launch folder and instructions match across attempts and the startup prefix is shared. Sessions are kept per work item, so no attempt reads another work item's transcripts, and a resume starts from the same launch folder.
 - The runner owns the lifecycle: fetches the mirror, creates or rebuilds worktrees from the pushed branch, locks one active attempt per work item, releases everything a work item owns when it closes ([Disk lifecycle](#disk-lifecycle)), and runs the target's `journeys.clean` from `trusted/main` ([target-repository.md](target-repository.md#journeys)). Workers never create or delete worktrees.
 - When the role instructions change on main, the runner has each adapter regenerate its role folders: one prefix rewrite per role, instead of every agent reading AGENTS.md and the 23 KB README.
 
-**Supervision.** The runner is the `seter-runner` command, run by the user systemd unit `seter-runner.service` ([human-interface.md](human-interface.md#commands)). Each attempt runs as its own transient systemd unit, started with `systemd-run --user` and named `seter-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
+**Supervision.** The runner is the `seter-runner` command, run by the system unit `seter-runner.service` ([human-interface.md](human-interface.md#commands)). Each attempt runs as its own transient systemd unit, named `seter-attempt-<id>`, not as a child of the runner. The unit belongs to systemd, so a runner restart or upgrade does not kill running agents.
 
-- On start, the runner lists `seter-attempt-*` units and adopts them, then renews their leases before they expire.
-- Output goes to files in the work item's `reports/` (the harness's raw stream and logs), not to a pipe, so the restarted runner picks up where it left off.
+- The runner runs as a system service under its own system user, and starts attempts and checks as transient units in that user's service manager (`systemd-run --user` against it), each in a slice named for what it runs ([Where attempts run](#where-attempts-run)). Everything that runs agent-written code is then in one predictable part of the cgroup tree, and the runner is not.
+- On start, the runner lists its `seter-attempt-*`, `seter-fetch-*` and `seter-check-*` units and adopts them, then renews their leases before they expire.
+- Output goes to files in the work item's `reports/` (the harness's raw stream and logs), not to a pipe, so the restarted runner picks up where it left off. The unit opens those files, and the attempt cannot write them ([The agent sandbox](#the-agent-sandbox)).
 - Units carry resource limits (`CPUQuota`, `MemoryMax`, `TasksMax`) and a runtime limit, so one attempt cannot starve the machine or the other slots.
-- Lingering is enabled for the runner's user, so units survive logout.
+- Lingering is enabled for the runner's user, so its manager runs from boot and units survive logout.
 
-**Sandbox.** Inside the unit, the agent runs under `bwrap` (or `unshare` namespaces), so the boundary is enforced by the kernel, not by instructions or hooks:
+**Sandbox.** Inside the unit, the agent runs under `bwrap`, so the boundary is enforced by the kernel and not by instructions or hooks. What an attempt and a check can see, write and reach, who restricts an attempt's network, and how a journey reaches its VM are in [Sandboxes](#sandboxes).
 
-- Read-write: the work item's worktree, its `reports/`, the role folder and the agent's session directory.
-- Read-only: the closure of the environment the commit declares, at the fixed paths of [Hermetic environment](#turning-it-into-a-sandbox), and the mirror. The host system is not visible. Build caches are the work item's own, read-write ([Disk lifecycle](#disk-lifecycle)).
-- Not visible: the runner's state and credentials, other work items, `trusted/main` write access, the rest of the home directory.
-- Network: an attempt of a role that writes a change has the network, by principle 10 of the north star ([delivery.md](delivery.md#equipped-attempts)). The check sandbox has none. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane, and no credential for either is inside it.
-- Journeys: the runner boots VMs outside the sandbox and gives the agent only a user shell into them, so the agent never needs `/dev/kvm` or root.
+## Sandboxes
 
-Harness hooks may still block banned commands as a convenience where a harness has them; the sandbox is what makes the agent boundary hold even when an agent ignores its instructions, and it is the only enforcement the design relies on.
+Journeys: the runner boots VMs outside the sandbox and gives the agent only a user shell into them, so the agent never needs `/dev/kvm` or root. Git pushes and GitHub calls happen outside the sandbox, in the runner and control plane, and no credential for either is inside it.
+
+Status of this section: the boundaries are decided by the maintainer ([delivery.md](delivery.md#equipped-attempts), from [#75](https://github.com/katl-dev/orchestrator/pull/75)): an attempt that writes a change has the network and runs its own focused tests, no attempt holds authority, and checks are offline. Everything below is proposed, and none of it has been tried on a runner. Each claim marked *untested* is one the implementation ([#30](https://github.com/katl-dev/orchestrator/issues/30)) tests before anything relies on it.
+
+**Requirement.** Whatever runs agent-written code (an attempt, the runner's fetch, a check) runs where the kernel keeps it from three things: authority, meaning any credential, socket or local service that acts on the target repository, the control plane or the runner; the runner's state and other work items; and anything that a check or a trusted build later reads. Inside those limits an attempt is equipped to finish (principle 10) and a check is closed and gives the same result on every runner (principle 9).
+
+One builder makes two profiles, the agent sandbox and the check sandbox. Both run `bwrap` inside a transient unit, start from the environment the commit declares ([Hermetic environment](#hermetic-environment)) with the same fixed paths, user, hostname and variables, have their own PID, IPC, UTS and mount namespaces and a `/tmp` private to the unit, and see the Nix store read-only with no socket to the Nix daemon. The store is safe to share because the daemon builds every derivation in its own sandbox and checks fixed outputs against their hashes, and an attempt cannot ask it for anything.
+
+### The agent sandbox
+
+| | Agent sandbox | Check sandbox |
+| --- | --- | --- |
+| The work item's worktree | Read-write for a role whose template writes a change, read-only otherwise | Read-write |
+| Output | `reports/out/<attempt>/`, read-write: the one folder where it writes declared result files | `reports/check/<run>/`, read-write, for the check's own report |
+| Caches | The work item's agent cache, read-write ([Caches](#caches)) | The work item's check cache, read-write |
+| Launch folder of its role | Read-only. The adapter writes it, outside any attempt | None |
+| Harness session | The work item's session directory for its harness, read-write, so a resume works and no attempt reads or edits another work item's transcripts | None |
+| Model sign-in | The credential paths the adapter declares ([agent-layer.md](agent-layer.md#interface)), writable where the harness refreshes in place. The Investigator also gets the other harnesses' and the scratch tokens ([issues.md](issues.md#what-this-accepts)) | None |
+| Runner sockets | The tracker tools, and for a journey the VM command, each a Unix socket at a fixed path served by the runner for this attempt alone | None |
+| The mirror | Read-only | None |
+| Network | Its own network namespace with outbound connections through user-mode networking ([Network](#network)) | Its own network namespace with only its own loopback |
+| Never visible | The runner's state, `job.json` and `reports/` beyond its own folder; other work items and their sessions; the shared cache; `trusted/main`; any GitHub credential; the rest of the runner user's home; the host's `/etc` beyond the CA bundle and the runner's fixed `resolv.conf` and `hosts`; `/run`, so no D-Bus, agent or container socket; `/dev/kvm` and the hypervisor's sockets | The same, and also every sign-in, session and runner socket |
+
+The reports folder is closed to the attempt because the runner rereads the raw stream after a restart to price usage and decode the result. An attempt that could write it could forge its own usage, which is the one thing a spend cap must not depend on. Of the output folder the runner reads only the file names the role template declares ([delivery.md](delivery.md#review-findings), finding 3), as described under [What the runner does on the host](#what-the-runner-does-on-the-host).
+
+The unit also refuses `AF_VSOCK` sockets with `RestrictAddressFamilies=`, so a guest VM cannot be reached around the network namespace. A per-user manager enforces this through seccomp, because `NoNewPrivileges=` is implied there (*untested*).
+
+Runner commands an agent calls, such as the bridge from the harness's MCP client to the tracker socket and the journey command, are the runner's own static executables mounted read-only at a fixed path on `PATH`. They are not tools of the target repository, so they do not come from the commit's environment, and they carry no credential: the runner tells attempts apart by the socket a request arrives on.
+
+### Caches
+
+A cache that an agent wrote cannot be trusted by anything else. `go test` keeps test results in the build cache, so an entry written inside an attempt can make a failing test report a pass, and an image or module cache can be filled the same way. A check that read it would depend on what the agent did in its turn, not on the commit. So each cache has exactly one kind of writer:
+
+| Cache | Written by | Read by |
+| --- | --- | --- |
+| Shared, per environment identity | Builds from `trusted/main` only, in a sandbox that mounts no work item | Trusted builds, and the seeds of the two below |
+| The work item's check cache | The runner's fetch and the checks of that work item | Those alone |
+| The work item's agent cache | That work item's attempts | Those alone |
+
+Both caches of a work item are seeded from the shared one by a reflink clone when the work item is first prepared ([Disk lifecycle](#disk-lifecycle)), so each starts warm and costs no space until written. The cost is building twice: what the agent compiled in its turn the check compiles again into its own cache. That is the price of a check that does not depend on the turn, and it costs wall time on the runner, not tokens.
+
+Kindling has one cache that attempts and checks share, the gap [#75](https://github.com/katl-dev/orchestrator/pull/75) recorded.
+
+### The check sandbox
+
+The runner's checks, gates and its fetch run commands of the target repository on agent-written code. They run from the trusted configuration on the default branch ([control-plane.md](control-plane.md#review-findings), proposal 3), each as its own unit, `seter-fetch-<id>` or `seter-check-<id>`, never as a child of the runner and never with the runner's access.
+
+- **Fetch** runs the repository's refresh command on what the worktree declares, before each check ([finding 8](#8-an-attempt-cannot-add-a-tool-or-a-dependency)). It needs the network, so it uses the agent profile with no sign-in, no session, no runner socket, the worktree read-only and the check cache writable. It runs in the authoring roles' slice, since it reaches the network on agent-written declarations as they do.
+- **Checks and gates** use the check profile: no network, no credential, no harness session and no runner socket, with the worktree and the check cache writable. What they need from the network is in the check cache already, put there by the fetch from what the commit declares.
+
+### What the runner does on the host
+
+The runner and the control plane hold the authority, so the runner touches agent-written files outside a sandbox in these ways only, each of which reads them as data. The harness's output stream, which the adapter decodes, and the check reports, which are parsed against the orchestrator's schemas, are read the same way.
+
+- **Git.** The runner keeps each worktree's repository metadata outside the worktree and names it on every call (`--git-dir` and `--work-tree`), with system and global configuration off, hooks off and `core.fsmonitor` off. It never lets git discover a repository from the worktree, because an agent can replace the worktree's `.git` with a repository of its own whose configuration names a command (`core.fsmonitor`, a diff or filter driver), which git would run as the runner ([finding 9](#9-the-runner-runs-git-in-a-worktree-the-agent-can-write)).
+- **Nix evaluation** of the work item's flake, which [Hermetic environment](#hermetic-environment) accepts, with configuration from the flake refused (`accept-flake-config` off).
+- **Declared files.** A result file is read beneath the attempt's output folder without following a symbolic link, only when it is a regular file with a declared name, and up to its cap. Otherwise a link named `plan.md` pointing at a sign-in on the host would be read by the runner and posted.
+
+Every other command on a worktree, the context pack's included, runs in the check sandbox.
+
+### Network
+
+**Proposed decision.** The orchestrator restricts no destination, for authoring and judging roles alike. Limiting where an attempt can connect is the operator's job, with tooling they already have; the runner builds no filtering proxy and filters no traffic. The runner provides three things for it:
+
+1. **The machine's own endpoints are not shared.** Each attempt gets its own network namespace, connected outwards by `pasta`, the unprivileged user-mode networking of the passt project that rootless Podman uses. Every port forward is off and no address maps to the host's loopback (`-t none -u none -T none -U none --no-map-gw`), so the attempt has its own loopback and its own abstract Unix sockets and reaches nothing local to the host. DNS goes to a fixed address that `pasta` forwards to the host's resolver (`--dns-forward`), named in the `resolv.conf` the runner mounts (*untested*, as is running `bwrap` inside the namespace `pasta` makes).
+2. **A place for the operator's rule.** Attempts and checks run under the runner user's manager in slices with fixed names, and the runner runs outside them ([Where attempts run](#where-attempts-run)).
+3. **What the harnesses need.** The runner prints the destinations that each configured harness declares in `Launch.Needs`, so an operator who allows only some destinations knows what an attempt cannot work without.
+
+The first is the runner's because it is about authority and not about destinations. With the host's network namespace shared, as kindling shares it, an attempt reaches every service listening on the host's loopback and every abstract Unix socket, and some of those trust any local caller or any caller with the same user ID: an X server that admits local connections by user, a `kubectl proxy` or port-forward to the cluster that runs the control plane, a browser's debugging port. An IP rule cannot reach an abstract socket, which belongs to the network namespace and has no address. A separate namespace closes all of these at once and needs no privilege. The connections `pasta` makes for the attempt are its own sockets in the host's namespace, made from inside the attempt's unit, so an operator's rule on that unit's slice still applies to them.
+
+**Judging roles** (the reviewers, the scout, the architecture reviewer, the re-checker and the triager), and the other roles whose template leaves the web tools off (the journey roles and Decisions), have the same network as authoring roles, with their harness's web tools off.
+
+- A judge needs the model API, which is a host name behind addresses that a content network shares with others. Narrowing a judge to it takes a proxy that reads host names, which is the mechanism the maintainer rejected for authoring roles and spikes as one to keep right for a boundary that side channels cross.
+- What a steered author can pass to a judge is the diff and its result, which reach the judge whatever its network.
+- A judge holds the same authority as any attempt, which is none.
+
+"No web tools" is therefore a launch setting that keeps the harness's provider-side search and fetch off ([delivery.md](delivery.md#equipped-attempts)). A judge's shell can still fetch a page, and the designs do not call that contained. The runner keeps judging attempts in their own slice, so an operator who wants them narrower can do it there without a change here.
+
+| Considered | Outcome |
+| --- | --- |
+| Share the host's network namespace and leave everything to the operator | Kindling does this. Rejected for the runner: local services that trust local callers become authority an attempt holds, and no IP rule reaches abstract sockets |
+| Its own namespace with user-mode networking that filters nothing, and destinations left to the operator | Chosen |
+| A filtering proxy with a list of allowed hosts, for every role or for judges only | Rejected, as for authoring roles and spikes ([delivery.md](delivery.md#equipped-attempts), [issues.md](issues.md#what-this-accepts)) |
+| Judges with no network, and the model API reached through a forwarder the runner serves | A proxy for one host, with the same cost, and every harness's refresh and telemetry hosts to keep in step. Rejected |
+| A VM per attempt | Rejected with spikes as the cost of full containment. An operator may still run the whole runner in one |
+
+### Where attempts run
+
+The runner runs as a system service, `seter-runner.service`, under its own system user. Attempts, fetches and checks are transient units in that user's manager:
+
+```
+user.slice/user-<uid>.slice/user@<uid>.service/   # the runner user's manager; the runner is not in it
+└── seter.slice
+    ├── seter-attempts.slice
+    │   ├── seter-attempts-author.slice            # roles whose template turns web tools on, and the fetch
+    │   │   ├── seter-attempt-<id>.service
+    │   │   └── seter-fetch-<id>.service
+    │   └── seter-attempts-judge.slice             # every other role
+    │       └── seter-attempt-<id>.service
+    └── seter-checks.slice
+        └── seter-check-<id>.service
+```
+
+The role template's web setting ([roles.md](roles.md)) is the one owner of which slice an attempt joins, so no second list of judging roles exists. The runner starts the slices when it starts and never stops them, so their cgroups exist for as long as the manager runs, which a rule that names a cgroup by path needs. A user of its own also keeps the maintainer's session away from attempts on a laptop: their files, their agent and bus sockets, and any local service that admits callers by user ID. The maintainer signs each harness in once as that user, outside any attempt.
+
+### What an operator can put there
+
+| Mechanism | Reaches | Enforced | Notes |
+| --- | --- | --- | --- |
+| `IPAddressDeny=` and `IPAddressAllow=` in a drop-in for `user-<uid>.slice`, in the system manager | Every attempt, fetch and check, and never the runner | Yes: the system manager attaches a cgroup BPF filter there, and settings on a slice combine with those of the units below it (*untested* that it holds for the user manager's delegated subtree) | Allow `localhost`. The filter sees every socket in the cgroup, including the loopback inside an attempt's or a check's own namespace, which tests use. The host's loopback is out of an attempt's reach anyway |
+| The same settings in a drop-in for one of the runner user's slices, such as `seter-attempts-judge.slice` | Nothing | No. A per-user manager cannot attach BPF programs, and the kernel's maintainers declined to let it ([sys_bpf() access control via /dev/bpf](https://lore.kernel.org/bpf/514D5453-0AEE-420F-AEB6-3F4F58C62E7E@fb.com/t/)). systemd documents the neighbouring IP accounting and `NFTSet=` as system-only | Use one of the two rows below |
+| An nftables rule in the output chain matching `socket cgroupv2 level 6 "user.slice/user-<uid>.slice/user@<uid>.service/seter.slice/seter-attempts.slice/seter-attempts-judge.slice"`, or `level 5` for every attempt | One slice of attempts | Yes, from root, for every connection that leaves the host's namespace, which with `pasta` is all of an attempt's traffic | nftables resolves the path when the rule is loaded, so the rule is loaded after the runner has started and again after its manager restarts (*untested*). It never sees an attempt's own loopback |
+| `NFTSet=` on `user@<uid>.service`, with nftables rules matching that set | Every attempt, fetch and check | Yes: a system unit, from systemd 255. systemd adds the cgroup to the set when the unit starts, which removes the ordering problem of the row above (*untested*) | The alternative to the first row for every attempt at once, when the operator writes nftables rules rather than systemd settings |
+| `PrivateNetwork=` or `RestrictAddressFamilies=` | The unit the runner sets them on | Yes in user units, through a user namespace or seccomp | All or nothing for a whole address family. The runner already applies what it needs of these itself |
+| A VM or a separate host for the runner, with a firewall at its edge | The runner and its attempts together | Yes | The runner's own destinations (GitHub, the control plane, Nix and module caches) must stay open, and attempts reach them too, which holds no authority because no attempt has a credential for them |
+
+What an operator writing a rule needs to know:
+
+- **DNS.** An attempt's queries leave through `pasta`, from the attempt's unit, to the host's first resolver. When that is a stub on loopback, such as systemd-resolved's `127.0.0.53`, a rule that denies loopback breaks DNS. When it is the router, a rule that denies the private ranges (RFC 1918, and IPv6 link-local for a resolver advertised that way) breaks DNS. Allow the resolver's address explicitly.
+- **Localhost and abstract sockets** are the attempt's own, as above. Kindling's attempts share the host's: on a machine that runs kindling, every service on the host's loopback and every abstract Unix socket is within an attempt's reach, and no rule above changes that.
+- **Journey VMs** are addresses on the host, and an attempt can reach them unless a rule denies their network. The journey allowlist does not depend on such a rule ([Journey commands](#journey-commands)).
+- **Nothing here has been tried on a runner.** The rows marked *untested*, the levels in the nftables path, and the behaviour of each harness behind `pasta` are what [#30](https://github.com/katl-dev/orchestrator/issues/30) establishes, and this section is corrected with what it finds.
+
+### The model credential in public text
+
+An attempt can read its harness's sign-in and has the network, so a steered agent can send the sign-in anywhere. That is accepted ([delivery.md](delivery.md#equipped-attempts)): it acts on the model account alone and is revoked by signing in again. Public text adds nothing to that risk for an agent that means to leak, which needs no commit to do it. What public text adds is the accident: an agent that prints its environment while debugging and quotes it in a summary, or writes a fixture from a file it found. Once posted the value is public, and it is kept in a repository's history.
+
+**Proposed.** The runner refuses to publish text that contains the exact value of any credential it exposes to an attempt. It is the one owner of the check because every public text from an attempt leaves through it, and because the control plane never holds a model credential to compare against.
+
+- **What is secret.** From each credential path an adapter declares, and from the scratch tokens, the runner takes every JSON string value of at least 20 characters, or each whitespace-separated token of at least 20 characters in a file that is not JSON. It reads them when the attempt starts and when it ends, and keeps every value it saw until the attempt's output has left, so a token refreshed during the attempt is still found. No harness's file format is read for this.
+- **Forms.** The value as it is, in base64 (standard and URL alphabets, at each of the three alignments), in hexadecimal and percent-encoded.
+- **Where.** Every push, which means each new commit's message and the blobs it adds, attempt refs and kept work included. Every result field and declared file before it is reported. Everything else the runner sends off the machine: events, logs, check reports and journey evidence.
+- **On a match in a commit, a result field or a file**, nothing is rewritten. The attempt ends `failed` with the reason `credential`. None of its output is pushed or reported, its worktree changes and kept work are discarded, and the next attempt starts fresh from the branch without resuming the session. A second such end on the same work item makes it Action needed ([issues.md](issues.md#action-needed)), because something in its inputs keeps leading there and only the maintainer can sign in again.
+- **On a match in the runner's own text** (logs, events, check reports, evidence) the value is replaced by a marker that names the harness, since that text is a record the runner needs and it is not public until something posts it.
+
+This does not find a value that was transformed in any other way, and it does not stop a deliberate leak. GitHub's secret scanning push protection stays on and is never bypassed, as a second check that is not relied on: it recognises only the formats that its partners register, which need not include a subscription's sign-in.
+
+| Considered | Outcome |
+| --- | --- |
+| Accept it with the leak through the network | Rejected: an accident needs no steering and is the likelier way a sign-in reaches public text, and it is cheap to stop |
+| Rely on push protection | Rejected as the only check, for the reason above |
+| A rule in the instructions, or a model that reads outbound text | Rejected: a boundary held by instructions |
+| Keep the sign-in out of the sandbox, behind a proxy that adds it to requests | Rejected: a proxy, and each harness refreshes its sign-in in its own process |
+| An exact-value check in the runner on everything it sends off the machine | Chosen |
+
+### Journey commands
+
+The journey runner role uses the product as a user with a command allowlist ([journeys.md](journeys.md)). Today a harness hook enforces it, which holds only on that harness and only while the hook does. **Proposed.** The runner is the only way into the VM, and it applies the allowlist.
+
+- The runner boots the VMs outside any sandbox, with the target repository's tooling, and holds the login to each guest's user account. The journey attempt holds no credential for a guest. It gets no worktree, no `/dev/kvm`, no hypervisor socket or console and no `AF_VSOCK`, only the user documentation the journey configuration names, mounted read-only.
+- The agent runs `journey-exec [--vm <name>] -- <command> <args>`. The command sends the argument list over the attempt's journey socket. The runner checks the command name against the allowlist, runs the arguments as the guest's user with no terminal and no shell between them, under a time limit and an output cap, and returns the output and exit status. Pipes and filters run in the attempt's own sandbox on what comes back.
+- The runner appends every request to the evidence record, refused ones included, with its arguments, output, exit status and time. The record and the restriction are one chokepoint, and the runner replays a surprise through the same path without a model.
+- The allowlist comes from the journey configuration on the default branch ([control-plane.md](control-plane.md#review-findings), proposal 3), never from the work item's commit, so a change cannot widen what its own journey may run. A journey spec may name only sets that configuration defines, such as a debugging set.
+
+This holds without a route rule. An attempt can reach a guest's addresses through `pasta`, so the target repository's VM tooling must give guests no login without the runner's key and no service that acts without credentials on an address the host can reach. That is a condition of the contract, not code here. What an allowed command can do inside the guest, such as a tool with its own way to run a shell, is the allowlist's content and the target repository's concern; the runner guarantees only that every command from the agent passes the check and the record. Harness hooks may still refuse commands as a convenience where a harness has them, and nothing relies on them.
 
 ## Hermetic environment
 
@@ -125,6 +281,8 @@ Status of this section: the requirement is decided ([north star](../north-star.m
 | The target's Nix flake development shell, evaluated at the commit, its closure mounted read-only, its store path as the identity | Chosen. Nix gives a content-derived identity for a toolchain and builds it in its own sandbox, and the shell is the declaration the target already maintains. |
 
 ### Naming the environment
+
+**Identity.** The environment's store path is its identity. It is recorded on every Attempt and in every check report, together with the commit, so two results can be compared only when both match. The runner then needs little itself: Nix, systemd, bubblewrap, `pasta` ([Network](#network)), the harness sign-ins and, for VM work, KVM.
 
 The target configuration names the shell, and the commit declares it ([target-repository.md](target-repository.md#the-file)):
 
@@ -251,7 +409,7 @@ Status of this section: proposed.
 
 **Disk pressure.** The runner reports free space and usage per owner in its heartbeat. Below a low watermark it stops advertising `mkosi` and `vm` capacity, so no new large work lands on it, and evicts in this order: caches by least recent use, review worktrees, then build outputs (`_build`) of work items with no running attempt. It never deletes a work item's worktree while the item is open. The source is small, and a worktree with unpushed commits would lose work. If the runner is still below the watermark after eviction, it reports `disk-pressure` and the orchestrator stops leasing to it.
 
-**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds later read (review finding 3), so each work item gets its own cache, mounted at `/cache` and seeded from the shared cache of its environment identity ([Hermetic environment](#identity-and-caches)) by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
+**Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds or checks later read ([Caches](#caches)), so each work item gets two caches, one its attempts write and one its fetch and checks write, each seeded from the shared cache of its environment identity ([Hermetic environment](#identity-and-caches)) by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere both start empty, as a work item does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
 
@@ -318,12 +476,12 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 
 ## Credentials and isolation
 
-- Harness sign-ins stay on the runners. The orchestrator never holds them and never sees prompts beyond the brief it wrote.
+- Harness sign-ins stay on the runners, under the runner's own user. The orchestrator never holds them and never sees prompts beyond the brief it wrote. An attempt reads its own harness's sign-in, and the runner keeps it out of public text ([The model credential in public text](#the-model-credential-in-public-text)).
 - GitHub: a GitHub App for the orchestrator (issues, PRs, labels, webhooks, moving branches); runners push with a short-lived token of a second App that a ruleset confines to attempt refs, and hold no standing GitHub credential ([Pushes and fencing](#pushes-and-fencing)).
 - Release tags and publication stay with the target's Release action, which the Release controller drives on recorded evidence ([releases.md](releases.md#candidates-and-the-final)). No worker can publish.
 - Secret scanning push protection is never bypassed; a worker that hits it stops and reports.
 
-**Isolation.** Workers get no `sudo` and run no clean-up; the target repository's commands run in the sandbox profiles of [target-repository.md](target-repository.md#how-a-command-runs), and VM clean-up runs only through `journeys.clean` from the trusted checkout. The runner enforces the boundary with a bwrap sandbox per attempt.
+**Isolation.** Workers get no `sudo` and run no clean-up; the target repository's commands run in the sandbox profiles of [target-repository.md](target-repository.md#how-a-command-runs), and VM clean-up runs only through `journeys.clean` from the trusted checkout. The runner enforces the boundary with the agent and check sandboxes ([Sandboxes](#sandboxes)), and none of it rests on a rule the agent is told.
 
 ## Open questions
 
@@ -331,10 +489,12 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 - What are the cache limit and the low watermark, and are they per runner or a share of the filesystem?
 - Are runners ever pods? The design assumes local machines, and the home cluster has no sandboxed runtime ([deployment.md](deployment.md)).
 - [Pushes and fencing](#pushes-and-fencing) assumes three GitHub behaviours that no experiment has confirmed: that an installation token may push a ref outside `refs/heads` and `refs/tags` and that such a push starts no workflow; that `updateRefs` moves a branch to a commit reachable only from such a ref; and that a branch the orchestrator App moves this way runs the pull request's workflows as a push would. The first has a fallback in that section; the others have none, and are checked on a private repository with both Apps installed before the runner pushes.
+- Does each harness work behind `pasta`, inside a `bwrap` sandbox nested in its namespace, and does an IP filter on `user-<uid>.slice` reach the user manager's delegated subtree? [#30](https://github.com/katl-dev/orchestrator/issues/30) tries both, and [What an operator can put there](#what-an-operator-can-put-there) is corrected from what it finds.
+- How does each harness refresh a sign-in that sandboxes of several work items share, when each work item has its own session directory? This is the refresh question of [finding 5](#5-the-model-credential-is-inside-the-sandbox), and its answer decides whether the credential is mounted as one file or as a directory.
 
 ## Review findings
 
-Each finding is a problem found in review, followed by a proposed resolution. Unless a finding says it was taken up, its proposal is not yet agreed and is not reflected in the text above.
+Each finding is a problem found in review, followed by a proposed resolution. Unless a finding is marked resolved, its proposal is not yet agreed and is not reflected in the text above. A resolved finding's resolution is itself proposed, as the text above is.
 
 ### 1. A runner whose lease has expired can still write to the branch
 
@@ -358,17 +518,23 @@ The runner runs the checks on code the agent just wrote, with the runner's own a
 
 **Proposed.** Checks run in a second sandbox profile: the worktree and a build cache writable, no network, no credentials and no harness session. The agent's own focused runs happen in its own sandbox through the focused check, which is the target repository's quiet check command ([target-repository.md](target-repository.md#the-focused-check)) and no client of the runner; an earlier form of this proposal ran them in the check sandbox through a socket, which an agent that may run its own code no longer needs. Their result is never evidence ([delivery.md](delivery.md#the-inner-loop)). Agent-written code must not write a build cache that trusted builds later read, so each work item writes to its own cache layered over a shared read-only one.
 
+**Resolved** in [The check sandbox](#the-check-sandbox) and [Caches](#caches), which are part of the text above. Each work item has a check cache that only its fetch and checks write and an agent cache that only its attempts write, both seeded from the shared cache that only trusted builds write, so a check does not read what an agent wrote either.
+
 ### 4. bubblewrap cannot restrict the network to one destination
 
 A network namespace is all or nothing, so "only the model API" needs a mechanism the design does not mention, and builds need their downloads done before the network is cut.
 
 **Withdrawn for authoring roles.** The proposal was a forward proxy that allows only the hosts the adapter declares. The maintainer has decided that every role that writes a change has the whole network ([delivery.md](delivery.md#equipped-attempts)), so those attempts share the host's network and no proxy is built for them. For the judging roles, which need only the model API, the proxy remains possible and is an open question of the sandbox design ([#18](https://github.com/katl-dev/orchestrator/issues/18)). Checks have no network at all, and the runner fetches what the commit declares before each one.
 
+**Resolved** in [Network](#network), which is part of the text above. No proxy is built for judging roles either: they have the same network as authoring roles with their web tools off, an operator restricts destinations for any slice of attempts, and the runner gives each attempt its own network namespace so that nothing local to the host is shared with it.
+
 ### 5. The model credential is inside the sandbox
 
 A harness signed in with a subscription reads its credential from disk, so the agent can read it too, while the design says agents hold no credentials.
 
 **Proposed.** Accept it as a stated exception and bound it. Principle 3 is about authority over the repository and the control plane, and the north star should say so and name the model credential as the exception. The adapter declares the credential path and the sandbox exposes only that path. With the network in the attempt nothing confines where it could be sent, which the north star lists as an accepted risk: it acts on the model account alone and is revoked by signing in again. Each adapter's issue must also establish how its harness refreshes a sign-in when several sandboxes share it.
+
+**Resolved** in [Sandboxes](#sandboxes), which is part of the text above, except for the refresh, which stays an [open question](#open-questions). Principle 3 of the north star names the sign-in as readable, the sandbox exposes only the declared paths, and the runner refuses to publish text that contains a credential's value ([The model credential in public text](#the-model-credential-in-public-text)).
 
 ### 6. An attempt holds its `agent` slot while the runner checks
 
@@ -424,10 +590,18 @@ That is an instruction-level control on one harness.
 
 **Proposed.** The agent's sandbox has no route to the VM. The runner provides one command that runs a single command in the VM as the user, and that command applies the allowlist and writes the evidence record. The allowlist is the `tools` list and the way into a VM is the `exec` prefix that the target's `journeys.up` returns ([target-repository.md](target-repository.md#journeys)). The restriction and the recording then share one chokepoint that no harness can bypass.
 
+**Resolved** in [Journey commands](#journey-commands), which is part of the text above, with one correction. An attempt that has the network can have a route to the VM, so what keeps it out is that only the runner holds the guest's login.
+
 ### 8. An attempt cannot add a tool or a dependency
 
 Dependencies are fetched and the environment is evaluated in Prepare, from the commit the attempt starts at. An attempt whose change needs a new module or tool therefore cannot obtain it: the agent has no network and the checks run in the old environment. kindling's first attempt at katl-dev/orchestrator#70 ended with a question to the maintainer for this reason.
 
 **Proposed.** The agent has the network ([delivery.md](delivery.md#equipped-attempts)) and adds a module itself with the repository's own tool, which records it in the repository's module files. After each agent turn and before Check the runner re-evaluates the environment from the worktree and fetches what the worktree declares, with the target repository's command, as kindling does with its `refresh` command. A tool is added to the environment's declaration by the turn, which then ends with an `environment` need naming the commands it expects; the runner reloads, verifies them and resumes the session, at the cost of no check, commit or round ([issues.md](issues.md#the-environment-need)). There is no preflight, no list of modules for the runner to fetch, and no command inside the sandbox that makes the runner act while the agent waits.
 
-The fetch runs on agent-written declarations with network and holds no credential. It needs no tighter containment than the attempt had, which ran its own code with the same network. What it must not do is write a cache that trusted builds read, so it sees only the worktree and the work item's own cache ([Disk lifecycle](#disk-lifecycle)).
+The fetch runs on agent-written declarations with network and holds no credential. It needs no tighter containment than the attempt had, which ran its own code with the same network. What it must not do is write a cache that trusted builds read, so it sees only the worktree and the work item's check cache ([The check sandbox](#the-check-sandbox)), which no agent writes.
+
+### 9. The runner runs git in a worktree the agent can write
+
+An attempt writes its worktree, including the `.git` entry at its root. Kindling runs git there by discovery (`git -C <worktree>`, `kindling/internal/control/workspace.go`), with hooks off but with the repository's configuration otherwise read. An agent that replaces `.git` with a repository of its own, whose configuration sets `core.fsmonitor` or a diff or filter driver to a command, has that command run by kindling, outside the sandbox, as the maintainer, with their `gh` sign-in. That is authority, and the sandbox does not stop it, because it is the runner that runs the command. Nothing observed this; it was found while designing the sandboxes for [#18](https://github.com/katl-dev/orchestrator/issues/18).
+
+**Resolved** in [What the runner does on the host](#what-the-runner-does-on-the-host), which is part of the text above: the runner names the repository's metadata on every git call and never discovers it from the worktree, and turns off system and global configuration, hooks and `core.fsmonitor`. Kindling does not do this yet, and the change it needs is a follow-up task.
