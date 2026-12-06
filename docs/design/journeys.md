@@ -16,7 +16,7 @@ A journey boots the branch in temporary VMs and uses it as a user would, to catc
 
 **Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms, the setup (one node or a cluster, starting config), steps as actions not commands, what the user should see, and two or three things to try that could go wrong. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
 
-**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so, enforced by a command allowlist ([runner.md](runner.md), review finding 7, on where it is enforced).
+**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs, as the target's `journeys.up` lists them. It gets no source, no diff, no root or debugging tools unless the spec says so, enforced by a command allowlist ([runner.md](runner.md#the-journey-command-allowlist), on where it is enforced).
 
 **Result**: pass or fail per expected outcome, a list of surprises (command, observed, expected, severity), and the evidence path.
 
@@ -31,7 +31,3 @@ A journey boots the branch in temporary VMs and uses it as a user would, to catc
 **A built-in task kind.** Proposed in [target-repository.md](target-repository.md#journeys): the sequence above is the orchestrator's code, and only the steps that touch the target's VM tooling (build, boot, tear down) are configured commands. A journey is not a gate with a model step, which would put the model and the replay inside a target's command.
 
 **Cost.** A journey takes one `vm` slot per VM and an `agent` slot. Boot time, not tokens, dominates, so per-commit image caching on each runner matters most.
-
-## Open questions
-
-- Journey allowlist: proposed, the target repository maintains it, as the `tools` and `docs` that `journeys.up` returns. Does one list serve every journey, or does a spec narrow it?
