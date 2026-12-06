@@ -47,7 +47,7 @@ Reviews that do not converge, after the lane's limit of rounds or a `design` ver
 
 Status: proposal
 
-**Decided.** Every role that writes a change (the implementers, the debugger, the planner, the designer, the investigator, the resolver and the fixer) has the network and its harness's web search and fetch, in kindling and in the orchestrator, including when the target is `katl-dev/katl`. It may fetch a module, read documentation and source on the web, download a program to `/tmp` and run it, and run any experiment that answers a question about its change. This is principle 10 of the [north star](../north-star.md), and it replaces the rule that only a spike's investigation could look outside the repository.
+**Decided.** Every role that writes a change (the implementers, the debugger, the planner, the designer, the investigator, the resolver and the fixer) has the network and its harness's web search and fetch, including when the target is `katl-dev/katl`. It may fetch a module, read documentation and source on the web, download a program to `/tmp` and run it, and run any experiment that answers a question about its change. This is principle 10 of the [north star](../north-star.md), and it replaces the rule that only a spike's investigation could look outside the repository.
 
 What access is for decides where the line is. Two things stay closed, and each has its reason.
 
@@ -74,7 +74,7 @@ Everything between those two is open. The consequences follow.
 
 **Proposed.** An attempt reads the target repository's issues and pull requests through tools served from outside its sandbox, because a design or a change depends on what other issues decide, block or have already settled, and the repository may be private. Putting the tracker in the brief does not scale: `katl-dev/katl` has over 300 open issues and many more closed ones that still carry context.
 
-The tools are read-only and few: search issues and pull requests, read one with its comments, and list what blocks or is blocked by one. Kindling serves them from its own process with its own GitHub access, and in the orchestrator the runner serves them from the control plane's cached resync ([#27](https://github.com/katl-dev/orchestrator/issues/27)). They reach the agent as an MCP server, which both harnesses support; the agent layer declares it to each harness, and it is listed with the commands an agent can call ([Agent boundary](#agent-boundary)). Search ranks with the scorer of `issues/` ([issues.md](issues.md#filing-an-issue)).
+The tools are read-only and few: search issues and pull requests, read one with its comments, and list what blocks or is blocked by one. The runner serves them from the control plane's cached resync ([#27](https://github.com/katl-dev/orchestrator/issues/27)). They reach the agent as an MCP server, which both harnesses support; the agent layer declares it to each harness, and it is listed with the commands an agent can call ([Agent boundary](#agent-boundary)). Search ranks with the scorer of `issues/` ([issues.md](issues.md#filing-an-issue)).
 
 Because the server sits outside the attempt, it applies the admission rule ([What a model may read](#what-a-model-may-read)) to what it returns, so a withheld comment stays withheld, and the attempt holds no GitHub credential. Every role gets the tools, judging roles included, since what they return is admitted text from the repository's own tracker and no web page.
 
@@ -83,7 +83,7 @@ Because the server sits outside the attempt, it applies the admission rule ([Wha
 | The tracker in the brief | Rejected: it does not scale to katl, and most of it is irrelevant to any one attempt. |
 | A mirror rendered to files for each attempt | Rejected by the maintainer: publishing it on every attempt and keeping it efficient and useful is more than the task needs. |
 | A read-only token and `gh` in the attempt | Rejected by the maintainer: tokens to create, expire and rotate, for access the orchestrator already has. |
-| Read-only tools served from outside the sandbox | Chosen. One server for kindling and the orchestrator, the existing scorer for search, and admission applied where the text leaves. |
+| Read-only tools served from outside the sandbox | Chosen. The existing scorer ranks the search, and admission is applied where the text leaves. |
 
 | Considered | Outcome |
 | --- | --- |
@@ -135,7 +135,7 @@ Counting test runs or repeated errors inside a turn was considered and rejected:
 
 **When a limit stops the turn** there is no result. Where the harness can resume, the runner resumes the session once with a fixed brief that asks for the handover and nothing else, under a short runtime limit; the context that holds what was tried is still there, and this is the one way to get it out. Where it cannot resume, or that turn fails, the handover is built without a model from the round reports and the outcome, and says that it is mechanical.
 
-**The work is kept.** A stop must not discard what the attempt wrote. When an attempt ends without a commit on the branch, the runner records the worktree's state as a commit on a ref that belongs to the work item and that no pull request reads, and the next attempt starts with that state applied to its worktree and uncommitted, beside the handover that describes it. The next agent may keep or revert any of it. Writing the ref is a replacement and so safe to repeat; an attempt that ends with a commit on the branch deletes it. In the orchestrator the ref is the lease's attempt ref ([runner.md](runner.md#pushes-and-fencing)), one per generation and pushed. Instead of a deletion, the next attempt applies the commit the latest line records only when the branch does not already contain it, and the refs are deleted when the item closes. Kindling keeps it in its local mirror, so losing the machine loses the partial work but nothing merged.
+**The work is kept.** A stop must not discard what the attempt wrote. When an attempt ends without a commit on the branch, the runner records the worktree's state as a commit on a ref that belongs to the work item and that no pull request reads, and the next attempt starts with that state applied to its worktree and uncommitted, beside the handover that describes it. The next agent may keep or revert any of it. The ref is the lease's attempt ref ([runner.md](runner.md#pushes-and-fencing)), one per generation and pushed, and writing it is a replacement and so safe to repeat. The next attempt applies the commit the latest line records only when the branch does not already contain it, and the refs are deleted when the item closes.
 
 **What code does next** depends on why the attempt ended, and takes no model call until the last row. Every row spends one of the issue's attempts, so no path repeats without bound.
 
@@ -260,7 +260,7 @@ This stands in for what happens in a team, where someone meets the second copy w
 | --- | --- |
 | The review's comment on the pull request | Rejected. It is durable, but a later review would have to search every past pull request to find it, and nobody reading the code sees it. |
 | A file listing accepted duplications | Rejected. It names sites by path and line, which go stale on the next refactoring; concurrent pull requests conflict on it; and it is a second place that says what the code does. |
-| The orchestrator's store | Rejected. It cannot be rebuilt, the maintainer does not read it, and kindling has none (principle 5). |
+| The orchestrator's store | Rejected. It cannot be rebuilt, and the maintainer does not read it (principle 5). |
 | A marked comment at each site | Chosen. It moves and dies with the code, is reviewed with the change, is found by one search, and is seen by the next author without any tool. It states a constraint of the current code, which is what `AGENTS.md` asks of a comment. Its cost is a short fix round when the author did not write it first, so the implementer is told to. |
 
 ### How it fits the other reviews
@@ -395,7 +395,7 @@ The sizes are starting values in the schemas. A list has a maximum length in its
 - `<!--` is escaped, so the text can neither hide content from the maintainer nor imitate a marker. How a marker is encoded and where it is trusted belongs to [control-plane.md](control-plane.md#repeated-github-writes).
 - A reference to another repository in the form `owner/repo#N` is broken, so the text leaves no backlink there.
 
-References within the target repository, links and images are left as written, because a review or a plan needs them. A link to an issue in another repository therefore still leaves a backlink there; a list of URL forms to break could not be kept complete, and a field that must rule this out is posted as a code block, fenced by more backticks than its text contains. Kindling's `neutralise` implements the first three rewrites.
+References within the target repository, links and images are left as written, because a review or a plan needs them. A link to an issue in another repository therefore still leaves a backlink there; a list of URL forms to break could not be kept complete, and a field that must rule this out is posted as a code block, fenced by more backticks than its text contains.
 
 **A commit message is refused, not rewritten**, because history on the default branch is permanent and a character inserted to break a mention would stay in it. The constructor refuses a message that contains a mention, a closing keyword followed by a reference, a reference to another repository, a directive that skips CI (`[skip ci]` and its variants) or a trailer. The runner appends the only trailer paragraph, which names the issue, and checks with `git interpret-trailers --parse` that the finished message's trailers are exactly the ones it wrote. A result can therefore not credit a co-author, sign off for someone or set `skip-checks`.
 
