@@ -311,14 +311,13 @@ filed, and the source becomes Action needed with the reason. When the issue that
 stands for triage's request is closed, it unblocks nothing, and the source
 becomes Action needed too.
 
-[docs/design/issues.md](../docs/design/issues.md) describes these states. Of its
-implementation plan kindling has steps 1, 2, 8 and 9; the typed need and the
-rest are not implemented.
+[docs/design/issues.md](../docs/design/issues.md) describes these states. What
+of it kindling does not yet implement is tracked in the sub-issues of #171.
 
 ## Known gaps
 
-These are the review findings in [runner.md](../docs/design/runner.md) that the
-kindling does not close:
+These are the points of [runner.md](../docs/design/runner.md) that kindling does
+not close:
 
 - An attempt has the whole network when it has any, because a filtering proxy is
   out of scope. Checks run with no network.
