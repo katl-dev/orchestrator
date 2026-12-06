@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -239,8 +240,53 @@ func (w *workspace) discard(ctx context.Context, dir string) error {
 }
 
 // hunkRE matches a hunk header's line numbers, which shift whenever the base
-// does.
-var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(,\d+)? \+\d+(,\d+)? @@`)
+// does. It captures the new side's first line and, when given, its count.
+var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+
+// addedSince returns the lines dir's HEAD adds to from, whatever their
+// ancestry, as a path to line numbers in HEAD's version.
+func (w *workspace) addedSince(ctx context.Context, dir, from string) (map[string]map[int]bool, error) {
+	diff, err := w.git(ctx, dir, nil, "diff", "-U0", from, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return addedLines(diff), nil
+}
+
+// addedLines reads the new-side lines a -U0 diff adds. Context and deleted
+// lines are not added, an omitted count is 1, and a count of 0, a pure
+// deletion, adds none.
+func addedLines(diff string) map[string]map[int]bool {
+	added := map[string]map[int]bool{}
+	path, inHunk := "", false
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			path, inHunk = "", false
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+			m := hunkRE.FindStringSubmatch(line)
+			if m == nil || path == "" {
+				continue
+			}
+			start, _ := strconv.Atoi(m[1])
+			count := 1
+			if m[2] != "" {
+				count, _ = strconv.Atoi(m[2])
+			}
+			if added[path] == nil {
+				added[path] = map[int]bool{}
+			}
+			for i := range count {
+				added[path][start+i] = true
+			}
+		case !inHunk && strings.HasPrefix(line, "+++ b/"):
+			// Inside a hunk the same text is an added line, not a file header.
+			path = strings.TrimPrefix(line, "+++ b/")
+		}
+	}
+	return added
+}
 
 // interdiff compares the change reviewed made against base with the change head
 // makes, each from its merge base with base. It compares the changed lines

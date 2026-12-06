@@ -535,6 +535,9 @@ type Finding struct {
 	Line     int    `json:"line"`
 	Severity string `json:"severity"` // blocking or nit
 	Body     string `json:"body"`
+	Ground   string `json:"ground,omitempty"`  // why a blocking finding blocks
+	Carries  int    `json:"carries,omitempty"` // the earlier review's blocking finding it repeats, by number
+	Demoted  bool   `json:"demoted,omitempty"` // set by kindling when it recorded a blocking finding as a nit
 }
 
 func renderReview(r Review) (string, error) {
@@ -545,6 +548,9 @@ func renderReview(r Review) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling review** of %s by `%s`: **%s**\n\n%s\n", shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
 	writeFindings(&b, r.Findings)
+	if n := countDemoted(r.Findings); n > 0 {
+		fmt.Fprintf(&b, "\n\nKindling recorded %d blocking finding(s) as nits, because each lies in code unchanged since the earlier review and carries no earlier finding. The verdict is derived from the findings that remain.", n)
+	}
 	fmt.Fprintf(&b, "\n\n%s\n", marker)
 	return b.String(), nil
 }
@@ -580,8 +586,14 @@ func shortSHA(s string) string {
 func writeFindings(b *strings.Builder, findings []Finding) {
 	for _, f := range findings {
 		fmt.Fprintf(b, "\n- **%s**", f.Severity)
+		if f.Severity == severityBlocking && f.Ground != "" {
+			fmt.Fprintf(b, " (%s)", f.Ground)
+		}
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
+		}
+		if f.Demoted {
+			b.WriteString(" (raised as blocking in code unchanged since the earlier review, with no earlier finding)")
 		}
 		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
 	}

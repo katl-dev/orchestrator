@@ -49,8 +49,21 @@ doc = "blocking: the change must not merge with it. nit: worth fixing, and the c
 [[group.finding]]
 name = "origin"
 type = "Choice"
-values = ["new", "unresolved", "missed"]
-doc = "new: on a first review, or in code changed since the earlier review. unresolved: an earlier blocking finding the head has not resolved. missed: in unchanged code the earlier review accepted, and it causes a concrete failure."
+values = ["new", "unresolved"]
+doc = "new: on a first review, or on a line the head added since the earlier review. unresolved: an earlier blocking finding the head has not resolved."
+
+[[group.finding]]
+name = "ground"
+type = "Choice"
+values = ["done_when", "regression", "rule"]
+when = { severity = ["blocking"] }
+doc = "Why it blocks. done_when: the change does not meet the issue's Done-when. regression: it breaks behaviour that worked before. rule: it breaks a rule of the repository's guidance or its north star in ordinary operation; a side effect that is unsafe to repeat is this ground. A failure that needs two independent faults, or a race with the maintainer, is no finding."
+
+[[group.finding]]
+name = "carries"
+type = "Line"
+when = { origin = ["unresolved"] }
+doc = "The number the brief gives the earlier blocking finding this one repeats."
 
 [[group.finding]]
 name = "body"
@@ -92,20 +105,32 @@ is a finding.
 Do not report what a formatter or linter would settle, and do not ask for work
 the issue does not call for; that is a follow-up, if anything.
 
+## What blocks
+
+A finding is blocking only on one of three grounds, which it names in `ground`:
+the change does not meet the issue's Done-when; it breaks behaviour that worked
+before it; or it breaks a rule of the repository's guidance or its north star
+in ordinary operation. A side effect that is unsafe to repeat is the third
+ground. Anything else is a `nit`. A failure that needs two independent faults,
+or a race with the maintainer, is not a finding of any severity: rare failures
+ship, and one that then occurs is a bug in its own issue.
+
 ## Report everything in one pass
 
 Each round of review costs a fix and another review, so a first review reports
 every blocking finding you can find, not the first one. Read the whole change
 before you write the verdict.
 
-When the brief includes an earlier review, this is a later round:
+When the brief includes an earlier review, this is a later round, and a round
+only shrinks what is blocking:
 
 - Check each earlier blocking finding, and report the ones the new head has
-  not resolved as `unresolved`.
-- Raise a `new` finding only in code changed since the earlier review, which
-  the brief gives as its own diff.
-- Raise a finding in unchanged code only for a defect that causes a concrete
-  failure, as `missed`.
+  not resolved as `unresolved`, with `carries` set to the number the brief
+  gives it.
+- Raise a `new` blocking finding only on a line the head added since the
+  earlier review, which the brief gives as its own diff. Any other blocking
+  finding that carries none is recorded as a nit, and the verdict is derived
+  from what is left.
 - Do not reopen a choice the earlier review accepted.
 
 ## When the change needs a design
