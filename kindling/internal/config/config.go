@@ -77,8 +77,9 @@ type Limits struct {
 	Triages int `toml:"triages"`
 	// FiledDrafts is the most drafts one filing may hold.
 	FiledDrafts int `toml:"filed_drafts"`
-	// AuthorFollowUps is the most follow-ups one implementer or fixer result may
-	// carry; zero allows none.
+	// AuthorFollowUps is the most follow-ups an issue may have in force: an
+	// implementer's result alone, or with the fixers' that add to it; zero allows
+	// none.
 	AuthorFollowUps int `toml:"author_followups"`
 	// ReviewFollowUps is the most follow-up findings one review may carry; zero
 	// allows none.

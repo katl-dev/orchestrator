@@ -500,3 +500,134 @@ func TestOnlyTheLastReviewOfTheMergedHeadIsFiled(t *testing.T) {
 		}
 	})
 }
+
+// Wrong implementations: counting only a fixer's own drafts against the cap,
+// which lets the set in force outgrow what an implementer may return whole, and
+// counting the set in force against an implementer's replacement of it.
+func TestFixerMayNotTakeTheSetInForceOverTheCap(t *testing.T) {
+	f := newFiling(t)
+	ctx := context.Background()
+	kept := []draft{leaseDraft(), named(tableDraft(), "second", "Second"), named(tableDraft(), "third", "Third")}
+	extra := named(tableDraft(), "fourth", "Fourth")
+
+	report, err := f.s.checkResultDrafts(ctx, 7, config.RoleFixer, []draft{extra}, 3, kept)
+	if err != nil || !strings.Contains(report, "the limit is 3") {
+		t.Errorf("fixer over the cap: report %q, err %v; want a refusal naming the limit", report, err)
+	}
+	if report, err := f.s.checkResultDrafts(ctx, 7, config.RoleFixer, []draft{extra}, 3, kept[:2]); report != "" || err != nil {
+		t.Errorf("fixer reaching the cap: report %q, err %v; want it accepted", report, err)
+	}
+	// An implementer returns the whole set in force, which the fixer's cap keeps within the limit.
+	whole := append(slices.Clone(kept[:2]), extra)
+	if report, err := f.s.checkResultDrafts(ctx, 7, config.RoleImplementer, whole, 3, nil); report != "" || err != nil {
+		t.Errorf("implementer returning the set in force: report %q, err %v; want it accepted", report, err)
+	}
+}
+
+// Wrong implementation: recording a rebase fixer's follow-ups when they take
+// the set in force over the cap, which leaves an implementer that must return
+// the set whole unable to.
+func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
+	f := newFiling(t)
+	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.cfg.Limits.AuthorFollowUps = 3
+	f.fakeDelivery(followUpDelivery{deliveryHarness{
+		"c": "printf 'resolved\n' > a.txt",
+		"d": "printf 'repair\n' > repair.txt",
+	}})
+	f.s.cfg.Slots = 1
+	f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+	f.approvedPR(write(t, "a.txt"))
+	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+
+	ctx := context.Background()
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	if err := f.s.appendAttempt(ctx, 7, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started}); err != nil {
+		t.Fatal(err)
+	}
+	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
+
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.followUps) != 3 {
+		t.Fatalf("%d follow-ups in force, want the 3 seeded", len(o.followUps))
+	}
+	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome == outcomeDone || fixer.Head != "" {
+		t.Errorf("fixer %+v; want it not done and not pushed, as its follow-up takes the set over the cap", fixer)
+	}
+	if n := len(f.draftComments()); n != 1 {
+		t.Errorf("%d drafts comments, want only the seeded one", n)
+	}
+}
+
+// refusedThenCleanDelivery returns an over-cap follow-up from its second result
+// on the first time only, and none otherwise. The rebase conflict's resolver
+// ends its turn first, so the second result is the fixer's first round.
+type refusedThenCleanDelivery struct {
+	deliveryHarness
+	results *int
+}
+
+func (h refusedThenCleanDelivery) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	inner := h.deliveryHarness
+	return inner.Decode(stream, func(e agent.Event) error {
+		if e.Kind == agent.EventResult {
+			*h.results++
+			drafts := []draft{}
+			if *h.results == 2 {
+				drafts = append(drafts, leaseDraft())
+			}
+			raw, err := json.Marshal(drafts)
+			if err != nil {
+				return err
+			}
+			e.Result = json.RawMessage(`{"status":"done","commit_subject":"Revise the change","drafts":` + string(raw) + `}`)
+		}
+		return emit(e)
+	})
+}
+
+// Wrong implementation: ending a rebase fixer's attempt, and discarding its
+// fix, on the first refusal of its drafts.
+func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
+	f := newFiling(t)
+	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.cfg.Limits.AuthorFollowUps = 3
+	f.fakeDelivery(refusedThenCleanDelivery{deliveryHarness{
+		"c": "printf 'resolved\n' > a.txt",
+		"d": "printf 'repair\n' > repair.txt",
+	}, new(int)})
+	f.s.cfg.Slots = 1
+	f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+	f.approvedPR(write(t, "a.txt"))
+	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
+
+	ctx := context.Background()
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	if err := f.s.appendAttempt(ctx, 7, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started}); err != nil {
+		t.Fatal(err)
+	}
+	f.postDrafts(started, named(tableDraft(), "one", "One"), named(budgetDraft(), "two", "Two"), named(tableDraft(), "three", "Three"))
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if fixer := f.lastAttempt(config.RoleFixer); fixer.Outcome != outcomeDone || fixer.Rounds != 2 || fixer.Head == "" {
+		t.Errorf("fixer %+v; want done in 2 rounds with its fix pushed", fixer)
+	}
+}
