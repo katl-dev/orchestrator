@@ -179,9 +179,22 @@ the default branch is in /launch/diff.patch.
 	if haveChanges {
 		b.WriteString("What changed since then is in /launch/changes.patch.\n")
 	}
+	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
 	writeReview(&b, o.review)
 	writeEarlierRounds(&b, o.reviews)
 	return b.String(), nil
+}
+
+// repairBrief asks a reviewer whose result was refused for the whole result
+// again.
+func repairBrief(problems []string) string {
+	var b strings.Builder
+	b.WriteString("Your result was refused, for these reasons:\n\n")
+	for _, p := range problems {
+		fmt.Fprintf(&b, "- %s\n", p)
+	}
+	b.WriteString("\nReturn the whole result again with them corrected. Make no other change to your review.\n")
+	return b.String()
 }
 
 // writeEarlierRounds lists the reviews before the latest one, one line each, so
@@ -204,8 +217,8 @@ func writeEarlierRounds(b *strings.Builder, reviews []Review) {
 
 func writeReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
-	for _, f := range r.Findings {
-		fmt.Fprintf(b, "\n- %s", f.Severity)
+	for i, f := range r.Findings {
+		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.Severity)
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}

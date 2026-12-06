@@ -46,6 +46,7 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 - Joining two similar things is a choice with a cost, and leaving them apart can be the right one. When you knowingly write something that does what other code already does and keep it separate, put a comment that begins `Deliberate duplication:` at the new site and at each existing one, naming the others and what would make joining them worth it. The architectural review (`docs/design/delivery.md`) is shown these, and a third instance reopens the question.
 - Every reconcile step is safe to repeat. A side effect outside process memory (a GitHub write, a push, a file another process reads) states in a comment how a repeat is detected.
 - Controllers never block on a model, a runner or CI. They record what they wait for and requeue.
+- Rare failures ship. A failure that an operator step or a later pass settles is not designed out in review, and one that then occurs is handled as a bug in its own issue.
 - Keep the API surface small: package-private by default, concrete types from constructors, interfaces accepted only where substitution is needed. The harness interface is such a place; most others are not.
 - Names distinguish desired state, observed state, configuration and runtime state.
 - Comments state intent, constraints and invariants of the current code, never its history.

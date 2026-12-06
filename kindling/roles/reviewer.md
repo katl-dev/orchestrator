@@ -31,10 +31,21 @@ repository's rules. In order of weight:
 Do not report style preferences that a formatter or linter would settle, and do
 not ask for work the issue does not call for.
 
-## Proportion
+## What blocks
 
-For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
-A finding is blocking when the failure is likely enough, or harmful enough, to justify the code that would prevent it. A remote failure that an operator step or a later pass settles is a `nit`, even when you can describe a concrete sequence for it. Do not ask for new machinery to close such a case.
+A finding is blocking only on one of three grounds, which it names in `ground`:
+
+- `done_when`: the change does not meet the issue's Done-when.
+- `regression`: it breaks behaviour that worked before the change.
+- `rule`: it breaks a rule of `AGENTS.md` or the north star in ordinary
+  operation. A side effect that is unsafe to repeat is this ground, such as a
+  write that a repeated reconcile step duplicates.
+
+Anything else is a `nit`, with ground `none`. A failure that needs two
+independent faults at particular moments, or a race with the maintainer, is not
+a finding of any severity: rare failures ship, and one that then occurs is a bug
+in its own issue. A step the operator takes is a valid answer to a rare failure.
+Do not ask for new machinery to close such a case.
 
 ## Report everything in one pass
 
@@ -42,14 +53,17 @@ Each round of review costs a fix and another review, so a first review reports
 every blocking finding you can find, not the first one. Read the whole change
 before you write the verdict.
 
-When the brief includes an earlier review, this is a later round:
+When the brief includes an earlier review, this is a later round, and a round
+only shrinks what is blocking:
 
 - Check each earlier blocking finding and report the ones the new head has not
-  resolved.
-- Raise a new blocking finding only in code changed since the earlier review
-  (`/launch/changes.patch` when the brief provides it), or for a defect the
-  earlier review missed that causes a concrete failure. Start the body of such
-  a finding with "Missed earlier:".
+  resolved, each as a blocking finding whose `carries` is its number in the
+  brief.
+- Raise a new blocking finding only on a line the head added since the earlier
+  review (`/launch/changes.patch` when the brief provides it). Kindling records
+  every other blocking finding that carries none as a nit, and derives the
+  verdict from what is left, so a defect in unchanged code that the earlier
+  review did not report is not raised again as blocking.
 - Do not reopen a choice the earlier review accepted.
 
 ## When the change needs a design
@@ -70,6 +84,11 @@ return `design` only when following the plan is itself the defect.
   implementer can fix the blocking findings, `design` as above.
 - `summary`: two to four sentences on the change and your verdict.
 - `findings`: each with the file `path` relative to the repository root, the
-  `line` in the new version, `severity` (`blocking` or `nit`) and a `body` that
-  states the defect and the failure it causes. A `changes` or `design` verdict
-  needs at least one blocking finding. An approval may carry nits.
+  `line` in the new version, `severity` (`blocking` or `nit`), `ground` and
+  `carries`, and a `body` that states the defect and the failure it causes.
+  `ground` is `done_when`, `regression` or `rule` for a blocking finding, and
+  `none` for a nit; kindling refuses a blocking finding without one and asks
+  for the result again. `carries` is the number the brief gives one of the
+  earlier review's blocking findings that this finding repeats, or 0. A
+  `changes` or `design` verdict needs at least one blocking finding. An
+  approval may carry nits.

@@ -45,11 +45,13 @@ var (
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "line", "severity", "body"],
+        "required": ["path", "line", "severity", "ground", "carries", "body"],
         "properties": {
           "path": {"type": "string"},
           "line": {"type": "integer"},
           "severity": {"type": "string", "enum": ["blocking", "nit"]},
+          "ground": {"type": "string", "enum": ["done_when", "regression", "rule", "none"]},
+          "carries": {"type": "integer"},
           "body": {"type": "string"}
         }
       }
@@ -927,22 +929,66 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		Head: head, EnvID: env.ID, Cost: run.cost, Started: started, SessionUsage: run.usage, OtherModels: run.other,
 	}
 	var result reviewerResult
-	if run.outcome == "" {
+	// read takes the run's result into rec and returns what makes it unusable.
+	read := func(run agentRun) []string {
+		if run.outcome != "" {
+			rec.Outcome, rec.Detail = run.outcome, run.detail
+			return nil
+		}
+		result = reviewerResult{}
 		if err := json.Unmarshal(run.result, &result); err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		} else {
-			rec.Outcome = result.Verdict
+			return nil
+		}
+		rec.Outcome = result.Verdict
+		return refusals(result.Findings, o.review)
+	}
+	problems := read(run)
+	if len(problems) > 0 && (run.session == "" || !s.canResume(profile)) {
+		rec.Outcome, rec.Detail = outcomeFailed, "result refused, and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+	} else if len(problems) > 0 {
+		// One repair turn in the same session, priced against the first run's usage.
+		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, repairBrief(problems), run.session, run.usage, files)
+		if err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+			return errors.Join(err, s.appendAttempt(ctx, n, rec))
+		}
+		rec.Cost += repair.cost
+		rec.SessionUsage = repair.usage
+		rec.OtherModels = append(rec.OtherModels, repair.other...)
+		if repair.session != "" {
+			rec.Session = repair.session
+		}
+		if problems = read(repair); len(problems) > 0 {
+			rec.Outcome, rec.Detail = outcomeFailed, "result refused again after the repair turn: "+strings.Join(problems, "; ")
 		}
 	}
 	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {
 		return s.appendAttempt(ctx, n, rec)
 	}
+
+	// A later round only shrinks: blocking findings outside the lines added since
+	// the earlier review, and carrying none of its findings, become nits.
+	var added map[string]map[int]bool
+	if o.review != nil {
+		if added, err = s.ws.addedSince(ctx, work, o.review.Head); err != nil {
+			s.log.Warn("read the changes since the earlier review; demoting nothing", "issue", n, "from", o.review.Head, "err", err)
+			added = nil
+		}
+	}
+	review := settle(result, o.review, added)
+	review.Head, review.Profile = head, profile
+	rec.Outcome = review.Verdict
+
 	// The ledger is written first: a crash before the review comment costs a
 	// repeated review, never an unrecorded spend.
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	body, err := renderReview(Review{Head: head, Verdict: result.Verdict, Summary: result.Summary, Findings: result.Findings, Profile: profile})
+	body, err := renderReview(review)
 	if err != nil {
 		return err
 	}

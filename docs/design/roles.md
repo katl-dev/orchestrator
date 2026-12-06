@@ -141,7 +141,7 @@ One package owns templates, and everything else asks it, so a field's name, type
 2. Each value passes its type's constructor, within the template's `max`.
 3. Each entry is non-null exactly when its `when` holds, or else it is `optional`.
 4. Each declared file is read as [Results and files](#results-and-files) says.
-5. The role's own rules across fields, which no type states: for the reviewer, that `changes` and `design` carry a blocking finding and that a first review's findings are all `new`; for the architecture reviewer, the rules of [delivery.md](delivery.md#what-it-answers). They are functions in the same package, keyed by role, so the runner and the control plane apply the same ones.
+5. The role's own rules across fields, which no type states: for the reviewer, that `changes` and `design` carry a blocking finding, that each blocking finding has a `ground`, that a first review's findings are all `new`, and that each `carries` names a blocking finding of the earlier review; for the architecture reviewer, the rules of [delivery.md](delivery.md#what-it-answers). They are functions in the same package, keyed by role, so the runner and the control plane apply the same ones.
 
 A failure at any step gets the agent layer's one repair turn, with a message that names each failure by its path in the result, such as `findings[3].at: line 900 is past the end of the file`, and a second invalid result fails the attempt. A value is never truncated.
 
