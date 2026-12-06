@@ -20,6 +20,8 @@ none of the control plane, runners or store:
   rewritten in place, and one comment per plan, review and designer attempt's
   drafts, so their history stays on the issue and the pull request. The latest of each is
   the one in force. A restart loses nothing but the attempts in flight.
+  [state.md](state.md) proposes moving this state into a local store, with
+  the comments kept for people to read.
 
 Nothing outside `kindling/` imports it, and it fixes no interface for the real
 packages.
