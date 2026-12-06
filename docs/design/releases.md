@@ -1,6 +1,6 @@
 # Releases: the autonomous cycle
 
-Status: proposal; nothing of it is built · Part of [katl-orchestrator](../north-star.md)
+Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
 This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
 
@@ -19,8 +19,6 @@ The requirement is stated independently of the earlier designs.
 7. No model reads text from an account that is not trusted ([delivery.md](delivery.md#what-a-model-may-read)).
 
 ## What exists
-
-Nothing here is built. Before this design, [human-interface.md](human-interface.md) gated candidate and final publication, security advisories, scope changes after a cut, milestone merges and budget raises behind Approvals; [control-plane.md](control-plane.md) created a Release by maintainer approval and ended its admission rule after a cut in a Decision or the maintainer; [budget.md](budget.md) ended its step-down in an Approval to pause a lane; and no role planned a release.
 
 `katl-dev/katl` releases with `scripts/katl-release` ([its reference](https://github.com/katl-dev/katl/blob/main/cmd/katl-release/README.md) and [release procedure](https://github.com/katl-dev/katl/blob/main/docs/development/releases.md), read 5 December 2026). Its state machine decides each step of a candidate and a final from Git and GitHub and refuses rather than guesses; versions are calendar versions with `-rc.N` candidates on a `release/<version>` branch; every release build repeats the VM regression suite and qualifies the bytes it publishes; and a final waits for a reviewer in the `release` deployment environment. Its agent team's [release role](https://github.com/katl-dev/katl/blob/main/dev/agents/roles/release.md) requires the maintainer's explicit approval of every candidate, final and advisory, and after a cut admits only a shipped defect that causes data loss, an unreachable node, a wrong-target operation or a misleading security outcome; a defect in the notes, the candidate or the Release run; and a journey gap in a shipping change. This design keeps the tooling and the admission rule and replaces the approvals.
 
@@ -131,7 +129,7 @@ The north star and the designs are in its checkout.
 
 **What code does with it.** It validates the result, with the agent layer's one repair turn: each issue is one of the candidates, none repeats, and their number is within capacity. It files the drafts through [intake](issues.md#filing-an-issue), which may resolve each to an existing issue. It then completes the plan without asking anyone: every issue the maintainer put in the milestone and every candidate at the top priority are added where the planner left them out, after the planner's issues and in rank order; every open blocker of a planned issue is placed before it, as a design issue or spike that blocks selected work already is ([issues.md](issues.md#design-issues)); and the plan is cut to capacity from its tail, never dropping an issue the maintainer placed or one at the top priority. Finally it sets each issue's milestone and writes the release issue's body: the order, rendered from the Issue references, and the summary under a heading. The Scope controller's plan order is that body.
 
-**Default.** When the planner stops, or its result is still invalid after repair, code plans alone: the candidates in rank order, as kindling ranks ready issues ([issues.md](issues.md#12b-ready-issues-take-slots-by-rank-kindling-now)), completed and cut as above. A release never waits for a model.
+**Default.** When the planner stops, or its result is still invalid after repair, code plans alone: the candidates in rank order, as kindling ranks ready issues ([issues.md](issues.md)), completed and cut as above. A release never waits for a model.
 
 **Re-planning.** A comment the maintainer adds to the release issue before the cut runs the planner again with that comment in its brief, at most `release.replans` times per release (three to start). The new plan replaces the order and the issues the App placed in the milestone. An issue the maintainer placed stays, and so does one whose work has started, since a lane never interrupts work. Past the limit, the maintainer's comments reach the next release's planner.
 
@@ -181,7 +179,7 @@ A cut release takes only fixes for defects in itself. A finding against the cut 
 
 **The admission Decision** reads the finding's issue, its evidence and the release's list of changes, and returns a Choice of one of the target repository's configured admission categories, which for katl are the shipped-defect categories of its release role, or `defer`, with a Line of reason. `defer` sends the finding to the release in work as found work. At its deadline, or with no valid answer, the default is to admit. The two errors are unequal: a wrong admission costs a fix and a candidate, within the cap below, while a wrong deferral ships a defect such as data loss in a final. The Scope controller asks it; nothing asks the maintainer.
 
-**An admitted finding is a release blocker.** It joins the cut release's milestone, is scheduled as the top priority and skips the batch window ([delivery.md](delivery.md#agent-boundary)). Its fix merges to the default branch like any change, and the Release controller then carries the fix's commits to the release branch as a backport pull request: the runner applies them, a conflict goes to the resolver and a failed check to the fixer ([delivery.md](delivery.md#review-findings), finding 5), and the backport is re-checked and merged like a rebased head. The finding is resolved for the release when its backport has merged.
+**An admitted finding is a release blocker.** It joins the cut release's milestone, is scheduled as the top priority and skips the batch window ([delivery.md](delivery.md#agent-boundary)). Its fix merges to the default branch like any change, and the Release controller then carries the fix's commits to the release branch as a backport pull request: the runner applies them, a conflict goes to the resolver and a failed check to the fixer ([delivery.md](delivery.md#rebases)), and the backport is re-checked and merged like a rebased head. The finding is resolved for the release when its backport has merged.
 
 **The cap.** When admissions after the cut, not counting the maintainer's, would exceed `release.post_cut_admitted` (five to start), the release is abandoned ([Abandoning a version](#abandoning-a-version)) instead. A release that keeps finding defects in itself is not converging, and its fixes reach operators sooner in the next release cut from the default branch than in a long line of backports.
 
@@ -205,7 +203,7 @@ The target's release tooling decides the steps within a candidate or a final, re
 
 **Recorded before it is used.** Before a publishing step, the Release controller posts the evidence as a comment on the release issue, under a marker keyed by the version, the step and the head, with each item and its link. The step is taken only once that comment is on GitHub, so after a store loss the evidence of a published step is read back and not recomputed. A candidate's comment also states when its final becomes due, which is the maintainer's window to hold it; GitHub notifies those watching the issue of a new comment, and nothing is pushed.
 
-**The target's own approval step.** katl's final publication waits for a reviewer in its `release` environment. That is the target's gate, and the orchestrator neither works around it nor treats it as its own Approval. For katl's cycle to run unattended, that environment's required reviewer gives way to a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules) that the App answers from the evidence comment, a change in `katl-dev/katl` made in migration phase 5 ([migration.md](migration.md)). Until then a katl final waits there, and the release issue's status comment says so.
+**The target's own approval step.** katl's final publication waits for a reviewer in its `release` environment. That is the target's gate, and the orchestrator neither works around it nor treats it as its own Approval. For katl's cycle to run unattended, that environment's required reviewer gives way to a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules) that the App answers from the evidence comment, a change in `katl-dev/katl` ([#191](https://github.com/katl-dev/orchestrator/issues/191)). Until that rule is in place a katl final waits there, and the release issue's status comment says so.
 
 ### What a failure causes
 
@@ -293,7 +291,7 @@ The CLI reaches the control plane only from a network that reaches the internal 
 
 ## Outside issues
 
-**Decided here: an issue from an account that is not trusted waits for the maintainer's readiness label, and no role reads it first.** The quarantined role that [delivery.md](delivery.md#untrusted-text) describes is not built.
+**Decided here: an issue from an account that is not trusted waits for the maintainer's readiness label, and no role reads it first.**
 
 - Trust is the maintainer's to give (test 3). A quarantined role could sort and prioritise an outside issue by fixed-set answers, but no answer of its could admit the issue's text, so nothing could be worked from it without the maintainer either way. It would order the maintainer's reading and not remove it.
 - An outsider can file without limit, so a model call per outside issue is spend that an outsider controls, and a role steered by the text it reads could make every outside issue look urgent, which would turn its answers into notifications the maintainer learns to ignore.
@@ -331,14 +329,8 @@ An attempt for a release, the Release planner's, the Release-notes check's, and 
 
 ## The target repository's contract
 
-The contract of [control-plane.md](control-plane.md#review-findings), proposal 3, gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the priorities in order, and the `release.*` limits.
+The contract of [target-repository.md](target-repository.md#the-file) gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the priorities in order, and the `release.*` limits.
 
 ## Measures
 
 Releases finished and abandoned, days from plan to final, candidates per release, admissions after the cut by source and by the Decision's answer, defects found in a final after it shipped by the stage that could have caught them, found work filed, joined and not filed per release, the share of each plan that was found work, the share of planned issues closed by the cut, and outside issues waiting and their age. Defects found after a final, against the soak and the post-cut cap, are what tune those two values.
-
-## Open questions
-
-- Every starting value here, from the cadence to the caps, is unmeasured. katl's own pace under its agent team is the first evidence to set them from.
-- Whether the Journey judge suits a failed Release run, whose evidence is a CI log rather than a recorded journey, or whether that classification is a Decision of its own.
-- Whether katl's `release` environment can rely on a custom deployment protection rule from the App alone, and whether the App then needs any permission beyond those it has. This is to be confirmed when katl makes the change.
