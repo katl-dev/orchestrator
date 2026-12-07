@@ -66,7 +66,8 @@ When reviews did not converge because each round asked to guard a more remote ca
   `kindling/`, including mixed changes, and false otherwise.
 - `defect`: `merged` when the issue you file (`task`, `design` or `split`) fixes a defect
   in merged code; `fails_check` when that defect also makes a check fail on the
-  default branch, as the check report or the stop reason shows; otherwise
+  default branch, or the checks of several pull requests, as the check report
+  or the stop reason shows; otherwise
   `none`, and always `none` for `retry`, `existing` and `maintainer`.
 
 - `guidance`: for `change`, `redo` and `split`, otherwise empty.

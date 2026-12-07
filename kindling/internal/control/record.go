@@ -260,7 +260,7 @@ type Triage struct {
 const (
 	defectNone       = "none"        // the issue is not a fix for a defect in merged code
 	defectMerged     = "merged"      // the issue fixes a defect in merged code
-	defectFailsCheck = "fails_check" // a defect in merged code that fails a check on the default branch
+	defectFailsCheck = "fails_check" // a defect in merged code that fails a check on the default branch or the checks of several pull requests
 )
 
 const (
