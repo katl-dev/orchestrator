@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,6 +141,8 @@ func findMarker[T any](comments []github.Comment, author, kind string) (*T, erro
 // maintainer removed the label. Limits count only what follows a release. A
 // stuck entry is the retired form of a hold, read for old ledgers.
 const (
+	outcomePushing       = "pushing"        // checked head awaiting push settlement
+	outcomeRaised        = "raised"         // hold awaiting its statement comment and label
 	outcomeDone          = "done"           // author: checked delivery, including application to an unchanged head
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
@@ -189,8 +192,9 @@ type Attempt struct {
 	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
 	Replan        *replanCompletion `json:"replan,omitempty"`
 	// Final marks a stuck entry that triage has no further say in.
-	Final     bool       `json:"final,omitempty"`
-	Statement *Statement `json:"statement,omitempty"` // escalated: what the maintainer was told
+	Final       bool       `json:"final,omitempty"`
+	RetireStuck bool       `json:"retire_stuck,omitempty"` // handoff replaces the retired label
+	Statement   *Statement `json:"statement,omitempty"`    // the statement for a raised or held issue
 }
 
 type modelUsage struct {
@@ -231,7 +235,8 @@ const (
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
 	// causeDrafts: the drafts of a merged design cannot be filed.
-	causeDrafts = "drafts"
+	causeDrafts           = "drafts"
+	causeUnassignedDrafts = "unassigned-drafts"
 )
 
 const categoryInstallation = "installation"
@@ -359,9 +364,7 @@ func (l Ledger) triages() int {
 
 type Ledger struct {
 	Attempts []Attempt `json:"attempts"`
-	// Writers holds, by commit, the profile whose model wrote each head
-	// kindling pushed. It is recorded before the push, so that no such head is
-	// ever visible without its writer.
+	// Writers holds head profiles from ledgers that recorded them separately.
 	Writers map[string]string `json:"writers,omitempty"`
 }
 
@@ -408,6 +411,11 @@ func (l Ledger) derivedHold() bool {
 		}
 	}
 	return false
+}
+
+func (l Ledger) raised() bool {
+	last := l.last()
+	return last != nil && last.Outcome == outcomeRaised
 }
 
 // escalated reports whether the ledger ends with a recorded hold.
@@ -561,7 +569,7 @@ func (l Ledger) lastAuthor(role string) *Attempt {
 // not what it does. The implementer's own resolution of a conflict is a new
 // change and records no From.
 func (a Attempt) rewrote() bool {
-	return a.From != "" && a.Head != "" && (a.Outcome == outcomeRebased || a.Outcome == outcomeDone)
+	return !a.Unchanged && a.From != "" && a.Head != "" && (a.Outcome == outcomeRebased || a.Outcome == outcomeDone)
 }
 
 // rebasedTo reports whether head is a pull request rebased onto its base.
@@ -596,38 +604,47 @@ func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 	return false
 }
 
-// author returns the attempt of the authoring role that wrote head, or nil. A
-// rebase changes the head but not the change, so the author of a rebased head
-// is the author of the head it was rebased from.
+// author returns the authoring attempt for open-PR plan and review logic.
 func (l Ledger) author(head, role string) *Attempt {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
+	a, _ := l.authorship(head, role, false)
+	return a
+}
+
+// authorship walks the recorded rewrite chain backwards in ledger order.
+// A checked unchanged plan application can serve review, but filing needs
+// the attempt that supplied the change and the rewrites that connect it.
+func (l Ledger) authorship(head, role string, requireWriter bool) (*Attempt, []Attempt) {
+	var rewrites []Attempt
+	for i := len(l.Attempts) - 1; i >= 0 && head != ""; i-- {
 		a := &l.Attempts[i]
 		if a.Head != head {
 			continue
 		}
 		switch {
-		case authored(*a, role) && a.Outcome == outcomeDone:
-			return a
+		case authored(*a, role) && a.Outcome == outcomeDone && (!requireWriter || !a.Unchanged):
+			slices.Reverse(rewrites)
+			return a, rewrites
 		case a.rewrote() && a.From != head:
-			return l.author(a.From, role)
+			rewrites = append(rewrites, *a)
+			head = a.From
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // writer returns the profile whose model wrote head, or nil when none did, as
 // for the maintainer's push or a rebase without a model. Unlike author, it does
 // not follow rewrites: a resolver or fixer that produced head is its writer,
-// and the roles that judge head must differ in family from it. A head with no
-// record in Writers is read from the attempt entries.
+// and the roles that judge head must differ in family from it. Separate
+// writer records still cover heads delivered before attempts were staged.
 func (l Ledger) writer(head string) *string {
-	if p, ok := l.Writers[head]; ok {
-		return &p
-	}
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Head == head && a.Outcome == outcomeDone && !a.Unchanged && writes(a.Role) {
+		if a := l.Attempts[i]; a.Head == head && (a.Outcome == outcomeDone || a.Outcome == outcomePushing) && !a.Unchanged && writes(a.Role) {
 			return &a.Profile
 		}
+	}
+	if p, ok := l.Writers[head]; ok {
+		return &p
 	}
 	return nil
 }

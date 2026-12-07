@@ -884,25 +884,51 @@ func TestAskingToMergeRepeats(t *testing.T) {
 	}
 }
 
-// A failure at any write, whether or not it took effect, ends in one
-// statement, the label and one recorded hold.
+// An interrupted handoff must resume the recorded statement. Treating it as
+// already held would skip the label, while retrying writes after their lost
+// responses would duplicate the statement or the label request.
 func TestHandOverRepeats(t *testing.T) {
 	for at := 1; at <= 3; at++ {
 		for _, lost := range []bool{false, true} {
 			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
 				f := newFixture(t)
+				f.initStore()
 				f.record(impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1))
 				f.edit(func(st *ghState) { st.FailAt, st.Lost = at, lost })
 				if err := f.reconcile(); err == nil {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
 				}
+				doc := f.document()
+				if at < 3 && !doc.Ledger.raised() {
+					t.Fatalf("unacknowledged handoff has state %q, want raised", f.outcomes())
+				}
+				if len(doc.Statements) != 1 {
+					t.Fatalf("interrupted handoff stored %d statements", len(doc.Statements))
+				}
+				original := doc.Statements[0].Display.text()
+				if at == 1 && !lost && (len(f.statements()) != 0 || len(f.labels()) != 0) {
+					t.Fatalf("statement or label is visible before recovery: %q", f.state().Writes)
+				}
+
+				f.reopenStore()
 				f.must()
 				f.must()
-				if len(f.statements()) != 1 || !slices.Equal(f.labels(), []string{labelActionNeeded}) || f.outcomes() != "failed failed escalated" {
+				if !slices.Equal(f.statements(), []string{original}) || !slices.Equal(f.labels(), []string{labelActionNeeded}) || f.outcomes() != "failed failed escalated" {
 					t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
 				}
 				if st := f.ledger()[2].Statement; st.Cause != causeHarness || st.URL == "" {
 					t.Errorf("recorded statement %+v", st)
+				}
+				labelPosts := 1
+				if at == 2 && !lost {
+					labelPosts++ // The first request never added the label.
+				}
+				f.removeLabel(labelActionNeeded)
+				f.must()
+				f.must()
+				if f.outcomes() != "failed failed escalated released" || f.state().Issue.HasLabel(labelActionNeeded) ||
+					f.writes("POST issues/7/labels") != labelPosts || f.next().kind != actPlan {
+					t.Fatalf("release did not grant a fresh allowance: ledger %q, writes %q", f.outcomes(), f.state().Writes)
 				}
 			})
 		}

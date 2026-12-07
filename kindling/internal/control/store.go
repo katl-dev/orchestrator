@@ -26,6 +26,7 @@ type issueStore struct {
 }
 
 type issueDocument struct {
+	Push          *pendingPush                   `json:"push,omitempty"`
 	Ledger        Ledger                         `json:"ledger"`
 	LedgerDisplay *display                       `json:"ledger_display,omitempty"`
 	Plans         []displayRecord[Plan]          `json:"plans,omitempty"`
@@ -36,6 +37,15 @@ type issueDocument struct {
 	Closing       *display                       `json:"closing,omitempty"`
 	Duplicates    []display                      `json:"duplicates,omitempty"`
 	Filed         map[int]map[string]int         `json:"filed,omitempty"`
+}
+
+// The ledger is append-only. The pending push owns this half-open span and
+// identifies the row that carries the head sent to GitHub.
+type pendingPush struct {
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	Attempt int    `json:"attempt"`
+	Outcome string `json:"outcome"`
 }
 
 type pullRequestRecords struct {

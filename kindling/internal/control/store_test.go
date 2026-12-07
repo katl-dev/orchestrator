@@ -85,7 +85,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 		a.Started = planStarted
 		mergedDesign(f, a)
 		d := leaseDraft()
-		if err := f.s.recordDrafts(ctx, 7, config.RoleDesigner, a.Started, []draft{d}); err != nil {
+		if err := f.s.recordDisplay(ctx, 7, func(doc *issueDocument) { doc.addAttemptDrafts(7, a, []draft{d}) }); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.commentsOn(7, "<!-- kindling:drafts key:"); len(got) != 1 || !strings.Contains(got[0], d.Body) {

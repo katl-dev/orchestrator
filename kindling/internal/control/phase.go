@@ -63,13 +63,13 @@ type observed struct {
 	// when no sub-issue is open.
 	accounted map[int]bool
 	movedOpen map[int]int
-	// drafts is the drafts in force on a design issue: those of its latest
-	// designer attempt that pushed a head, or nil when it has none or their
-	// record is missing.
-	drafts *attemptDrafts
-	// followUps is the follow-ups in force on an issue that is not a design,
-	// those of the attempts Ledger.followUpAttempts names, joined.
+	// Drafts and follow-ups in force. Once merged, these come from the
+	// author and fixers on the merged head's rewrite chain.
+	drafts    *attemptDrafts
 	followUps []draft
+	// Stored follow-ups needing a maintainer's decision when the merged
+	// head has no recorded author.
+	unassignedDrafts []draft
 }
 
 type actionKind int
@@ -195,7 +195,7 @@ func filing(o observed) action {
 		reason := fmt.Sprintf("design PR #%d merged, but the drafts of the designer attempt that wrote it are missing from the store", o.pr.Number)
 		return escalation(causeDrafts, reason, reason)
 	}
-	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts, then closing", o.pr.Number, len(o.mergedDrafts()))}
+	return action{kind: actFileDrafts, reason: fmt.Sprintf("PR #%d merged: filing %d drafts", o.pr.Number, len(o.mergedDrafts()))}
 }
 
 // authorDrafts returns the drafts in force: a design's, or the follow-ups of any

@@ -591,6 +591,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			return err // shutting down; the next run starts from the store and GitHub
 		}
 		for _, r := range recs {
+			if r.rewrote() {
+				r.Head = ""
+			}
 			err = errors.Join(err, s.appendAttempt(ctx, n, r))
 		}
 		return err
@@ -694,36 +697,22 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		return record(err)
 	}
 	rebase := Attempt{Role: "kindling", Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}
-	headAttempt := &rebase
-	if !clean {
-		headAttempt = &recs[0]
-	}
-	fixerPushed := fixerWrote && head != rebased
-	if fixerPushed {
-		headAttempt = &recs[len(recs)-1]
-	}
-	// The fixer's follow-ups are recorded only when its change is the pushed
-	// head, so none is in force without a head that carries it.
-	if fixerPushed && len(followUps) > 0 {
-		if err := s.recordDrafts(ctx, n, config.RoleFixer, headAttempt.Started, followUps); err != nil {
-			return record(err)
-		}
-	}
-	// A repeat pushing a different commit finds the branch already moved and
-	// fails the lease. Record the writer of this exact commit before pushing.
-	if err := s.push(ctx, n, work, from, head, headAttempt.Profile); err != nil {
-		return record(err)
-	}
-	headAttempt.Head = head
 	if clean {
 		recs = append([]Attempt{rebase}, recs...)
 	}
-	// The ledger records the rebase before the review moves, so a crash in
-	// between leaves a head whose author is still known and whose review is
-	// simply redone.
-	if err := record(nil); err != nil {
+	final := 0
+	if fixerWrote && head != rebased {
+		final = len(recs) - 1
+	} else {
+		// Follow-ups belong to the fixer's change when it supplies the head.
+		followUps = nil
+	}
+	recs[final].Head = head
+	if err := s.pushDelivery(ctx, n, work, from, recs, final, followUps); err != nil {
 		return err
 	}
+	// Record the rebase before carrying the review. A stop between the two
+	// leaves the author known and the review can be redone.
 	s.log.Info("rebased", "issue", n, "from", shortSHA(from), "to", shortSHA(head), "resolved", !clean, "checks_passed", passed)
 	if !clean || head != rebased || o.review == nil || o.review.Head != from {
 		return nil
@@ -970,77 +959,51 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	res, err := r.run(first, d.resume)
 
-	// The fixer's attempts ran inside this one, so they are recorded first.
-	if ctx.Err() == nil {
-		for _, f := range fixes {
-			if err := s.appendAttempt(ctx, n, f); err != nil {
-				return err
-			}
-		}
-	}
-
 	rec := res.record
 	rec.Role, rec.Profile, rec.EnvID, rec.Started = o.authorRole(), d.profile, env.ID, started
-	// Once a model has run, every way out records the attempt, so its spend
-	// counts and the attempt limit holds even when kindling's own step fails.
-	fail := func(err error) error {
+	// Preserve accounting for mechanics that ran inside the author attempt.
+	record := func(err error) error {
 		if ctx.Err() != nil {
-			return err // shutting down; the next run starts from the store and GitHub
+			return err
 		}
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-		return errors.Join(err, s.appendAttempt(ctx, n, rec))
+		if err != nil {
+			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		}
+		return errors.Join(err, s.editLedger(ctx, n, func(l *Ledger) {
+			l.Attempts = append(l.Attempts, fixes...)
+			l.Attempts = append(l.Attempts, rec)
+		}))
 	}
 	if err != nil {
-		return fail(err)
+		return record(err)
 	}
 	if rec.Outcome != outcomeDone {
 		s.writeHandback(n, res)
-		return s.appendAttempt(ctx, n, rec)
+		return record(nil)
 	}
 
 	msg, err := commitMessage(ctx, res.result.CommitSubject, res.result.CommitBody, n)
 	if err != nil {
-		return fail(err)
+		return record(err)
 	}
 	head, err := s.ws.commit(ctx, d.work, msg)
 	if err != nil {
-		return fail(err)
+		return record(err)
 	}
 	kept := o.applyingPlan() && o.pr != nil
 	if head == "" {
 		if !kept || res.result.Status != "done" {
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
-			return s.appendAttempt(ctx, n, rec)
+			return record(nil)
 		}
 		head, rec.Unchanged = d.expected, true
-	}
-	// A design always records its drafts, because an absent record must differ from an empty set; any other issue records follow-ups only when it has some.
-	if o.design() || len(res.result.Drafts) > 0 {
-		if err := s.recordDrafts(ctx, n, o.authorRole(), started, res.result.Drafts); err != nil {
-			return fail(err)
-		}
-	}
-	if !rec.Unchanged {
-		if err := s.push(ctx, n, d.work, d.expected, head, d.profile); err != nil {
-			if !o.applyingPlan() {
-				return fail(err)
-			}
-			// A lost push response can leave the checked head on the
-			// branch. Only that exact commit settles the delivery.
-			v, readErr := s.gh.Observe(ctx, n, branchName(n))
-			if readErr != nil || v.BranchHead != head {
-				return fail(errors.Join(err, readErr))
-			}
-		}
 	}
 	if kept {
 		rec.KeptPRSummary = &res.result.Summary
 	}
 	rec.PlanStarted = o.planScope()
-	// The ledger records delivery before opening or updating the PR, so
-	// reconcile can finish that write without running the author again.
 	rec.Head = head
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
+	if err := s.pushDelivery(ctx, n, d.work, d.expected, append(fixes, rec), len(fixes), res.result.Drafts); err != nil {
 		return err
 	}
 	if kept {
@@ -1049,13 +1012,59 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	return s.ensurePR(ctx, o, res.result.Summary, "")
 }
 
-// recordDrafts posts the drafts of an attempt before its push, so that no pushed
-// head lacks them. Each attempt posts once, keyed by its Started, and a crash
-// before the push leaves a record that no completed attempt selects.
-func (s *Kindling) recordDrafts(ctx context.Context, n int, role string, started time.Time, drafts []draft) error {
-	draftsRecord := attemptDrafts{Started: started, Drafts: drafts}
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		addRecord(&d.Drafts, draftsRecord, n, keyMarker(kindDrafts, timeKey(started)), renderDrafts(role, draftsRecord))
+// pushDelivery records the checked batch before its leased push. A repeat
+// settles the original row from GitHub's exact branch or PR head. An unchanged
+// kept PR only needs the durable plan application before its PR edit.
+func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft) error {
+	a := batch[final]
+	if err := s.store.edit(n, func(d *issueDocument) {
+		if a.Role == config.RoleDesigner || len(drafts) > 0 {
+			d.addAttemptDrafts(n, a, drafts)
+		}
+		start := len(d.Ledger.Attempts)
+		d.Ledger.Attempts = append(d.Ledger.Attempts, batch...)
+		if a.Unchanged {
+			d.showLedger(n)
+			return
+		}
+		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome}
+		d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
+	}); err != nil {
+		return err
+	}
+	if !a.Unchanged {
+		if err := s.ws.push(ctx, work, branchName(n), expected, a.Head); err != nil {
+			return err
+		}
+		if err := s.settlePush(n, true); err != nil {
+			return err
+		}
+	}
+	return s.publishPending(ctx, n)
+}
+
+func (s *Kindling) settlePush(n int, landed bool) error {
+	return s.store.edit(n, func(d *issueDocument) {
+		p := d.Push
+		if p == nil {
+			return
+		}
+		if landed {
+			d.Ledger.Attempts[p.Attempt].Outcome = p.Outcome
+		} else {
+			for i := p.Start; i < p.End; i++ {
+				a := &d.Ledger.Attempts[i]
+				switch {
+				case i == p.Attempt:
+					a.Outcome, a.Detail = outcomeFailed, "attempted head was not observed on the branch or pull request"
+				case a.rewrote():
+					// Intermediate heads in a missed push never became rewrite edges.
+					a.Head = ""
+				}
+			}
+		}
+		d.Push = nil
+		d.showLedger(n)
 	})
 }
 
@@ -1402,7 +1411,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	rec, _, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
+	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}
@@ -1415,9 +1424,8 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		if fixed, err = s.ws.amend(ctx, work); err == nil && fixed == head {
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
-			if err = s.push(ctx, n, work, head, fixed, rec.Profile); err == nil {
-				rec.Head = fixed
-			}
+			rec.Head = fixed
+			return s.pushDelivery(ctx, n, work, head, []Attempt{rec}, 0, drafts)
 		}
 	}
 	if err != nil {

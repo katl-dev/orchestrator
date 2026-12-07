@@ -240,36 +240,61 @@ func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f.replanStep(actUnblock)
 	f.replanStep(actPlan)
 
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	const losePushResponse = `#!/bin/sh
-for arg do
-	if [ "$arg" = push ]; then
-		"$REPLAN_TEST_GIT" "$@" || exit $?
-		exit 1
-	fi
-done
-exec "$REPLAN_TEST_GIT" "$@"
-`
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(losePushResponse), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("REPLAN_TEST_GIT", git)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.interruptPush(true)
 	f.replanStep(actImplement)
+	if got := f.lastAttempt(config.RoleImplementer).Outcome; got != outcomePushing {
+		t.Fatalf("outcome after lost response = %s, want pushing", got)
+	}
 
 	after := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
 	if after == before || f.repo.run(f.repo.origin, "show", after+":replacement.txt") != "replacement" {
 		t.Fatal("the push did not persist the replacement")
 	}
-	f.restartReplan()
+	f.must() // settle in the same process and update the kept pull request
+	if f.writes("PATCH pulls/70") != 1 || !strings.Contains(f.state().PRBody, "The replacement scope is delivered.") {
+		t.Fatalf("kept PR was not updated with the replacement: %q", f.state().Writes)
+	}
 	f.replanStep(actReview)
 	if len(h.specs) != 4 || f.state().PR.Number != 70 || f.next().kind != actMerge {
 		t.Fatalf("checked delivery on the kept PR did not reach fresh approval: %q", f.outcomes())
 	}
+}
+
+// interruptPush captures the durable issue document at the boundary and
+// returns an error either before the remote write or after it has landed.
+func (f *fixture) interruptPush(land bool) string {
+	t := f.t
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	snapshot := filepath.Join(t.TempDir(), "before-push.json")
+	const losePushResponse = `#!/bin/sh
+for arg do
+	if [ "$arg" = push ]; then
+		cp "$KINDLING_TEST_ISSUE" "$KINDLING_TEST_PUSH_SNAPSHOT" || exit $?
+		if [ "$KINDLING_TEST_LAND_PUSH" = yes ]; then
+			"$KINDLING_TEST_GIT" "$@" || exit $?
+		fi
+		exit 1
+	fi
+done
+exec "$KINDLING_TEST_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(losePushResponse), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_TEST_GIT", git)
+	t.Setenv("KINDLING_TEST_ISSUE", f.s.store.issuePath(7))
+	t.Setenv("KINDLING_TEST_PUSH_SNAPSHOT", snapshot)
+	t.Setenv("KINDLING_TEST_LAND_PUSH", "")
+	if land {
+		t.Setenv("KINDLING_TEST_LAND_PUSH", "yes")
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return snapshot
 }
 
 // A lost close response must leave one closure, one explanation and no

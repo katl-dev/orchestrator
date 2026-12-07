@@ -56,6 +56,15 @@ func addRecord[T any](records *[]displayRecord[T], value T, destination int, mar
 	}})
 }
 
+func (d *issueDocument) showLedger(n int) {
+	setDisplay(&d.LedgerDisplay, n, keyMarker(kindLedger, "ledger"), renderLedger(d.Ledger))
+}
+
+func (d *issueDocument) addAttemptDrafts(n int, a Attempt, drafts []draft) {
+	value := attemptDrafts{Started: a.Started, Drafts: drafts}
+	addRecord(&d.Drafts, value, n, keyMarker(kindDrafts, timeKey(a.Started)), renderDrafts(a.Role, value))
+}
+
 func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
 	if err := s.store.edit(n, edit); err != nil {
 		return err
@@ -71,8 +80,19 @@ func (s *Kindling) publishPending(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	// A staged draft has a display, but only a completed attempt can
+	// publish it. Imported addresses remain valid even for older rows.
+	waiting := make(map[*display]bool)
+	for i := range doc.Drafts {
+		r := &doc.Drafts[i]
+		if r.Display.ID == 0 && !slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool {
+			return a.Started.Equal(r.Value.Started) && a.Outcome == outcomeDone
+		}) {
+			waiting[&r.Display] = true
+		}
+	}
 	doc.displays(func(d *display) {
-		if err != nil || (!d.Pending && d.ID != 0) {
+		if waiting[d] || err != nil || (!d.Pending && d.ID != 0) {
 			return
 		}
 		if err = s.publish(ctx, d); err == nil {

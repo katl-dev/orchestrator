@@ -45,7 +45,8 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - upgrade: the reason recorded for the old hold, or ""
 //   - independence: the role, the head and the configuration problem
 //   - parent: the sub-issues closed without being done
-//   - drafts: what keeps the design's drafts from being filed
+//   - drafts: what keeps the drafts from being filed
+//   - unassigned-drafts: the drafts that cannot be attributed to the merged head
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
@@ -81,6 +82,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "the drafts of the merged pull request cannot be filed"
 		st.Why = "The pull request has merged, and kindling closes this issue only once the issues the change drafts are filed, so that nothing waiting on it starts early."
 		st.Do = "Correct what is described above, such as by reopening the issue it names, and remove the label to file again. Or file the work yourself and close this issue."
+	case causeUnassignedDrafts:
+		st.Summary = "follow-ups need a filing decision"
+		st.Why = "Kindling cannot tell which of the stored follow-ups still apply to the merged change."
+		st.Do = "File the drafts that still apply and drop the rest. Removing the label acknowledges that decision and lets Kindling close the issue."
 	case causeUpgrade:
 		st.Summary = "a hold from before the upgrade"
 		st.Category = categoryInstallation

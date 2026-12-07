@@ -111,17 +111,20 @@ naming the paths, which goes back to the designer.
 
 The designer's result also carries drafts for the work the design creates, and
 for each point it leaves undecided as a design or spike issue that blocks the
-tasks depending on it. Each attempt that pushes a head posts its drafts as a
-comment on the design issue before the push. The store keeps every set, and
-the drafts in force are those of the latest designer attempt that pushed a head.
-At the end of the turn Kindling checks that the drafts can be filed and that
-the comment holds them. A report goes back to the designer within
-its turn and nothing is pushed. After the pull request merges, kindling files
-the drafts as siblings of the design issue under its parent, never as its
-sub-issues, reads every parent and link back, posts a closing comment and only
-then closes the design issue, so the issues waiting on it start once the work
-exists. A refusal at that point, or a merged design with no stored
-drafts, makes the issue Action needed.
+tasks depending on it. Kindling checks that the drafts can be filed and fit in
+their comment, so the designer can correct a refusal within its turn. Before
+pushing a checked change, Kindling stores the attempt, its head and writer, and
+its drafts. It posts the drafts on the design issue once the push is confirmed.
+If the push response is lost, a later pass checks the branch and pull request
+for that exact head to settle the attempt.
+
+After the pull request merges, Kindling follows the merged head through any
+recorded rewrites to the designer attempt that wrote the change. It files that
+attempt's drafts as siblings of the design issue under its parent, reads every
+parent and link back, posts a closing comment and then closes the design issue,
+so the issues waiting on it start once the work exists. A filing refusal, an
+unrecorded author, or a missing draft record makes the issue Action needed. A
+recorded empty set lets the issue close.
 
 No pull request kindling opens closes its issue. Each ends in the trailer
 `Kindling-Refs: #N`, which is no closing keyword, and kindling closes the
@@ -131,15 +134,19 @@ a design. The implementer's and the fixer's results carry follow-ups in the same
 needed, and what the change cannot show before it merges. The set in force may hold at
 most `limits.author_followups` (3) of them, a fixer's counted with the set it adds to, checked at the end of the turn like
 the designer's, and a fixer's may not reuse a key already in force. An
-implementer attempt that returns follow-ups posts them on the issue before its
-push, and a fixer whose rebase fix is pushed does the same; an attempt with none
-posts nothing. The follow-ups in force are those of the latest implementer
-attempt that pushed a head, which replace the earlier set, followed by those of
-each fixer attempt that pushed a head after it, which add to it. They are filed
-when the pull request merges, with the pull request as their source and under the
-parent of the issue it closes. Nothing is filed for a pull request that closes
-unmerged. The last review of the merged head adds its follow-up findings, in finding order, to the same batch after the author's, so a head no review covers files only the author's. A merged pull request with nothing to file still gets the closing
-comment and is closed by kindling.
+implementer or fixer attempt that returns follow-ups displays them on the
+issue after its push is confirmed, or after it applies a replacement plan to
+an unchanged head. At merge, Kindling uses the drafts of the
+implementer that wrote the change and the fixers on the merged head's rewrite
+chain, in order. The last review of the exact merged head adds its follow-ups
+to the same batch. Kindling files the batch from the pull request under the
+parent of the source issue, then posts the closing comment and closes the
+issue, even when the batch is empty.
+
+When the merged head has no recorded author, Kindling files the review's
+follow-ups for that head. If the store also holds implementer or fixer
+follow-ups, Kindling names them in an Action needed statement so you can file
+or drop them before releasing the issue for closure.
 
 ## What it does with an issue
 
@@ -162,7 +169,7 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | Rebase it as above, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
-| The issue's pull request merged | File the drafts in force (a design's, or the follow-ups of the implementer and the fixer and those of the last review of the merged head), read every parent and link back, post the closing comment and close the issue, also when there is nothing to file; Action needed when a draft is refused or a design's draft record is missing |
+| The issue's pull request merged | File the drafts of the author and fixers on the merged head's rewrite chain and, for ordinary issues, the last review of that head. Read every parent and link back, then post the closing comment and close the issue. Action needed when filing is refused, the design's author or draft record is missing, or stored follow-ups need a filing decision |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
 | Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
@@ -260,15 +267,13 @@ restart kindling for a merged change to take effect.
 
 ## Action needed
 
-When only you can move an issue, kindling posts one comment saying what blocks
-it, why and what to do, adds `kindling/action-needed` and records the hold in the ledger.
-While the label is set kindling starts nothing for the issue, does not rebase or
-merge its pull request and changes none of its labels or comments; the one write
-is completing the ledger's record of the hold. Only you remove the label. When
-you do, work continues with a fresh attempt and triage allowance, and your
-comments on the issue go into the next brief. You can add the label yourself as
-a hold, and remove it the same way. A job already running when you add it is
-not interrupted.
+When only you can move an issue, Kindling records a raised hold with its
+statement, posts that statement, and adds `kindling/action-needed`. A later pass
+resumes those writes if needed. Once GitHub shows the label, Kindling records the
+issue as held and pauses work. Only you remove the label. When you do, work
+continues with a fresh attempt and triage allowance, and your comments on the
+issue go into the next brief. You can also add the label yourself to hold an
+issue. A job already running when you add it can finish.
 
 `kindling/stuck` is retired. An open selected issue that still carries it is
 triaged if kindling applied it for a question or a spent limit; any other such
