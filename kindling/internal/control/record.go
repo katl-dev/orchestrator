@@ -119,7 +119,7 @@ func decodeMarker[T any](token string, c github.Comment) (T, error) {
 	return v, nil
 }
 
-// findMarker decodes the latest legacy marker for GitHub inputs.
+// findMarker decodes a maintainer's closing input or a filed issue's origin.
 func findMarker[T any](comments []github.Comment, author, kind string) (*T, error) {
 	var result *T
 	var resultErr error

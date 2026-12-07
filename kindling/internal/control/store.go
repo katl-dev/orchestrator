@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
 const storeVersion = 1
@@ -119,6 +121,36 @@ func newIssueStore(stateDir string) *issueStore {
 
 func (s *issueStore) manifestPath() string { return filepath.Join(s.dir, "store.json") }
 func (s *issueStore) issuesPath() string   { return filepath.Join(s.dir, "issues") }
+
+// Init creates an empty store. Under the lock shared with Run, the manifest
+// marks completed initialization. Without it, a retry clears any partial data.
+func Init(cfg *config.Config) error {
+	lock, err := lockState(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	store := newIssueStore(cfg.StateDir)
+	path := store.manifestPath()
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%s already exists", path)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.RemoveAll(store.issuesPath()); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(store.issuesPath(), 0o700); err != nil {
+		return err
+	}
+	for _, dir := range []string{store.dir, cfg.StateDir} {
+		if err := syncDirectory(dir); err != nil {
+			return fmt.Errorf("sync %s: %w", dir, err)
+		}
+	}
+	return writeStoreJSON(path, storeManifest{Repository: cfg.Repo, Version: storeVersion})
+}
 
 func (s *issueStore) open(repo string) error {
 	var manifest storeManifest

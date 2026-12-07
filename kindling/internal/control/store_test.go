@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -20,7 +21,7 @@ func legacyMarker(kind, payload string) string {
 
 func (f *fixture) initStore() {
 	f.t.Helper()
-	if err := Init(context.Background(), f.s.cfg, f.s.gh); err != nil {
+	if err := Init(f.s.cfg); err != nil {
 		f.t.Fatal(err)
 	}
 	f.reopenStore()
@@ -132,145 +133,45 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	})
 }
 
-// Legacy payloads are fixtures in the old wire format. Import must preserve
-// the records and original addresses even on unselected issues and old PRs.
-func TestInitImportsLegacyDecisions(t *testing.T) {
-	ctx := context.Background()
-	t.Run("plan and moved sub-issue", func(t *testing.T) {
-		f := newFixture(t, "kindling/skip")
-		f.edit(func(st *ghState) {
-			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"architect","outcome":"planned","started":"2026-12-03T20:00:00Z"}]}`))
-			st.comment(7, "outsider", legacyMarker("ledger", `{}`))
-			st.comment(7, "me", legacyMarker("plan", `{"started":"2026-12-03T20:00:00Z","text":"First plan."}`))
-			st.comment(7, "me", legacyMarker("plan", `{"started":"2026-12-03T20:00:00Z","text":"Revised plan."}`))
-		})
-		f.initStore()
-		requireNext(t, f, actImplement)
-		o, err := f.s.observe(ctx, 7)
-		if err != nil || o.plan == nil || o.plan.Text != "Revised plan." || o.ledger.Attempts[0].Role != "architect" {
-			t.Fatalf("plan = %+v, ledger = %+v, err = %v", o.plan, o.ledger, err)
-		}
-		if err := f.s.publishPending(ctx, 7); err != nil || len(f.state().Writes) != 0 {
-			t.Fatalf("import reposted a display: %v, writes %q", err, f.state().Writes)
-		}
-
-		f.subIssues(subIssue(9, "closed", "not_planned"))
-		f.other(subIssue(12, "open", ""), 0)
-		f.edit(func(st *ghState) { st.comment(9, "me", legacyMarker("closing", `{"moved":[12]}`)) })
-		requireNext(t, f, actWait)
-		f.other(subIssue(12, "closed", "completed"), 0)
-		requireNext(t, f, actCloseParent)
-	})
-
-	t.Run("design drafts", func(t *testing.T) {
-		f := newFiling(t, "kind/design")
-		f.edit(func(st *ghState) {
-			pr := &github.PR{Number: 70, State: "closed", Merged: true}
-			pr.Head.Ref, pr.Head.SHA = branchName(7), "h1"
-			st.PR = pr
-			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"implementer","head":"h1","outcome":"done","started":"2026-12-03T20:00:00Z"}]}`))
-			st.comment(7, "me", legacyMarker("drafts", `{"started":"2026-12-03T20:00:00Z","drafts":[{"key":"read-leases","title":"Read the lease file","kind":"task","body":"Read leases.\n\n**Done when:** leases can be read."}]}`))
-		})
-		f.initStore()
-		requireNext(t, f, actFileDrafts)
-		o, err := f.s.observe(ctx, 7)
-		if err != nil || o.drafts == nil || len(o.drafts.Drafts) != 1 || o.drafts.Drafts[0].Key != "read-leases" {
-			t.Fatalf("draft inputs = %+v, err = %v", o.drafts, err)
-		}
-		if err := f.s.publishPending(ctx, 7); err != nil || len(f.state().Writes) != 0 {
-			t.Fatalf("import reposted a display: %v, writes %q", err, f.state().Writes)
-		}
-	})
-
-	t.Run("reviews and request", func(t *testing.T) {
-		f := newFixture(t)
-		head := f.approvedPR(write(t, "kindling/main.go"))
-		f.edit(func(st *ghState) {
-			st.PR.Draft = false
-			st.PR.Labels = []github.Label{{Name: labelMaintainerMerge}}
-			older := *st.PR
-			older.Number, older.State = 69, "closed"
-			st.OlderPRs = []github.PR{older}
-			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"implementer","outcome":"done","head":"`+head+`"}]}`))
-			st.comment(69, "me", legacyMarker("review", `{"head":"old","verdict":"changes","summary":"Older PR."}`))
-			st.comment(70, "me", legacyMarker("review", `{"head":"earlier","verdict":"changes","summary":"First round."}`))
-			st.comment(70, "me", legacyMarker("review", `{"head":"`+head+`","verdict":"approve","summary":"Approved."}`))
-			st.comment(70, "me", legacyMarker("ready", `{}`))
-		})
-		f.initStore()
-		o, err := f.s.observe(ctx, 7)
-		if err != nil || len(o.reviews) != 2 || o.reviews[0].Summary != "First round." || o.review.Summary != "Approved." {
-			t.Fatalf("review rounds = %+v, err = %v", o.reviews, err)
-		}
-		older := f.document().PullRequests[69].Reviews
-		c := f.state().Comments[69][0]
-		if len(older) != 1 || older[0].Value.Summary != "Older PR." || older[0].Display.ID != c.ID ||
-			older[0].Display.URL != c.HTMLURL || !older[0].Display.CreatedAt.Equal(c.CreatedAt) {
-			t.Fatalf("older pull request review = %+v, want original review and address %+v", older, c)
-		}
-		requireNext(t, f, actWait)
-		f.must()
-		if len(f.state().Writes) != 0 {
-			t.Fatalf("import reposted a display: %q", f.state().Writes)
-		}
-	})
-
-	t.Run("latest ledger is a key", func(t *testing.T) {
-		f := newFixture(t)
-		f.edit(func(st *ghState) {
-			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"architect","outcome":"planned"}]}`))
-			st.comment(7, "me", legacyMarker("plan", `{"text":"Do not import this."}`))
-			st.comment(7, "me", "<!-- kindling:ledger key:ledger -->")
-		})
-		f.initStore()
-		requireNext(t, f, actPlan)
-		if _, err := os.Stat(f.s.store.issuePath(7)); !os.IsNotExist(err) {
-			t.Fatalf("stat key-only ledger's document = %v, want no file", err)
-		}
-	})
-}
-
-func TestStoreStartupAndInterruptedImport(t *testing.T) {
+func TestStoreStartupAndInterruptedInit(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	f.other(subIssue(8, "open", ""), 0)
-	f.edit(func(st *ghState) {
-		st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"cost":1}]}`))
-		st.comment(8, "me", legacyMarker("ledger", `{"attempts":[{"cost":2}]}`))
-		st.FailOn = "GET issues/8/comments"
-	})
 	path := f.s.store.manifestPath()
-	if err := f.s.Run(ctx); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
-		t.Fatalf("run with no manifest = %v", err)
-	}
-	if err := Init(ctx, f.s.cfg, f.s.gh); err == nil || !strings.Contains(err.Error(), "#8") {
-		t.Fatalf("interrupted init = %v", err)
-	}
-	if _, err := os.Stat(f.s.store.issuePath(7)); err != nil {
-		t.Fatalf("first issue was not written before interruption: %v", err)
+	issuePath := f.s.store.issuePath(7)
+	document := `{"ledger":{"attempts":[{"cost":1}]}}`
+	if err := os.WriteFile(issuePath, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := f.s.Run(ctx); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
-		t.Fatalf("run after interrupted import = %v", err)
+		t.Fatalf("run with an issue document and no manifest = %v", err)
 	}
 
-	// Change the source for the first issue to detect reuse of any partial data.
-	f.edit(func(st *ghState) { delete(st.Comments, 7) })
 	f.initStore()
-	if _, err := os.Stat(f.s.store.issuePath(7)); !os.IsNotExist(err) {
-		t.Fatalf("partial document survived init: %v", err)
+	entries, err := os.ReadDir(f.s.store.issuesPath())
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("issues after init = %v, err = %v, want an empty directory", entries, err)
 	}
-	if d, err := f.s.store.load(8); err != nil || d.Ledger.totalSpend() != 2 {
-		t.Fatalf("repeated import: ledger = %+v, err = %v", d.Ledger, err)
+
+	if err := os.WriteFile(issuePath, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	before, err := os.ReadFile(f.s.store.issuePath(8))
+	manifest, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Init(ctx, f.s.cfg, f.s.gh); err == nil || !strings.Contains(err.Error(), "already exists") {
+	// Distinguish preserving the existing manifest from rewriting the same values.
+	manifest = append(manifest, '\n')
+	if err := os.WriteFile(path, manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(f.s.cfg); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("init with manifest = %v", err)
 	}
-	if after, err := os.ReadFile(f.s.store.issuePath(8)); err != nil || string(after) != string(before) {
-		t.Fatalf("refused init changed a document, read error = %v", err)
+	if after, err := os.ReadFile(issuePath); err != nil || string(after) != document {
+		t.Fatalf("refused init changed the document, read error = %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, manifest) {
+		t.Fatalf("refused init changed the manifest, read error = %v", err)
 	}
 
 	if err := os.WriteFile(path, []byte(`{"repository":"other/repo","version":1}`), 0o600); err != nil {
@@ -283,22 +184,17 @@ func TestStoreStartupAndInterruptedImport(t *testing.T) {
 
 func TestInitAndRunShareStateLock(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
-	gh, err := github.New("o/r", fakeGitHub{
-		file: f.file, origin: f.repo.origin,
-		beforeRequest: func() error {
-			err := f.s.Run(ctx)
-			if err == nil || !strings.Contains(err.Error(), "kindling.lock") {
-				t.Fatalf("run during init = %v, want lock refusal", err)
-			}
-			return nil
-		},
-	})
+	lock, err := lockState(f.s.cfg.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Init(ctx, f.s.cfg, gh); err != nil {
-		t.Fatal(err)
+	defer func() { _ = lock.Close() }()
+
+	if err := Init(f.s.cfg); err == nil || !strings.Contains(err.Error(), "kindling.lock") {
+		t.Fatalf("init with the lock held = %v, want lock refusal", err)
+	}
+	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "kindling.lock") {
+		t.Fatalf("run with the lock held = %v, want lock refusal", err)
 	}
 }
 
@@ -341,17 +237,27 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	}
 }
 
-func TestImportCompletesHoldFromStatement(t *testing.T) {
+func TestStoredStatementCompletesHold(t *testing.T) {
 	f := newFixture(t, labelActionNeeded)
-	f.edit(func(st *ghState) {
-		st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"implementer","outcome":"blocked","started":"2026-12-03T20:00:00Z"}]}`))
-		st.comment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
-	})
 	f.initStore()
+	st := Statement{Cause: causeNeed, Raised: planStarted, Summary: "An answer."}
+	var posted github.Comment
+	f.edit(func(state *ghState) {
+		posted = state.comment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
+	})
+	d := display{Destination: 7, Marker: keyMarker(kindStatement, timeKey(st.Raised)), Body: st.Summary}
+	d.setAddress(posted)
+	f.seed(func(doc *issueDocument) {
+		doc.Ledger.Attempts = []Attempt{{Role: config.RoleImplementer, Outcome: outcomeBlocked, Started: st.Raised}}
+		doc.Statements = []displayRecord[Statement]{{Value: st, Display: d}}
+	})
+	f.reopenStore()
+
 	f.must()
 	attempts := f.ledger()
-	if len(attempts) != 2 || attempts[1].Statement == nil || attempts[1].Statement.Summary != "An answer." ||
-		attempts[1].Statement.URL != f.state().Comments[7][1].HTMLURL || len(f.statements()) != 1 {
-		t.Fatalf("imported statement did not complete hold: %+v, writes %q", attempts, f.state().Writes)
+	if len(attempts) != 2 || attempts[1].Outcome != outcomeEscalated ||
+		attempts[1].Statement == nil || attempts[1].Statement.Summary != st.Summary ||
+		attempts[1].Statement.URL != posted.HTMLURL || len(f.statements()) != 1 {
+		t.Fatalf("stored statement did not complete hold: %+v, writes %q", attempts, f.state().Writes)
 	}
 }
