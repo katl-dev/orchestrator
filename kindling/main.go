@@ -74,13 +74,7 @@ func initStore(configPath string) error {
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.Repo, nil)
-	if err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return control.Init(ctx, cfg, gh)
+	return control.Init(cfg)
 }
 
 func run(configPath string, verbose bool) error {

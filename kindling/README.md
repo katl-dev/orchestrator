@@ -37,13 +37,14 @@ The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
 change to `kindling/` takes effect only when you rebuild it.
 
-When upgrading from the comment-backed ledger, stop the old process and rebuild
-Kindling from the merged default branch. Run `kindling init -config kindling/kindling.toml`
-once with the configuration you use for `run`. It imports open issues whose
-ledger comments still carry legacy records. If initialization is interrupted,
-run `init` again. `run` requires an initialized store for the configured repository.
+For a fresh installation, run `init` with the configuration you use for `run`.
+It creates an empty local store without GitHub credentials or requests. If
+initialization is interrupted before `store.json` is written, run `init` again
+to discard the incomplete `issues/` directory and start over. If the manifest
+exists, `init` refuses and `run` uses the existing store for the configured
+repository.
 
-It needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
+`run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
 and each configured harness installed from Nix and signed in. It logs what it does to
 stdout, and every issue it observes too with `kindling run -v`. While it runs:
 
@@ -76,9 +77,10 @@ To move Kindling to another machine, stop Kindling on the old machine and copy
 `store/` into the configured state directory on the new one before running
 Kindling there.
 
-If you have no backup, run `kindling init`. Issues without importable legacy
-ledgers get new attempt and triage allowances, and Kindling reruns their plans
-and reviews. Holds survive through the `kindling/action-needed` label. An open
+If you have no backup, run `kindling init` against a fresh state directory.
+Every issue gets fresh attempt and triage allowances. Kindling plans open
+issues without a pull request again and repeats reviews. Holds survive
+through the `kindling/action-needed` label. An open
 pull request whose writer is missing from the store can get a reviewer from
 the same model family as its writer. To preserve reviewer independence, close
 those pull requests before restarting so Kindling works their issues again. If

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,14 +19,17 @@ import (
 // snapshot. Rewriting it must preserve that distinction.
 func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	f := newFixture(t)
-	f.edit(func(st *ghState) {
-		st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{
+	f.initStore()
+	document := `{"ledger":{"attempts":[{
 		"role":"implementer","profile":"one/a/low","session":"s1","outcome":"done",
 		"cost":12.5,"started":"2026-12-06T00:00:00Z",
 		"session_usage":[{"model":"m","input":90,"output":4,"cache_read":5,"cache_write":6}]
-	}]}`))
-	})
-	f.initStore()
+	}]}}`
+	if err := os.WriteFile(f.s.store.issuePath(7), []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.reopenStore()
+
 	l := f.document().Ledger
 	wantBaseline := []agent.Usage{{Model: "m", Input: 90, Output: 4, CacheRead: 5, CacheWrite: 6}}
 	if got := l.sessionBaseline("s1"); !slices.Equal(got, wantBaseline) {

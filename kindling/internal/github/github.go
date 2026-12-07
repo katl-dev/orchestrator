@@ -329,15 +329,6 @@ func (c *Client) CloseIssue(ctx context.Context, n int) error {
 // PRForBranch returns the open pull request whose head is branch, or else the
 // most recent closed one, or nil.
 func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
-	prs, err := c.PRsForBranch(ctx, branch)
-	if err != nil {
-		return nil, err
-	}
-	return choosePR(prs), nil
-}
-
-// PRsForBranch lists all pull requests for the branch, including closed ones.
-func (c *Client) PRsForBranch(ctx context.Context, branch string) ([]PR, error) {
 	owner, _, _ := strings.Cut(c.Repo, "/")
 	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=all&per_page=100&head=%s:%s", c.Repo, owner, branch))
 	if err != nil {
@@ -346,7 +337,7 @@ func (c *Client) PRsForBranch(ctx context.Context, branch string) ([]PR, error) 
 	for i := range prs {
 		prs[i].Merged = prs[i].MergedAt != nil
 	}
-	return prs, nil
+	return choosePR(prs), nil
 }
 
 // choosePR returns the open pull request among a branch's, or else the most
