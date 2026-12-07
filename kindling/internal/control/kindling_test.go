@@ -174,7 +174,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 
 	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
 		9: {sub(10), sub(11, "kind/task"), nested},
-	})
+	}, map[int]bool{11: true})
 	reason := blockedReason(github.Issue{Number: 7}, []github.Issue{parent}, unworked)
 
 	if !strings.Contains(reason, "#9") || !strings.Contains(reason, "#10 (part 10)") {

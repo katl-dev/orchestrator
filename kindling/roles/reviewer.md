@@ -117,4 +117,6 @@ return `design` only when following the plan is itself the defect.
   for the result again. `carries` is the number the brief gives one of the
   earlier review's blocking findings that this finding repeats, or 0. A
   `changes` or `design` verdict needs at least one blocking finding. An
-  approval may carry nits and follow-ups.
+  approval may carry nits and follow-ups. Set the draft's `kindling_change` to
+  true when its follow-up is expected to touch `kindling/`, including mixed
+  changes, and false otherwise.

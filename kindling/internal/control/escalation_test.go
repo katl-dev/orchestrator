@@ -22,13 +22,15 @@ import (
 )
 
 type ghState struct {
-	Issue       github.Issue
-	PR          *github.PR
-	OlderPRs    []github.PR
-	NextComment int
-	Comments    map[int][]github.Comment
-	Behind      int
-	Message     string
+	Issue        github.Issue
+	PR           *github.PR
+	OlderPRs     []github.PR
+	NextComment  int
+	Comments     map[int][]github.Comment
+	Behind       int
+	CIConclusion string
+	ListGraph    bool // this fixture exercises resync as well as individual reconciles
+	Message      string
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
@@ -54,8 +56,9 @@ type ghState struct {
 	ForeignBlockers map[int][]github.Issue
 	// Parents maps an issue's number to its parent's, as a sub-issue write set
 	// it. HideParent accepts writes under that parent and shows none.
-	Parents    map[int]int
-	HideParent int
+	Parents     map[int]int
+	ParentRepos map[int]string // overrides the repository of a GraphQL parent
+	HideParent  int
 	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
 	// sign-in without the access.
 	DropType bool
@@ -81,13 +84,16 @@ func (st *ghState) update(n int, change func(*github.Issue)) {
 	st.Others[n] = o
 }
 
-// find returns the issue numbered n, or false.
+// find returns the issue numbered n with its sub-issue summary, whether read
+// on its own or embedded as a blocker.
 func (st *ghState) find(n int) (github.Issue, bool) {
-	if n == st.Issue.Number {
-		return st.Issue, true
-	}
 	o, ok := st.Others[n]
-	return o.Issue, ok
+	i := o.Issue
+	if n == st.Issue.Number {
+		i, ok = st.Issue, true
+	}
+	i.SubIssues.Total = max(i.SubIssues.Total, len(st.SubIssues[n]))
+	return i, ok
 }
 
 // all returns every issue as the REST list shows it, issue 7 first.
@@ -235,32 +241,30 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case observing:
 			out(map[string]any{"data": g.observe(st, vars)})
 		case reading: // IssueGraph
-			o := st.Others[int(n.(float64))]
-			node := issueNode(o.Issue, len(st.SubIssues[o.Issue.Number]), o.Parent, o.Blockers)
+			number := int(n.(float64))
+			var node map[string]any
+			if _, exists := st.find(number); exists || !st.ListGraph {
+				node = st.issueNode(number)
+			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
-		case st.ListIssues:
-			var nodes []map[string]any
+		default: // OpenIssueGraph, the resync's issue list
+			if !st.ListIssues && !st.ListGraph {
+				http.Error(w, "unexpected issue list", http.StatusNotFound)
+				return
+			}
+			nodes := []map[string]any{}
 			for _, i := range st.all() {
 				if i.State != "open" {
 					continue
 				}
-				parent := st.Parents[i.Number]
-				if parent == 0 {
-					parent = st.Others[i.Number].Parent
-					if i.Number == st.Issue.Number {
-						parent = st.Parent
-					}
-				}
-				open := slices.DeleteFunc(st.blockers(i.Number), func(b github.Issue) bool { return b.State != "open" })
-				node := issueNode(i, len(st.SubIssues[i.Number]), parent, open)
+				node := st.issueNode(i.Number)
 				if !strings.Contains(body["query"].(string), " body ") {
 					delete(node, "body")
 				}
 				nodes = append(nodes, node)
 			}
-			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issues": map[string]any{"nodes": nodes}}}})
-		default:
-			http.Error(w, "unexpected issue list", http.StatusNotFound)
+			issues := map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issues": issues}}})
 		}
 		return
 	}
@@ -443,7 +447,11 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case route == "actions/runs":
 		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 1}}})
 	case route == "actions/runs/1/jobs":
-		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: "success"}}})
+		conclusion := st.CIConclusion
+		if conclusion == "" {
+			conclusion = "success"
+		}
+		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
 	case parts[0] == "commits":
 		out(map[string]any{"commit": map[string]string{"message": st.Message}})
 	default:
@@ -451,16 +459,38 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (st *ghState) issueNode(n int) map[string]any {
+	i, _ := st.find(n)
+	other := st.Others[n]
+	parent, blockers := other.Parent, other.Blockers
+	if n == st.Issue.Number {
+		parent, blockers = st.Parent, st.Blockers
+	}
+	if st.Parents[n] != 0 {
+		parent = st.Parents[n]
+	}
+	blockers = slices.Concat(blockers, st.blockers(n))
+	if st.ListGraph {
+		blockers = slices.Concat(blockers, st.ForeignBlockers[n])
+	}
+	blockers = slices.DeleteFunc(blockers, func(b github.Issue) bool { return b.State != "open" })
+	parentRepo := st.ParentRepos[n]
+	if parentRepo == "" {
+		parentRepo = "o/r"
+	}
+	return issueNode(i, parent, parentRepo, blockers)
+}
+
 // issueNode renders an issue and its open blockers as GraphQL answers
 // issueFields and blockerFields.
-func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) map[string]any {
+func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.Issue) map[string]any {
 	var parentNode any
 	if parent != 0 {
-		parentNode = map[string]any{"number": parent}
+		parentNode = map[string]any{"number": parent, "repository": map[string]string{"nameWithOwner": parentRepo}}
 	}
 	nodes := []any{}
 	for _, b := range blockers {
-		nodes = append(nodes, issueNode(b, b.SubIssues.Total, 0, nil))
+		nodes = append(nodes, issueNode(b, 0, "", nil))
 	}
 	var typeNode any
 	if i.Type != nil {
@@ -470,7 +500,7 @@ func issueNode(i github.Issue, subIssues, parent int, blockers []github.Issue) m
 		"issueType":      typeNode,
 		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
 		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
-		"subIssuesSummary": map[string]any{"total": subIssues}, "parent": parentNode,
+		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode,
 		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
 		"labels":                   map[string]any{"nodes": i.Labels},
 		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
@@ -508,10 +538,10 @@ func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
 	}
 	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
 
-	i := st.Issue
-	blockers := slices.DeleteFunc(append(slices.Clone(st.Blockers), st.blockers(i.Number)...), func(b github.Issue) bool { return b.State != "open" })
-	issue := issueNode(i, len(st.SubIssues[i.Number]), st.Parent, blockers)
-	issue["body"] = i.Body
+	n := int(vars["n"].(float64))
+	i, _ := st.find(n)
+	issue := st.issueNode(n)
+	issue["body"], issue["comments"] = i.Body, comments(n)
 	repo := map[string]any{"issue": issue, "ref": nil}
 	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
 	if out, err := cmd.Output(); err == nil {

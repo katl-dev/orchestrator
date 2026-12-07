@@ -1,0 +1,371 @@
+package control
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func priorityFixture(t *testing.T, labels ...string) *fixture {
+	t.Helper()
+	f := newFixture(t, labels...)
+	f.s.cfg.Slots = 1
+	f.s.cfg.Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", Exclude: []string{"kindling/skip"}}
+	f.edit(func(st *ghState) {
+		st.ListGraph = true
+		st.Issue.ID, st.Issue.User.Login = 7000, "me"
+	})
+	return f
+}
+
+func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
+	t.Helper()
+	n, ok := s.queue.get(ctx)
+	if !ok {
+		t.Fatal("queue did not return an issue")
+	}
+	return n
+}
+
+// Reject direct-only inheritance, inheritance from just selected work, stale
+// promotions, and cross-repository dependencies and parents sharing local
+// numbers. An unreadable lineage must also leave the rest of the queue usable.
+func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.s.cfg.Slots = 0
+	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed, Started: time.Now()})
+	f.must() // reconcile observes issue 7's ledger
+	f.add(labelled(11, labelTask, labelP2))
+	f.add(labelled(12, labelTask, labelP1))
+	f.add(labelled(13, labelTask))
+	f.add(labelled(14, labelP0))
+	f.add(labelled(15, labelP0))
+	f.add(labelled(16))
+	f.add(labelled(17, labelP0))
+	f.add(labelled(18))
+	f.edit(func(st *ghState) {
+		st.Edges = map[int][]int{14: {13}, 13: {11}, 16: {12}}
+		st.Parents = map[int]int{15: 16, 17: 99, 18: 98}
+		st.ParentRepos = map[int]string{15: "other/repo", 17: "other/repo"}
+		st.ForeignBlockers = map[int][]github.Issue{14: {{Number: 7, ID: 9999, State: "open"}}}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	checkOrder := func(want ...int) {
+		t.Helper()
+		f.s.resync(ctx)
+		var got []int
+		for f.s.queue.len() > 0 {
+			n := nextPriorityIssue(t, ctx, f.s)
+			got = append(got, n)
+			f.s.queue.done(n)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("queue order %v, want %v", got, want)
+		}
+	}
+	checkOrder(11, 7, 12)
+
+	f.edit(func(st *ghState) { st.update(14, func(i *github.Issue) { i.Labels = nil }) })
+	checkOrder(7, 12, 11)
+	st := f.state()
+	if !st.view(11).HasLabel(labelP2) || st.view(11).HasLabel(labelP0) || !st.view(12).HasLabel(labelP1) || len(st.Writes) != 0 {
+		t.Errorf("resync changed tracker state: labels %v and %v, writes %v", st.view(11).Labels, st.view(12).Labels, st.Writes)
+	}
+}
+
+// priorityHarness can gate a real fake child and emit usage before it has a
+// result. Each script's stream is independent of the other launches.
+type priorityHarness struct {
+	prepare func(int, agent.Spec) (string, error)
+}
+
+func (priorityHarness) Name() string                     { return "two" }
+func (priorityHarness) Capabilities() agent.Capabilities { return agent.Capabilities{Resume: true} }
+
+func (h priorityHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	var n int
+	if _, err := fmt.Sscanf(spec.Brief, "# Issue #%d:", &n); err != nil {
+		return agent.Launch{}, err
+	}
+	script, err := h.prepare(n, spec)
+	return agent.Launch{Argv: []string{"bash", "-ec", script}}, err
+}
+
+func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	lines := bufio.NewScanner(stream)
+	for lines.Scan() {
+		line := lines.Text()
+		if session, ok := strings.CutPrefix(line, "session "); ok {
+			if err := emit(agent.Event{Kind: agent.EventSession, Session: session}); err != nil {
+				return err
+			}
+		} else if count, ok := strings.CutPrefix(line, "usage "); ok {
+			tokens, err := strconv.ParseInt(count, 10, 64)
+			if err != nil {
+				return err
+			}
+			if err := emit(agent.Event{Kind: agent.EventUsage, Usage: agent.Usage{Input: tokens}}); err != nil {
+				return err
+			}
+		} else {
+			if err := emit(agent.Event{Kind: agent.EventResult, Result: json.RawMessage(line)}); err != nil {
+				return err
+			}
+			if err := emit(agent.Event{Kind: agent.EventEnd}); err != nil {
+				return err
+			}
+		}
+	}
+	return lines.Err()
+}
+
+// Reject queue-only p0, early release before the child exits, p0 interrupting
+// p0, and a continuation whose checkout, session or allowance is reset wrongly.
+func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
+	f := priorityFixture(t, labelTask, labelP1)
+	f.s.cfg.Limits.Attempts, f.s.cfg.Limits.Rounds = 1, 1
+	f.s.cfg.Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
+	f.s.cfg.Roles = map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}
+
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	const blocked = `printf '%s\n' '{"status":"blocked","question":"Waiting for maintainer input"}'`
+	var firstP0Launches atomic.Int32
+	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
+		switch n {
+		case 7:
+			if strings.Contains(spec.Brief, "previous launch was interrupted") {
+				if spec.Resume != "" {
+					return "", fmt.Errorf("continued a killed session: %s", spec.Resume)
+				}
+				return `test "$(cat retained.txt)" = 'unique interrupted edit'
+printf 'session completed\nusage 7\n'
+cat retained.txt > result.txt
+printf '%s\n' '{"status":"done","commit_subject":"Preserve the edit","drafts":[]}'`, nil
+			}
+			return fmt.Sprintf(`printf 'unique interrupted edit\n' > retained.txt
+printf 'session killed\nusage 5\n'
+printf '%%s\n' "$$" > %q
+while :; do sleep 0.05; done`, path("lower.pid")), nil
+		case 8:
+			firstP0Launches.Add(1)
+			return fmt.Sprintf(`if kill -0 "$(cat %q)" 2>/dev/null; then exit 1; fi
+printf '%%s\n' "$$" > %q
+while [ ! -e %q ]; do sleep 0.05; done
+touch %q
+%s`, path("lower.pid"), path("first.pid"), path("release-first"), path("first-finished"), blocked), nil
+		case 9:
+			return fmt.Sprintf(`if kill -0 "$(cat %q)" 2>/dev/null; then exit 1; fi
+touch %q
+%s`, path("first.pid"), path("second-started"), blocked), nil
+		default:
+			return "", fmt.Errorf("unexpected issue %d", n)
+		}
+	}}
+	f.fakeDelivery(h)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(func() { cancel(); f.s.jobs.Wait() })
+	seedPlan := func(n int) {
+		t.Helper()
+		plan := Plan{Started: time.Now(), Text: "Make the requested edit."}
+		if err := f.s.recordDisplay(ctx, n, func(d *issueDocument) {
+			addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := func() int {
+		t.Helper()
+		n := nextPriorityIssue(t, ctx, f.s)
+		if err := f.s.reconcile(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	waitForFile := func(name string) {
+		t.Helper()
+		eventually(t, name, func() bool {
+			b, err := os.ReadFile(path(name))
+			return err == nil && (len(b) != 0 || !strings.HasSuffix(name, ".pid"))
+		})
+	}
+	addP0 := func(n int) {
+		t.Helper()
+		f.add(labelled(n, labelTask, labelP0))
+		seedPlan(n)
+		f.s.resync(ctx)
+	}
+	seedPlan(7)
+	f.s.resync(ctx)
+	if got := step(); got != 7 {
+		t.Fatalf("first issue = %d, want 7", got)
+	}
+	waitForFile("lower.pid")
+
+	addP0(8)
+	if got := step(); got != 8 {
+		t.Fatalf("first p0 issue = %d, want 8", got)
+	}
+	for step() != 8 { // the released slot requeues the first p0
+	}
+	waitForFile("first.pid") // child 8 checks that child 7 was already reaped
+
+	addP0(9)
+	for step() != 9 {
+	}
+	if _, err := os.Stat(path("second-started")); !os.IsNotExist(err) {
+		t.Fatalf("second p0 started before the first finished: %v", err)
+	}
+	if err := os.WriteFile(path("release-first"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "first p0 to finish", func() bool {
+		f.s.mu.Lock()
+		defer f.s.mu.Unlock()
+		return f.s.running[8] == nil
+	})
+	if _, err := os.Stat(path("first-finished")); err != nil {
+		t.Fatalf("first p0 was interrupted before it finished: %v", err)
+	}
+	for step() != 9 {
+	}
+	waitForFile("second-started")
+	f.s.jobs.Wait()
+	if got := firstP0Launches.Load(); got != 1 {
+		t.Errorf("the first p0 was launched %d times, want 1", got)
+	}
+
+	ledger := f.ledger()
+	if len(ledger) != 1 || ledger[0].Role != config.RoleImplementer || ledger[0].Outcome != outcomeDone || ledger[0].Rounds != 1 {
+		t.Fatalf("expected one completed one-round attempt, got %+v", ledger)
+	}
+	a := ledger[0]
+	if a.Session != "completed" || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 12 {
+		t.Errorf("session %q, usage %v, want completed session and all 12 reported tokens", a.Session, a.Usage)
+	}
+	if got := f.repo.run(f.repo.origin, "show", branchName(7)+":result.txt"); got != "unique interrupted edit" {
+		t.Errorf("pushed result %q does not contain the retained edit", got)
+	}
+}
+
+// Reject selection by the task filter alone, selection of every design, or
+// bypassing author admission, exclusion, the maintainer hold or blockers.
+func TestResyncRunsPrioritisedDesigns(t *testing.T) {
+	f := priorityFixture(t)
+	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.cfg.Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	const design = "kind/design"
+	for n, labels := range map[int][]string{
+		10: {design, labelP2, labelP0},
+		11: {design, labelP1},
+		12: {design, labelP2},
+		13: {design},
+		14: {design, labelP0, "kindling/skip"},
+		15: {design, labelP0, labelActionNeeded},
+		17: {design, labelP0},
+		18: {design},
+		19: {labelTask},
+		20: {"unselected"},
+		21: {labelTask},
+		22: {"unselected"},
+	} {
+		f.add(labelled(n, labels...))
+	}
+	outsider := labelled(16, design, labelP0)
+	outsider.User.Login = "outsider"
+	f.add(outsider)
+	f.edit(func(st *ghState) {
+		st.Edges = map[int][]int{17: {20}, 19: {18}, 21: {22}}
+		st.Parents = map[int]int{11: 22, 13: 22}
+		st.SubIssues = map[int][]github.Issue{22: {st.view(11), st.view(13)}}
+	})
+
+	launched := make(chan int, 12)
+	f.fakeDelivery(priorityHarness{prepare: func(n int, _ agent.Spec) (string, error) {
+		launched <- n
+		return `printf '%s\n' '{"status":"blocked","question":"Decision needed"}'`, nil
+	}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	f.s.resync(ctx)
+	var blockedReason string
+	for _, issue := range f.s.snapshot().Issues {
+		if issue.Number == 21 {
+			blockedReason = issue.Reason
+		}
+	}
+	if strings.Contains(blockedReason, "#11") || !strings.Contains(blockedReason, "#13") {
+		t.Errorf("blocked status %q should name only the unselected sub-issue", blockedReason)
+	}
+	for f.s.queue.len() > 0 {
+		n := nextPriorityIssue(t, ctx, f.s)
+		if err := f.s.reconcile(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		f.s.jobs.Wait()
+	}
+	close(launched)
+	var order []int
+	for n := range launched {
+		order = append(order, n)
+		doc, err := f.s.store.load(n)
+		if err != nil || !slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool { return a.Role == config.RoleDesigner }) {
+			t.Errorf("issue %d did not reach the designer: ledger %v, error %v", n, doc.Ledger.Attempts, err)
+		}
+	}
+	if want := []int{10, 11, 12, 18}; !slices.Equal(order, want) {
+		t.Errorf("designer launches %v, want %v", order, want)
+	}
+}
+
+// A design whose PR fails CI still waits for its open blocker. In particular
+// it cannot queue a fixer request that can interrupt a lower-priority holder.
+func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
+	f := priorityFixture(t, "kind/design", labelP0)
+	f.approvedPR(write(t, "design.md"))
+	f.add(labelled(10))
+	f.edit(func(st *ghState) {
+		st.Edges = map[int][]int{7: {10}}
+		st.CIConclusion = "failure"
+	})
+
+	release := holdSlot(t, f.s, 8)
+	defer func() { release(); f.s.jobs.Wait() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	f.s.resync(ctx)
+	n := nextPriorityIssue(t, ctx, f.s)
+	if n != 7 {
+		t.Fatalf("dequeued issue %d, want design 7", n)
+	}
+	if err := f.s.reconcile(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range f.s.snapshot().Issues {
+		if issue.Number == n {
+			if issue.Action != actWait.String() || !strings.Contains(issue.Reason, "#10") {
+				t.Errorf("design status %+v, want wait for issue 10", issue)
+			}
+			return
+		}
+	}
+	t.Fatal("the design has no status")
+}

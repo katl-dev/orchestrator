@@ -105,6 +105,8 @@ When an absolute requirement ("never", "always", "every") is what makes a design
   stays the same when you run again. `parent` is 0, which puts the draft under
   this issue's parent. Name an open epic only when the work belongs to that
   epic.
+- Set `kindling_change` on each draft to true when the work it describes is
+  expected to touch `kindling/`, including mixed changes, and false otherwise.
 - When your brief shows drafts in force, your result replaces them whole.
 - When kindling reports that a draft cannot be filed, correct the drafts and
   end your turn with the result again.

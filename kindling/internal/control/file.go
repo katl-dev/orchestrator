@@ -61,17 +61,18 @@ var keyRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // draft is one issue to file. It is also a designer's result item and what the
 // store keeps for a designer attempt.
 type draft struct {
-	Key         string   `json:"key"`                    // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
-	Title       string   `json:"title"`                  // one line, not empty
-	Body        string   `json:"body"`                   // not empty
-	Kind        string   `json:"kind"`                   // task, design, spike or epic
-	Areas       []string `json:"areas"`                  // each area/<name>
-	Parent      int      `json:"parent"`                 // an open epic by number, or 0
-	ParentDraft int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
-	Accepts     bool     `json:"accepts"`                // the task that accepts its parent epic; kindling writes the Accepts line
-	After       []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
-	BlockedBy   []int    `json:"blocked_by"`             // open issues it waits on
-	Blocks      []int    `json:"blocks"`                 // open issues that wait on it
+	Key            string   `json:"key"`                    // [a-z0-9]+(-[a-z0-9]+)*, at most 64 characters, unique in the batch
+	Title          string   `json:"title"`                  // one line, not empty
+	Body           string   `json:"body"`                   // not empty
+	Kind           string   `json:"kind"`                   // task, design, spike or epic
+	Areas          []string `json:"areas"`                  // each area/<name>
+	Parent         int      `json:"parent"`                 // an open epic by number, or 0
+	ParentDraft    int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
+	Accepts        bool     `json:"accepts"`                // the task that accepts its parent epic; kindling writes the Accepts line
+	After          []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
+	BlockedBy      []int    `json:"blocked_by"`             // open issues it waits on
+	Blocks         []int    `json:"blocks"`                 // open issues that wait on it
+	KindlingChange bool     `json:"kindling_change"`        // the draft describes a change that touches kindling/
 	// Defect is one of the defect constants, set only by triage. The json:"-"
 	// tag keeps it out of a designer's result and out of the stored
 	// draft, so a designer's draft can never carry it.
@@ -488,6 +489,9 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	}
 	if d.Defect == defectFailsCheck && len(s.cfg.Issues.PriorityLabels) > 0 {
 		labels = append(labels, s.cfg.Issues.PriorityLabels[0])
+	}
+	if d.KindlingChange {
+		labels = append(labels, labelP0)
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
 		return l == labelActionNeeded || l == labelStuck || l == labelDuplicate

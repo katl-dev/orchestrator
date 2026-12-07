@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"maps"
 	"math/rand"
 	"slices"
 	"sync"
@@ -19,11 +18,15 @@ import (
 // their jobs started in. The slot is held while every contender asks for it, so
 // each waits, and then freed; contenders arrive in the given order, which the
 // result must not depend on.
-func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, blockedBy map[int][]int, priority []string, arrival []int) []int {
+func slotOrder(t *testing.T, selected []github.Issue, started map[int]bool, blockedBy map[int][]int, arrival []int) []int {
 	t.Helper()
-	cfg := &config.Config{Slots: 1, Issues: config.Issues{PriorityLabels: priority}}
+	cfg := &config.Config{Slots: 1}
 	s := New(cfg, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	s.setRanks(rankKeys(selected, started, blockedBy, priority))
+	picked := map[int]bool{}
+	for _, i := range selected {
+		picked[i.Number] = true
+	}
+	s.setRanksLocked(rankKeys(selected, picked, started, blockedBy))
 
 	const holder = 1000 // never a contender; it ranks last
 	gate := make(chan struct{})
@@ -108,7 +111,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		{
 			// The labelled issues are the newest, and 9 holds the higher label.
 			name:     "priority label before none, in label order",
-			selected: []github.Issue{labelled(3), labelled(8, "p/high"), labelled(9, "p/top"), labelled(4)},
+			selected: []github.Issue{labelled(3), labelled(8, labelP2), labelled(9, labelP1), labelled(4)},
 			ready:    []int{3, 8, 9, 4},
 			want:     []int{9, 8, 3, 4},
 		},
@@ -123,7 +126,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		},
 		{
 			name:      "started outranks priority, which outranks dependants",
-			selected:  []github.Issue{labelled(1), labelled(2, "p/top"), labelled(3), labelled(4)},
+			selected:  []github.Issue{labelled(1), labelled(2, labelP1), labelled(3), labelled(4)},
 			started:   map[int]bool{3: true},
 			blockedBy: map[int][]int{4: {1}},
 			ready:     []int{1, 2, 3},
@@ -143,7 +146,7 @@ func TestSlotGoesByRank(t *testing.T) {
 				arrivals = append(arrivals, a)
 			}
 			for _, arrival := range arrivals {
-				got := slotOrder(t, tt.selected, tt.started, tt.blockedBy, []string{"p/top", "p/high"}, arrival)
+				got := slotOrder(t, tt.selected, tt.started, tt.blockedBy, arrival)
 				if !slices.Equal(got, tt.want) {
 					t.Fatalf("arrival %v: started %v, want %v", arrival, got, tt.want)
 				}
@@ -153,10 +156,17 @@ func TestSlotGoesByRank(t *testing.T) {
 }
 
 func TestDependants(t *testing.T) {
-	got := dependants(map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {12}, 12: {11}})
-	want := map[int]int{9: 2, 5: 1, 4: 1, 11: 1, 12: 1}
-	if !maps.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	var issues []github.Issue
+	selected := map[int]bool{}
+	for _, n := range []int{4, 5, 6, 9, 10, 11, 12} {
+		issues = append(issues, labelled(n))
+		selected[n] = true
+	}
+	keys := rankKeys(issues, selected, nil, map[int][]int{5: {9}, 6: {5}, 10: {4}, 11: {12}, 12: {11}})
+	for n, want := range map[int]int{9: 2, 5: 1, 4: 1, 11: 1, 12: 1} {
+		if got := keys[n].unblocks; got != want {
+			t.Errorf("#%d has %d dependants, want %d", n, got, want)
+		}
 	}
 }
 
@@ -171,7 +181,7 @@ func TestSubIssuesRankByWhatWaitsOnTheirParent(t *testing.T) {
 	blockedBy := map[int][]int{waiter: {parent}}
 
 	edges := withSubIssueEdges(blockedBy, selected)
-	keys := rankKeys(selected, nil, edges, nil)
+	keys := rankKeys(selected, map[int]bool{waiter: true}, nil, edges)
 
 	if !keys[sub].before(keys[other]) {
 		t.Errorf("sub-issue %+v does not rank before the unrelated %+v", keys[sub], keys[other])

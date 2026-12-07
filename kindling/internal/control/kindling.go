@@ -55,10 +55,12 @@ type Kindling struct {
 	draining bool               // set by Drain
 	running  map[int]*job       // runtime state: jobs in flight, lost on restart
 	status   map[int]IssueState // the last decision per issue, for the API
-	waiting  map[int]bool       // issues that found no free slot
-	held     int                // slots held by agent attempts, at most cfg.Slots
-	claims   []*claim           // running jobs waiting for a slot
-	idle     string             // the idle summary last logged, or "" while there is work
+	waiting  map[int]bool       // fresh jobs that requested a slot and are waiting
+	selected map[int]bool       // the last successful resync
+	holders  map[int]*slotHolder
+	held     int      // slots held by agent attempts, at most cfg.Slots
+	claims   []*claim // running jobs waiting for a slot
+	idle     string   // the idle summary last logged, or "" while there is work
 
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
@@ -70,6 +72,8 @@ type Kindling struct {
 	epicOf  map[int]int // an issue to its nearest open epic ancestor
 	epics   []EpicState
 	reports []Report
+
+	resyncMu sync.Mutex // serializes graph reads through publication
 
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
 	rankMu sync.Mutex
@@ -129,6 +133,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		running:   map[int]*job{},
 		status:    map[int]IssueState{},
 		waiting:   map[int]bool{},
+		holders:   map[int]*slotHolder{},
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
@@ -155,6 +160,7 @@ func (s *Kindling) Drain() {
 	s.drainOnce.Do(func() {
 		s.mu.Lock()
 		s.draining = true
+		s.grantLocked()
 		jobs := make([]string, 0, len(s.running))
 		for n, j := range s.running {
 			jobs = append(jobs, fmt.Sprintf("#%d %s", n, j.Kind))
@@ -277,7 +283,15 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 // resync queues every selected issue. The queue deduplicates, so a resync
 // during a burst of job completions adds no work.
 func (s *Kindling) resync(ctx context.Context) {
-	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, s.cfg.Issues.Labels)
+	// Keep poll, triage and manual refreshes in graph-read order so eviction
+	// cannot use an older graph after a newer one has been published.
+	s.resyncMu.Lock()
+	defer s.resyncMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+
+	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
 	if err != nil && ctx.Err() != nil {
 		return // interrupted by the drain or the hard stop
 	}
@@ -290,7 +304,6 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("list pull requests", "err", err)
 		return
 	}
-	selected := map[int]bool{}
 	withPR := map[int]bool{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
@@ -300,85 +313,116 @@ func (s *Kindling) resync(ctx context.Context) {
 	if err := s.keepEpics(ctx, withPR); err != nil {
 		s.log.Error("keep epics", "err", err)
 	}
-	var chosen, ready []github.Issue
-	blockedBy := map[int][]int{}
-	inList := func(n int) bool {
-		return slices.ContainsFunc(issues, func(o github.Issue) bool { return o.Number == n })
-	}
+
 	lineages := map[int]ancestor{}
 	for _, i := range issues {
 		lineages[i.Number] = ancestor{i, blockersOf[i.Number]}
 	}
-	subIssuesOf := map[int][]github.Issue{} // read once per resync
-	// The list grows while it is walked: a design issue or a parent blocking a
-	// selected issue joins it, and may itself be blocked by another. So does the
-	// open parent of a selected issue, so that it is reconciled and closed.
-	for k := 0; k < len(issues); k++ {
-		i := issues[k]
-		selected[i.Number] = s.selects(i)
-		if !selected[i.Number] {
-			continue
-		}
-		// An issue that joined the list was not read with its blockers.
-		blockers, read := blockersOf[i.Number]
-		if i.Dependencies.BlockedBy > 0 && !read {
-			if blockers, err = s.openBlockers(ctx, i.Number); err != nil {
-				s.log.Error("list blockers", "issue", i.Number, "err", err)
-			}
-		}
-		for _, b := range blockers {
-			if (b.HasLabel(s.cfg.Issues.DesignLabel) || b.SubIssues.Total > 0) && !inList(b.Number) {
-				issues = append(issues, b)
-			}
-		}
-
-		// An open ancestor's blockers hold the issue as its own do.
-		blockers = slices.Clone(blockers)
-		inherited := false
+	blockedBy := map[int][]int{}
+	ancestorsOf := map[int][]ancestor{}
+	inherited := map[int]bool{}
+	unreadableLineage := map[int]bool{}
+	for _, i := range issues {
+		n := i.Number
 		ancestors, err := s.lineage(ctx, i.Parent, lineages)
 		if err != nil {
-			s.log.Error("read parents", "issue", i.Number, "err", err)
-			continue
+			s.log.Error("read parents", "issue", n, "err", err)
+			unreadableLineage[n] = true
 		}
+		ancestorsOf[n] = ancestors
+		blockers := slices.Clone(blockersOf[n])
 		for _, a := range ancestors {
-			if !inList(a.issue.Number) {
-				blockersOf[a.issue.Number] = a.blockers
-				issues = append(issues, a.issue)
-			}
 			for _, b := range a.blockers {
-				if !slices.ContainsFunc(blockers, func(o github.Issue) bool { return o.Number == b.Number }) {
+				if !slices.ContainsFunc(blockers, func(o github.Issue) bool { return o.ID == b.ID }) {
 					blockers = append(blockers, b)
-					inherited = true
+					inherited[n] = true
 				}
 			}
 		}
-
-		chosen = append(chosen, i)
+		blockersOf[n] = blockers
 		for _, b := range blockers {
-			blockedBy[i.Number] = append(blockedBy[i.Number], b.Number)
+			// An external blocker can share a number with a local issue.
+			if local, ok := lineages[b.Number]; ok && local.issue.ID == b.ID && local.issue.State == "open" {
+				blockedBy[n] = append(blockedBy[n], b.Number)
+			}
 		}
-		if idleUntilUnblocked(i, withPR[i.Number], inherited) {
-			doc, err := s.store.load(i.Number)
+	}
+
+	selected := map[int]bool{}
+	var chosen []github.Issue
+	pick := func(i github.Issue) {
+		if !selected[i.Number] && !unreadableLineage[i.Number] && s.selects(i) {
+			selected[i.Number] = true
+			chosen = append(chosen, i)
+		}
+	}
+	for _, i := range issues {
+		if s.selectsIndependently(i) {
+			pick(i)
+		}
+	}
+	// Designs and parents that block selected work join the selection. Open
+	// ancestors join so they can report their sub-issues and close.
+	for k := 0; k < len(chosen); k++ {
+		i := chosen[k]
+		for _, n := range blockedBy[i.Number] {
+			b := lineages[n].issue
+			if b.HasLabel(s.cfg.Issues.DesignLabel) || b.SubIssues.Total > 0 {
+				pick(b)
+			}
+		}
+		for _, a := range ancestorsOf[i.Number] {
+			pick(a.issue)
+		}
+	}
+
+	ready := map[int]bool{}
+	subIssuesOf := map[int][]github.Issue{} // read once per resync
+	for _, i := range chosen {
+		n := i.Number
+		if idleUntilUnblocked(i, withPR[n], inherited[n]) {
+			doc, err := s.store.load(n)
 			if err != nil {
-				s.log.Error("read issue state", "issue", i.Number, "err", err)
+				s.log.Error("read issue state", "issue", n, "err", err)
 			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
-				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf))
+				blockers := blockersOf[n]
+				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected))
 				continue
 			}
 		}
-		ready = append(ready, i)
+		ready[n] = true
 	}
 	// Ranked before anything is queued, so the queue never orders by stale keys.
-	s.setRanks(rankKeys(chosen, withPR, withSubIssueEdges(blockedBy, chosen), s.cfg.Issues.PriorityLabels))
-	s.awaitFirstSync(ready)
-	for _, i := range ready {
-		s.queue.add(i.Number)
+	keys := rankKeys(issues, selected, withPR, withSubIssueEdges(blockedBy, issues))
+	if ctx.Err() != nil {
+		return
 	}
-	queued := len(ready) > 0
+	// awaitFirstSync must run before any issue is queued, so the first
+	// sync is never reported done while a queued issue is unawaited.
+	var readyIssues []github.Issue
+	for _, i := range chosen {
+		if ready[i.Number] {
+			readyIssues = append(readyIssues, i)
+		}
+	}
+	s.awaitFirstSync(readyIssues)
+	s.mu.Lock()
+	s.setRanksLocked(keys)
+	s.selected = selected
+	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
+		i := lineages[n].issue
+		return !ready[n] || i.HasLabel(labelActionNeeded) || i.HasLabel(labelStuck) ||
+			(i.HasLabel(s.cfg.Issues.DesignLabel) && len(blockersOf[n]) > 0)
+	})
+	for n := range ready {
+		s.queue.add(n)
+	}
+	s.grantLocked()
+	s.mu.Unlock()
+
 	s.finishUnselected(selected)
-	// The main loop checks for idleness only after reconciling, so a resync
-	// that queues nothing, as when every issue is blocked, checks here.
-	if !queued && s.queue.len() == 0 {
+	// The main loop checks for idleness only after reconciling.
+	if len(ready) == 0 && s.queue.len() == 0 {
 		s.logIfIdle()
 	}
 }
@@ -412,8 +456,8 @@ func (s *Kindling) reconciled(n int) {
 
 // idleUntilUnblocked reports whether an issue cannot move until a blocker
 // closes, which the issue list already says, so reconciling it would read
-// GitHub only to wait again. Blockers gate only the start, so an issue with a
-// pull request is always reconciled; derive still checks the blockers itself.
+// GitHub only to wait again. An issue with a pull request is always
+// reconciled so it can take steps that do not need agent admission.
 // A held issue is reconciled too, so that its hold is recorded or upgraded.
 // inherited says an ancestor's blocker holds the issue, which its own count
 // does not show. A parent is always reconciled, because its status and its
@@ -471,19 +515,10 @@ func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue) map[int][
 	return edges
 }
 
-// neverWorked reports whether kindling will not work an open sub-issue: it has
-// no sub-issues of its own and lacks a selecting label or is not selected.
-func (s *Kindling) neverWorked(sub github.Issue) bool {
-	if sub.State != "open" || sub.SubIssues.Total > 0 {
-		return false
-	}
-	return slices.ContainsFunc(s.cfg.Issues.Labels, func(l string) bool { return !sub.HasLabel(l) }) || !s.selects(sub)
-}
-
 // unworkedSubIssues maps each parent among blockers to its open sub-issues that
 // kindling will never work, which is what keeps the parent from closing. cache
 // holds the sub-issues already read, by parent.
-func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue) map[int][]github.Issue {
+func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue, selected map[int]bool) map[int][]github.Issue {
 	unworked := map[int][]github.Issue{}
 	for _, b := range blockers {
 		if b.SubIssues.Total == 0 {
@@ -498,7 +533,9 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 			}
 			cache[b.Number] = subs
 		}
-		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool { return !s.neverWorked(sub) })
+		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool {
+			return sub.State != "open" || sub.SubIssues.Total > 0 || selected[sub.Number]
+		})
 	}
 	return unworked
 }
@@ -557,11 +594,17 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 	}
 }
 
-// selects reports whether kindling works on an issue the label query
-// returned: GitHub filters by the required labels, and kindling applies the
-// rest.
+// selectsIndependently applies the configured labels to ordinary work.
+func (s *Kindling) selectsIndependently(i github.Issue) bool {
+	if i.HasLabel(s.cfg.Issues.DesignLabel) {
+		return explicitPriority(i) != unprioritised
+	}
+	return !slices.ContainsFunc(s.cfg.Issues.Labels, func(l string) bool { return !i.HasLabel(l) })
+}
+
+// selects applies admission to both ordinary work and selection exceptions.
 func (s *Kindling) selects(i github.Issue) bool {
-	if !slices.Contains(s.authors, i.User.Login) {
+	if !s.trusts(i.User.Login) {
 		return false
 	}
 	for _, l := range s.cfg.Issues.Exclude {
@@ -575,8 +618,20 @@ func (s *Kindling) selects(i github.Issue) bool {
 // reconcile takes at most one step for an issue. It never waits on a job: a
 // job runs in its own goroutine and requeues the issue when it ends.
 func (s *Kindling) reconcile(ctx context.Context, n int) error {
+	requestedSlot := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !requestedSlot {
+			delete(s.waiting, n)
+		}
+		s.queue.done(n)
+		s.grantLocked()
+	}()
+
 	s.mu.Lock()
-	if j := s.running[n]; j != nil {
+	selected := s.selected
+	if s.running[n] != nil || (selected != nil && !selected[n]) {
 		s.mu.Unlock()
 		return nil
 	}
@@ -622,6 +677,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	if selected != nil && !s.selects(o.issue) {
+		return nil
+	}
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
 	if last := o.ledger.last(); o.issue.State == "open" && last != nil &&
@@ -641,6 +699,12 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 	act := derive(o, s.cfg.Limits)
+	if o.design() && len(o.blockedBy) > 0 {
+		switch act.kind {
+		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck:
+			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+	}
 	if s.setStatus(o, act, nil) {
 		// Waiting and nothing to do are observations; every other step is work.
 		level := slog.LevelInfo
@@ -650,6 +714,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.log.Log(ctx, level, "next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
 	}
 
+	start := func(kind string, run func(context.Context) error) error {
+		requestedSlot = true
+		return s.start(ctx, o, act, kind, run)
+	}
 	switch act.kind {
 	case actNone, actWait:
 		return nil
@@ -664,7 +732,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actUnblock:
 		return s.unblock(ctx, o)
 	case actTriage:
-		return s.start(ctx, o, act, "triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
+		return start("triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
 	case actMerge:
 		// Inline rather than a job, because the queue reconciles one issue at
 		// a time: the next issue's observation sees the default branch this
@@ -694,7 +762,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actFileDrafts:
 		return s.fileMerged(ctx, o)
 	case actImplement:
-		return s.start(ctx, o, act, "implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
 		previous := ""
 		if o.latestReview != nil {
@@ -704,9 +772,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return s.refuse(ctx, o, config.RoleReviewer, err)
 		}
-		return s.start(ctx, o, act, "review", func(ctx context.Context) error { return s.review(ctx, o, profile) })
+		return start("review", func(ctx context.Context) error { return s.review(ctx, o, profile) })
 	case actFix:
-		return s.start(ctx, o, act, "fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
+		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
 		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
 	case actRecheck:
@@ -714,9 +782,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if err != nil {
 			return s.refuse(ctx, o, config.RoleRechecker, err)
 		}
-		return s.start(ctx, o, act, "recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
+		return start("recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
 	case actPlan:
-		return s.start(ctx, o, act, "plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
+		return start("plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
 	}
 	return fmt.Errorf("unhandled action %v", act.kind)
 }
@@ -733,12 +801,8 @@ func (s *Kindling) refuse(ctx context.Context, o observed, role string, problem 
 	return s.handOver(ctx, o, fixedStatement(causeIndependence, role, o.pr.Head.SHA, problem.Error()))
 }
 
-// start runs a job that holds a slot throughout, if a slot is free and no
-// queued issue ranks ahead of this one. An issue that finds no slot waits for
-// the next one to free, which requeues every waiting issue; the queue hands
-// them out by rank, so the best of them takes the slot. An issue that finds a
-// slot while a better one is queued, which happens when that one was requeued
-// by the job that freed the slot, goes back to the queue behind it.
+// start runs a job once it can take a slot. Until then the controller
+// requeues the issue when a slot frees and observes it again before admission.
 func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
 	return s.launch(ctx, o, act, kind, true, run)
 }
@@ -756,28 +820,28 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	// its slot and takes the waiting issues, so an issue cannot record itself as
 	// waiting after the wake-up that would have requeued it.
 	s.mu.Lock()
-	if s.draining {
+	if s.draining || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
 		s.mu.Unlock()
 		return nil
 	}
 	if slot {
-		// A running job waiting for a slot is started work and is granted the
-		// next free one before any issue waiting to start.
-		if s.held >= s.cfg.Slots || len(s.claims) > 0 {
+		if s.held >= s.cfg.Slots || s.claimPrecedesLocked(n) {
 			already := s.waiting[n]
 			s.waiting[n] = true
+			s.grantLocked()
 			s.mu.Unlock()
 			if !already {
 				s.log.Debug("no free slot", "issue", n, "job", kind)
 			}
 			return nil
 		}
-		if s.queue.anyBefore(n) {
-			s.mu.Unlock()
+		if s.queue.any(func(other int) bool { return other != n && s.before(other, n) }, false) {
 			s.queue.add(n)
+			s.mu.Unlock()
 			return nil
 		}
-		s.held++
+		delete(s.waiting, n)
+		s.holdLocked(n)
 	}
 	j := &job{Kind: kind, Started: time.Now()}
 	s.running[n] = j
@@ -795,8 +859,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		defer s.mu.Unlock()
 		delete(s.running, n)
 		if slot {
-			s.held--
-			s.grantLocked()
+			s.releaseLocked(n)
 		}
 		// A draining kindling takes no further step, so nothing is requeued;
 		// the next run reads the issue's state from GitHub and the store.
@@ -806,82 +869,208 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		if err == nil {
 			s.queue.add(n)
 		}
-		// A failed job leaves its issue to the next resync, so a persistent
-		// failure such as a broken flake retries once per poll interval
-		// instead of in a loop.
-		s.requeueWaitingLocked()
 	}()
 	return nil
 }
 
-// claim is a running job's wait for a slot.
-type claim struct {
-	n       int
-	granted chan struct{} // closed, under mu, when the slot is the job's
+// A holder has no child to cancel during setup, checks and GitHub writes.
+type slotHolder struct {
+	held     bool
+	cancel   context.CancelCauseFunc
+	yielding bool
 }
 
-// withSlot runs fn, one agent attempt of the job for issue n, holding a slot.
-// The job holds no slot while it waits, so it cannot deadlock against jobs
-// that hold one, and it waits even while draining, because a running job
-// finishes. The slot is given up when fn returns.
+type claim struct {
+	n       int
+	ctx     context.Context
+	granted chan struct{} // closed under mu when the slot is the job's
+}
+
+// withSlot gives an admitted job a slot around its agent work, including
+// during a drain. A hard stop ends the wait.
 func (s *Kindling) withSlot(ctx context.Context, n int, fn func() error) error {
-	c := &claim{n: n, granted: make(chan struct{})}
+	c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
 	s.mu.Lock()
 	s.claims = append(s.claims, c)
 	s.grantLocked()
 	s.mu.Unlock()
 
-	select {
-	case <-c.granted:
-	case <-ctx.Done():
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		select {
-		case <-c.granted: // granted as the hard stop arrived
-			s.held--
-			s.grantLocked()
-		default:
-			s.claims = slices.DeleteFunc(s.claims, func(o *claim) bool { return o == c })
-		}
-		return ctx.Err()
+	if err := s.waitClaim(c); err != nil {
+		return err
 	}
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.held--
-		s.grantLocked()
-		if !s.draining {
-			s.requeueWaitingLocked()
-		}
+		s.releaseLocked(n)
 	}()
 	return fn()
 }
 
-// grantLocked gives free slots to waiting claims, best rank first. It runs
-// wherever a slot is freed or a claim is added, so a free slot and a waiting
-// claim never coexist, which is also why a queued issue cannot take a slot a
-// claim waits for. Lock order: mu, then the queue's lock, then rankMu.
-func (s *Kindling) grantLocked() {
-	for s.held < s.cfg.Slots && len(s.claims) > 0 {
-		best := 0
-		for i, c := range s.claims {
-			if s.before(c.n, s.claims[best].n) {
-				best = i
-			}
+func (s *Kindling) waitClaim(c *claim) error {
+	select {
+	case <-c.granted:
+	case <-c.ctx.Done():
+	}
+	if err := c.ctx.Err(); err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		select {
+		case <-c.granted:
+			s.releaseLocked(c.n)
+		default:
+			s.claims = slices.DeleteFunc(s.claims, func(o *claim) bool { return o == c })
+			s.grantLocked()
 		}
-		c := s.claims[best]
-		s.claims = slices.Delete(s.claims, best, best+1)
-		s.held++
-		close(c.granted)
+		return err
+	}
+	return nil
+}
+
+func (s *Kindling) holdLocked(n int) {
+	h := s.holders[n]
+	if h == nil {
+		h = &slotHolder{}
+		s.holders[n] = h
+	}
+	h.held = true
+	s.held++
+}
+
+func (s *Kindling) releaseLocked(n int) {
+	if h := s.holders[n]; h != nil {
+		delete(s.holders, n)
+		s.freeSlotLocked(h)
 	}
 }
 
-// requeueWaitingLocked hands the issues that found no slot back to the queue.
-func (s *Kindling) requeueWaitingLocked() {
-	for w := range s.waiting {
-		s.queue.add(w)
+// A paused holder stays attached to its job so the next turn claims a slot.
+func (s *Kindling) freeSlotLocked(h *slotHolder) {
+	if !h.held {
+		return
 	}
-	s.waiting = map[int]bool{}
+	h.held, h.yielding, h.cancel = false, false, nil
+	s.held--
+	if !s.draining {
+		for w := range s.waiting {
+			s.queue.add(w)
+		}
+	}
+	s.grantLocked()
+}
+
+// beginTurn yields or reclaims a slot before the next child. Release and
+// claim are ordered under mu so a continuation competes for the slot even
+// when its release immediately triggers arbitration.
+func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCauseFunc) error {
+	s.mu.Lock()
+	for h := s.holders[n]; h != nil; h = s.holders[n] {
+		if h.held && !h.yielding {
+			h.cancel = cancel
+			break
+		}
+		c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
+		s.claims = append(s.claims, c)
+		if h.held {
+			s.freeSlotLocked(h)
+		} else {
+			s.grantLocked()
+		}
+		s.mu.Unlock()
+		if err := s.waitClaim(c); err != nil {
+			return err
+		}
+		s.mu.Lock()
+	}
+	s.mu.Unlock()
+	return ctx.Err()
+}
+
+func (s *Kindling) endTurn(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.holders[n]; h != nil {
+		h.cancel = nil
+		if h.yielding {
+			s.freeSlotLocked(h)
+		}
+	}
+}
+
+func (s *Kindling) claimPrecedesLocked(n int) bool {
+	rank := s.rank(n)
+	return slices.ContainsFunc(s.claims, func(c *claim) bool {
+		return c.ctx.Err() == nil && (rank.priority != p0 || s.before(c.n, n))
+	})
+}
+
+// grantLocked arbitrates admitted claims and fresh work. A queued p0 gets
+// time to reconcile before a worse claim can take its slot. Only a p0 that
+// has actually requested a slot can interrupt a holder. The queue's rank
+// comparisons acquire rankMu, so the lock order is mu, queue, rankMu.
+func (s *Kindling) grantLocked() {
+	for s.held < s.cfg.Slots {
+		best := -1
+		for i, c := range s.claims {
+			if c.ctx.Err() == nil && (best == -1 || s.before(c.n, s.claims[best].n)) {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		c := s.claims[best]
+		if !s.draining && s.queue.any(func(n int) bool {
+			return s.running[n] == nil && (s.selected == nil || s.selected[n]) &&
+				s.rank(n).priority == p0 && s.before(n, c.n)
+		}, true) {
+			break
+		}
+		s.claims = slices.Delete(s.claims, best, best+1)
+		s.holdLocked(c.n)
+		close(c.granted)
+	}
+
+	needed := s.held - s.cfg.Slots
+	if !s.draining {
+		for n := range s.waiting {
+			if s.rank(n).priority == p0 {
+				needed++
+			}
+		}
+	}
+	for _, c := range s.claims {
+		if c.ctx.Err() == nil && s.rank(c.n).priority == p0 {
+			needed++
+		}
+	}
+	for _, h := range s.holders {
+		if h.yielding {
+			needed--
+		}
+	}
+	for ; needed > 0; needed-- {
+		var victim *slotHolder
+		var worst rankKey
+		for n, h := range s.holders {
+			rank := s.rank(n)
+			if !h.held || h.yielding || rank.priority == p0 {
+				continue
+			}
+			if victim == nil || (h.cancel != nil && victim.cancel == nil) ||
+				((h.cancel == nil) == (victim.cancel == nil) && worst.before(rank)) {
+				victim, worst = h, rank
+			}
+		}
+		if victim == nil {
+			break
+		}
+		victim.yielding = true
+		if victim.cancel != nil {
+			// Only the harness process group stops. The owning job releases
+			// its slot at a safe boundary after the child has been reaped.
+			victim.cancel(errSlotInterrupted)
+		}
+	}
 }
 
 // observe reads everything derive needs from GitHub and one local issue snapshot.
@@ -1323,11 +1512,12 @@ func (s *Kindling) serve() (*http.Server, error) {
 // queue is a set of issue numbers handed out best first by before: adding a
 // queued issue again does nothing.
 type queue struct {
-	mu     sync.Mutex
-	items  []int
-	set    map[int]bool
-	ready  chan struct{}
-	before func(a, b int) bool
+	mu      sync.Mutex
+	items   []int
+	current int // dequeued issue until reconciliation finishes
+	set     map[int]bool
+	ready   chan struct{}
+	before  func(a, b int) bool
 }
 
 func newQueue(before func(a, b int) bool) *queue {
@@ -1354,11 +1544,18 @@ func (q *queue) len() int {
 	return len(q.items)
 }
 
-// anyBefore reports whether a queued issue ranks ahead of n.
-func (q *queue) anyBefore(n int) bool {
+func (q *queue) any(match func(int) bool, includeCurrent bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return slices.ContainsFunc(q.items, func(m int) bool { return q.before(m, n) })
+	return (includeCurrent && q.current != 0 && match(q.current)) || slices.ContainsFunc(q.items, match)
+}
+
+func (q *queue) done(n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.current == n {
+		q.current = 0
+	}
 }
 
 func (q *queue) get(ctx context.Context) (int, bool) {
@@ -1374,6 +1571,7 @@ func (q *queue) get(ctx context.Context) (int, bool) {
 			n := q.items[best]
 			q.items = slices.Delete(q.items, best, best+1)
 			delete(q.set, n)
+			q.current = n
 			q.mu.Unlock()
 			return n, true
 		}

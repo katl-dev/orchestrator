@@ -55,9 +55,9 @@ kindling resync -config kindling/kindling.toml   # look at GitHub now
 
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
-Stop it with Ctrl+C or SIGTERM. The first signal drains: no job takes a slot,
-no further issue is taken, the resync loop stops, and every running job
-finishes, including its pushes, pull requests and comments, before kindling
+Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
+stops and kindling admits no new jobs. Jobs already admitted can take slots
+to finish their attempts, pushes, pull requests and comments before kindling
 exits 0. `status` keeps answering and says it is draining. A job that ends
 while draining is not requeued. A second signal exits at once: it cancels the
 jobs' context and kills each child's process group, which abandons what a crash
@@ -91,12 +91,13 @@ ended` log line and the issue's ledger comment, and `status` totals it per
 issue and across the issues kindling has seen since it started. The limits
 that stop work are the attempt, round and runtime limits.
 
-Kindling works on every open issue that carries all of `issues.labels` and
-none of `issues.exclude`; the example selects `kind/task` and lets blocked-by
-links set the order. Label an issue `kindling/skip` to keep kindling off it.
+Kindling selects ordinary work with all of `issues.labels`. The example
+selects `kind/task`. An open `issues.design_label` issue (`kind/design`) is
+selected if it carries an explicit scheduling priority or blocks selected work.
+Both routes apply author admission and `issues.exclude`. Label an issue
+`kindling/skip` to keep kindling off it.
 
-An open `issues.design_label` issue (`kind/design`) that blocks a selected issue
-is worked on too. The designer writes it in place of the implementer: its
+The designer writes a design in place of the implementer: its
 attempts are limited by `limits.attempts`, escalated and resumed like the
 implementer's, and the ledger records them as `designer` (older ledgers that
 recorded them as `implementer` still count). A design change is not reviewed,
@@ -211,27 +212,38 @@ epic with no sub-issues as empty. The rules are in
 
 ### Which issue takes a slot
 
-When more issues need a slot than are free, the next job goes to the issue that
-comes first by: a pull request or a ledger entry (started work finishes before
-new work starts); a label in `issues.priority_labels`, highest first (an issue
-with none comes after one with any); the number of open selected issues that
-wait on it, directly or through other issues; and then the lower issue number.
-The order applies whenever a slot is taken, not to the order issues were
-queued, and `kindling status` lists the issues with a step to take in it. It
-never starts a blocked or held issue, and a step that needs no slot, such as a
-merge, runs as soon as it is reached.
+The scheduling labels, highest first, are `priority/p0`, `priority/p1` and
+`priority/p2`. An issue with no priority label starts at the lowest priority.
+Its effective priority is the highest of its own and those of all open issues
+in the repository that wait on it, directly or indirectly. Priority inheritance
+includes waiters outside the work selection. Each resync recomputes it from
+the open graph.
+
+Ready p0 work comes first. Within p0 and within the rest, kindling orders work
+by whether it has a pull request or ledger entry, effective priority, how many
+selected issues wait on it, and finally the lower issue number. A job already
+under way and waiting for a slot goes ahead of fresh work below p0. Kindling
+uses the same issue rank for its queue and status. Holds and blockers still
+gate admission.
+
+When ready p0 work needs an occupied slot, kindling interrupts the lowest-ranked
+eligible lower-priority harness and gives up its slot after the child exits
+and is reaped. A job between harness calls can yield at its next agent turn.
+Checks and GitHub operations already in progress run to completion. A p0
+holder keeps its slot. The interrupted job retains its worktree and resumes
+the same round in a fresh session when a slot is available. Reported usage
+counts toward the eventual ledger entry, and the interruption uses no attempt
+or round allowance. Continuation lasts for the life of the kindling process.
+After an abrupt exit, recover unpublished edits from the issue worktree before
+kindling replaces it. Published work is recovered from GitHub.
 
 ### What a slot limits
 
-`slots` limits how many agent attempts run at once, and nothing else. A job
-holds a slot only while an agent runs: the planner, implementer, designer,
-reviewer, fixer, resolver, rechecker or triager. A rebase is a job that holds
-no slot while it rebases, runs the fix commands and runs the check, so a rebase
-that applies cleanly and passes never takes one; it waits for a slot only for
-the resolver or the fixer, and gives it up when that attempt ends. A job that
-waits for a slot partway through gets the next free one before any issue
-waiting to start, and waiting jobs are served in the order above. `kindling
-status` lists a running rebase, and `slots_used` counts held slots only.
+`slots` bounds concurrent agent work. Jobs that start with a slot hold it across
+their turns and the mechanical steps between them unless they yield to p0.
+A rebase starts without one and takes a slot only around resolver or fixer
+work, so a clean rebase that passes the checks can run while every slot is held.
+`kindling status` lists a running rebase and counts held slots in `slots_used`.
 
 ## Tracker tools
 
@@ -312,11 +324,16 @@ An issue is triaged at most `limits.triages` times between your releases,
 and an issue triage opened is not triaged itself. When triage files an
 issue for a defect in merged code, its body states the root cause or what is
 needed to find it, kindling labels it `bug`, and, when the defect fails a check
-on the default branch, also with the first of `issues.priority_labels`, so it
-takes the next free slot ahead of unstarted work. An issue a request repeats
-keeps its labels.
+on the default branch, also with the first of `issues.priority_labels` when
+configured. Scheduling always uses the fixed labels above. An issue a request
+repeats keeps its labels.
 
 ### Filing
+
+Kindling labels a newly filed issue `priority/p0` when the draft describes work
+expected to touch `kindling/`, including mixed changes. This applies to work
+drafted by delivery, review, design, triage or grooming. An existing issue
+found by duplicate matching or by replaying a filing keeps its labels.
 
 Every issue kindling opens goes through one operation, triage's, the
 designer's and the follow-ups' included. The designer's drafts are filed after its

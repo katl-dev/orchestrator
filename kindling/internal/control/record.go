@@ -254,6 +254,7 @@ type Triage struct {
 	Guidance        string `json:"guidance,omitempty"`
 	ReplacementBody string `json:"replacement_body,omitempty"`
 	PRDisposition   string `json:"pr_disposition,omitempty"`
+	KindlingChange  bool   `json:"kindling_change"`
 }
 
 const (

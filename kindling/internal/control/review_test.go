@@ -7,6 +7,8 @@ import (
 	"io"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // scriptedReviewer returns the next scripted result on each run and reports a
@@ -231,6 +234,81 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
 	})
+}
+
+// Replacing an interrupted repair session must supply the original review
+// brief and refused findings as well as the instructions for repairing them.
+func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
+	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "none", 0))
+	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
+	repairStarted := filepath.Join(t.TempDir(), "repair-started")
+	h := &scriptedReviewer{
+		results: []string{ungrounded, repaired, repaired},
+		scripts: []string{"", fmt.Sprintf(`touch %q
+while :; do sleep 0.05; done`, repairStarted)},
+	}
+	f, _ := reviewFixture(t, h, false, "")
+	s := f.s
+	s.cfg.Slots = 1
+	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Cleanup(func() { cancel(); s.jobs.Wait() })
+	o, err := s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context) error {
+		return s.reviewJob(ctx, o, "two/c/low")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "resumed repair child", func() bool {
+		_, err := os.Stat(repairStarted)
+		return err == nil
+	})
+	urgent := observed{issue: github.Issue{Number: 8}}
+	releaseP0 := make(chan struct{})
+	runP0 := func(ctx context.Context) error {
+		select {
+		case <-releaseP0:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+		t.Fatal(err)
+	}
+	if n := nextPriorityIssue(t, ctx, s); n != 8 {
+		t.Fatalf("next issue = %d, want 8", n)
+	}
+	if err := s.start(ctx, urgent, action{kind: actImplement}, "implement", runP0); err != nil {
+		t.Fatal(err)
+	}
+	s.queue.done(8)
+	// Let the reviewer claim its next slot while p0 owns it. The single-step
+	// fixture does not reconcile the p0 issue again after the job requeues it.
+	eventually(t, "interrupted reviewer to request its slot", func() bool {
+		return s.claimCount() == 1
+	})
+	close(releaseP0)
+	s.jobs.Wait()
+
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d launches, want initial review, resumed repair and fresh continuation", len(h.specs))
+	}
+	if h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
+		t.Errorf("repair resumed %q and continuation resumed %q, want s1 and a fresh session", h.specs[1].Resume, h.specs[2].Resume)
+	}
+	for _, want := range []string{h.specs[0].Brief, ungrounded, "findings[0].ground"} {
+		if !strings.Contains(h.specs[2].Brief, want) {
+			t.Errorf("fresh repair is missing %q: %s", want, h.specs[2].Brief)
+		}
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Ground != groundRegression {
+		t.Errorf("posted reviews %+v, want one with the repaired finding", reviews)
+	}
 }
 
 // Rewriting the issue's ledger after a rate change must keep the old row's

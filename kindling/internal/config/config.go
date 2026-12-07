@@ -44,13 +44,11 @@ type Issues struct {
 	// Authors whose issues and comments may reach a model. Empty means only
 	// the gh user kindling runs as.
 	Authors []string `toml:"authors"`
-	// PriorityLabels order ready issues when a slot frees, highest first: an
-	// issue with any of them goes before one with none. Empty by default. The
-	// first entry is also the label triage gives an issue it files for a defect
-	// that fails a check on the default branch.
+	// PriorityLabels supplies the first label for new check-breaking defects.
+	// Scheduling uses the fixed priority/p0, priority/p1 and priority/p2 labels.
 	PriorityLabels []string `toml:"priority_labels"`
-	// DesignLabel marks design issues. An open one that blocks a selected
-	// issue is worked on too, by the designer in place of the implementer.
+	// DesignLabel marks issues worked by the designer. A design is selected
+	// with an explicit scheduling priority or when selected work waits on it.
 	DesignLabel string `toml:"design_label"`
 }
 
