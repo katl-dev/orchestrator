@@ -330,7 +330,7 @@ Agents work inside their worktree and return a structured result; the runner and
 
 Agents keep reading and writing code and tests, finding causes, judging reviews and failures, answering decisions, and the text that needs judgment (commit messages, PR summaries, follow-up wording), all as result fields.
 
-**Batched asks.** The control plane collects asks of one kind (admission checks, failure classification, triage, stack re-checks) for up to 10 to 15 minutes or about 8 items, then sends one call and gets one answer per item. Only asks that share context are batched, so items cannot sway each other. P0s, release blockers and anything an attempt is waiting on skip the batch. An unusable answer re-asks only its item.
+**Batched asks.** The control plane collects asks of one kind (admission checks, failure classification, triage, stack re-checks) for the window and up to the count of [control-plane.md](control-plane.md#the-batch-window), then sends one call and gets one answer per item. Only asks that share context are batched, so items cannot sway each other. P0s, release blockers, anything an attempt is waiting on and the asks a release in flight waits on skip the batch. An unusable answer re-asks only its item.
 
 ## Untrusted text
 

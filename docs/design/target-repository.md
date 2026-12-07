@@ -75,6 +75,12 @@ timeout = "20m"
 [agents]
 guidance = "AGENTS.md"              # the agent guidance file every template tells the agent to read
 
+# What makes a head risky by its paths, and the label that marks an issue or
+# pull request risky (control-plane.md, Risk class). Absent paths mark nothing.
+[risk]
+paths = ["mkosi.conf", "mkosi.profiles/**", "kernels/**", "containers-policy.json"]
+label = "risk"
+
 [paths]
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
 
