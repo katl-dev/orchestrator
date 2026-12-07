@@ -50,9 +50,9 @@ jobs:
             ~/.cache/golangci-lint
           key: ${{ steps.gocache.outputs.cache-primary-key }}
 
-  publish:
-    name: Publish control plane image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  # Built on every run so a change that breaks the image fails its pull request; only main pushes it.
+  image:
+    name: Control plane image
     needs: [checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -66,6 +66,7 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - run: nix build path:.#seter-control-plane-image --out-link "$RUNNER_TEMP/control-plane-image"
       - name: Push the commit-tagged OCI image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -86,7 +87,7 @@ jobs:
   result:
     name: CI
     if: always()
-    needs: [checks]
+    needs: [checks, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
