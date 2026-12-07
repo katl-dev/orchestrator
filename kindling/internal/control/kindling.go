@@ -43,7 +43,10 @@ type Kindling struct {
 	self          string   // the gh user kindling acts as
 	authors       []string // whose text may reach a model
 	defaultBranch string
-	tracker       *tracker.Server
+	// mainHandled is the default-branch head whose failure has an issue. Only
+	// the resync loop reads or writes it.
+	mainHandled string
+	tracker     *tracker.Server
 
 	queue *queue
 
@@ -271,6 +274,10 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 	t := time.NewTicker(s.cfg.PollInterval.Duration)
 	defer t.Stop()
 	for {
+		// Before the resync, so that the issue it files is queued by it.
+		if err := s.watchDefaultBranch(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("watch the default branch", "err", err)
+		}
 		s.resync(ctx)
 		select {
 		case <-ctx.Done():

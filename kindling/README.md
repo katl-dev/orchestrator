@@ -330,6 +330,16 @@ on the default branch, also with the first of `issues.priority_labels` when
 configured. Scheduling always uses the fixed labels above. An issue a request
 repeats keeps its labels.
 
+A failure on the default branch needs no stopped issue to be noticed. Each poll
+kindling reads the Actions jobs of the default branch's head, and when one has
+failed it files one `kind/task` issue, `bug` and with the first of
+`issues.priority_labels`, for every failed job of that commit. The issue names the
+commit, links the failed jobs and ends with the log of the first, and asks for
+the root cause. While an issue filed this way is open a newer red commit files
+nothing, since fixing that issue is the work; a closed one stands for its own
+commit only, so the next red commit after it closes gets a new issue. A green,
+running or cancelled head files nothing.
+
 ### Filing
 
 Kindling labels a newly filed issue `priority/p0` when the draft describes work
