@@ -380,7 +380,7 @@ A result field is data of a declared type, and a role's result is declared in it
 
 | Type | Valid when | Rendered as |
 | --- | --- | --- |
-| Choice | It is one of the values the schema lists | The orchestrator's own wording, a label from the lane's configured set, or a GitHub review event |
+| Choice | It is one of the values the schema lists | The orchestrator's own wording, or a label from the lane's configured set |
 | Issue reference | It is the number of an issue or pull request in the target repository | `#N`, written by the orchestrator |
 | Location | The path is relative, clean and present in the head's tree, and the line is in the file | An inline review comment where the line is in the diff, otherwise code text in the body |
 | Line | One line of at most 120 characters, with no control characters | Neutralised Markdown |
@@ -411,7 +411,7 @@ The posted fields, by the role that returns them:
 | Question, with `needs_decision` | Any role | Prose | The Decision or Approval on GitHub, and the notification |
 | Hand-back | Debugger | File | The next attempt's brief. Not posted. An implementer's is the handover below. |
 | Plan | Planner | File, with a Choice of planned or mechanical per step | A comment on the issue |
-| Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review event, or the controller's next step |
+| Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review's body and the head's review check ([control-plane.md](control-plane.md#reviews-and-plans)), or the controller's next step |
 | Review summary | Reviewers | Prose | The review's body |
 | Finding | Reviewers | Location, Choice and Prose | An inline comment or the review's body |
 | Follow-up or planned issue | Reviewers, Implementers, Investigator, Groomer, Release planner | Line for the title, Prose for the body, Issue references for what blocks it | A new issue from the App, which the Groomer triages like any other |
