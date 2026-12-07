@@ -10,7 +10,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | --- | --- | --- |
 | Implementer | WorkItem, once a plan is in force or for an issue the Designer drafted | A change with its summary, commit message, open risks and follow-ups, or a stop with a need ([template](../../roles/implementer.md)) |
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
-| Planner | WorkItem, before the first implementer attempt on an issue the Designer did not draft, or after an accepted triage replan ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical |
+| Planner | WorkItem, before the first implementer attempt on an issue the Designer did not draft, or after an accepted triage replan ([delivery.md](delivery.md#delivery-loop)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical; the risk categories the change falls in ([control-plane.md](control-plane.md#risk-class)) |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back |
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |

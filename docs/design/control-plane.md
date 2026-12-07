@@ -49,7 +49,7 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 | --- | --- | --- | --- |
 | Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; gives found work its release; applies the admission rule after a cut ([releases.md](releases.md#admission)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
 | WorkItem | WorkItems, PRs, gate results, queue state | Requests a plan, starts an implementer, resumes it for fix rounds, enqueues, closes on merge | Planning, implementing, debugging; a third fix round (Decision) |
-| Review | PR heads, risk labels, review results | Classifies risk by paths and labels, starts the reviewer, routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
+| Review | PR heads, risk labels, plans, review results | Classifies each head's risk from its paths, the risk label and the plan in force ([Risk class](#risk-class)), starts the reviewer, routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
 | Merge | Merge-ready PRs, queue state | Enqueues, submits stacks and applies pull-request state labels through the `queue` package ([issues.md](issues.md#moving-katl-queue)); watches ejections | Never; an ejection goes back to the WorkItem controller |
 | Release | Release resources, release runs, release issues | Opens and plans the next release, cuts by the cut rule, records evidence and takes each publishing step through the target's release tooling, backports admitted fixes, abandons a version, closes the milestone, prepares advisories ([releases.md](releases.md)) | Planning a release (Release planner), release notes check, a failed release run (Journey judge) |
 | Runner | Runner heartbeats, leases | Marks runners healthy or lost, expires leases, reschedules attempts | Never |
@@ -77,6 +77,52 @@ Team A and Team B become lanes: scheduling partitions defined in config, with no
 Lanes never interrupt work: a running task always finishes, and the next task a lane starts is a P0 if one is ready, otherwise the next ready task from the plan. The caps above are starting values to tune against dollars per PR. The Budget controller can lower them all at once when the weekly limit runs ahead of the week.
 
 A lane names roles, never models: the profiles behind each role are set once, in the configuration that binds each role to its list ([roles.md](roles.md#profiles)). A harness is a runner label derived from the adapters a runner has signed in, so a lane does not select it.
+
+## Risk, capacity and the batch window
+
+Status: proposal
+
+Three choices fix how the controllers treat a change and how fast they move it: which heads are risky, how much model capacity the lanes share, and how long an ask waits to be batched. Each is a starting value or a rule that the measures named below can move.
+
+### Risk class
+
+**Requirement.** A change to boot, disk, update, security or trust is reviewed by the risky-change reviewer ([roles.md](roles.md)) and spends against its lane's cap for risky work. These are katl's categories, and katl's security includes code that parses input from outside the trust boundary, such as an image or a bundle from a registry, wherever that code lives. The two errors are unequal: a missed mark merges a change that is hard to undo on the ordinary review, while a needless one costs one review on a stronger profile.
+
+**The rule.** A head is risky when any of three marks holds, and no mark can clear another:
+
+1. **Paths.** The head's diff against its merge base touches a path that matches `risk.paths` in the target configuration ([target-repository.md](target-repository.md#the-file)). Code decides, with no model.
+2. **Label.** The issue or its pull request carries the label `risk.label` names. Whoever may label the issue may set it, the maintainer included, and only an account with write access can.
+3. **Plan.** The plan in force marks the change: the Planner's result has a `risk` field, a list of Choices among `boot`, `disk`, `update`, `security` and `trust`, each with a Line giving the reason, and an empty list marks nothing. The Planner has read the issue and the code it plans to change, so it sees what a glob cannot: a new parser of registry input in a package no path names, or a change to what a signature check accepts.
+
+The Review controller computes the class for every head it reviews and records it on the Review. A WorkItem's class, which picks its spend cap, is that of its latest head, or, before it has a head, risky when the label or the plan marks it. An issue that has no plan, such as one the Designer drafted, is classified by its paths and label alone.
+
+**What the class does.** A risky head is reviewed by the risky-change reviewer in place of the reviewer, so it gets one review on the stronger profile and not two: katl's rule is a single independent review of a risky change, which gates its merge, and no second review from another model. A review in force covers a head only at that head's class: a head that becomes risky after an ordinary approval gets the risky-change reviewer, never a re-check of the ordinary review. The class does not choose gates, because a gate runs on its own `paths` and katl's VM tests on both kernel flavours are such a path rule. It does not hold a merge for the maintainer either: a risky change merges on the risky-change reviewer's approval, as in katl, and what needs the maintainer is the escalation set of [releases.md](releases.md#the-escalation-set).
+
+| Considered | Outcome |
+| --- | --- |
+| Paths and labels alone | Rejected. katl's security and trust categories follow what code does, not where it lives, so a glob misses a parser of registry input added to a new package, and the miss is the costly error. |
+| The Planner alone | Rejected. A model can miss a mark that a path makes certain, and an issue the Designer drafted has no plan. |
+| A model call per head to classify it | Rejected. It costs a call on every pull request to repeat what the plan has already judged, and the paths and label cover the heads that have no plan. |
+| The ordinary reviewer flags a head as risky and the risky-change reviewer follows | Rejected. It gives a flagged head two reviews, which katl's rule rules out, and spends the ordinary review on the heads that most need the other. |
+| Paths, label and the plan's mark, any of which makes a head risky | Chosen. |
+
+### Agent slots
+
+**The value.** 4 `agent` slots across all runners, the sum of what each runner's configuration advertises ([runner.md](runner.md#slots-and-leases)). They are shared by three tracks: Lane A with 2 concurrent WorkItems, Lane B with 3, and the release in flight, whose Release planner, release-notes check, qualification journeys and backports take slots like any other attempt. Asks such as Decisions, triage and the scout take them too.
+
+**Why 4 serve five WorkItems and a release.** A slot is held only while a model step runs. A WorkItem spends most of its time in steps that hold no `agent` slot: the runner's checks, gates such as katl's VM tests on each kernel flavour, which take `build` and `vm` slots for up to the gate's timeout, waiting for review, and the merge queue. katl's `implementation_jobs = 7` per host held its capacity through all of that, which is why it needed more. The budget is the tighter limit: the running attempts are the smallest of free slots, ready work and what the budget allows ([runner.md](runner.md)), and more slots under a throttling budget spend the week sooner without merging more.
+
+**A P0 waits for a slot as the runner's rule says.** Under [runner.md](runner.md#slots-and-leases) it waits until a slot frees that no running job's next step needs, or starts at once on a runner with one free. With 4 slots that wait is the rest of the shortest of up to four running steps, each bounded by its turn's runtime limit, so a P0 waits at most about one turn. That is acceptable for a rare P0, and its lease's short grace period ([runner.md](runner.md)) governs a lost runner, not a slot. A rule that lets a P0 interrupt a lower-priority step only shortens that wait, so 4 holds under either rule. A slot reserved for P0s was rejected, because it would sit idle almost all the time and take a quarter of the capacity.
+
+**When to change it.** The runner's slot wait ([runner.md](runner.md#slots-and-leases)) says when 4 is too few: long waits before fix turns, or a P0's wait above its turn length, while the budget is not throttling. When the budget throttles, lowering the lanes' caps is the lever, not adding slots.
+
+### The batch window
+
+**The value.** A batch of asks ([delivery.md](delivery.md#agent-boundary)) is sent 10 minutes after its first ask arrives, or when it holds 8 asks, whichever comes first. The window is the same while a release is in flight.
+
+**What skips it.** An ask is sent alone, at once, when something waits on it that the window would delay: a P0, a release blocker, an ask an attempt is waiting on, and, while a release is in flight (between its cut and its final publication, [releases.md](releases.md#the-cycle)), an ask on that release's path: the admission Decision for a finding against the cut release, and the classification of a failed build, qualification or Release run of it.
+
+**Why 10 minutes and the same during a release.** Batching pays by reading the shared context once for several asks. At launch about five WorkItems are open, so a longer window adds few asks to a batch and adds its wait to every item in it; 10 minutes is short beside a check or a gate, so it does not set the pace of an item. A shorter window while a release is in flight would shrink every batch to cut the wait on the few asks the release waits on, which skipping removes outright. The batch size is measured; a window whose batches hold one ask most of the time costs wait and saves nothing, and is shortened.
 
 ## Failure handling
 
