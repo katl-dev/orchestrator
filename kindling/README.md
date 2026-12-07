@@ -326,7 +326,7 @@ An issue is triaged at most `limits.triages` times between your releases,
 and an issue triage opened is not triaged itself. When triage files an
 issue for a defect in merged code, its body states the root cause or what is
 needed to find it, kindling labels it `bug`, and, when the defect fails a check
-on the default branch, also with the first of `issues.priority_labels` when
+on the default branch or the checks of several pull requests, also with the first of `issues.priority_labels` when
 configured. Scheduling always uses the fixed labels above. An issue a request
 repeats keeps its labels.
 

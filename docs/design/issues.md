@@ -1,4 +1,4 @@
-# Issues: states, blocking and intake
+for a defect that fails a check on the default branch or the checks of several pull requests |# Issues: states, blocking and intake
 
 Status: proposal · Part of [seter](../north-star.md)
 
@@ -230,7 +230,7 @@ When the triager sees an open pull request, a replan decision must say `keep` or
 
 The store records the decision, the identity of the old plan and the recorded pull request and head. It records completion once the issue edit, blocker links and pull request disposition are visible. While a split is being applied, a temporary body marker keeps the source scheduled even after the blocker link is visible. The store's record of the decision authorizes the effects, and the marker is cleared after completion or refusal.
 
-A `task`, `design` or `split` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
+A `task`, `design` or `split` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch or the checks of several pull requests. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
 
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 
