@@ -22,7 +22,7 @@ The orchestrator is named seter, pronounced *SAY-ter*. The maintainer chose the 
 
 ### Commands
 
-There are three binaries, one for each place where something runs. Each is a thin `main` under `cmd/<name>/`. The flake's package builds all three, so a machine installs one thing.
+There are three binaries, one for each place where something runs. Each is a thin `main` under `cmd/<name>/`. The flake's `seter` package builds all three on Linux, so a machine installs one thing; on a system where no runner runs, such as `aarch64-darwin` for a katl contributor, it builds `seter` alone.
 
 | Command | Where it runs | What it is |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ The split follows where each binary runs and what authority it holds, not how th
 
 - **The control plane has its own binary** so that its image holds only what the control plane imports. The network policy enforces that the control plane never calls a model. A separate binary also keeps the runner and every harness adapter out of the image. Proposed: a test of `seter-control-plane`'s import graph fails if the graph reaches the runner or an adapter package of the agent layer.
 - **The runner has its own binary** because it is a service with its own lifecycle. When it restarts it adopts the running attempt units. Its configuration holds the runner's token, while the CLI's configuration holds the maintainer's token. `systemctl --user` and the logs show it under its own name.
-- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, none of them needs the control plane, and katl must obtain both while its team still runs. Putting them in one binary means katl obtains them once, for all of them. The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
+- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, none of them needs the control plane, and katl must obtain both while its team still runs. Putting them in one binary means katl obtains them once, for all of them, as a flake input pinned to one commit of this repository ([issues.md](issues.md#how-katl-obtains-seter)). The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
 - **The CLI is `seter`, not `katlop`.** The command the maintainer types most carries the project's name. `katlop` named the target repository, which is configuration.
 
 | Alternative | Outcome |
