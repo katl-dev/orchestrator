@@ -62,6 +62,8 @@ When reviews did not converge because each round asked to guard a more remote ca
   sense without any log. When `maintainer`, say exactly what they must do.
 - `issue`: the blocking issue's number for `existing`, otherwise 0.
 - `title`, `body`: for `task`, `design` and `split`, otherwise empty.
+- `kindling_change`: true when the issue you file is expected to touch
+  `kindling/`, including mixed changes, and false otherwise.
 - `defect`: `merged` when the issue you file (`task`, `design` or `split`) fixes a defect
   in merged code; `fails_check` when that defect also makes a check fail on the
   default branch, as the check report or the stop reason shows; otherwise

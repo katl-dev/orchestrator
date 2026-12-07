@@ -1,57 +1,81 @@
 package control
 
 import (
-	"math"
 	"slices"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// rankKey orders ready issues for a slot. An issue ranks first when its work is
-// started, then by the position of its best label in issues.priority_labels,
-// then by how many selected issues wait on it, then by age.
+const (
+	labelP0 = "priority/p0"
+	labelP1 = "priority/p1"
+	labelP2 = "priority/p2"
+)
+
+type priority int
+
+const (
+	unprioritised priority = iota
+	p2
+	p1
+	p0
+)
+
+func explicitPriority(i github.Issue) priority {
+	switch {
+	case i.HasLabel(labelP0):
+		return p0
+	case i.HasLabel(labelP1):
+		return p1
+	case i.HasLabel(labelP2):
+		return p2
+	default:
+		return unprioritised
+	}
+}
+
+// rankKey orders p0 ahead of other work. Within either group, started work
+// goes first, then effective priority, selected dependants and issue age.
 type rankKey struct {
 	number   int
 	started  bool // a pull request or a ledger entry exists
-	priority int  // index of the best matching priority label; MaxInt when none
-	unblocks int  // selected issues that wait on this one, directly or not
+	priority priority
+	unblocks int
 }
 
 func (a rankKey) before(b rankKey) bool {
 	switch {
+	case (a.priority == p0) != (b.priority == p0):
+		return a.priority == p0
 	case a.started != b.started:
 		return a.started
 	case a.priority != b.priority:
-		return a.priority < b.priority
+		return a.priority > b.priority
 	case a.unblocks != b.unblocks:
 		return a.unblocks > b.unblocks
 	}
 	return a.number < b.number
 }
 
-// rankKeys ranks the selected issues. blockedBy maps an issue to the numbers of
-// the open issues blocking it.
-func rankKeys(selected []github.Issue, started map[int]bool, blockedBy map[int][]int, priorityLabels []string) map[int]rankKey {
-	unblocks := dependants(blockedBy)
-	keys := make(map[int]rankKey, len(selected))
-	for _, i := range selected {
-		k := rankKey{number: i.Number, started: started[i.Number], priority: math.MaxInt, unblocks: unblocks[i.Number]}
-		for p, l := range priorityLabels {
-			if i.HasLabel(l) {
-				k.priority = p
-				break
-			}
-		}
-		keys[i.Number] = k
+// rankKeys includes all open local issues, including holders whose issues are
+// no longer selected. Only selected waiters contribute to the tie-break.
+func rankKeys(issues []github.Issue, selected, started map[int]bool, blockedBy map[int][]int) map[int]rankKey {
+	keys := make(map[int]rankKey, len(issues))
+	for _, i := range issues {
+		keys[i.Number] = rankKey{number: i.Number, started: started[i.Number], priority: explicitPriority(i)}
 	}
+	dependants(issues, selected, blockedBy, keys)
 	return keys
 }
 
-// dependants counts, for each issue, the issues that wait on it directly or
-// through other issues. blockedBy maps an issue to the issues blocking it.
-func dependants(blockedBy map[int][]int) map[int]int {
-	count := map[int]int{}
-	for waiter := range blockedBy {
+// dependants carries each open waiter's explicit priority to its reachable
+// blockers. A waiter counts once per blocker, even through cycles or diamonds.
+func dependants(issues []github.Issue, selected map[int]bool, blockedBy map[int][]int, keys map[int]rankKey) {
+	for _, i := range issues {
+		waiter, priority := i.Number, explicitPriority(i)
+		if !selected[waiter] && priority == unprioritised {
+			continue
+		}
 		seen := map[int]bool{waiter: true}
 		for stack := slices.Clone(blockedBy[waiter]); len(stack) > 0; {
 			b := stack[len(stack)-1]
@@ -60,15 +84,20 @@ func dependants(blockedBy map[int][]int) map[int]int {
 				continue
 			}
 			seen[b] = true
-			count[b]++
+			k, open := keys[b]
+			if !open {
+				continue
+			}
+			if selected[waiter] {
+				k.unblocks++
+			}
+			k.priority = max(k.priority, priority)
+			keys[b] = k
 			stack = append(stack, blockedBy[b]...)
 		}
 	}
-	return count
 }
 
-// rank returns an issue's key; an issue resync has not ranked sorts after every
-// ranked one that is equal in the other terms, by age.
 func (s *Kindling) rank(n int) rankKey {
 	s.rankMu.Lock()
 	defer s.rankMu.Unlock()
@@ -79,16 +108,15 @@ func (s *Kindling) rankLocked(n int) rankKey {
 	if k, ok := s.ranks[n]; ok {
 		return k
 	}
-	return rankKey{number: n, priority: math.MaxInt}
+	return rankKey{number: n}
 }
 
 // before reports whether issue a ranks ahead of issue b.
 func (s *Kindling) before(a, b int) bool { return s.rank(a).before(s.rank(b)) }
 
-// setRanks replaces the ranking with a resync's. An issue seen started stays
-// started, because the pull request or ledger entry that showed it is not in
-// the resync's data.
-func (s *Kindling) setRanks(keys map[int]rankKey) {
+// setRanksLocked replaces the ranking with a resync's. An issue seen started
+// stays started, since the ledger that showed it is absent from the resync.
+func (s *Kindling) setRanksLocked(keys map[int]rankKey) {
 	s.rankMu.Lock()
 	defer s.rankMu.Unlock()
 	for n, k := range keys {

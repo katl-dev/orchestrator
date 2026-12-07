@@ -130,14 +130,14 @@ func TestRounds(t *testing.T) {
 
 	// script returns an attempt func that records its calls and a check func
 	// that returns the given reports in order ("" means passed).
-	script := func(reports ...string) (*[]call, func(string, string) (agentRun, error), func() (bool, string, error)) {
+	script := func(reports ...string) (*[]call, func(agentTurn) (agentRun, error), func() (bool, string, error)) {
 		var calls []call
 		var cumulative int64 = 10
 		session := "existing"
-		attempt := func(brief, resume string) (agentRun, error) {
-			calls = append(calls, call{brief, resume})
+		attempt := func(turn agentTurn) (agentRun, error) {
+			calls = append(calls, call{turn.text, turn.resume})
 			delta := int64(len(calls))
-			if resume == "" {
+			if turn.resume == "" {
 				cumulative = 0
 				session = fmt.Sprintf("fresh-%d", len(calls))
 			}
@@ -205,7 +205,7 @@ func TestRounds(t *testing.T) {
 	})
 
 	t.Run("a question stops before the checks", func(t *testing.T) {
-		attempt := func(string, string) (agentRun, error) {
+		attempt := func(agentTurn) (agentRun, error) {
 			return agentRun{result: json.RawMessage(`{"status":"blocked","question":"A or B?"}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
@@ -216,7 +216,7 @@ func TestRounds(t *testing.T) {
 	})
 
 	t.Run("a failed run is reported as is", func(t *testing.T) {
-		attempt := func(string, string) (agentRun, error) {
+		attempt := func(agentTurn) (agentRun, error) {
 			return agentRun{outcome: outcomeTimeout, detail: "runtime limit"}, nil
 		}
 		res, _ := rounds{max: 3, attempt: attempt}.run("brief", "")

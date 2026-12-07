@@ -158,11 +158,11 @@ func TestJobWaitsForSlotOnlyAroundItsAgentAttempt(t *testing.T) {
 func TestWaitingJobTakesFreedSlotAheadOfQueuedIssueAndByRank(t *testing.T) {
 	s := slotFixture(1)
 	// Issue 2 outranks 5 and 7; 1 is the best of all but not started.
-	s.setRanks(map[int]rankKey{
-		1: {number: 1, priority: 0},
-		5: {number: 5, started: true, priority: 3},
-		2: {number: 2, started: true, priority: 3},
-		7: {number: 7, priority: 9},
+	s.setRanksLocked(map[int]rankKey{
+		1: {number: 1, priority: p1},
+		5: {number: 5, started: true},
+		2: {number: 2, started: true},
+		7: {number: 7},
 	})
 	freeHolder := holdSlot(t, s, 7)
 
@@ -233,5 +233,119 @@ func TestHardStopUnblocksWaitingJob(t *testing.T) {
 	}
 	if s.claimCount() != 0 || s.heldSlots() != 1 {
 		t.Errorf("claims %d held %d, want 0 and the holder's 1", s.claimCount(), s.heldSlots())
+	}
+}
+
+// A lower claim cannot take the freed slot while the ready p0 is between
+// dequeue and admission. A claim must still proceed when p0 releases it.
+func TestFreshP0TakesFreedSlotBeforeLowerClaim(t *testing.T) {
+	s := slotFixture(1)
+	s.setRanksLocked(map[int]rankKey{3: {number: 3, priority: p0}})
+	finishHolder := holdSlot(t, s, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ran := make(chan int, 2)
+	startSlotless(t, ctx, s, 2, func(ctx context.Context) error {
+		return s.withSlot(ctx, 2, func() error { ran <- 2; return nil })
+	})
+	eventually(t, "lower-priority claim", func() bool { return s.claimCount() == 1 })
+
+	s.queue.add(3)
+	n, ok := s.queue.get(ctx)
+	if !ok || n != 3 {
+		t.Fatalf("dequeued %d, %t, want p0 issue 3", n, ok)
+	}
+	finishHolder()
+	eventually(t, "holder to release", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.running[1] == nil
+	})
+	o := observed{issue: github.Issue{Number: n}}
+	if err := s.start(ctx, o, action{kind: actImplement}, "implement", func(context.Context) error {
+		ran <- 3
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.queue.done(n)
+	for _, want := range []int{3, 2} {
+		select {
+		case got := <-ran:
+			if got != want {
+				t.Fatalf("issue %d ran, want %d", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("issue %d did not run", want)
+		}
+	}
+}
+
+// Cancellation entitles one waiting p0 to one slot, even when it reconciles
+// again before the cancelled child has finished exiting.
+func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
+	s := slotFixture(2)
+	s.setRanksLocked(map[int]rankKey{
+		1: {number: 1, priority: p1},
+		2: {number: 2, priority: p2},
+		3: {number: 3, priority: p0},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := make(chan int, 2)
+	cancelled := make(chan int, 2)
+	finish := make(chan struct{})
+	defer close(finish)
+	for _, n := range []int{1, 2} {
+		if err := s.start(ctx, observed{issue: github.Issue{Number: n}}, action{kind: actImplement}, "implement", func(ctx context.Context) error {
+			_, stop := context.WithCancelCause(ctx)
+			defer stop(nil)
+			if err := s.beginTurn(ctx, n, func(cause error) {
+				cancelled <- n
+				stop(cause)
+			}); err != nil {
+				return err
+			}
+			started <- n
+			<-finish
+			s.endTurn(n)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("holder did not start")
+		}
+	}
+	ran := make(chan struct{}, 1)
+	for range 3 {
+		if err := s.start(ctx, observed{issue: github.Issue{Number: 3}}, action{kind: actImplement}, "implement", func(context.Context) error {
+			ran <- struct{}{}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case n := <-cancelled:
+		if n != 2 {
+			t.Fatalf("cancelled issue %d, want lower-ranked issue 2", n)
+		}
+	default:
+		t.Fatal("p0 did not interrupt an occupied slot")
+	}
+	select {
+	case n := <-cancelled:
+		t.Errorf("also cancelled issue %d for the same p0 request", n)
+	case <-ran:
+		t.Error("p0 took the slot before the interrupted holder released it")
+	default:
+	}
+	if got := s.heldSlots(); got != 2 {
+		t.Errorf("held %d slots before the child exited, want 2", got)
 	}
 }

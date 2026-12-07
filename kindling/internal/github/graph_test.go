@@ -179,7 +179,7 @@ func TestIssueGraphMapsSubIssueFields(t *testing.T) {
 	c, _ := graphQLServer(t, func(v map[string]any) string {
 		vars = v
 		return `{"repository":{"issue":{"fullDatabaseId":"7","number":7,"title":"t","state":"CLOSED","stateReason":"NOT_PLANNED","issueType":{"name":"Epic"},
-		  "subIssuesSummary":{"total":2},"parent":{"number":9},"author":{"__typename":"User","login":"me"},
+		  "subIssuesSummary":{"total":2},"parent":{"number":9,"repository":{"nameWithOwner":"o/r"}},"author":{"__typename":"User","login":"me"},
 		  "labels":{"nodes":[]},"issueDependenciesSummary":{"blockedBy":1},
 		  "blockedBy":{"pageInfo":{"hasNextPage":false},"nodes":[
 		    {"fullDatabaseId":"5","number":5,"title":"open","issueType":null,"state":"OPEN","parent":null,"labels":{"nodes":[]}},

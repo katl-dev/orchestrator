@@ -78,6 +78,8 @@ issue.
 - Remaining work is never written into a design or any other file of the
   change: a design holds what is decided, and a follow-up is where the rest
   goes.
+- Set `kindling_change` on each draft to true when the follow-up is expected
+  to touch `kindling/`, including mixed changes, and false otherwise.
 - When your brief shows drafts in force, your result replaces them whole: return
   each one that still applies, with its key unchanged. Without a brief that
   shows them, return only your own.

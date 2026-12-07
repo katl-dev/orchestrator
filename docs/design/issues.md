@@ -285,7 +285,7 @@ The status comment says what blocks the issue. It is a projection, not a comment
 
 ## Design issues
 
-A `kind/design` issue is selected when it blocks a selected issue, directly or through other design issues and spikes, or when triage or a spike's report filed it. Nobody is asked first. A design issue that blocks nothing is left alone until the maintainer records what it blocks.
+A `kind/design` issue is selected when it carries `priority/p0`, `priority/p1` or `priority/p2`, when it blocks a selected issue directly or through other design issues and spikes, or when triage or a spike's report filed it. Author admission, exclusions, holds and blockers apply as usual. A standalone design issue outside these routes waits for an explicit priority or a dependency.
 
 **Proposed.** A design issue is worked in one pass, without a review loop. Issue [#81](https://github.com/katl-dev/orchestrator/issues/81) showed why: a cheaper reviewer of another family sent eleven findings back to the designer, whose second attempt cost nearly as much as its first and then stopped because it could not read the tracker. The expensive model is used once, where judgment is needed, and the work around it is done by cheaper roles or by code.
 

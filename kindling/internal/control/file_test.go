@@ -933,3 +933,60 @@ func TestOpenMatchBeatsStrongerClosedMatch(t *testing.T) {
 		t.Errorf("standing %+v, writes %q", got[0], f.state().Writes)
 	}
 }
+
+// Classify the work described by each new issue. The source is the same for
+// both drafts, and replay and duplicate matching must preserve existing labels.
+func TestKindlingDraftPriorityOnCreation(t *testing.T) {
+	f := newFiling(t)
+	marked, ordinary, duplicate := leaseDraft(), tableDraft(), budgetDraft()
+	marked.Kind, marked.KindlingChange = draftDesign, true
+	duplicate.KindlingChange = true
+	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP1}}})
+
+	filed := f.mustFile(marked, ordinary, duplicate)
+	ctx := context.Background()
+	labels := func(n int, want ...string) {
+		t.Helper()
+		i, err := f.s.gh.Issue(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, l := range i.Labels {
+			got = append(got, l.Name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("#%d labels %v, want %v", n, got, want)
+		}
+	}
+	n := filed[0].Issue.Number
+	labels(n, "kind/design", labelP0)
+	labels(filed[1].Issue.Number, labelTask, "kindling")
+	labels(50, labelP1)
+
+	// The maintainer may adjust a filed issue's labels before a replay.
+	f.edit(func(st *ghState) {
+		st.update(n, func(i *github.Issue) {
+			i.Labels = []github.Label{{Name: "kind/design"}, {Name: labelP2}}
+		})
+	})
+	f.mustFile(marked, ordinary, duplicate)
+	labels(n, "kind/design", labelP2)
+	labels(50, labelP1)
+	if got := f.writes("POST issues"); got != 2 {
+		t.Errorf("created %d issues, want just the two new drafts", got)
+	}
+}
+
+func TestKindlingTriagePriorityOnCreation(t *testing.T) {
+	f := newFiling(t)
+	a := f.triagedDefect(triageTask, defectMerged)
+	a.Triage.KindlingChange = true
+	f.record(a)
+
+	f.must()
+
+	if got, want := f.createdLabels(), []string{labelBug, labelTask, "kindling", labelP0}; !slices.Equal(got, want) {
+		t.Errorf("triage labels %v, want %v", got, want)
+	}
+}

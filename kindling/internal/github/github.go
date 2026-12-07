@@ -74,8 +74,8 @@ type Issue struct {
 	Dependencies Dependencies `json:"issue_dependencies_summary"`
 	// SubIssues counts the issue's sub-issues; an issue with any is a parent.
 	SubIssues SubIssuesSummary `json:"sub_issues_summary"`
-	// Parent is the number of the issue's parent, 0 for none. Only GraphQL
-	// reads set it; ParentOf reads either.
+	// Parent is the local parent's number, or 0 if there is no local parent.
+	// Only GraphQL reads set it; ParentOf also handles REST.
 	Parent int `json:"-"`
 	// ParentURL is the API URL of the issue's parent, empty for none. Only REST
 	// reads set it.

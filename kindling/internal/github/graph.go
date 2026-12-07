@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state stateReason issueType { name } subIssuesSummary { total } parent { number } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
@@ -56,7 +56,10 @@ type gqlIssue struct {
 		Total int `json:"total"`
 	} `json:"subIssuesSummary"`
 	Parent *struct {
-		Number int `json:"number"`
+		Number     int `json:"number"`
+		Repository struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"repository"`
 	} `json:"parent"`
 	Type   *IssueType `json:"issueType"`
 	Author *gqlActor  `json:"author"`
@@ -72,7 +75,7 @@ type gqlIssue struct {
 	} `json:"blockedBy"`
 }
 
-func (g gqlIssue) issue() (Issue, error) {
+func (g gqlIssue) issue(repo string) (Issue, error) {
 	id, err := strconv.ParseInt(g.FullDatabaseID, 10, 64)
 	if err != nil {
 		return Issue{}, fmt.Errorf("issue %d id %q: %w", g.Number, g.FullDatabaseID, err)
@@ -85,7 +88,7 @@ func (g gqlIssue) issue() (Issue, error) {
 		SubIssues:    SubIssuesSummary{Total: g.SubIssues.Total},
 		Type:         g.Type,
 	}
-	if g.Parent != nil {
+	if g.Parent != nil && strings.EqualFold(g.Parent.Repository.NameWithOwner, repo) {
 		i.Parent = g.Parent.Number
 	}
 	return i, nil
@@ -102,7 +105,7 @@ func (c *Client) openBlockers(ctx context.Context, g gqlIssue) ([]Issue, error) 
 		}
 	} else {
 		for _, b := range g.BlockedBy.Nodes {
-			i, err := b.issue()
+			i, err := b.issue(c.Repo)
 			if err != nil {
 				return nil, err
 			}
@@ -183,7 +186,7 @@ func (c *Client) OpenIssueGraph(ctx context.Context, labels []string) ([]Issue, 
 			return nil, nil, err
 		}
 		for _, g := range resp.Repository.Issues.Nodes {
-			i, err := g.issue()
+			i, err := g.issue(c.Repo)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -222,7 +225,7 @@ func (c *Client) IssueGraph(ctx context.Context, n int) (Issue, []Issue, error) 
 		return Issue{}, nil, err
 	}
 	g := resp.Repository.Issue
-	i, err := g.issue()
+	i, err := g.issue(c.Repo)
 	if err != nil {
 		return Issue{}, nil, err
 	}
@@ -297,7 +300,7 @@ func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation
 	var o Observation
 	var err error
 	g := resp.Repository.Issue
-	if o.Issue, err = g.issue(); err != nil {
+	if o.Issue, err = g.issue(c.Repo); err != nil {
 		return o, err
 	}
 	if o.Blockers, err = c.openBlockers(ctx, g); err != nil {

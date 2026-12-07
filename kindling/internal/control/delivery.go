@@ -24,7 +24,7 @@ import (
 const draftItemSchema = `{
           "type": "object",
           "additionalProperties": false,
-          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks"],
+          "required": ["key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks", "kindling_change"],
           "properties": {
             "key": {"type": "string"},
             "title": {"type": "string"},
@@ -36,7 +36,8 @@ const draftItemSchema = `{
             "accepts": {"type": "boolean"},
             "after": {"type": "array", "items": {"type": "integer"}},
             "blocked_by": {"type": "array", "items": {"type": "integer"}},
-            "blocks": {"type": "array", "items": {"type": "integer"}}
+            "blocks": {"type": "array", "items": {"type": "integer"}},
+            "kindling_change": {"type": "boolean"}
           }
         }`
 
@@ -125,7 +126,7 @@ var (
 	triagerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition"],
+  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition", "kindling_change"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split"]},
     "reason": {"type": "string"},
@@ -135,7 +136,8 @@ var (
     "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
     "guidance": {"type": "string"},
     "replacement_body": {"type": "string"},
-    "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]}
+    "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]},
+    "kindling_change": {"type": "boolean"}
   }
 }`)
 )
@@ -205,20 +207,57 @@ func (a *Attempt) addRun(run agentRun) {
 	}
 }
 
-// runAgent runs one harness process in a sandbox and waits for it. baseline is
-// the session's cumulative usage before this run, so a resumed run is priced
-// for its own tokens only.
+var errSlotInterrupted = errors.New("slot needed by " + labelP0)
+
+// agentTurn carries the full brief for a fresh session when text relies on
+// context from a resumed session.
+type agentTurn struct {
+	text, resume, freshBrief string
+}
+
+// runAgent keeps an interrupted launch within the same logical round. A
+// killed stream may report usage, but its session is unsafe to resume.
 func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
+	turn agentTurn, baseline []agent.Usage, files map[string]string,
+) (agentRun, error) {
+	var total Attempt
+	fresh := turn.freshBrief
+	if fresh == "" {
+		fresh = turn.text
+	}
+	for {
+		if err := s.beginTurn(ctx, n, nil); err != nil {
+			return agentRun{}, err
+		}
+		run, err := s.runAgentTurn(ctx, n, role, profile, env, work, turn.text, turn.resume, baseline, files)
+		total.addRun(run)
+		if !errors.Is(err, errSlotInterrupted) {
+			run.usage, run.cost, run.other = total.Usage, total.Cost, total.OtherModels
+			return run, err
+		}
+		turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
+		turn.resume, baseline = "", nil
+	}
+}
+
+// runAgentTurn waits for the harness child. The baseline holds cumulative
+// usage before this launch so a resumed turn pays only for its own tokens.
+func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
 	brief, resume string, baseline []agent.Usage, files map[string]string,
 ) (agentRun, error) {
 	p, model := s.cfg.Profile(profile)
 	h := s.harnesses[p.Harness]
-	id := fmt.Sprintf("%s-%s", role, time.Now().UTC().Format("20060102T150405.000"))
-	reports := filepath.Join(s.ws.issueDir(n), "reports")
-	launch := filepath.Join(s.ws.issueDir(n), "launch", id)
-	if err := os.MkdirAll(launch, 0o755); err != nil {
+	dir := s.ws.issueDir(n)
+	reports := filepath.Join(dir, "reports")
+	launches := filepath.Join(dir, "launch")
+	if err := os.MkdirAll(launches, 0o755); err != nil {
 		return agentRun{}, err
 	}
+	launch, err := os.MkdirTemp(launches, role+"-"+time.Now().UTC().Format("20060102T150405.000")+"-")
+	if err != nil {
+		return agentRun{}, err
+	}
+	id := filepath.Base(launch)
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return agentRun{}, err
 	}
@@ -253,15 +292,22 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
 
-	runCtx, cancel := context.WithTimeout(ctx, s.cfg.Limits.AttemptTimeout.Duration)
+	child, interrupt := context.WithCancelCause(ctx)
+	defer interrupt(nil)
+	if err := s.beginTurn(ctx, n, interrupt); err != nil {
+		return agentRun{}, err
+	}
+	runCtx, cancel := context.WithTimeout(child, s.cfg.Limits.AttemptTimeout.Duration)
 	defer cancel()
 	cmd, err := box.Command(runCtx, l.Argv)
 	if err != nil {
+		s.endTurn(n)
 		return agentRun{}, err
 	}
 	streamPath := filepath.Join(reports, id+".jsonl")
 	stream, err := os.Create(streamPath)
 	if err != nil {
+		s.endTurn(n)
 		return agentRun{}, err
 	}
 	defer func() { _ = stream.Close() }()
@@ -272,6 +318,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
 	s.noteAttempt(n, role, profile)
 	runErr := cmd.Run()
+	s.endTurn(n)
 	s.noteAttempt(n, "", "")
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
@@ -282,7 +329,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 	if _, err := stream.Seek(0, 0); err != nil {
 		return agentRun{}, err
 	}
-	if err := h.Decode(stream, func(e agent.Event) error {
+	decodeErr := h.Decode(stream, func(e agent.Event) error {
 		switch e.Kind {
 		case agent.EventSession:
 			run.session = e.Session
@@ -297,9 +344,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 			ended, failed, message = true, e.Failed, e.Message
 		}
 		return nil
-	}); err != nil {
-		return agentRun{}, err
-	}
+	})
 	cumulative := map[string]agent.Usage{}
 	if resume != "" && (run.session == "" || run.session == resume) {
 		for _, u := range baseline {
@@ -313,12 +358,19 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		run.sessionUsage = append(run.sessionUsage, cumulative[model])
 	}
 
+	completed := ended && !failed && json.Valid(run.result)
 	switch {
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.cfg.Limits.AttemptTimeout.String()
 	case ctx.Err() != nil:
 		return run, ctx.Err()
-	case !ended || failed || run.result == nil:
+	case errors.Is(context.Cause(runCtx), errSlotInterrupted):
+		if !completed {
+			return run, errSlotInterrupted
+		}
+	case decodeErr != nil:
+		return run, decodeErr
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.cfg.Limits.AttemptTimeout.String()
+	case !completed:
 		run.outcome = outcomeFailed
 		run.detail = message
 		if run.detail == "" {
@@ -403,7 +455,7 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
 	max     int
-	attempt func(brief, resume string) (agentRun, error)
+	attempt func(agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	validate  func(implementerResult) (string, error)
@@ -427,9 +479,9 @@ type roundsResult struct {
 func (r rounds) run(brief, resume string) (roundsResult, error) {
 	var res roundsResult
 	var prevReport string
-	firstBrief := brief
+	turn := agentTurn{text: brief, resume: resume}
 	for res.record.Rounds = 1; ; res.record.Rounds++ {
-		run, err := r.attempt(brief, resume)
+		run, err := r.attempt(turn)
 		if err != nil {
 			return res, err
 		}
@@ -481,10 +533,12 @@ func (r rounds) run(brief, resume string) (roundsResult, error) {
 		}
 		prevReport = report
 		fix := "The checks failed after your last turn.\n\n" + report + "\n\nFix the cause, then end your turn with the result again."
+		fresh := brief + "\n\n## Previous round\n\n" + fix
 		if r.canResume && run.session != "" {
-			brief, resume = fix, run.session
+			fresh += "\n\n## Previous result\n\n" + string(run.result)
+			turn = agentTurn{text: fix, resume: run.session, freshBrief: fresh}
 		} else {
-			brief, resume = firstBrief+"\n\n## Previous round\n\n"+fix, ""
+			turn = agentTurn{text: fresh}
 		}
 	}
 }
@@ -734,8 +788,8 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 	started := time.Now()
 	r := rounds{
 		max: 1,
-		attempt: func(brief, _ string) (agentRun, error) {
-			return s.runAgent(ctx, n, role, profile, env, work, brief, "", nil, files)
+		attempt: func(turn agentTurn) (agentRun, error) {
+			return s.runAgent(ctx, n, role, profile, env, work, turn, nil, files)
 		},
 		check: check,
 	}
@@ -907,8 +961,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	p, _ := s.cfg.Profile(d.profile)
 	r := rounds{
 		max: s.cfg.Limits.Rounds,
-		attempt: func(brief, resume string) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, brief, resume, baseline, d.files)
+		attempt: func(turn agentTurn) (agentRun, error) {
+			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
 			return run, err
 		},
@@ -1092,7 +1146,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, brief, "", nil, files)
+	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, agentTurn{text: brief}, nil, files)
 	if err != nil {
 		return err
 	}
@@ -1125,7 +1179,12 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		rec.Outcome, rec.Detail = outcomeFailed, "result refused, and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
 	} else if len(problems) > 0 {
 		// One repair turn in the same session, priced against the first run's usage.
-		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, repairBrief(problems), run.session, run.sessionUsage, files)
+		fix := repairBrief(problems)
+		turn := agentTurn{
+			text: fix, resume: run.session,
+			freshBrief: brief + "\n\n## Review to repair\n\n" + string(run.result) + "\n\n" + fix,
+		}
+		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, turn, run.sessionUsage, files)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -1180,7 +1239,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RolePlanner, profile, env, work, brief, "", nil, nil)
+	run, err := s.runAgent(ctx, n, config.RolePlanner, profile, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -1242,7 +1301,7 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-	run, err := s.runAgent(ctx, n, config.RoleRechecker, profile, env, work, brief, "", nil, files)
+	run, err := s.runAgent(ctx, n, config.RoleRechecker, profile, env, work, agentTurn{text: brief}, nil, files)
 	if err != nil {
 		return err
 	}

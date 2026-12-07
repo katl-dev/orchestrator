@@ -44,6 +44,9 @@ Your follow-ups are added to those the brief shows in force, so do not repeat
 one and do not reuse its key. On a design change, return an empty list: the
 designer's drafts are that issue's output.
 
+Set `kindling_change` on each draft to true when the follow-up is expected
+to touch `kindling/`, including mixed changes, and false otherwise.
+
 ## Result
 
 - `status`: `done` when the fix is written, `blocked` as above.

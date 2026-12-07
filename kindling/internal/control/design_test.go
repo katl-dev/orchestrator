@@ -162,7 +162,7 @@ func TestRoundsGiveUp(t *testing.T) {
 	calls := 0
 	res, err := rounds{
 		max: 3,
-		attempt: func(brief, resume string) (agentRun, error) {
+		attempt: func(agentTurn) (agentRun, error) {
 			calls++
 			return agentRun{result: json.RawMessage(`{"status":"done"}`), session: "s"}, nil
 		},
@@ -227,5 +227,40 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 
 	if report, err := s.outsidePaths(ctx, work, config.RoleImplementer); err != nil || report != "" {
 		t.Errorf("a role with no paths is limited: %q, %v", report, err)
+	}
+}
+
+// A resumed check round uses a short prompt while its session is alive.
+// Restarting that round needs the task, failed check and result to revise.
+func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
+	const task = "Implement lease renewal using the accepted plan."
+	const previous = `{"status":"done","summary":"Renew after half the lease."}`
+	const failedCheck = "The lease expired during the test."
+	var turns []agentTurn
+	res, err := rounds{
+		max: 2,
+		attempt: func(turn agentTurn) (agentRun, error) {
+			turns = append(turns, turn)
+			return agentRun{result: json.RawMessage(previous), session: "author-session"}, nil
+		},
+		check: func() (bool, string, error) {
+			if len(turns) == 1 {
+				return false, failedCheck, nil
+			}
+			return true, "", nil
+		},
+		canResume: true,
+	}.run(task, "")
+	if err != nil || res.record.Outcome != outcomeDone || len(turns) != 2 {
+		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.record.Outcome, err)
+	}
+	retry := turns[1]
+	if retry.resume != "author-session" || !strings.Contains(retry.text, failedCheck) {
+		t.Errorf("warm retry lost its session or check report: %+v", retry)
+	}
+	for _, want := range []string{task, previous, failedCheck} {
+		if !strings.Contains(retry.freshBrief, want) {
+			t.Errorf("fresh retry is missing %q: %s", want, retry.freshBrief)
+		}
 	}
 }
