@@ -65,14 +65,19 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - run: nix build path:.#seter-control-plane-image --out-link "$RUNNER_TEMP/control-plane-image"
+      - name: Check the built image's workload contract
+        shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          skopeo copy "oci:$RUNNER_TEMP/control-plane-image:control-plane" docker-daemon:seter-control-plane:ci
+          scripts/verify-control-plane-image seter-control-plane:ci
       - name: Push the commit-tagged OCI image
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          credentials=$(mktemp -d "$RUNNER_TEMP/ghcr.XXXXXX")
-          trap 'rm -rf "$credentials"' EXIT
+          credentials="$RUNNER_TEMP/ghcr"
+          mkdir -m 700 "$credentials"
           printf '%s\n' "$GITHUB_TOKEN" |
             skopeo login --authfile "$credentials/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           unset GITHUB_TOKEN
@@ -82,6 +87,32 @@ jobs:
           skopeo copy --preserve-digests --dest-authfile "$credentials/auth.json" --digestfile "$credentials/digest" \
             "oci:$RUNNER_TEMP/control-plane-image:control-plane" "docker://$image"
           printf 'Published %s at %s\n' "$image" "$(cat "$credentials/digest")"
+      - name: Check the published image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/ghcr/docker"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          # Keep credentials in the job's temporary directory even if the runner has a helper.
+          printf '%s\n' '{"auths":{"ghcr.io":{}}}' >"$DOCKER_CONFIG/config.json"
+          printf '%s\n' "$GITHUB_TOKEN" |
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GITHUB_TOKEN
+
+          image="ghcr.io/katl-dev/seter-control-plane:${GITHUB_SHA}"
+          docker rmi -f "$image" seter-control-plane:ci || true
+          docker pull "$image"
+          digest=$(cat "$RUNNER_TEMP/ghcr/digest")
+          docker image inspect "$image" | jq -e --arg expected "${image%:*}@$digest" '
+            .[0].RepoDigests | index($expected) != null
+          '
+          printf 'Pulled %s at %s, matching the pushed digest\n' "$image" "$digest"
+          scripts/verify-control-plane-image "$image"
+      - name: Remove GHCR credentials
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: rm -rf "$RUNNER_TEMP/ghcr"
 
   chart:
     name: Control plane chart
