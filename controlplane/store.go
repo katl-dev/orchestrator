@@ -542,3 +542,44 @@ func (s *Store) keys(ctx context.Context, kind Kind) ([]Key, error) {
 	}
 	return keys, rows.Err()
 }
+
+// List returns the keys of one resource kind.
+func (s *Store) List(ctx context.Context, kind Kind) ([]Key, error) {
+	if !kind.valid() {
+		return nil, fmt.Errorf("invalid resource kind %q", kind)
+	}
+	return s.keys(ctx, kind)
+}
+
+// Event records one resource phase change.
+type Event struct {
+	From, To, Cause string
+	RecordedAt      time.Time
+}
+
+// Events returns the resource's phase changes in the order they were committed.
+func (s *Store) Events(ctx context.Context, key Key) ([]Event, error) {
+	if !key.valid() {
+		return nil, fmt.Errorf("invalid resource key %v", key)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT from_phase, to_phase, cause, recorded_at
+		FROM events WHERE kind = ? AND resource_id = ? ORDER BY sequence
+	`, key.Kind, key.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var recordedAt int64
+		if err := rows.Scan(&event.From, &event.To, &event.Cause, &recordedAt); err != nil {
+			return nil, err
+		}
+		event.RecordedAt = time.Unix(0, recordedAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
