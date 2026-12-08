@@ -161,13 +161,13 @@ func Init(ctx context.Context, path, repository string, replace bool) (InitResul
 
 	// A retry after the record commits refuses the usable store above. If a
 	// crash interrupts creation, the same missing, empty and held rules apply.
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
+	id, err := randomID()
+	if err != nil {
 		return result, fmt.Errorf("generate store ID: %w", err)
 	}
 	now := time.Now().UTC()
 	result.Identity = Identity{
-		StoreID: hex.EncodeToString(id[:]), Repository: repository,
+		StoreID: id, Repository: repository,
 		CreatedAt: now, LatestRecordedAt: now,
 	}
 	db, err := openDatabase(path, "rwc")
@@ -179,6 +179,14 @@ func Init(ctx context.Context, path, repository string, replace bool) (InitResul
 		return result, fmt.Errorf("initialise store %q: %w", path, err)
 	}
 	return result, nil
+}
+
+func randomID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
 }
 
 func setAside(path, aside string) error {
@@ -345,6 +353,18 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
+		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
+			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
+		CREATE TABLE IF NOT EXISTS attempt_pushes (
+			attempt_id TEXT NOT NULL,
+			number INTEGER NOT NULL CHECK (number >= 1),
+			commit_hash TEXT NOT NULL,
+			replaces TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			outcome TEXT NOT NULL,
+			recorded_at INTEGER NOT NULL,
+			PRIMARY KEY (attempt_id, number)
+		);
 	`); err != nil {
 		return err
 	}
@@ -405,6 +425,9 @@ func (s *Store) StepRecorded(ctx context.Context, key Key, step string) (bool, e
 // Write commits the snapshot, its phase event and its step checkpoint together.
 // An already recorded step or an unchanged snapshot without a new step is a no-op.
 func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error) {
+	if key.Kind == Attempt {
+		return false, errors.New("use GrantAttempt, ExpireAttempt, EndAttempt, SettleApplied or the push methods to change an attempt")
+	}
 	if !key.valid() {
 		return false, fmt.Errorf("invalid resource key %v", key)
 	}
@@ -453,9 +476,7 @@ func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error)
 		}
 	}
 	if phaseChanged {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO events (kind, resource_id, from_phase, to_phase, cause, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
-		`, key.Kind, key.ID, current.Phase, change.Phase, change.Cause, time.Now().UnixNano()); err != nil {
+		if err := appendPhaseEvent(ctx, tx, key, current.Phase, change.Phase, change.Cause); err != nil {
 			return false, err
 		}
 	}
@@ -463,14 +484,27 @@ func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error)
 		return false, err
 	}
 
-	// Publish only committed changes. The startup scan recovers a notification
+	s.notify(key)
+	return true, nil
+}
+
+func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO events (kind, resource_id, from_phase, to_phase, cause, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
+	`, key.Kind, key.ID, from, to, cause, time.Now().UnixNano())
+	return err
+}
+
+func (s *Store) notify(keys ...Key) {
+	// Call only after commit. The startup scan recovers a notification
 	// lost between commit and enqueue.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for controller := range s.controllers {
-		controller.Enqueue(key)
+		for _, key := range keys {
+			controller.Enqueue(key)
+		}
 	}
-	return true, nil
 }
 
 func (s *Store) keys(ctx context.Context, kind Kind) ([]Key, error) {
