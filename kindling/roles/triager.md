@@ -46,16 +46,25 @@ A new issue is the whole brief of whoever works on it: state the problem, what
 to change and a Done when that can be checked. It must be smaller than, and
 different from, the blocked issue. Leave out the history of attempts.
 
-Every body you write states its Done when on a line of its own that begins
-exactly `**Done when:**`, bold and with the colon, followed by the criteria:
+Every body you write states its Done when once, on a line of its own that
+begins exactly `**Done when:**`, bold and with the colon. The criteria follow
+it, and the Done when is the last part of the body: after it comes nothing but,
+optionally, one final line that begins `**Design:**` and names the designs.
 
 ```markdown
+## Problem
+
+...
+
 **Done when:** a test shows that ...
+
+**Design:** `docs/design/issues.md`
 ```
 
-Kindling finds the Done when only by that line. A heading such as
-`## Done when` is not recognised, and a split whose `body` lacks the line is
-refused.
+Kindling finds the Done when only by that line and reads everything after it,
+up to a `**Design:**` line, as the criteria. A heading such as `## Done when` is
+not recognised, a second Done when becomes part of the first, and a split whose
+`body` lacks the line is refused.
 
 When the issue you file fixes a defect in code that is already merged, its body
 states the root cause, with the file and the reasoning that show it, or, when

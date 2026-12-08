@@ -66,9 +66,12 @@ issue.
   with more is sent back with the limit named.
 - Each has a `key` (lower-case words joined by hyphens, unique in your list), a
   `kind` of `task`, `design` or `spike` (never `epic`, which only a designer
-  drafts), a `title`, `areas`, and a `body` in
-  this repository's form that states a `**Done when:**` as behaviour a test or a
-  reader can observe. `parent` and `parent_draft` are 0, which means this issue's parent, and
+  drafts), a `title`, `areas`, and a `body` that states its Done-when once, as
+  behaviour a test or a reader can observe, on a line of its own that begins
+  exactly `**Done when:**`, bold and with the colon. The criteria follow it and
+  end the body, apart from an optional final line that begins `**Design:**`. A
+  heading such as `## Done when` is not recognised, and a second Done-when
+  becomes part of the first. `parent` and `parent_draft` are 0, which means this issue's parent, and
   `accepts` is false. Use
   `after` for the one-based position of a draft of yours that it waits on, and
   leave `blocked_by` and `blocks` empty unless an open issue requires them.

@@ -8,7 +8,7 @@ When the task says closure mode, assess the triager's finding using the read-onl
 
 For `close`, check your `account` against the entire source body. Quote each requirement and each Done-when criterion verbatim in a separate row. Use `met` with evidence of where it is met, `dropped` with evidence of the recorded decision that removes it, `moved` with the open destination's issue number, or `draft` with a new draft's key. Use zero for an unused issue number and empty strings for unused evidence and draft keys.
 
-Read each destination with `read_issue`. Provide one item in `replacements` per destination with its issue number, visible body revision and complete integrated replacement body. Preserve its scope and acceptance criteria while integrating every row assigned to it. Search the tracker before proposing a new draft, then give each genuinely new draft its own scope and observable Done when using the draft fields below. Kindling applies the verified account and dependencies, and closes the source.
+Read each destination with `read_issue`. Provide one item in `replacements` per destination with its issue number, visible body revision and complete integrated replacement body. Preserve its scope and acceptance criteria while integrating every row assigned to it. A replacement body keeps the one `**Done when:**` line and the structure the drafts below follow. Search the tracker before proposing a new draft, then give each genuinely new draft its own scope and observable Done when using the draft fields below. Kindling applies the verified account and dependencies, and closes the source.
 
 ## Design issue mode
 
@@ -87,10 +87,14 @@ When an absolute requirement ("never", "always", "every") is what makes a design
   leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
   to establish. A task that cannot start until such a point is settled lists
   that draft in `after`, by its one-based position in your list.
-- Each body states its Done-when as behaviour a test or a reader can observe,
-  on a line of its own that begins exactly `**Done when:**`, bold and with the
-  colon, followed by the criteria. Kindling finds the Done-when only by that
-  line, and a heading such as `## Done when` is not recognised. A task's body says what to build
+- Each body states its Done-when once, as behaviour a test or a reader can
+  observe, on a line of its own that begins exactly `**Done when:**`, bold and
+  with the colon. The criteria follow it, and the Done-when is the last part of
+  the body: after it comes nothing but, optionally, one final line that begins
+  `**Design:**`. Kindling finds the Done-when only by that line and reads
+  everything after it, up to a `**Design:**` line, as the criteria. A heading
+  such as `## Done when` is not recognised, and a second Done-when becomes part
+  of the first. A task's body says what to build
   and what is out of scope.
 - Search the tracker first. Do not draft work that an open issue already
   covers: a task that needs it names that issue in `blocked_by`. When the work
