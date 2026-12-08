@@ -651,7 +651,7 @@ func (f *fixture) next() action {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return derive(o, f.s.cfg.Limits)
+	return derive(o, f.s.config().Limits)
 }
 
 func (f *fixture) seed(edit func(*issueDocument)) {
@@ -832,7 +832,7 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 // to kindling merges like any other.
 func TestKindlingMergesItselfWithoutSelfPaths(t *testing.T) {
 	f := newFixture(t)
-	f.s.cfg.Self = config.Self{}
+	f.s.config().Self = config.Self{}
 	f.approvedPR(write(t, "kindling/main.go"))
 
 	f.must()

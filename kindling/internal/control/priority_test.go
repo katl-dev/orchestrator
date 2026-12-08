@@ -23,8 +23,8 @@ import (
 func priorityFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	f := newFixture(t, labels...)
-	f.s.cfg.Slots = 1
-	f.s.cfg.Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
+	f.s.config().Slots = 1
+	f.s.config().Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
 	f.edit(func(st *ghState) {
 		st.ListGraph = true
 		st.Issue.ID, st.Issue.User.Login = 7000, "me"
@@ -46,7 +46,7 @@ func nextPriorityIssue(t *testing.T, ctx context.Context, s *Kindling) int {
 // numbers. An unreadable lineage must also leave the rest of the queue usable.
 func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.cfg.Slots = 0
+	f.s.config().Slots = 0
 	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed, Started: time.Now()})
 	f.must() // reconcile observes issue 7's ledger
 	f.add(labelled(11, labelTask, labelP2))
@@ -139,9 +139,9 @@ func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // p0, and a continuation whose checkout, session or allowance is reset wrongly.
 func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 	f := priorityFixture(t, labelTask, labelP1)
-	f.s.cfg.Limits.Attempts, f.s.cfg.Limits.Rounds = 1, 1
-	f.s.cfg.Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
-	f.s.cfg.Roles = map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}
+	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
+	f.s.config().Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
+	f.s.config().Roles = map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
@@ -269,8 +269,8 @@ touch %q
 // bypassing author admission, exclusion, the maintainer hold or blockers.
 func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	f := priorityFixture(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	const design = "kind/design"
 	for n, labels := range map[int][]string{
 		10: {design, labelP2, labelP0},

@@ -25,13 +25,13 @@ const (
 func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	f := newFiling(t, "kindling", "area/queue")
-	f.s.cfg.Slots = 1
-	f.s.cfg.Limits.Triages = 2
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.config().Slots = 1
+	f.s.config().Limits.Triages = 2
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	for _, role := range []string{config.RolePlanner, config.RoleImplementer, config.RoleTriager, config.RoleDesigner} {
-		f.s.cfg.Roles[role] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+		f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	}
-	f.s.cfg.Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/d/low", "two/c/low"}}
+	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/d/low", "two/c/low"}}
 	h := &scriptedReviewer{results: results, scripts: scripts}
 	f.fakeDelivery(h)
 	f.edit(func(st *ghState) {
@@ -109,7 +109,7 @@ func (f *fixture) replanStep(want actionKind) {
 func (f *fixture) restartReplan() {
 	f.t.Helper()
 	old := f.s
-	f.s = New(old.cfg, old.gh, old.harnesses, old.log)
+	f.s = New(old.config(), old.gh, old.harnesses, old.log)
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch, f.s.tracker =
 		old.ws, old.self, old.authors, old.defaultBranch, old.tracker
 	f.reopenStore()
@@ -143,12 +143,12 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 			f, h := replanFixture(t, []string{
 				triageResult(t, triageChange, prKeep), planResult(t), replanDelivery, reviewResultJSON(outcomeApprove),
 			}, "", "", change)
-			f.s.cfg.Limits.Attempts = 1
+			f.s.config().Limits.Attempts = 1
 			if verdict == outcomeApprove {
-				f.s.cfg.Limits.Attempts = 2
+				f.s.config().Limits.Attempts = 2
 				// Using a different profile on the same head must leave
 				// independence tied to the writer in the original ledger.
-				f.s.cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+				f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			}
 			head := f.seedReplan(verdict, stop)
 
@@ -201,10 +201,10 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 		reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0)),
 		replanDelivery,
 	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "printf 'fixed\\n' > replacement.txt")
-	f.s.cfg.Limits.ReviewRounds = 2
-	f.s.cfg.Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
-	f.s.cfg.Models["two/e"] = config.Model{Family: "z"}
-	f.s.cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
+	f.s.config().Limits.ReviewRounds = 2
+	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+	f.s.config().Models["two/e"] = config.Model{Family: "z"}
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
 	head := f.seedReplan(outcomeChanges, Attempt{})
 	if err := f.s.appendAttempt(context.Background(), 7, Attempt{
 		Role: config.RoleReviewer, Profile: "two/d/low", Outcome: outcomeChanges, Head: head,
@@ -234,7 +234,7 @@ func TestReplanKeepRecoversLostPushResponse(t *testing.T) {
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageChange, prKeep), planResult(t), replanDelivery, reviewResultJSON(outcomeApprove),
 	}, "", "", "printf 'replacement\\n' > replacement.txt")
-	f.s.cfg.Limits.Attempts = 1
+	f.s.config().Limits.Attempts = 1
 	before := f.seedReplan(outcomeDesign, Attempt{})
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
@@ -533,7 +533,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 	})
-	f.s.cfg.Limits.Attempts = 1
+	f.s.config().Limits.Attempts = 1
 	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Cost: 3, Detail: "spent the base attempt"})
 	for range 2 {
 		f.replanStep(actTriage)

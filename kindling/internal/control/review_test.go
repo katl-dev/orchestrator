@@ -106,7 +106,7 @@ func blockingAt(path string, line int, ground string, carries int) Finding {
 func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfile string) (*fixture, string) {
 	t.Helper()
 	f := newFixture(t)
-	f.s.cfg.Models = map[string]config.Model{"two/c": {ID: "m", Family: "x", Price: agent.Price{Input: 1e6}}}
+	f.s.config().Models = map[string]config.Model{"two/c": {ID: "m", Family: "x", Price: agent.Price{Input: 1e6}}}
 	f.fakeDelivery(h)
 
 	r := f.repo
@@ -189,7 +189,7 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 			},
 		}
 		f, _ := reviewFixture(t, h, false, "")
-		f.s.cfg.Models["two/free"] = config.Model{ID: "free"}
+		f.s.config().Models["two/free"] = config.Model{ID: "free"}
 		if err := f.runReview(); err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +258,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	}
 	f, _ := reviewFixture(t, h, false, "")
 	s := f.s
-	s.cfg.Slots = 1
+	s.config().Slots = 1
 	s.setRanksLocked(map[int]rankKey{8: {number: 8, priority: p0}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(func() { cancel(); s.jobs.Wait() })
@@ -333,9 +333,9 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	model := f.s.cfg.Models["two/c"]
+	model := f.s.config().Models["two/c"]
 	model.Price.Input = 2e6
-	f.s.cfg.Models["two/c"] = model
+	f.s.config().Models["two/c"] = model
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -601,9 +601,9 @@ func nitAt(path string, line int, d draft) Finding {
 func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fixture, string) {
 	t.Helper()
 	f, head := reviewFixture(t, h, earlier, "one/a/high")
-	f.s.cfg.Limits.ReviewFollowUps = 3
-	f.s.cfg.Limits.FiledDrafts = 20
-	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
+	f.s.config().Limits.ReviewFollowUps = 3
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
 	return f, head
 }
 

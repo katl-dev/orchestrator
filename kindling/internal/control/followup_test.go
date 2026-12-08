@@ -20,9 +20,9 @@ import (
 func newImplementer(t *testing.T, results ...string) (*fixture, *designerHarness) {
 	t.Helper()
 	f := newFiling(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.s.cfg.Limits.AuthorFollowUps = 3
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Limits.AuthorFollowUps = 3
 	h := &designerHarness{dir: t.TempDir(), results: results}
 	f.fakeDelivery(h)
 	return f, h
@@ -394,16 +394,16 @@ func TestRebaseFixerRecordsFollowUpsOnlyWhenItsChangeIsPushed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t)
-			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-			f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-			f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
-			f.s.cfg.Limits.AuthorFollowUps = 3
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.s.config().Limits.AuthorFollowUps = 3
 			f.fakeDelivery(followUpDelivery{deliveryHarness{
 				"c": "printf 'resolved\n' > a.txt",
 				"d": tc.fix,
 			}})
-			f.s.cfg.Slots = 1
-			f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+			f.s.config().Slots = 1
+			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
 			f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
@@ -613,16 +613,16 @@ func TestFixerMayNotTakeTheSetInForceOverTheCap(t *testing.T) {
 // the set whole unable to.
 func TestRebaseFixerCannotTakeTheSetInForceOverTheCap(t *testing.T) {
 	f := newFiling(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
-	f.s.cfg.Limits.AuthorFollowUps = 3
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.config().Limits.AuthorFollowUps = 3
 	f.fakeDelivery(followUpDelivery{deliveryHarness{
 		"c": "printf 'resolved\n' > a.txt",
 		"d": "printf 'repair\n' > repair.txt",
 	}})
-	f.s.cfg.Slots = 1
-	f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+	f.s.config().Slots = 1
+	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
 	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
@@ -683,16 +683,16 @@ func (h refusedThenCleanDelivery) Decode(stream io.Reader, emit func(agent.Event
 // fix, on the first refusal of its drafts.
 func TestRebaseFixerCorrectsRefusedDraftsInASecondRound(t *testing.T) {
 	f := newFiling(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
-	f.s.cfg.Limits.AuthorFollowUps = 3
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+	f.s.config().Limits.AuthorFollowUps = 3
 	f.fakeDelivery(refusedThenCleanDelivery{deliveryHarness{
 		"c": "printf 'resolved\n' > a.txt",
 		"d": "printf 'repair\n' > repair.txt",
 	}, new(int)})
-	f.s.cfg.Slots = 1
-	f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+	f.s.config().Slots = 1
+	f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 	f.approvedPR(write(t, "a.txt"))
 	f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 

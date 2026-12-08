@@ -22,9 +22,9 @@ const (
 func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	t.Helper()
 	f := newFiling(t, "kind/design")
-	f.s.cfg.Limits = withTriage
-	f.s.cfg.Slots = 1
-	f.s.cfg.Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
+	f.s.config().Limits = withTriage
+	f.s.config().Slots = 1
+	f.s.config().Models = map[string]config.Model{"two/c": {ID: "c", Price: agent.Price{Input: 1e6}}}
 	f.fakeDelivery(h)
 	f.initStore()
 	return f
@@ -189,7 +189,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		unfinished: []int{0, 2},
 	}
 	f := interruptionFixture(t, h)
-	f.s.cfg.Limits.Attempts = 1
+	f.s.config().Limits.Attempts = 1
 	for i, want := range []int64{3, 7} {
 		ctx, kill := context.WithCancel(context.Background())
 		t.Cleanup(kill)
@@ -229,7 +229,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		}
 		if i == 0 {
 			old := f.s
-			f.s = New(old.cfg, old.gh, old.harnesses, old.log)
+			f.s = New(old.config(), old.gh, old.harnesses, old.log)
 			f.s.tracker = old.tracker
 			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
 			t.Cleanup(f.s.jobs.Wait)

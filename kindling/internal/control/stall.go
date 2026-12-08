@@ -67,7 +67,7 @@ func (u unworked) action(n int, direct []int) string {
 }
 
 func (s *Kindling) inadmissible(i github.Issue) (unworked, bool) {
-	for _, label := range s.cfg.Issues.Exclude {
+	for _, label := range s.config().Issues.Exclude {
 		if i.HasLabel(label) {
 			return unworked{kind: unworkedExcluded, label: label}, true
 		}
@@ -89,7 +89,7 @@ func (s *Kindling) classify(b github.Issue, local, selected, inFlight bool) (unw
 	if why, out := s.inadmissible(b); out {
 		return why, true
 	}
-	cfg := s.cfg.Issues
+	cfg := s.config().Issues
 	switch {
 	case b.HasLabel(labelActionNeeded):
 		return unworked{kind: unworkedHeld}, true

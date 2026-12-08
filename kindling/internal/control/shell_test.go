@@ -21,10 +21,10 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-			f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			f.fakeDelivery(deliveryHarness{"d": tc.fix})
-			f.s.cfg.Slots = 1
+			f.s.config().Slots = 1
 			f.approvedPR(breakShell(t))
 			f.repo.commit("main", map[string]string{"other.txt": "main\n"}, "move base")
 
@@ -60,7 +60,7 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 // carries its repair.
 func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	f := newFixture(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.fakeDelivery(deliveryHarness{"c": "rm broken-shell"})
 	old := f.approvedPR(breakShell(t))
 

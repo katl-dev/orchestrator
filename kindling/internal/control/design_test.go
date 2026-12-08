@@ -197,10 +197,10 @@ func TestChangeOutsideRolePathsFailsTheRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &Kindling{ws: r.ws, cfg: &config.Config{Roles: map[string]config.RoleSpec{
+	s := &Kindling{ws: r.ws, cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
 		config.RoleDesigner:    {Paths: []string{"docs/**", "AGENTS.md", "**/*.md"}},
 		config.RoleImplementer: {},
-	}}}
+	}})}
 
 	write("docs/new/b.md")
 	write("README.md")

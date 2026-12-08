@@ -26,7 +26,7 @@ func (f *fixture) initStore() {
 
 func (f *fixture) reopenStore() {
 	f.t.Helper()
-	f.s.store = newIssueStore(f.s.cfg.StateDir)
+	f.s.store = newIssueStore(f.s.config().StateDir)
 	lock, _, err := f.s.openStore()
 	if err != nil {
 		f.t.Fatal(err)
@@ -45,8 +45,8 @@ func requireNext(t *testing.T, f *fixture, want actionKind) {
 // its display. The harness schema limits marks to the supported categories.
 func TestPlannerRecordsAndDisplaysRisk(t *testing.T) {
 	f := newFixture(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	h := &scriptedReviewer{results: []string{
 		`{"status":"plan","plan":"Update the reader.","question":"","risk":[{"category":"security","reason":"Input crosses the trust boundary. Ask @maintainer."}]}`,
 	}}
@@ -100,7 +100,7 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	ctx := context.Background()
 	t.Run("plan", func(t *testing.T) {
 		f, h := newDesign(t, `{"status":"plan","plan":"Keep the saved plan.","question":"","risk":[]}`)
-		f.s.cfg.Roles[config.RolePlanner] = f.s.cfg.Roles[config.RoleDesigner]
+		f.s.config().Roles[config.RolePlanner] = f.s.config().Roles[config.RoleDesigner]
 		f.removeLabel("kind/design")
 		f.initStore()
 		o, err := f.s.observe(ctx, 7)
@@ -250,7 +250,7 @@ func TestRunCreatesMissingStore(t *testing.T) {
 
 func TestRunHoldsStateLock(t *testing.T) {
 	f := newFixture(t)
-	lock, err := lockState(f.s.cfg.StateDir)
+	lock, err := lockState(f.s.config().StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

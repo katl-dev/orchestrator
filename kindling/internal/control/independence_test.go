@@ -46,7 +46,7 @@ func judged(f *fixture) (job, profile string) {
 		return nil
 	}
 	f.s.review, f.s.recheck = record, record
-	f.s.cfg.Slots = 1
+	f.s.config().Slots = 1
 	f.must()
 	select {
 	case got := <-started:
@@ -68,7 +68,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			f.fakeDelivery(deliveryHarness{})
 			from := f.approvedPR(write(t, "file.txt"))
 			f.clearReviews()
@@ -128,8 +128,8 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-			f.s.cfg.Risk = config.Risk{Paths: []string{"risky/"}, Label: "risk"}
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			f.s.config().Risk = config.Risk{Paths: []string{"risky/"}, Label: "risk"}
 			path := tc.path
 			if path == "" {
 				path = "file.txt"
@@ -167,8 +167,8 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 // become nits in the first risky review.
 func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f := newFixture(t, "risk")
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Risk.Label = "risk"
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Risk.Label = "risk"
 	finding := blockingAt("file.txt", 1, groundRegression, 0)
 	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, finding)}}
 	f.fakeDelivery(h)
@@ -213,7 +213,7 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 		for _, judge := range []string{"review", "recheck"} {
 			t.Run(writer+" "+judge, func(t *testing.T) {
 				f := newFixture(t)
-				f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+				f.s.config().Models, f.s.config().Roles = independenceConfig()
 				head := f.approvedPR(write(t, "file.txt"))
 				f.clearReviews()
 				// A recheck needs a review of the head this one rewrote.
@@ -238,7 +238,7 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 // its writer, even if delivery stops before it records the completed attempt.
 func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	f := newFixture(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.fakeDelivery(deliveryHarness{
 		"c": "printf 'revised\n' > revision.txt",
 	})
@@ -258,7 +258,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	interrupted := errors.New("delivery interrupted after the push")
 	var exposed string
 	normal := f.s.gh
-	f.s.gh, err = github.New(f.s.cfg.Repo, fakeGitHub{
+	f.s.gh, err = github.New(f.s.config().Repo, fakeGitHub{
 		file: f.file, origin: f.repo.origin,
 		beforeRequest: func() error {
 			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
@@ -306,16 +306,16 @@ func TestRebaseAttributesMechanicalChangesToTheRightWriter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-			f.s.cfg.Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-			f.s.cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			f.fakeDelivery(deliveryHarness{
 				"c": "printf 'resolved\n' > a.txt",
 				"d": tc.fix,
 			})
-			f.s.cfg.Slots = 1
-			f.s.cfg.Commands.Fix = [][]string{{"bash", "-ec", "printf 'generated\n' > b.txt"}}
-			f.s.cfg.Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
+			f.s.config().Slots = 1
+			f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "printf 'generated\n' > b.txt"}}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "if [ ! -e .checked ]; then : > .checked; exit 1; fi"}
 			f.approvedPR(write(t, "a.txt"))
 			f.repo.commit("main", map[string]string{"a.txt": "main\n", ".gitignore": ".checked\n"}, "move base")
 
@@ -383,8 +383,8 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.t.Helper()
 	f.s.harnesses = map[string]agent.Harness{h.Name(): h}
 	f.s.tracker = new(tracker.Server)
-	f.s.cfg.Limits.AttemptTimeout.Duration = time.Minute
-	f.s.cfg.Commands.Check = []string{"bash", "-ec", ":"}
+	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
+	f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
 
 	bin := f.t.TempDir()
 	path := os.Getenv("PATH")
@@ -413,7 +413,7 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 // the head.
 func TestRemovedAuthorAliasIsHandedOver(t *testing.T) {
 	f := newFixture(t)
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	head := f.approvedPR(write(t, "file.txt"))
 	// Leave the head unreviewed, written by a profile no longer configured.
 	f.clearReviews()

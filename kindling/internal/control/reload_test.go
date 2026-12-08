@@ -1,0 +1,91 @@
+package control
+
+import (
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+// adapter stands in for a running harness that Reload only looks up.
+type adapter struct{ agent.Harness }
+
+// Reject a reload that keeps the role instructions read at start, applies a
+// file that changes what was fixed at start, or leaves part of a refused file
+// in force.
+func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kindling.toml")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withSlots := func(n string) string {
+		return strings.Replace(string(example), "slots = 2", "slots = "+n, 1)
+	}
+	write("kindling.toml", string(example))
+	cfg, err := config.Load(path, agent.Known())
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnesses := map[string]agent.Harness{}
+	for _, h := range cfg.UsedHarnesses() {
+		harnesses[h] = adapter{}
+	}
+	s := &Kindling{cfg: holding(cfg), harnesses: harnesses, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	write("kindling.toml", withSlots("5"))
+	write("roles/planner.md", "Plan it anew.\n")
+	if err := s.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if got := s.config().Slots; got != 5 {
+		t.Errorf("slots = %d after reload, want 5", got)
+	}
+	if got := s.config().Instructions[config.RolePlanner]; got != "Plan it anew.\n" {
+		t.Errorf("planner instructions = %q after reload, want the file's new content", got)
+	}
+
+	for _, tc := range []struct{ name, file, want string }{
+		{"repo", strings.Replace(withSlots("7"), `repo = "katl-dev/orchestrator"`, `repo = "katl-dev/katl"`, 1), "restart"},
+		{"state dir", strings.Replace(withSlots("7"), `state_dir = "~/.local/share/kindling"`, `state_dir = "/elsewhere"`, 1), "restart"},
+		{"invalid", withSlots("0"), "positive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write("kindling.toml", tc.file)
+			err := s.Reload()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Reload = %v, want an error mentioning %q", err, tc.want)
+			}
+			if got := s.config().Slots; got != 5 {
+				t.Errorf("slots = %d after a refused reload, want the 5 in force", got)
+			}
+		})
+	}
+
+	t.Run("harness not running", func(t *testing.T) {
+		write("kindling.toml", withSlots("7"))
+		used := s.config().UsedHarnesses()
+		delete(s.harnesses, used[0])
+		if err := s.Reload(); err == nil || !strings.Contains(err.Error(), used[0]) {
+			t.Fatalf("Reload = %v, want an error naming harness %s", err, used[0])
+		}
+		if got := s.config().Slots; got != 5 {
+			t.Errorf("slots = %d after a refused reload, want the 5 in force", got)
+		}
+	})
+}

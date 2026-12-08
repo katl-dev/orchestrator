@@ -258,7 +258,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	brief, resume string, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	role, profile := rec.Role, rec.Profile
-	p, model := s.cfg.Profile(profile)
+	p, model := s.config().Profile(profile)
 	h := s.harnesses[p.Harness]
 	dir := s.ws.issueDir(n)
 	reports := filepath.Join(dir, "reports")
@@ -297,7 +297,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
-		Instructions: s.cfg.Instructions[role], Brief: brief,
+		Instructions: s.config().Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
 		Web: writes(role) || role == config.RolePlanner,
 		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
@@ -315,7 +315,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if err := s.beginTurn(ctx, n, interrupt); err != nil {
 		return agentRun{}, err
 	}
-	runCtx, cancel := context.WithTimeout(child, s.cfg.Limits.AttemptTimeout.Duration)
+	runCtx, cancel := context.WithTimeout(child, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 	cmd, err := box.Command(runCtx, l.Argv)
 	if err != nil {
@@ -405,7 +405,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 			return run, errSlotInterrupted
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
-		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.cfg.Limits.AttemptTimeout.String()
+		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.config().Limits.AttemptTimeout.String()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:
@@ -430,9 +430,9 @@ func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel st
 		if model != profileModel {
 			other = append(other, model)
 		}
-		price, ok := s.cfg.Price(model)
+		price, ok := s.config().Price(model)
 		if !ok {
-			price, _ = s.cfg.Price(profileModel)
+			price, _ = s.config().Price(profileModel)
 			entry.FallbackModel = profileModel
 			s.log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
 		}
@@ -446,7 +446,7 @@ func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel st
 // box returns the sandbox shared by every command on a work item: the commit's
 // environment, the worktree and the Go caches.
 func (s *Kindling) box(env sandbox.Env, work string, write, network bool) sandbox.Box {
-	cache := filepath.Join(s.cfg.StateDir, "cache")
+	cache := filepath.Join(s.config().StateDir, "cache")
 	return sandbox.Box{
 		Env: env, Work: work, WorkWrite: write, Network: network,
 		Mounts: []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
@@ -462,7 +462,7 @@ func (s *Kindling) box(env sandbox.Env, work string, write, network bool) sandbo
 // runCommand runs one of the target repository's commands in its environment
 // and returns whether it passed and a capped report of its output.
 func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.Limits.AttemptTimeout.Duration)
+	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
 	cmd, err := s.box(env, work, true, network).Command(ctx, argv)
 	if err != nil {
@@ -583,7 +583,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (roundsResult, error) {
 // implementJob implements the issue, or fixes what CI or the review reported on
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
-	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
+	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
 	base, expected := "origin/"+s.defaultBranch, o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
@@ -656,7 +656,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		files = map[string]string{"pr.patch": patch}
 		if act.escalated {
-			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.cfg.Roles[o.authorRole()].Profiles, s.canResume)
+			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
 			return s.withSlot(ctx, n, func() error {
 				return s.deliver(ctx, o, delivery{
 					work: work, expected: from, profile: profile, brief: brief,
@@ -822,7 +822,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
 	n := o.issue.Number
-	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
+	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles)
 	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now()}
 	r := rounds{
 		max: 1,
@@ -837,7 +837,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	if keeps {
 		r.refusalRound = true
 		r.validate = func(res implementerResult) (string, error) {
-			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.cfg.Limits.AuthorFollowUps, o.followUps)
+			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.config().Limits.AuthorFollowUps, o.followUps)
 		}
 	}
 	res, err := r.run(rec, brief, "")
@@ -886,10 +886,10 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string) (env sandbox
 // job's: the issue then retries at the next resync.
 func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
 	env, report, err = s.loadEnv(ctx, n, work)
-	if err != nil || report != "" || len(s.cfg.Commands.Prepare) == 0 {
+	if err != nil || report != "" || len(s.config().Commands.Prepare) == 0 {
 		return env, report, err
 	}
-	ok, out, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, work, true)
+	ok, out, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, work, true)
 	if err == nil && !ok {
 		err = fmt.Errorf("prepare failed: %s", lastLines(out, 3))
 	}
@@ -901,10 +901,10 @@ func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox
 // which is for the agent to fix.
 func (s *Kindling) refresh(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
 	env, report, err := s.loadEnv(ctx, n, work)
-	if err != nil || report != "" || len(s.cfg.Commands.Refresh) == 0 {
+	if err != nil || report != "" || len(s.config().Commands.Refresh) == 0 {
 		return env, report, err
 	}
-	_, report, err = s.runCommand(ctx, n, "refresh", s.cfg.Commands.Refresh, env, work, true)
+	_, report, err = s.runCommand(ctx, n, "refresh", s.config().Commands.Refresh, env, work, true)
 	return env, report, err
 }
 
@@ -930,7 +930,7 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 	if len(markers) > 0 {
 		return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
 	}
-	for _, fix := range s.cfg.Commands.Fix {
+	for _, fix := range s.config().Commands.Fix {
 		ok, report, err := s.runCommand(ctx, n, "fix", fix, env, work, false)
 		if err != nil {
 			return false, "", err
@@ -939,7 +939,7 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 			s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
 		}
 	}
-	return s.runCommand(ctx, n, "check", s.cfg.Commands.Check, env, work, false)
+	return s.runCommand(ctx, n, "check", s.config().Commands.Check, env, work, false)
 }
 
 // delivery is one author attempt on a prepared worktree.
@@ -974,8 +974,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
 		}
 	}
-	if len(s.cfg.Commands.Prepare) > 0 && unloadable == "" {
-		ok, report, err := s.runCommand(ctx, n, "prepare", s.cfg.Commands.Prepare, env, d.work, true)
+	if len(s.config().Commands.Prepare) > 0 && unloadable == "" {
+		ok, report, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
 		}
@@ -994,9 +994,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 
 	var fixerFailure string
 	baseline := o.ledger.sessionBaseline(d.resume)
-	p, _ := s.cfg.Profile(d.profile)
+	p, _ := s.config().Profile(d.profile)
 	r := rounds{
-		max: s.cfg.Limits.Rounds,
+		max: s.config().Limits.Rounds,
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
 			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
@@ -1043,9 +1043,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.harnesses[p.Harness].Capabilities().Resume,
 	}
-	limit := s.cfg.Limits.AuthorFollowUps
+	limit := s.config().Limits.AuthorFollowUps
 	if o.design() {
-		limit = s.cfg.Limits.FiledDrafts
+		limit = s.config().Limits.FiledDrafts
 	}
 	r.validate = func(res implementerResult) (string, error) {
 		return s.checkResultDrafts(ctx, n, o.authorRole(), res.Drafts, limit, nil)
@@ -1268,7 +1268,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 // costs a repeated plan, and a missing display is retried from its record.
 func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	profile := escalate(o.ledger, config.RolePlanner, s.cfg.Roles[config.RolePlanner].Profiles)
+	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles)
 	started := time.Now()
 	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
 	if err != nil {
@@ -1384,7 +1384,7 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 
 // family returns the model family of a configured profile.
 func (s *Kindling) family(profile string) string {
-	_, m := s.cfg.Profile(profile)
+	_, m := s.config().Profile(profile)
 	return m.Family
 }
 
@@ -1424,7 +1424,7 @@ func (s *Kindling) ensurePR(ctx context.Context, o observed, summary, keptHead s
 }
 
 func (s *Kindling) canResume(profile string) bool {
-	p, _ := s.cfg.Profile(profile)
+	p, _ := s.config().Profile(profile)
 	return s.harnesses[p.Harness].Capabilities().Resume
 }
 
@@ -1470,12 +1470,12 @@ func lastLines(s string, n int) string {
 // role's configuration, with a report naming the paths. It runs where the
 // commit is made, before the checks, so the agent cannot skip it.
 func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string, error) {
-	paths, err := s.ws.outside(ctx, work, s.cfg.Roles[role].Paths)
+	paths, err := s.ws.outside(ctx, work, s.config().Roles[role].Paths)
 	if err != nil || len(paths) == 0 {
 		return "", err
 	}
 	return fmt.Sprintf("The %s may change only files matching %s. Your change also touches:\n\n- %s\n\nRevert those paths.",
-		role, strings.Join(s.cfg.Roles[role].Paths, ", "), strings.Join(paths, "\n- ")), nil
+		role, strings.Join(s.config().Roles[role].Paths, ", "), strings.Join(paths, "\n- ")), nil
 }
 
 // fixChecksJob has the fixer make a design head that fails CI pass again, and
@@ -1543,7 +1543,7 @@ func draftItem(kinds string) string {
 // reuses the key of an author's follow-up in force. The drafts are checked
 // alone and in order, as they are filed.
 func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Finding) ([]string, error) {
-	limit := s.cfg.Limits.ReviewFollowUps
+	limit := s.config().Limits.ReviewFollowUps
 	problems := refusals(findings, o.review, limit)
 	drafts := followUpDrafts(findings)
 	if len(drafts) == 0 || len(drafts) > limit {

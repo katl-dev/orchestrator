@@ -34,6 +34,9 @@ type Config struct {
 	// Instructions holds each role's instructions, read at load from the
 	// operator's files, never from a work item's commit.
 	Instructions map[string]string `toml:"-"`
+	// Path is the file the configuration was loaded from, which a reload
+	// reads again.
+	Path string `toml:"-"`
 }
 
 type Issues struct {
@@ -163,6 +166,7 @@ func (d *Duration) UnmarshalText(b []byte) error {
 // harness kindling has an adapter for.
 func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	c := &Config{
+		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
 		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},

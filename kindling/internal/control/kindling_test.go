@@ -14,7 +14,7 @@ import (
 )
 
 func TestSelects(t *testing.T) {
-	s := &Kindling{cfg: &config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}, authors: []string{"me"}}
+	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}), authors: []string{"me"}}
 	issue := func(author string, labels ...string) github.Issue {
 		i := github.Issue{User: github.User{Login: author}}
 		for _, l := range labels {
@@ -108,7 +108,7 @@ func TestLogsOnlyChanges(t *testing.T) {
 // reconciled again, so the idle log must not keep reporting its last step.
 func TestFinishesUnselectedIssues(t *testing.T) {
 	var out bytes.Buffer
-	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), status: map[int]IssueState{}, running: map[int]*job{}}
 	merge := action{kind: actMerge, reason: "approved, green and up to date"}
 	for _, n := range []int{7, 8, 9} {
 		s.setStatus(observed{issue: github.Issue{Number: n, State: "open"}}, merge, nil)
@@ -160,7 +160,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 // maintainer sees what the wait depends on. A sub-issue that is selected is
 // not named, since kindling will work it.
 func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
-	s := &Kindling{cfg: &config.Config{Issues: config.Issues{Labels: []string{"kind/task"}}}, authors: []string{"me"}}
+	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Labels: []string{"kind/task"}}}), authors: []string{"me"}}
 	sub := func(n int, labels ...string) github.Issue {
 		i := github.Issue{Number: n, Title: fmt.Sprintf("part %d", n), State: "open", User: github.User{Login: "me"}}
 		for _, l := range labels {
@@ -188,7 +188,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 // Started work stays visible between jobs: a pull request or a recorded attempt
 // marks it, an untouched issue is not, and finishing an issue clears the mark.
 func TestStatusMarksStartedWork(t *testing.T) {
-	s := &Kindling{cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{cfg: holding(&config.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)), status: map[int]IssueState{}, running: map[int]*job{}}
 	wait := action{kind: actWait, reason: "CI running on abc"}
 	fresh := openIssue()
 	withPR := github.Issue{Number: 8, State: "open"}
@@ -218,7 +218,7 @@ func TestStatusMarksStartedWork(t *testing.T) {
 // issue that resync queued has been reconciled; a status read before then must
 // not pass for the whole picture.
 func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
-	s := &Kindling{cfg: &config.Config{}, status: map[int]IssueState{}, running: map[int]*job{}}
+	s := &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	one, two := github.Issue{Number: 1}, github.Issue{Number: 2}
 
 	s.reconciled(1)
@@ -236,7 +236,7 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Fatal("not synced with every queued issue reconciled")
 	}
 
-	s = &Kindling{cfg: &config.Config{}, status: map[int]IssueState{}, running: map[int]*job{}}
+	s = &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}, running: map[int]*job{}}
 	s.awaitFirstSync(nil)
 	if !s.snapshot().Synced {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")
