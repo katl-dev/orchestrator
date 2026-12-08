@@ -1175,13 +1175,18 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	}
 	files := map[string]string{"diff.patch": diff}
 	haveChanges := false
+	var added map[string]map[int]bool
 	if o.review != nil {
-		changes, ok, err := s.ws.changesSince(ctx, work, o.review.Head)
+		changes, err := s.ws.changesSince(ctx, work, o.review.Head)
 		if err != nil {
-			return err
-		}
-		if haveChanges = ok; ok {
+			if ctx.Err() != nil {
+				return err
+			}
+			s.log.Warn("read the changes since the earlier review; demoting nothing", "issue", n, "from", o.review.Head, "err", err)
+		} else {
 			files["changes.patch"] = changes
+			haveChanges = true
+			added = addedLines(changes)
 		}
 	}
 	brief, err := s.reviewBrief(ctx, o, haveChanges)
@@ -1245,13 +1250,6 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 
 	// A later round only shrinks: blocking findings outside the lines added since
 	// the earlier review, and carrying none of its findings, become nits.
-	var added map[string]map[int]bool
-	if o.review != nil {
-		if added, err = s.ws.addedSince(ctx, work, o.review.Head); err != nil {
-			s.log.Warn("read the changes since the earlier review; demoting nothing", "issue", n, "from", o.review.Head, "err", err)
-			added = nil
-		}
-	}
 	review := settle(result, o.review, added)
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer

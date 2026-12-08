@@ -188,18 +188,23 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 
 // An issue groups under its nearest epic ancestor, and an epic with no issues
 // still appears. An implementation that groups by the direct parent leaves #56
-// under no epic, and one that lists only epics with issues drops #60.
+// under no epic, one that stops at a closed parent misses #59, and one that
+// lists only epics with issues drops #60.
 func TestStatusGroupsByEpic(t *testing.T) {
 	f := newFixture(t)
-	f.add(github.Issue{Number: 50, Title: "epic", Body: withDoneWhen, Type: typed(typeEpic), Labels: labelsNamed(labelEpic), SubIssues: github.SubIssuesSummary{Total: 1}})
+	f.edit(func(st *ghState) { st.ListIssues = true })
+	f.add(github.Issue{Number: 50, Title: "epic", Body: withDoneWhen, Type: typed(typeEpic), Labels: labelsNamed(labelEpic), SubIssues: github.SubIssuesSummary{Total: 2}})
 	f.other(github.Issue{Number: 55, State: "open", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
 	f.other(github.Issue{Number: 56, State: "open", User: github.User{Login: "me"}}, 55)
 	f.add(github.Issue{Number: 57})
+	f.other(github.Issue{Number: 58, State: "closed", User: github.User{Login: "me"}, SubIssues: github.SubIssuesSummary{Total: 1}}, 50)
+	f.other(github.Issue{Number: 59, State: "open", User: github.User{Login: "me"}}, 58)
 	f.add(github.Issue{Number: 60, Title: "empty", Body: withDoneWhen, Type: typed(typeEpic), Labels: labelsNamed(labelEpic)})
 	f.s.status[56] = IssueState{Number: 56}
 	f.s.status[57] = IssueState{Number: 57}
+	f.s.status[59] = IssueState{Number: 59}
 
-	f.keepEpics(nil)
+	f.s.resync(context.Background())
 
 	st := f.s.snapshot()
 	epicOf := map[int]int{}
@@ -208,6 +213,9 @@ func TestStatusGroupsByEpic(t *testing.T) {
 	}
 	if epicOf[56] != 50 || epicOf[57] != 0 {
 		t.Errorf("epics of #56 and #57 = %d and %d, want 50 and 0", epicOf[56], epicOf[57])
+	}
+	if epicOf[59] != 50 {
+		t.Errorf("epic of #59 = %d, want 50", epicOf[59])
 	}
 	want := []EpicState{{50, "epic", false}, {60, "empty", true}}
 	if !slices.Equal(st.Epics, want) {

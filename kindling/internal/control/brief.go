@@ -173,8 +173,8 @@ func (s *Kindling) ciExcerpt(ctx context.Context, id int64) string {
 }
 
 // reviewBrief briefs a review of the PR head. A later round carries the
-// earlier review, so the reviewer checks its findings instead of starting
-// over; haveChanges says /launch/changes.patch holds the diff since then.
+// earlier review. When haveChanges is true, /launch/changes.patch holds the
+// zero-context diff Kindling uses to check new blocking findings.
 func (s *Kindling) reviewBrief(ctx context.Context, o observed, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -211,7 +211,7 @@ the default branch is in /launch/diff.patch.
 	}
 	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
 	if haveChanges {
-		b.WriteString("What changed since then is in /launch/changes.patch.\n")
+		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
 	b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
