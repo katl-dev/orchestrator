@@ -65,6 +65,18 @@ func (d *issueDocument) addAttemptDrafts(n int, a Attempt, drafts []draft) {
 	addRecord(&d.Drafts, value, n, keyMarker(kindDrafts, timeKey(a.Started)), renderDrafts(a.Role, value))
 }
 
+func (s *Kindling) publishInterruptedLedgers(ctx context.Context, pending []int) {
+	for _, n := range pending {
+		if err := s.publishDisplays(ctx, n, func(doc *issueDocument, visit func(*display)) {
+			if d := doc.LedgerDisplay; d != nil && d.Pending {
+				visit(d)
+			}
+		}); err != nil {
+			s.log.Warn("publish interrupted attempts", "issue", n, "err", err)
+		}
+	}
+}
+
 func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDocument)) error {
 	if err := s.store.edit(n, edit); err != nil {
 		return err
@@ -72,9 +84,13 @@ func (s *Kindling) recordDisplay(ctx context.Context, n int, edit func(*issueDoc
 	return s.publishPending(ctx, n)
 }
 
+func (s *Kindling) publishPending(ctx context.Context, n int) error {
+	return s.publishDisplays(ctx, n, (*issueDocument).displays)
+}
+
 // Hold the issue lock through publication and address recording. A write that
 // reached GitHub without recording its address is found by its exact key.
-func (s *Kindling) publishPending(ctx context.Context, n int) error {
+func (s *Kindling) publishDisplays(ctx context.Context, n int, selectDisplays func(*issueDocument, func(*display))) error {
 	defer s.store.lock(n)()
 	doc, err := s.store.read(n)
 	if err != nil {
@@ -91,7 +107,7 @@ func (s *Kindling) publishPending(ctx context.Context, n int) error {
 			waiting[&r.Display] = true
 		}
 	}
-	doc.displays(func(d *display) {
+	selectDisplays(&doc, func(d *display) {
 		if waiting[d] || err != nil || (!d.Pending && d.ID != 0) {
 			return
 		}

@@ -34,15 +34,13 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RoleTriager, profile, env, work, agentTurn{text: brief}, nil, nil)
+	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: env.ID, Started: started}
+	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
 		return err
 	}
 
-	rec := Attempt{
-		Role: config.RoleTriager, Profile: profile, Outcome: run.outcome, Detail: run.detail, EnvID: env.ID, Started: started,
-	}
-	rec.addRun(run)
+	rec.Outcome, rec.Detail = run.outcome, run.detail
 	if run.outcome == "" {
 		var t Triage
 		if err := json.Unmarshal(run.result, &t); err != nil {

@@ -91,17 +91,25 @@ type job struct {
 	Started time.Time `json:"started"`
 	// Role and Profile name the agent attempt in progress, empty between
 	// attempts.
-	Role    string `json:"role,omitempty"`
-	Profile string `json:"profile,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Profile  string `json:"profile,omitempty"`
+	attempts []time.Time
 }
 
-// noteAttempt records the agent attempt in progress for issue n's running job,
-// for status. An empty role and profile mean none is.
-func (s *Kindling) noteAttempt(n int, role, profile string) {
+// noteAttempt records the current role for status and remembers the job's
+// checkpoint identities. A nil attempt clears the status between turns.
+func (s *Kindling) noteAttempt(n int, a *Attempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.running[n]; j != nil {
-		j.Role, j.Profile = role, profile
+		if a == nil {
+			j.Role, j.Profile = "", ""
+			return
+		}
+		j.Role, j.Profile = a.Role, a.Profile
+		if !slices.ContainsFunc(j.attempts, a.Started.Equal) {
+			j.attempts = append(j.attempts, a.Started)
+		}
 	}
 }
 
@@ -156,9 +164,8 @@ func SocketPath(stateDir string) string {
 	return filepath.Join(runtime, "kindling-"+hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
-// Drain stops kindling from starting work: no job takes a slot, the main loop
-// takes no further issue and the resync loop stops. Jobs already running
-// finish, and Run returns once they have. Repeating it does nothing.
+// Drain stops admission and resync. Admitted jobs can still take slots to
+// finish, and Run returns once they have. Repeating Drain does nothing.
 func (s *Kindling) Drain() {
 	s.drainOnce.Do(func() {
 		s.mu.Lock()
@@ -176,27 +183,39 @@ func (s *Kindling) Drain() {
 	})
 }
 
+// openStore holds the process lock from recovery until the caller closes it.
+func (s *Kindling) openStore() (*os.File, []int, error) {
+	lock, err := lockState(s.cfg.StateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	created, err := s.store.create(s.cfg.Repo)
+	if err != nil {
+		_ = lock.Close()
+		return nil, nil, err
+	}
+	if created {
+		s.log.Info("created an empty store", "path", s.store.dir)
+	}
+	pending, err := s.store.open(s.cfg.Repo)
+	if err != nil {
+		_ = lock.Close()
+		return nil, nil, err
+	}
+	return lock, pending, nil
+}
+
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
 // stop: it is the context of every job, so cancelling it kills them. Drain lets
 // them finish. One kindling per state directory: the
 // lock file holds a flock for the process's lifetime, so a second kindling fails
 // to start instead of doubling every side effect.
 func (s *Kindling) Run(ctx context.Context) error {
-	lock, err := lockState(s.cfg.StateDir)
+	lock, pending, err := s.openStore()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
-	created, err := s.store.create(s.cfg.Repo)
-	if err != nil {
-		return err
-	}
-	if created {
-		s.log.Info("created an empty store", "path", s.store.dir)
-	}
-	if err := s.store.open(s.cfg.Repo); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
 		return err
 	}
@@ -204,6 +223,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if s.self, err = s.gh.Self(ctx); err != nil {
 		return err
 	}
+	s.publishInterruptedLedgers(ctx, pending)
 	s.authors = s.cfg.Issues.Authors
 	if len(s.authors) == 0 {
 		s.authors = []string{s.self}
@@ -871,6 +891,19 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	go func() {
 		defer s.jobs.Done()
 		err := run(ctx)
+		// Reconcile skips this issue until all local attempt writes finish.
+		// A job can settle only the checkpoints it wrote. If a previous job
+		// could not write its settlement, startup will recover its record.
+		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil) {
+			outcome, detail := outcomeStopped, "operator stopped kindling"
+			if ctx.Err() == nil {
+				outcome, detail = outcomeFailed, err.Error()
+			}
+			if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
+				s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
+				err = errors.Join(err, settleErr)
+			}
+		}
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
@@ -1371,15 +1404,17 @@ func summariseCI(runs []github.Job) (ciState, []github.Job) {
 // appendAttempt adds one line to the issue's ledger. The ledger is read again
 // first, so it never overwrites an entry written since the job observed it.
 func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
-	return s.editLedger(ctx, n, func(l *Ledger) {
-		// A retry of a completed triage contributes exactly one set of credits.
-		if a.Replan != nil && slices.ContainsFunc(l.Attempts, func(prior Attempt) bool {
-			return prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
-		}) {
-			return
-		}
-		l.Attempts = append(l.Attempts, a)
-	})
+	added, err := s.store.completeAttempt(n, a)
+	if err != nil {
+		return err
+	}
+	if !added {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.publishPending(ctx, n)
 }
 
 // editLedger applies an edit to the latest issue document before displaying it.
@@ -1409,7 +1444,8 @@ func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	prev, seen := s.status[o.issue.Number]
 	var last string
 	var lastAt time.Time
-	if a := o.ledger.last(); a != nil {
+	if rows := o.ledger.Attempts; len(rows) > 0 {
+		a := rows[len(rows)-1]
 		last, lastAt = a.Role+" "+a.Outcome, a.Started
 		if d, _, _ := strings.Cut(strings.TrimSpace(a.Detail), "\n"); d != "" {
 			last += ": " + d

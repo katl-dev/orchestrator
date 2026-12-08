@@ -37,7 +37,7 @@ func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	}
 
 	body := renderLedger(l)
-	if !strings.Contains(body, "| No recorded rates | $12.50 |") || !strings.Contains(body, "Total: $12.50") {
+	if !strings.Contains(body, "| No recorded rates | $12.50 |") || !strings.Contains(body, "Total recorded spend: $12.50") {
 		t.Errorf("rewritten ledger missing legacy charge or rates indication:\n%s", body)
 	}
 	f.seed(func(doc *issueDocument) { doc.Ledger = l })
@@ -130,11 +130,11 @@ func TestRounds(t *testing.T) {
 
 	// script returns an attempt func that records its calls and a check func
 	// that returns the given reports in order ("" means passed).
-	script := func(reports ...string) (*[]call, func(agentTurn) (agentRun, error), func() (bool, string, error)) {
+	script := func(reports ...string) (*[]call, func(*Attempt, agentTurn) (agentRun, error), func() (bool, string, error)) {
 		var calls []call
 		var cumulative int64 = 10
 		session := "existing"
-		attempt := func(turn agentTurn) (agentRun, error) {
+		attempt := func(rec *Attempt, turn agentTurn) (agentRun, error) {
 			calls = append(calls, call{turn.text, turn.resume})
 			delta := int64(len(calls))
 			if turn.resume == "" {
@@ -142,11 +142,13 @@ func TestRounds(t *testing.T) {
 				session = fmt.Sprintf("fresh-%d", len(calls))
 			}
 			cumulative += delta
-			return agentRun{
+			run := agentRun{
 				session: session, result: done, cost: float64(delta),
 				sessionUsage: []agent.Usage{{Model: "m", Input: cumulative}},
 				usage:        []modelUsage{{Tokens: agent.Usage{Model: "m", Input: delta}, Price: agent.Price{Input: 1e6}}},
-			}, nil
+			}
+			rec.addRun(run)
+			return run, nil
 		}
 		i := 0
 		check := func() (bool, string, error) {
@@ -159,7 +161,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("fix rounds resume the session with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "fail B", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: true}.run("brief", "existing")
+		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "existing")
 		if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 3 || res.record.Cost != 6 {
 			t.Fatalf("res = %+v, err = %v", res, err)
 		}
@@ -177,7 +179,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("the same failure twice stops early", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail A", "")
-		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: true}.run("brief", "")
+		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "")
 		if res.record.Outcome != outcomeNoProgress || res.record.Rounds != 2 {
 			t.Errorf("res = %+v", res)
 		}
@@ -185,7 +187,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("round limit", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail B", "fail C")
-		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: true}.run("brief", "")
+		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "")
 		if res.record.Outcome != outcomeChecksFailed || res.record.Rounds != 2 || res.report != "fail B" {
 			t.Errorf("res = %+v", res)
 		}
@@ -193,7 +195,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("without resume the brief is repeated with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: false}.run("brief", "")
+		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: false}.run(Attempt{}, "brief", "")
 		if c := (*calls)[1]; c.resume != "" || !strings.HasPrefix(c.brief, "brief") || !strings.Contains(c.brief, "fail A") {
 			t.Errorf("second call = %+v", c)
 		}
@@ -205,21 +207,21 @@ func TestRounds(t *testing.T) {
 	})
 
 	t.Run("a question stops before the checks", func(t *testing.T) {
-		attempt := func(agentTurn) (agentRun, error) {
+		attempt := func(*Attempt, agentTurn) (agentRun, error) {
 			return agentRun{result: json.RawMessage(`{"status":"blocked","question":"A or B?"}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
-		res, err := rounds{max: 3, attempt: attempt, check: check}.run("brief", "")
+		res, err := rounds{max: 3, attempt: attempt, check: check}.run(Attempt{}, "brief", "")
 		if err != nil || res.record.Outcome != outcomeBlocked || res.record.Detail != "A or B?" {
 			t.Errorf("res = %+v, err = %v", res, err)
 		}
 	})
 
 	t.Run("a failed run is reported as is", func(t *testing.T) {
-		attempt := func(agentTurn) (agentRun, error) {
+		attempt := func(*Attempt, agentTurn) (agentRun, error) {
 			return agentRun{outcome: outcomeTimeout, detail: "runtime limit"}, nil
 		}
-		res, _ := rounds{max: 3, attempt: attempt}.run("brief", "")
+		res, _ := rounds{max: 3, attempt: attempt}.run(Attempt{}, "brief", "")
 		if !reflect.DeepEqual([]string{res.record.Outcome, res.record.Detail}, []string{outcomeTimeout, "runtime limit"}) {
 			t.Errorf("res = %+v", res)
 		}

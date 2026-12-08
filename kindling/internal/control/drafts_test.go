@@ -157,8 +157,9 @@ func TestDesignerResultRecordsDrafts(t *testing.T) {
 	}
 }
 
-// This rejects recording after the push, posting a pending attempt's drafts,
-// and recovery that only checks the branch when the PR has already merged.
+// This rejects recording after the push, abandoning an attempt already staged
+// for a push, posting a pending attempt's drafts, and recovery that only checks
+// the branch when the PR has already merged.
 func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -188,6 +189,9 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			}
 			if writer := before.Ledger.writer(a.Head); writer == nil || *writer != "two/c/low" {
 				t.Fatalf("no recorded writer for the staged head %s", a.Head)
+			}
+			if len(before.Running) != 0 {
+				t.Fatalf("staged push still has running attempts: %+v", before.Running)
 			}
 			drafts := before.draftsFor(a.Started)
 			if drafts == nil || len(drafts.Drafts) != 1 || drafts.Drafts[0].Key != want.Key {

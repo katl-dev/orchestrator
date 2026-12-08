@@ -162,14 +162,14 @@ func TestRoundsGiveUp(t *testing.T) {
 	calls := 0
 	res, err := rounds{
 		max: 3,
-		attempt: func(agentTurn) (agentRun, error) {
+		attempt: func(*Attempt, agentTurn) (agentRun, error) {
 			calls++
 			return agentRun{result: json.RawMessage(`{"status":"done"}`), session: "s"}, nil
 		},
 		check:     func() (bool, string, error) { return false, "link broken", nil },
 		giveUp:    func() string { return "the fixer could not make the checks pass" },
 		canResume: true,
-	}.run("brief", "")
+	}.run(Attempt{}, "brief", "")
 	if err != nil || calls != 1 || res.record.Outcome != outcomeChecksFailed || !strings.Contains(res.record.Detail, "fixer") {
 		t.Errorf("calls %d, outcome %q (%s), err %v; want one call ending checks_failed", calls, res.record.Outcome, res.record.Detail, err)
 	}
@@ -239,7 +239,7 @@ func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
 	var turns []agentTurn
 	res, err := rounds{
 		max: 2,
-		attempt: func(turn agentTurn) (agentRun, error) {
+		attempt: func(_ *Attempt, turn agentTurn) (agentRun, error) {
 			turns = append(turns, turn)
 			return agentRun{result: json.RawMessage(previous), session: "author-session"}, nil
 		},
@@ -250,7 +250,7 @@ func TestCheckRoundCarriesContextForAFreshSession(t *testing.T) {
 			return true, "", nil
 		},
 		canResume: true,
-	}.run(task, "")
+	}.run(Attempt{}, task, "")
 	if err != nil || res.record.Outcome != outcomeDone || len(turns) != 2 {
 		t.Fatalf("rounds %+v, outcome %s, error %v", turns, res.record.Outcome, err)
 	}

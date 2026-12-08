@@ -88,6 +88,10 @@ func (o observed) pendingClosure() (decision, assessment *Attempt) {
 	if end > 0 && end < len(attempts) && attempts[end-1].Outcome == closureClose {
 		attempts = attempts[:end]
 	}
+	// An operator stop is not an assessment, so the closure is assessed again.
+	for len(attempts) > 0 && stoppedAssessment(attempts[len(attempts)-1]) {
+		attempts = attempts[:len(attempts)-1]
+	}
 	if len(attempts) == 0 {
 		return nil, nil
 	}
@@ -103,6 +107,10 @@ func (o observed) pendingClosure() (decision, assessment *Attempt) {
 		return nil, nil
 	}
 	return last, assessment
+}
+
+func stoppedAssessment(a Attempt) bool {
+	return !a.ClosureFor.IsZero() && a.Outcome == outcomeStopped
 }
 
 func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
@@ -146,17 +154,15 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 
 	role := config.RoleDesigner
 	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
-	started := time.Now()
-	run, err := s.runAgent(ctx, n, role, profile, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
+	attempt := Attempt{
+		Role: role, Profile: profile, Started: time.Now(), EnvID: env.ID, ClosureFor: decision.Started,
+	}
+	run, err := s.runAgent(ctx, n, &attempt, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
 	if err != nil && ctx.Err() != nil {
 		return err
 	}
-	attempt := Attempt{
-		Role: role, Profile: profile, Started: started, EnvID: env.ID, ClosureFor: decision.Started,
-		Outcome: run.outcome, Detail: run.detail,
-	}
+	attempt.Outcome, attempt.Detail = run.outcome, run.detail
 	var result closureResult
-	attempt.addRun(run)
 	switch {
 	case err != nil:
 		attempt.Outcome, attempt.Detail = outcomeFailed, err.Error()
@@ -180,10 +186,11 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	// pending displays by key before acting on the saved assessment.
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
-			return prior.ClosureFor.Equal(decision.Started)
+			return prior.ClosureFor.Equal(decision.Started) && !stoppedAssessment(prior)
 		}) {
 			return
 		}
+		d.removeRunning(attempt.Started)
 		addRecord(&d.ClosureAssessments, result, n, key, body)
 		d.Ledger.Attempts = append(d.Ledger.Attempts, attempt)
 		d.showLedger(n)

@@ -20,19 +20,17 @@ func legacyMarker(kind, payload string) string {
 
 func (f *fixture) initStore() {
 	f.t.Helper()
-	if _, err := newIssueStore(f.s.cfg.StateDir).create(f.s.cfg.Repo); err != nil {
-		f.t.Fatal(err)
-	}
 	f.reopenStore()
 }
 
 func (f *fixture) reopenStore() {
 	f.t.Helper()
-	store := newIssueStore(f.s.cfg.StateDir)
-	if err := store.open(f.s.cfg.Repo); err != nil {
+	f.s.store = newIssueStore(f.s.cfg.StateDir)
+	lock, _, err := f.s.openStore()
+	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.s.store = store
+	_ = lock.Close()
 }
 
 func requireNext(t *testing.T, f *fixture, want actionKind) {
@@ -243,7 +241,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 	}
 	if len(posted.Body) > 65536 || !utf8.ValidString(posted.Body) || strings.Contains(posted.Body, "oldest") ||
 		!strings.Contains(posted.Body, "newest") || !strings.Contains(posted.Body, "Older rows omitted.") ||
-		!strings.Contains(posted.Body, "Total: $1200.00") || !strings.Contains(posted.Body, "<!-- kindling:ledger key:ledger -->") {
+		!strings.Contains(posted.Body, "Total recorded spend: $1200.00") || !strings.Contains(posted.Body, "<!-- kindling:ledger key:ledger -->") {
 		t.Errorf("ledger display of %d bytes did not preserve the latest rows, total and key", len(posted.Body))
 	}
 }
