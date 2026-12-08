@@ -25,5 +25,10 @@ func ParseProfile(s string) (Profile, error) {
 }
 
 func (p Profile) String() string {
-	return p.Harness + "/" + p.Model + "/" + p.Effort
+	return p.ModelAlias() + "/" + p.Effort
+}
+
+// ModelAlias is the configuration key for the profile's model.
+func (p Profile) ModelAlias() string {
+	return p.Harness + "/" + p.Model
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -17,10 +18,9 @@ import (
 
 const maxMessageSize = 1 << 20
 
-// NewServer registers Ping and returns a server ready for other API services
-// to register. Serve it on a dedicated TCP listener behind the internal
-// gateway, which terminates TLS.
-func NewServer(maintainerToken string, runnerTokens map[string]string, ready func() error) (*grpc.Server, error) {
+// NewServer registers the API on a server for the dedicated TCP listener
+// behind the internal gateway, which terminates TLS.
+func NewServer(maintainerToken string, runnerTokens map[string]string, ready func() error, leases func() *controlplane.Leases) (*grpc.Server, error) {
 	callers := make(map[[sha256.Size]byte]Caller, len(runnerTokens)+1)
 	if !validToken(maintainerToken) {
 		return nil, errors.New("invalid maintainer token")
@@ -44,17 +44,9 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, ready fun
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(maxMessageSize),
 		grpc.MaxSendMsgSize(maxMessageSize),
-		grpc.ChainUnaryInterceptor(
-			authenticator(callers).authenticate,
-			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-				if err := ready(); err != nil {
-					return nil, status.Errorf(codes.Unavailable, "store not in use: %v", err)
-				}
-				return handler(ctx, req)
-			},
-		),
+		grpc.UnaryInterceptor(authenticator(callers).authenticate),
 	)
-	apiv1.RegisterAPIServer(server, pingService{})
+	apiv1.RegisterAPIServer(server, apiService{ready: ready, leases: leases})
 	return server, nil
 }
 
@@ -92,11 +84,23 @@ func (a authenticator) authenticate(ctx context.Context, req any, _ *grpc.UnaryS
 	return nil, status.Error(codes.Unauthenticated, "invalid bearer credentials")
 }
 
-type pingService struct {
+type apiService struct {
 	apiv1.UnimplementedAPIServer
+	ready  func() error
+	leases func() *controlplane.Leases
 }
 
-func (pingService) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {
+func (s apiService) checkReady() error {
+	if err := s.ready(); err != nil {
+		return status.Errorf(codes.Unavailable, "store not in use: %v", err)
+	}
+	return nil
+}
+
+func (s apiService) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {
+	if err := s.checkReady(); err != nil {
+		return nil, err
+	}
 	caller, _ := CallerFromContext(ctx)
 	return &apiv1.PingResponse{RunnerName: caller.RunnerName}, nil
 }

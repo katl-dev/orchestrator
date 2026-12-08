@@ -1,0 +1,277 @@
+package controlplane
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+// LeaseConfig sets the heartbeat threshold and lease grace by priority.
+type LeaseConfig struct {
+	P0Grace   time.Duration
+	PlanGrace time.Duration
+	LostAfter time.Duration
+	Now       func() time.Time
+}
+
+// Job describes the demand for one WorkItem's next attempt.
+type Job struct {
+	Grant
+	Brief  string
+	Labels []string
+	Slots  map[string]int
+	Build  bool
+	P0     bool
+	Order  int64
+}
+
+// SyncReport holds the runner's available capacity and outstanding attempts.
+type SyncReport struct {
+	Build       string
+	Labels      []string
+	FreeSlots   map[string]int
+	BuildQueued bool
+	Attempts    []AttemptReport
+}
+
+// AttemptReport identifies a held lease and optionally carries its result.
+type AttemptReport struct {
+	ID         string
+	Generation int64
+	Result     *AttemptResult
+}
+
+// SyncAnswer gives the runner its lease decisions and committed acknowledgements.
+type SyncAnswer struct {
+	Granted      []LeaseGrant
+	Renewed      []Renewal
+	Stop         []string
+	Acknowledged []string
+}
+
+// LeaseGrant carries the stored attempt identity and its dispatch data.
+type LeaseGrant struct {
+	ID         string
+	Generation int64
+	WorkItem   string
+	Role       string
+	Profile    string
+	Brief      string
+	Slots      map[string]int
+	TimeLeft   time.Duration
+}
+
+// Renewal reports the remaining grace on a lease.
+type Renewal struct {
+	ID       string
+	TimeLeft time.Duration
+}
+
+// Leases coordinates demand, runner sync and lease expiry.
+type Leases struct {
+	store *Store
+	cfg   LeaseConfig
+	start time.Time
+
+	mu     sync.Mutex
+	demand map[string]Job
+}
+
+// NewLeases starts a new reconciliation grace for runners with persisted leases.
+func NewLeases(store *Store, cfg LeaseConfig) *Leases {
+	cfg.P0Grace = cmp.Or(cfg.P0Grace, 5*time.Minute)
+	cfg.PlanGrace = cmp.Or(cfg.PlanGrace, 30*time.Minute)
+	cfg.LostAfter = cmp.Or(cfg.LostAfter, time.Minute)
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Leases{store: store, cfg: cfg, start: cfg.Now(), demand: make(map[string]Job)}
+}
+
+// Want posts or replaces demand for a WorkItem.
+func (l *Leases) Want(job Job) error {
+	if err := validateGrant(job.Grant); err != nil {
+		return err
+	}
+	job.Labels = slices.Clone(job.Labels)
+	if job.Profile != "" {
+		profile, err := agent.ParseProfile(job.Profile)
+		if err != nil {
+			return err
+		}
+		job.Labels = append(job.Labels, profile.Harness)
+	}
+	for slot, count := range job.Slots {
+		if count < 0 || count > math.MaxInt32 {
+			return fmt.Errorf("invalid count %d for slot %q", count, slot)
+		}
+	}
+	job.Slots = maps.Clone(job.Slots)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.demand[job.WorkItem] = job
+	return nil
+}
+
+// Withdraw removes outstanding demand for a WorkItem.
+func (l *Leases) Withdraw(workItem string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.demand, workItem)
+}
+
+// Sync records a heartbeat, processes attempts and grants matching demand.
+func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (SyncAnswer, error) {
+	// Reconcile shares this lock so a deadline cannot be evaluated against
+	// an older snapshot while a renewal or result is being recorded.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.cfg.Now()
+	if err := l.register(ctx, runnerRecord{
+		Name: runner, Build: report.Build, Labels: report.Labels,
+		FreeSlots: report.FreeSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
+	}); err != nil {
+		return SyncAnswer{}, err
+	}
+
+	var answer SyncAnswer
+	for _, attempt := range report.Attempts {
+		if err := l.reportAttempt(ctx, runner, attempt, now, &answer); err != nil {
+			return SyncAnswer{}, err
+		}
+	}
+	if err := l.grant(ctx, runner, report, now, &answer); err != nil {
+		return SyncAnswer{}, err
+	}
+	return answer, nil
+}
+
+func (l *Leases) reportAttempt(ctx context.Context, runner string, report AttemptReport, now time.Time, answer *SyncAnswer) error {
+	record, err := l.store.Attempt(ctx, report.ID)
+	if err != nil && !errors.Is(err, ErrUnknownAttempt) {
+		return err
+	}
+	if err != nil || record.Runner != runner || record.Generation != report.Generation {
+		answer.Stop = append(answer.Stop, report.ID)
+		answer.Acknowledged = append(answer.Acknowledged, report.ID)
+		return nil
+	}
+
+	// A sync may arrive before the controller processes its deadline wakeup.
+	// Close the lease before admitting that report, using the same clock and
+	// deadline as reconciliation. Expiring an already closed lease is a no-op.
+	if record.State == measures.StateOpen && !now.Before(l.deadline(record)) {
+		if _, err := l.store.ExpireAttempt(ctx, record.ID); err != nil {
+			return err
+		}
+	}
+	if report.Result != nil {
+		ended, _, err := l.store.EndAttempt(ctx, report.ID, *report.Result)
+		if err != nil {
+			return err
+		}
+		if ended.State == measures.StateSettled {
+			answer.Stop = append(answer.Stop, report.ID)
+			answer.Acknowledged = append(answer.Acknowledged, report.ID)
+		}
+		return nil
+	}
+
+	renewed, err := l.store.renewAttempt(ctx, report.ID, now)
+	if err != nil {
+		return err
+	}
+	if renewed {
+		if now.After(record.Renewed) {
+			record.Renewed = now
+		}
+		answer.Renewed = append(answer.Renewed, Renewal{ID: report.ID, TimeLeft: l.deadline(record).Sub(now)})
+	} else {
+		answer.Stop = append(answer.Stop, report.ID)
+	}
+	return nil
+}
+
+func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
+	free := maps.Clone(report.FreeSlots)
+	labels := make(map[string]bool, len(report.Labels))
+	for _, label := range report.Labels {
+		labels[label] = true
+	}
+	jobs := slices.SortedFunc(maps.Values(l.demand), func(a, b Job) int {
+		if a.P0 != b.P0 {
+			if a.P0 {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.WorkItem, b.WorkItem))
+	})
+
+	for _, job := range jobs {
+		if !job.fits(labels, free, report.BuildQueued) {
+			continue
+		}
+		// Sync holds the lease mutex across this read and grant. All dispatches
+		// use this path, so another grant cannot slip between the two.
+		busy, err := l.store.itemBusy(ctx, job.WorkItem)
+		if err != nil {
+			return err
+		}
+		if busy {
+			continue
+		}
+
+		job.Runner = runner
+		job.Grace = l.cfg.PlanGrace
+		if job.P0 {
+			job.Grace = l.cfg.P0Grace
+		}
+		record, err := l.store.grantAttempt(ctx, job.Grant, now)
+		if err != nil {
+			return err
+		}
+		for slot, count := range job.Slots {
+			if count > 0 {
+				free[slot] -= count
+			}
+		}
+		// A retry can take new demand. This grant stays busy even if the
+		// answer is lost, and expires when the runner never reports it.
+		delete(l.demand, job.WorkItem)
+		answer.Granted = append(answer.Granted, LeaseGrant{
+			ID: record.ID, Generation: record.Generation, WorkItem: job.WorkItem,
+			Role: job.Role, Profile: job.Profile, Brief: job.Brief,
+			Slots: maps.Clone(job.Slots), TimeLeft: job.Grace,
+		})
+	}
+	return nil
+}
+
+func (job Job) fits(labels map[string]bool, free map[string]int, buildQueued bool) bool {
+	if job.Build && buildQueued {
+		return false
+	}
+	for _, label := range job.Labels {
+		if !labels[label] {
+			return false
+		}
+	}
+	for slot, count := range job.Slots {
+		if count > free[slot] {
+			return false
+		}
+	}
+	return true
+}

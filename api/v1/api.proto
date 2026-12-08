@@ -7,6 +7,9 @@ option go_package = "github.com/katl-dev/orchestrator/api/v1;apiv1";
 service API {
   // Ping confirms that the caller can reach and authenticate to the API.
   rpc Ping(PingRequest) returns (PingResponse);
+
+  // Sync registers a runner and exchanges attempt reports for lease decisions.
+  rpc Sync(SyncRequest) returns (SyncResponse);
 }
 
 message PingRequest {}
@@ -14,4 +17,60 @@ message PingRequest {}
 message PingResponse {
   // The authenticated runner's name, or empty for the maintainer.
   string runner_name = 1;
+}
+
+message SyncRequest {
+  string build = 1;
+  repeated string labels = 2;
+  map<string, int32> free_slots = 3;
+  bool build_queued = 4;
+  repeated AttemptReport attempts = 5;
+}
+
+message AttemptReport {
+  string attempt_id = 1;
+  int64 generation = 2;
+  // Once set, the runner resends the result until acknowledgement.
+  AttemptResult result = 3;
+}
+
+message AttemptResult {
+  string outcome = 1;
+  string need = 2;
+  string verdict = 3;
+  map<string, Tokens> usage = 4;
+  int64 usage_sequence = 5;
+  bytes body = 6;
+}
+
+message Tokens {
+  int64 input = 1;
+  int64 output = 2;
+  int64 cache_read = 3;
+  int64 cache_write_short = 4;
+  int64 cache_write_long = 5;
+  int64 cache_write_unstated = 6;
+}
+
+message SyncResponse {
+  repeated Lease granted = 1;
+  repeated Renewal renewed = 2;
+  repeated string stop = 3;
+  repeated string acknowledged = 4;
+}
+
+message Lease {
+  string attempt_id = 1;
+  int64 generation = 2;
+  string work_item = 3;
+  string role = 4;
+  string profile = 5;
+  string brief = 6;
+  map<string, int32> slots = 7;
+  int64 time_left_millis = 8;
+}
+
+message Renewal {
+  string attempt_id = 1;
+  int64 time_left_millis = 2;
 }

@@ -70,7 +70,7 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			if !ok {
 				return nil, fmt.Errorf("%s: role %q profile %q: unknown harness %q", path, role, text, profile.Harness)
 			}
-			alias := profile.Harness + "/" + profile.Model
+			alias := profile.ModelAlias()
 			id := file.Models[alias]
 			if strings.TrimSpace(id) == "" {
 				return nil, fmt.Errorf("%s: role %q profile %q: model alias %q has no ID", path, role, text, alias)

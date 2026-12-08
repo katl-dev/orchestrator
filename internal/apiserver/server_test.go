@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -19,20 +21,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func TestPing(t *testing.T) {
-	var held atomic.Bool
-	server, err := apiserver.NewServer("maintainer-token", map[string]string{
-		"workstation": "workstation-token",
-		"laptop":      "laptop-token",
-	}, func() error {
-		if held.Load() {
-			return errors.New("store is missing")
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+func testClient(t *testing.T, server *grpc.Server) apiv1.APIClient {
+	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +46,24 @@ func TestPing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	client := apiv1.NewAPIClient(conn)
+	return apiv1.NewAPIClient(conn)
+}
+
+func TestPing(t *testing.T) {
+	var held atomic.Bool
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{
+		"workstation": "workstation-token",
+		"laptop":      "laptop-token",
+	}, func() error {
+		if held.Load() {
+			return errors.New("store is missing")
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
 
 	for _, tc := range []struct {
 		name       string
@@ -117,4 +124,53 @@ func TestPing(t *testing.T) {
 			t.Fatalf("tokenless Ping = %v, want Unauthenticated", err)
 		}
 	})
+}
+
+func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
+		t.Fatal(err)
+	}
+	store, err := controlplane.Open(t.Context(), path, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var active atomic.Pointer[controlplane.Leases]
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{
+		"a": "a-token", "b": "b-token",
+	}, func() error { return nil }, active.Load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sync := func(token, build string) error {
+		auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+		_, err := client.Sync(auth, &apiv1.SyncRequest{Build: build})
+		return err
+	}
+
+	if err := sync("maintainer-token", ""); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("maintainer Sync = %v, want PermissionDenied", err)
+	}
+	if err := sync("a-token", ""); status.Code(err) != codes.Unavailable {
+		t.Fatalf("Sync before leases are ready = %v, want Unavailable", err)
+	}
+	active.Store(controlplane.NewLeases(store, controlplane.LeaseConfig{}))
+	if err := sync("maintainer-token", ""); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("maintainer Sync with leases ready = %v, want PermissionDenied", err)
+	}
+	for _, runner := range []string{"a", "b"} {
+		if err := sync(runner+"-token", "build-"+runner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, runner := range []string{"a", "b"} {
+		resource, err := store.Get(ctx, controlplane.Key{Kind: controlplane.Runner, ID: runner})
+		if err != nil || resource.Phase != "healthy" || !strings.Contains(string(resource.Data), `"build":"build-`+runner+`"`) {
+			t.Fatalf("runner %s = %+v, error = %v", runner, resource, err)
+		}
+	}
 }

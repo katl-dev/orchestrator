@@ -1,0 +1,292 @@
+package controlplane
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+func testLeases(t *testing.T) (*Leases, *time.Duration) {
+	t.Helper()
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	start := time.Now()
+	var offset time.Duration
+	return NewLeases(store, LeaseConfig{Now: func() time.Time { return start.Add(offset) }}), &offset
+}
+
+func syncRunner(t *testing.T, leases *Leases, name string, report SyncReport) SyncAnswer {
+	t.Helper()
+	answer, err := leases.Sync(t.Context(), name, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+func wantJob(t *testing.T, leases *Leases, job Job) {
+	t.Helper()
+	if err := leases.Want(job); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func oneGrant(t *testing.T, answer SyncAnswer) LeaseGrant {
+	t.Helper()
+	if len(answer.Granted) != 1 {
+		t.Fatalf("grants = %+v, want one", answer.Granted)
+	}
+	return answer.Granted[0]
+}
+
+func reconcileRunner(t *testing.T, leases *Leases, name string) time.Duration {
+	t.Helper()
+	after, err := leases.ReconcileRunner(t.Context(), Key{Kind: Runner, ID: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return after
+}
+
+func checkAttempt(t *testing.T, leases *Leases, id string, state measures.State) AttemptRecord {
+	t.Helper()
+	attempt, err := leases.store.Attempt(t.Context(), id)
+	if err != nil || attempt.State != state {
+		t.Fatalf("attempt %s state = %q, want %q (error %v)", id, attempt.State, state, err)
+	}
+	return attempt
+}
+
+func TestRunnerRegistrationAndLoss(t *testing.T) {
+	leases, offset := testLeases(t)
+	key := Key{Kind: Runner, ID: "a"}
+	report := SyncReport{Build: "build-1", Labels: []string{"kvm", "x"}, FreeSlots: map[string]int{"agent": 2}, BuildQueued: true}
+
+	syncRunner(t, leases, key.ID, report)
+	resource, err := leases.store.Get(t.Context(), key)
+	if err != nil || resource.Phase != "healthy" {
+		t.Fatalf("first sync: runner = %+v, error = %v", resource, err)
+	}
+	var record runnerRecord
+	if err := json.Unmarshal(resource.Data, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Name != key.ID || record.Build != report.Build || !slices.Equal(record.Labels, report.Labels) ||
+		!maps.Equal(record.FreeSlots, report.FreeSlots) || !record.BuildQueued || !record.LastSync.Equal(leases.start) {
+		t.Fatalf("registered runner = %+v", record)
+	}
+	events := []phaseEvent{{"", "healthy", "registered"}}
+	assertPhases(t, leases.store, key, events)
+
+	*offset = time.Minute - time.Second
+	if after := reconcileRunner(t, leases, key.ID); after != time.Second {
+		t.Fatalf("next check = %s, want 1s", after)
+	}
+	*offset = time.Minute
+	reconcileRunner(t, leases, key.ID)
+	reconcileRunner(t, leases, key.ID)
+	lost, err := leases.store.Get(t.Context(), key)
+	if err != nil || lost.Phase != "lost" || lost.Revision != resource.Revision+1 {
+		t.Fatalf("lost runner = %+v, error = %v", lost, err)
+	}
+	events = append(events, phaseEvent{"healthy", "lost", "no sync within 1m0s"})
+	assertPhases(t, leases.store, key, events)
+
+	syncRunner(t, leases, key.ID, report)
+	assertPhases(t, leases.store, key, append(events, phaseEvent{"lost", "healthy", "sync"}))
+}
+
+func TestLeaseAdmission(t *testing.T) {
+	leases, _ := testLeases(t)
+	slots := map[string]int{"agent": 1}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "kvm", Role: "author"}, Labels: []string{"kvm"}, Slots: slots})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "profile", Role: "author", Profile: "x/m/e"}, Slots: slots})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "build", Role: "author"}, Build: true, Slots: slots})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "plan", Role: "author"}, Slots: slots, Order: 1})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "p0", Role: "author"}, Slots: slots, P0: true, Order: 2})
+
+	// With ample capacity each ineligible job would leak into this answer
+	// if its individual admission condition were missing.
+	answer := syncRunner(t, leases, "a", SyncReport{FreeSlots: map[string]int{"agent": 5}, BuildQueued: true})
+	var items []string
+	for _, lease := range answer.Granted {
+		items = append(items, lease.WorkItem)
+	}
+	if !slices.Equal(items, []string{"p0", "plan"}) {
+		t.Fatalf("admitted work = %v, want [p0 plan]", items)
+	}
+	if got := oneGrant(t, syncRunner(t, leases, "a", SyncReport{Labels: []string{"x", "kvm"}, FreeSlots: slots, BuildQueued: true})); got.WorkItem != "kvm" {
+		t.Fatalf("first eligible work = %q, want kvm by WorkItem ID", got.WorkItem)
+	}
+	if got := oneGrant(t, syncRunner(t, leases, "a", SyncReport{Labels: []string{"x"}, FreeSlots: slots, BuildQueued: true})); got.WorkItem != "profile" {
+		t.Fatalf("admitted work = %q, want profile", got.WorkItem)
+	}
+	if got := oneGrant(t, syncRunner(t, leases, "a", SyncReport{FreeSlots: slots})); got.WorkItem != "build" {
+		t.Fatalf("admitted work = %q, want build after the queue drains", got.WorkItem)
+	}
+}
+
+func TestRepostedDemandWaitsForExpiry(t *testing.T) {
+	leases, offset := testLeases(t)
+	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true}
+	wantJob(t, leases, job)
+	first := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	wantJob(t, leases, job)
+	if answer := syncRunner(t, leases, "b", SyncReport{}); len(answer.Granted) != 0 {
+		t.Fatalf("busy item granted again: %+v", answer)
+	}
+
+	*offset = 5 * time.Minute
+	reconcileRunner(t, leases, "a")
+	checkAttempt(t, leases, first.ID, measures.StateExpired)
+	second := oneGrant(t, syncRunner(t, leases, "b", SyncReport{}))
+	if second.Generation != 2 || second.ID == first.ID || second.WorkItem != job.WorkItem {
+		t.Fatalf("replacement lease = %+v, previous = %+v", second, first)
+	}
+}
+
+func TestLeaseRenewalIsPerAttempt(t *testing.T) {
+	leases, offset := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "reported", Role: "author"}, P0: true})
+	reported := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "unreported", Role: "author"}, P0: true})
+	unreported := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	report := SyncReport{Attempts: []AttemptReport{{ID: reported.ID, Generation: reported.Generation}}}
+
+	for _, elapsed := range []time.Duration{4 * time.Minute, 8 * time.Minute, 12 * time.Minute} {
+		*offset = elapsed
+		answer := syncRunner(t, leases, "a", report)
+		if !slices.Equal(answer.Renewed, []Renewal{{ID: reported.ID, TimeLeft: 5 * time.Minute}}) {
+			t.Fatalf("at %s renewed = %+v", elapsed, answer.Renewed)
+		}
+		reconcileRunner(t, leases, "a")
+		checkAttempt(t, leases, reported.ID, measures.StateOpen)
+	}
+	checkAttempt(t, leases, unreported.ID, measures.StateExpired)
+	assertPhases(t, leases.store, Key{Kind: Attempt, ID: reported.ID}, []phaseEvent{{"", "open", "granted"}})
+}
+
+func TestPriorityGrace(t *testing.T) {
+	leases, offset := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "p0", Role: "author"}, P0: true})
+	p0 := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "plan", Role: "author"}})
+	plan := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	if p0.TimeLeft != 5*time.Minute || plan.TimeLeft != 30*time.Minute {
+		t.Fatalf("grant grace = (%s, %s), want (5m, 30m)", p0.TimeLeft, plan.TimeLeft)
+	}
+
+	*offset = 5*time.Minute - time.Millisecond
+	reconcileRunner(t, leases, "a")
+	checkAttempt(t, leases, p0.ID, measures.StateOpen)
+	checkAttempt(t, leases, plan.ID, measures.StateOpen)
+
+	*offset = 5 * time.Minute
+	if after := reconcileRunner(t, leases, "a"); after != 25*time.Minute {
+		t.Fatalf("next check = %s, want 25m", after)
+	}
+	checkAttempt(t, leases, p0.ID, measures.StateExpired)
+	checkAttempt(t, leases, plan.ID, measures.StateOpen)
+}
+
+func TestLeaseGraceRestartsWithController(t *testing.T) {
+	leases, offset := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	*offset = time.Minute
+	syncRunner(t, leases, "a", SyncReport{Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation}}})
+
+	*offset = time.Hour
+	restarted := NewLeases(leases.store, leases.cfg)
+	reconcileRunner(t, restarted, "a")
+	checkAttempt(t, restarted, lease.ID, measures.StateOpen)
+	*offset += 5*time.Minute - time.Millisecond
+	reconcileRunner(t, restarted, "a")
+	checkAttempt(t, restarted, lease.ID, measures.StateOpen)
+	*offset += time.Millisecond
+	reconcileRunner(t, restarted, "a")
+	checkAttempt(t, restarted, lease.ID, measures.StateExpired)
+}
+
+func requireStoppedAndAcknowledged(t *testing.T, answer SyncAnswer, id string) {
+	t.Helper()
+	if !slices.Equal(answer.Stop, []string{id}) || !slices.Equal(answer.Acknowledged, []string{id}) || len(answer.Renewed) != 0 {
+		t.Fatalf("answer = %+v, want stop and acknowledge %s", answer, id)
+	}
+}
+
+func TestReportsMustMatchOwnerAndGeneration(t *testing.T) {
+	leases, offset := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	before := attemptSnapshot(t, leases.store, lease.ID)
+	*offset = time.Minute
+	result := &AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(`{"status":"done"}`)}
+	for _, tc := range []struct {
+		runner string
+		report AttemptReport
+	}{
+		{"b", AttemptReport{ID: lease.ID, Generation: lease.Generation, Result: result}},
+		{"b", AttemptReport{ID: lease.ID, Generation: lease.Generation}},
+		{"a", AttemptReport{ID: lease.ID, Generation: lease.Generation + 1, Result: result}},
+		{"a", AttemptReport{ID: "unknown", Generation: lease.Generation, Result: result}},
+	} {
+		answer := syncRunner(t, leases, tc.runner, SyncReport{Attempts: []AttemptReport{tc.report}})
+		requireStoppedAndAcknowledged(t, answer, tc.report.ID)
+	}
+	assertAttemptSnapshot(t, leases.store, lease.ID, before)
+	if _, err := leases.store.Attempt(t.Context(), "unknown"); !errors.Is(err, ErrUnknownAttempt) {
+		t.Fatalf("report of unknown attempt changed store: %v", err)
+	}
+}
+
+func TestResultsWaitForSettlement(t *testing.T) {
+	leases, _ := testLeases(t)
+	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}}
+	wantJob(t, leases, job)
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	report := SyncReport{Attempts: []AttemptReport{{
+		ID: lease.ID, Generation: lease.Generation, Result: &AttemptResult{Outcome: measures.OutcomeDone},
+	}}}
+
+	wantJob(t, leases, job)
+	answer := syncRunner(t, leases, "a", report)
+	if len(answer.Acknowledged) != 0 || len(answer.Stop) != 0 || len(answer.Granted) != 0 {
+		t.Fatalf("unapplied result caused an acknowledgement, stop or new dispatch: %+v", answer)
+	}
+	checkAttempt(t, leases, lease.ID, measures.StateEnded)
+
+	if _, err := leases.store.SettleApplied(t.Context(), lease.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireStoppedAndAcknowledged(t, syncRunner(t, leases, "a", report), lease.ID)
+}
+
+func TestReportAfterDeadlineIsFenced(t *testing.T) {
+	leases, offset := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	running := AttemptReport{ID: lease.ID, Generation: lease.Generation}
+
+	// Let the heartbeat reach the API before the deadline wakeup runs.
+	*offset = 5 * time.Minute
+	answer := syncRunner(t, leases, "a", SyncReport{Attempts: []AttemptReport{running}})
+	if !slices.Equal(answer.Stop, []string{lease.ID}) || len(answer.Renewed) != 0 || len(answer.Acknowledged) != 0 {
+		t.Fatalf("expired running report got %+v, want only stop", answer)
+	}
+	checkAttempt(t, leases, lease.ID, measures.StateExpired)
+
+	usage := map[string]agent.Tokens{"model": {Input: 19}}
+	running.Result = &AttemptResult{Outcome: measures.OutcomeDone, Usage: usage, UsageSequence: 1}
+	requireStoppedAndAcknowledged(t, syncRunner(t, leases, "a", SyncReport{Attempts: []AttemptReport{running}}), lease.ID)
+	record := checkAttempt(t, leases, lease.ID, measures.StateSettled)
+	if record.Settlement != measures.SettlementFenced || !maps.Equal(record.Usage, usage) || record.UsageSequence != 1 {
+		t.Fatalf("late result = %+v, want fenced with usage", record)
+	}
+}
