@@ -266,8 +266,10 @@ context](../docs/design/delivery.md#tracker-context).
 
 ## Changes to kindling
 
-Kindling never merges a pull request that changes anything under `self.paths`,
-which always include `kindling/`. It decides this from the pull request's diff
+While `self.maintainer_merges` is true, the default, kindling never merges a
+pull request that changes anything under `self.paths`, which then always
+include `kindling/`. Set it to false, with no `self.paths`, and kindling merges
+such a pull request like any other. It decides this from the pull request's diff
 against its merge base, never from a label or a title. Such a pull request gets
 the label `kindling/maintainer-merge` (create it in the repository, as
 `kindling/skip`), which only displays that decision: removing it changes

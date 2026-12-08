@@ -54,13 +54,16 @@ type Issues struct {
 
 // Self describes kindling's own code in the target repository.
 type Self struct {
-	// Paths hold kindling; a pull request that changes one is merged only by
-	// the maintainer. Load always includes "kindling/".
+	// MaintainerMerges keeps kindling from merging a pull request that changes
+	// one of Paths, because kindling runs outside the sandbox with the
+	// maintainer's sign-in. When false, Paths is empty and kindling merges such
+	// a pull request like any other.
+	MaintainerMerges bool `toml:"maintainer_merges"`
+	// Paths hold kindling. While MaintainerMerges is set, Load always includes
+	// "kindling/".
 	Paths []string `toml:"paths"`
 }
 
-// selfPath cannot be configured away: kindling runs outside the sandbox with
-// the maintainer's sign-in.
 const selfPath = "kindling/"
 
 type Limits struct {
@@ -152,6 +155,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Slots:        2,
 		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
 		Issues:       Issues{DesignLabel: "kind/design"},
+		Self:         Self{MaintainerMerges: true},
 		StateDir:     "~/.local/share/kindling",
 	}
 	meta, err := toml.DecodeFile(path, c)
@@ -159,7 +163,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
 	c.StateDir = expandHome(c.StateDir)
-	if !slices.Contains(c.Self.Paths, selfPath) {
+	if c.Self.MaintainerMerges && !slices.Contains(c.Self.Paths, selfPath) {
 		c.Self.Paths = append(c.Self.Paths, selfPath)
 	}
 	for name, h := range c.Harnesses {
@@ -193,6 +197,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.FiledDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
+	}
+	if !c.Self.MaintainerMerges && len(c.Self.Paths) > 0 {
+		return fmt.Errorf("self.paths has no effect when self.maintainer_merges is false")
 	}
 	for _, p := range c.Self.Paths {
 		// A leading colon is git pathspec magic, which can exclude paths.
