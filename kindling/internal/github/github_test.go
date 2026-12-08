@@ -45,7 +45,7 @@ func newTestClient(t *testing.T, rt roundTrip) *Client {
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("GH_HOST", "")
 	t.Setenv("GH_TOKEN", "test")
-	c, err := New("o/r", rt)
+	c, err := New("o/r", rt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestTokenFromGhWhenGoGhFindsNone(t *testing.T) {
 	c, err := New("o/r", roundTrip(func(r *http.Request) *http.Response {
 		auth = r.Header.Get("Authorization")
 		return jsonResponse(200, `{"login":"me"}`, nil)
-	}))
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -31,10 +32,11 @@ type Client struct {
 }
 
 // New returns a client for repo, owner/name, signed in as gh is. One client
-// reuses its connections across calls. A nil transport sends requests to
-// GitHub; tests substitute one that answers them.
-func New(repo string, transport http.RoundTripper) (*Client, error) {
-	opts := api.ClientOptions{Transport: transport}
+// reuses its connections across calls, answers repeated GETs conditionally, and
+// holds back requests against a spent rate limit, which it logs to log. A nil
+// transport sends requests to GitHub; tests substitute one that answers them.
+func New(repo string, transport http.RoundTripper, log *slog.Logger) (*Client, error) {
+	opts := api.ClientOptions{Transport: newTransport(transport, log)}
 	// go-gh finds a token only in the environment, gh's hosts file or the
 	// keyring. gh itself, or a wrapper installed as gh, may hold it elsewhere,
 	// so it is asked for the token it would use.

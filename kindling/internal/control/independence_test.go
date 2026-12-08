@@ -115,7 +115,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 			exposed = head
 			return interrupted
 		},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

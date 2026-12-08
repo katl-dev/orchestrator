@@ -633,7 +633,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("GH_HOST", "")
 	t.Setenv("GH_TOKEN", "test")
-	gh, err := github.New("o/r", fakeGitHub{file: f.file, origin: repo.origin})
+	gh, err := github.New("o/r", fakeGitHub{file: f.file, origin: repo.origin}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
