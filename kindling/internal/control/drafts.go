@@ -218,7 +218,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 		}
 		b.WriteString("\n")
 	}
-	if err := s.publishClosing(ctx, n, b.String()); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err
 	}
 	s.log.Info("closing merged issue", "issue", n, "pr", o.pr.Number, "drafts", len(stood))

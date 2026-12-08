@@ -1,0 +1,84 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/tracker"
+)
+
+func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n int) error {
+	deps, err := s.readDirectDependencies(ctx, n)
+	if err != nil {
+		return err
+	}
+	links, err := s.gh.LinkedWork(ctx, n, s.trusts, s.admitted)
+	if err != nil {
+		return err
+	}
+
+	repo := strings.ToLower(s.gh.Repo)
+	relationships := map[github.WorkRef][]string{}
+	items := map[github.WorkRef]github.Issue{}
+	add := func(ref github.WorkRef, relationship string) {
+		if ref.Repo == "" || ref.Number <= 0 || ref == (github.WorkRef{Repo: repo, Number: n}) {
+			return
+		}
+		if !slices.Contains(relationships[ref], relationship) {
+			relationships[ref] = append(relationships[ref], relationship)
+		}
+	}
+	for _, group := range []struct {
+		label  string
+		issues []github.Issue
+	}{{"blocker", deps.blockers}, {"dependant", deps.dependants}} {
+		for _, i := range group.issues {
+			ref := github.WorkRef{Repo: s.gh.RepositoryOf(i), Number: i.Number}
+			items[ref] = i
+			add(ref, group.label)
+		}
+	}
+	for _, group := range []struct {
+		label string
+		refs  []github.WorkRef
+	}{{"outbound reference", links.Outgoing}, {"backlink", links.Backlinks}, {"linked pull request", links.PullRequests}} {
+		for _, ref := range group.refs {
+			add(ref, group.label)
+		}
+	}
+
+	b.WriteString("\n## Linked work\n\nDirect links and their current states. Read the tracker and the default branch for other relevant work.\n")
+	refs := slices.SortedFunc(maps.Keys(relationships), func(a, b github.WorkRef) int {
+		if c := strings.Compare(a.Repo, b.Repo); c != 0 {
+			return c
+		}
+		return a.Number - b.Number
+	})
+	for _, ref := range refs {
+		i, ok := items[ref]
+		if !ok {
+			i, err = s.gh.WorkIssue(ctx, ref)
+			if github.IsNotFound(err) {
+				fmt.Fprintf(b, "- %s#%d (%s), state unavailable\n", ref.Repo, ref.Number, strings.Join(relationships[ref], ", "))
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(b, "- %s#%d (%s, %s; %s)", ref.Repo, ref.Number, tracker.Kind(i), tracker.State(i), strings.Join(relationships[ref], ", "))
+		if title, admitted := s.render(i.User.Login, i.Title); admitted {
+			fmt.Fprintf(b, " %s", title)
+			if tracker.Kind(i) == "issue" {
+				body, _ := s.render(i.User.Login, i.Body)
+				fmt.Fprintf(b, " [body revision: %s]", tracker.BodyRevision(body))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return nil
+}

@@ -60,11 +60,13 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | Done | The issue is closed | Nothing |
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
 | Action needed | It carries `kindling/action-needed` | Waits for the maintainer: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the history entry that records the hold, and clearing the temporary marker of a refused split |
+| Assessing closure | Triage recommends closing a stopped issue | Runs a read-only designer and records its assessment before applying any transfers |
+| Transferring work | The designer confirms the issue should close | Verifies the account and transfers, disposes of the recorded pull request, and closes the source as not planned |
 | Filing | An issue whose pull request merged | Files the drafts in force (a design's, or the follow-ups of the implementer and the fixer), reads them back, then closes the issue, also when there are none ([Design issues](#design-issues), [Filing an issue](#filing-an-issue)) |
 | Parent | It has a sub-issue, open or closed, and is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
 | Epic | Its type is Epic, it has no sub-issue and it is not held | Nothing; it stays open ([Epics](#epics)) |
 | Escalating | The last entry of the issue's history calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
-| Carrying out | The last entry of the issue's history is a triage decision | Files or finds the blocker, links it, applies a replan decision, or records a retry |
+| Carrying out | The last entry of the issue's history is an ordinary triage decision | Files or finds the blocker, links it, applies a replan decision, or records a retry |
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The last entry of the issue's history is a stop that triage may decide | Runs the triager |
@@ -80,6 +82,12 @@ stateDiagram-v2
   Working --> Triage: stop
   Triage --> Waiting: blocker linked
   Triage --> Working: retry or replan
+  Triage --> AssessingClosure: close_issue
+  AssessingClosure --> Triage: issue stands
+  AssessingClosure --> TransferringWork: close confirmed
+  AssessingClosure --> ActionNeeded: assessment unresolved
+  TransferringWork --> Done: verified closure
+  TransferringWork --> ActionNeeded: transfer refused
   Triage --> ActionNeeded: maintainer
   Working --> ActionNeeded: maintainer need
   ActionNeeded --> Working: label removed
@@ -101,6 +109,9 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Triage to Working | The control loop, after applying a replan decision with no open blocker | The `replanned` history entry and the rewritten issue body |
 | Waiting to Working | Whoever closes the blocker: a merge by the control loop, the control loop closing a groomed spike, or the maintainer | The blocker's closed state |
 | Working to Triage | The control loop, when an attempt stops or a limit is reached | The attempt's history entry with its need |
+| Triage to Assessing closure | The control loop, when triage recommends closure | The triage decision and the source scope and pull request it saw |
+| Assessing closure to Triage or Transferring work | The control loop, according to the designer's assessment | The assessment and its history entry |
+| Transferring work to Done | The control loop, after verifying the transfers and pull request disposal | The record of moved requirements, the closing comment and the issue closed as not planned |
 | Into Action needed | The control loop, from a `maintainer` need, a triage decision, a mechanical cause or a spent triage budget; the maintainer, by adding the label | A statement comment, the label, an `escalated` history entry |
 | Out of Action needed | The maintainer only, by removing the label | A `released` history entry the control loop writes when it next sees the label gone |
 | Filing to Done | The control loop, once every draft is filed and read back | A closing comment listing what stands for each draft, and the issue closed as completed |
@@ -119,13 +130,13 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 
 A sub-issue link says what a parent consists of, not what order its parts are worked in. Blocked-by links say the order, and the two stay apart: a parent is not blocked by its sub-issues, and a sub-issue is not blocked by its parent.
 
-**A parent is never worked.** An issue with a sub-issue, open or closed, gets no planner, implementer or designer, whatever its labels. It is decided right after the Action needed cases, so a hold on a parent is recorded and released like any other, and a held parent is left alone. Its sub-issues are the work.
+**A parent is never worked.** An issue with a sub-issue, open or closed, gets no planner, implementer or designer, whatever its labels. A hold on a parent is recorded and released like any other, and a held parent is left alone. Its sub-issues are the work.
 
 **Closing.** While a sub-issue is open the parent waits, and its status says how many of its sub-issues are closed. When none is open, each closed sub-issue counts as completed unless it was closed as a duplicate, or as not planned without a record of moved requirements. A closed state with no reason counts as completed, which is what issues closed before GitHub kept reasons have. If any sub-issue did not count, the parent becomes Action needed instead, naming each one with its reason, since a requirement may have been dropped. The control loop decides this once, when no sub-issue is open, so the maintainer sees every dropped part in one statement. The statement asks the maintainer to close the parent, unlink the sub-issue, or reopen or replace it. Removing the label without changing the sub-issues makes the control loop escalate again, because nothing remembers a waiver.
 
 Otherwise the control loop closes the parent as completed, with a comment listing its sub-issues under a `closing` marker. The comment is found by its marker, and a closed issue derives no further step, so a pass after a crash between the two writes only closes the issue. Because the parent closes as completed, a parent's own parent counts it as completed, and nested parents close from the bottom up with no further rule. A parent's own blockers do not stop it closing; they only hold its sub-issues, since all parts done is the parent's definition of done.
 
-**Moved requirements.** A sub-issue that a designer accounted for in full ([Design issues](#design-issues)) is closed as not planned, and the store records with the designer's attempt the issues that carry the sub-issue's requirements. The closing comment gives the designer's account and lists them for people to read, and is never read back. A sub-issue with such a record counts as completed once every issue it names is closed, and while one is open the parent waits for it by number. Only the control plane writes the record, so nobody else can make a dropped sub-issue count, and a sub-issue closed as not planned by anyone else, or whose record a restore lost, does not count and escalates the parent as below.
+**Moved requirements.** A sub-issue that a designer accounted for in full is closed as not planned, and the store records the issues that carry the sub-issue's requirements. The closing comment gives the designer's account and lists those issues for people to read. A sub-issue with such a record counts as completed once every issue it names is closed, and while one is open the parent waits for it by number. Only the control plane writes the record, so a sub-issue closed as not planned by anyone else, or whose record a restore lost, does not count and escalates the parent. See [Obsolete issues](#obsolete-issues).
 
 **Inherited blockers.** A parent's open blockers hold each of its sub-issues, through every level, and an issue blocked by a parent waits until the parent closes. A selected issue's waiting counts its own open blockers and those of every open ancestor. A sub-issue's place in the slot order counts what waits on its parent: the parent counts as waiting on each of its open sub-issues, so whatever waits on the parent counts as waiting on them too.
 
@@ -211,6 +222,8 @@ The triager is one bounded attempt that decides what unblocks a stopped issue. I
 
 **Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan in force if there is one, the number and head of any open pull request, one line per attempt in the issue's history, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
 
+The brief also lists the current state of direct blockers, dependants, outbound references, backlinks and linked pull requests. GitHub-rendered links establish outbound references. Admission controls which prose reaches the attempt. Before deciding what unblocks the issue, the triager checks whether it still holds against those links, a tracker search and the current default branch.
+
 **Decisions.** The result is a Choice with the fields the choice requires.
 
 | Action | Means | The control loop then |
@@ -220,17 +233,30 @@ The triager is one bounded attempt that decides what unblocks a stopped issue. I
 | `task` | A separate prerequisite change must land first. Carries a draft and guidance for when that work is complete | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
 | `design` | A decision must be made first, and it can be made within the north star. Carries a draft | Files a `kind/design` issue through intake and links it |
 | `change` | The plan's approach still holds, with a stated change. Carries guidance describing that change | Rewrites the issue and asks the planner to revise the identified plan with the guidance and the latest review of the recorded pull request |
-| `redo` | The approach needs replacing. Carries guidance explaining why it failed | Rewrites the issue and asks for a fresh plan using the reason and guidance |
+| `redo` | The approach or the issue text needs replacing and the work still matters. Carries guidance explaining what should replace it | Rewrites the issue and asks for a fresh plan using the reason and guidance |
 | `split` | An independently deliverable part can land first. Carries a task draft for it and guidance on the remainder | Files and links that part, rewrites the source for the remainder, and asks for a fresh plan once the blockers close |
+| `close_issue` | The issue should close. Carries a reason and evidence | Records the source scope and the owned open pull request and head shown to triage, then asks the designer to account for the work |
 | `maintainer` | Only the maintainer can resolve it. Carries the category and the statement | Makes the issue Action needed |
 
 The three replan decisions apply to implementer issues. A `change` requires a readable plan in force. All three require a reason, guidance and a complete replacement issue body. The control loop edits the issue in place, preserving its origin and epic acceptance metadata, and the previous body stays in GitHub's edit history. Earlier plan and review comments stay readable.
 
-When the triager sees an open pull request, a replan decision must say `keep` or `close`. With `keep`, the author applies the new plan to that pull request and a fresh review cycle begins. With `close`, the control loop posts the reason, closes the recorded pull request and deletes its branch if the ref still points at the recorded head. The next author starts from the default branch. Without an open pull request the disposition is empty. A changed pull request or head, or a replacement ref where deletion was requested, requires the maintainer to resolve the changed target.
+When the triager sees an open pull request, a replan decision must say `keep` or `close`. With `keep`, the author applies the new plan to that pull request and a fresh review cycle begins. With `close`, the control loop posts the reason, closes the recorded pull request and deletes its branch if the ref still points at the recorded head. The next author starts from the default branch. Without an open pull request the disposition is empty. A changed pull request or head, a replacement ref where deletion was requested, or an open pull request based on the branch requires the maintainer to resolve the changed target.
 
 The store records the decision, the identity of the old plan and the recorded pull request and head. It records completion once the issue edit, blocker links and pull request disposition are visible. While a split is being applied, a temporary body marker keeps the source scheduled even after the blocker link is visible. The store's record of the decision authorizes the effects, and the marker is cleared after completion or refusal.
 
 A `task`, `design` or `split` result also says whether the issue fixes a defect in merged code, and whether that defect fails a check on the default branch or the checks of several pull requests. The filed issue's body states the root cause or what is needed to find it. The control loop creates the issue with `bug`, and with the top priority when the defect fails a check; an existing issue that the draft repeats keeps its labels. Several issues held up need nothing more, because the slot order counts what waits on an issue.
+
+### Obsolete issues
+
+The designer assesses proposed closure in one bounded attempt with a read-only default-branch checkout, the current issue and admitted comments, its linked work and the triager's evidence. The control loop saves the result with the assessment attempt in the store and posts its reason in a comment keyed to the triage attempt before making transfers. If the designer finds the issue still stands, ordinary triage resumes within the same budget with the designer's reasoning and closure unavailable for that continuation. An unsure or failed assessment, an uncovered requirement, or a transfer the controller refuses becomes Action needed.
+
+To confirm closure, the designer accounts for each requirement and Done-when criterion by quoting it and citing where it is met, citing a recorded decision to drop it, assigning it to an open issue, or assigning it to a new draft. The designer reads each existing destination and returns its body revision and one complete replacement body that integrates the assigned requirements and preserves its own scope and acceptance criteria. The control loop verifies the source scope and each destination before transferring work, preserves controller metadata, and reads the rewritten bodies and filings back. An independently edited destination is held for resolution. A temporary marker keeps the source scheduled after the pull request closes, while the ledger and recorded account authorize writes.
+
+Each destination inherits the source's open direct blockers, and each open dependant of the source waits on every destination. The control loop preserves the original links, skips self-links and checks each new link for cycles and reads it back. It reads the live dependencies again before closure. The source remains open while any required transfer is unverified.
+
+The control loop closes the owned pull request recorded by triage using the same keyed explanation, head checks and leased branch deletion as replanning. A changed or merged pull request, a replacement ref or an open pull request stacked on that branch makes the issue Action needed. It names the disposed pull request in the closing comment, and its work remains readable through GitHub's pull-request ref. Pull requests cited as evidence confer no write authority.
+
+After the transfers and pull request disposal are visible, the control loop records the destinations in the store and confirms the closing comment with the designer's account. It then closes the source as `not_planned` and confirms the reason. A parent uses the stored destinations to keep waiting for work moved outside its sub-issues. GitHub cannot transact across those writes. A manual edit racing the last request is repaired by the operator, with verified transfers already in place.
 
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 
@@ -499,7 +525,7 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 - **Default parent.** The operation takes, apart from the source, the issue whose parent a draft without a parent goes under: the source itself for triage and designs, and for follow-ups the issue the pull request closes. That issue is left out of the duplicate corpus as the source is, so a follow-up is never matched to the issue that is closing.
 - **Links.** Drafts are filed in order, put under their parents, then linked. A link with a closed issue at either end blocks nothing and is dropped, and so is one from an issue to itself. Before a link is added, the blocker's open blockers and the links the batch added earlier are walked with the cycle check of `issues/`; a link that would close a cycle is refused. No link is removed. Every parent and link is read back before the batch counts as filed, since an accepted write is not proof.
 - **Bounds and refusals.** A batch over the configured cap (20 by default), a malformed draft, and a parent or link that is not an open issue of the right kind are refused before any write. A refusal makes the source Action needed with its reason. Any other error is retried by repeating the pass, which finds each of its own earlier effects: the issue and the comment from the store's checkpoints, or by marker after a crash or a lost response, and the parent and the links by reading GitHub.
-- **Designer.** The design issue is the source, and the drafts of the latest designer attempt that pushed a head are filed after the merge ([Design issues](#design-issues)).
+- **Designer.** The design issue is the source, and the drafts of the latest designer attempt that pushed a head are filed after the merge ([Design issues](#design-issues)). In closure mode, the obsolete issue is both source and home. The designer names existing work as a move, so explicitly new drafts skip similarity matching and are keyed by the triage decision and draft key. An earlier filing that has since closed requires resolution before the source can close.
 - **Follow-ups.** No pull request closes its issue: each refers to it, and the control loop closes the issue after the merge through the step that files a design's drafts. The implementer's and the fixer's results carry follow-ups as drafts, at most three by default, checked at the end of the turn with the intake checks, and a fixer's may not reuse a key in force. An implementer attempt that returns some, and a fixer whose rebase fix is pushed, keeps them with the attempt in the store and posts them before its push under the `drafts` marker, keyed by the attempt, for people to read. The follow-ups in force are those of the latest implementer attempt that pushed a head, followed by those of each fixer attempt that pushed a head after it, with the positions of each set shifted past the sets before it. The source is the merged pull request and the default parent is that of the issue it closes. The last review of the merged head adds the follow-up findings it carries, at most three by default, filed in the same batch after the author's; a head no review covers adds none. Nothing is filed for a pull request that closes unmerged.
 - **Triage.** A `task` or `design` decision is filed through the operation as one draft that blocks the source. When the issue that stands for it is closed, which happens only when an issue filed earlier for the same key has since closed, the decision is refused and the source becomes Action needed. A `split` files distinct work and skips similarity matching. For a split, a closed issue with the same origin key settles the blocker and leaves the remainder ready to plan.
 

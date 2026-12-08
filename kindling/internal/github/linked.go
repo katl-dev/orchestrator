@@ -1,0 +1,162 @@
+package github
+
+import (
+	"context"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+// WorkRef identifies an issue or pull request by its repository and number.
+type WorkRef struct {
+	Repo   string
+	Number int
+}
+
+// WorkLinks holds direct references in the rendered source and GitHub's
+// backlink and manually linked pull request connections.
+type WorkLinks struct {
+	Outgoing     []WorkRef
+	Backlinks    []WorkRef
+	PullRequests []WorkRef
+}
+
+const workLinksQuery = `query($owner: String!, $name: String!, $n: Int!, $comments: Boolean!, $timeline: Boolean!, $prs: Boolean!, $commentAfter: String, $timelineAfter: String, $prAfter: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $n) {
+      author { __typename login }
+      bodyHTML
+      comments(first: 100, after: $commentAfter) @include(if: $comments) {
+        pageInfo { hasNextPage endCursor }
+        nodes { author { __typename login } body bodyHTML }
+      }
+      timelineItems(first: 100, after: $timelineAfter, itemTypes: [CROSS_REFERENCED_EVENT]) @include(if: $timeline) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ... on CrossReferencedEvent {
+          source {
+            ... on Issue { number repository { nameWithOwner } }
+            ... on PullRequest { number repository { nameWithOwner } }
+          }
+        } }
+      }
+      closedByPullRequestsReferences(first: 100, after: $prAfter, includeClosedPrs: true, userLinkedOnly: true) @include(if: $prs) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number repository { nameWithOwner } }
+      }
+    }
+  }
+}`
+
+type workNode struct {
+	Number     int
+	Repository struct{ NameWithOwner string }
+}
+
+func (n workNode) ref() WorkRef {
+	return WorkRef{Repo: strings.ToLower(n.Repository.NameWithOwner), Number: n.Number}
+}
+
+type workPage[T any] struct {
+	PageInfo gqlPage
+	Nodes    []T
+}
+
+func (c *Client) LinkedWork(ctx context.Context, n int, admittedBody func(string) bool, admittedComment func(Comment) bool) (WorkLinks, error) {
+	var links WorkLinks
+	vars := map[string]any{"n": n, "comments": true, "timeline": true, "prs": true}
+	for first := true; vars["comments"] == true || vars["timeline"] == true || vars["prs"] == true; first = false {
+		var resp struct {
+			Repository struct {
+				Issue struct {
+					Author   *gqlActor
+					BodyHTML string
+					Comments workPage[struct {
+						Author   *gqlActor
+						Body     string
+						BodyHTML string
+					}]
+					TimelineItems                  workPage[struct{ Source workNode }]
+					ClosedByPullRequestsReferences workPage[workNode]
+				}
+			}
+		}
+		if err := c.query(ctx, workLinksQuery, vars, &resp); err != nil {
+			return links, err
+		}
+		i := resp.Repository.Issue
+		if first && admittedBody(i.Author.user().Login) {
+			links.Outgoing = append(links.Outgoing, renderedWorkRefs(i.BodyHTML)...)
+		}
+		for _, cm := range i.Comments.Nodes {
+			if admittedComment(Comment{User: cm.Author.user(), Body: cm.Body}) {
+				links.Outgoing = append(links.Outgoing, renderedWorkRefs(cm.BodyHTML)...)
+			}
+		}
+		for _, event := range i.TimelineItems.Nodes {
+			links.Backlinks = append(links.Backlinks, event.Source.ref())
+		}
+		for _, p := range i.ClosedByPullRequestsReferences.Nodes {
+			links.PullRequests = append(links.PullRequests, p.ref())
+		}
+		vars["comments"], vars["commentAfter"] = i.Comments.PageInfo.HasNextPage, i.Comments.PageInfo.EndCursor
+		vars["timeline"], vars["timelineAfter"] = i.TimelineItems.PageInfo.HasNextPage, i.TimelineItems.PageInfo.EndCursor
+		vars["prs"], vars["prAfter"] = i.ClosedByPullRequestsReferences.PageInfo.HasNextPage, i.ClosedByPullRequestsReferences.PageInfo.EndCursor
+	}
+	return links, nil
+}
+
+var workRepoRE = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+
+func renderedWorkRefs(rendered string) []WorkRef {
+	tokens := html.NewTokenizer(strings.NewReader(rendered))
+	var refs []WorkRef
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return refs
+		case html.StartTagToken:
+			tag := tokens.Token()
+			if tag.Data != "a" {
+				continue
+			}
+			for _, a := range tag.Attr {
+				if a.Key != "href" {
+					continue
+				}
+				u, err := url.Parse(a.Val)
+				if err != nil || u.Host != "" && !strings.EqualFold(u.Host, "github.com") {
+					continue
+				}
+				parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+				if len(parts) < 4 || parts[2] != "issues" && parts[2] != "pull" {
+					continue
+				}
+				repo := strings.ToLower(parts[0] + "/" + parts[1])
+				if n, err := strconv.Atoi(parts[3]); err == nil && n > 0 && workRepoRE.MatchString(repo) && parts[1] != "." && parts[1] != ".." {
+					refs = append(refs, WorkRef{Repo: repo, Number: n})
+				}
+			}
+		}
+	}
+}
+
+// WorkIssue reads the issues API representation of either kind of work.
+func (c *Client) WorkIssue(ctx context.Context, ref WorkRef) (Issue, error) {
+	if strings.EqualFold(ref.Repo, c.Repo) {
+		return c.Issue(ctx, ref.Number)
+	}
+	return c.issue(ctx, ref.Repo, ref.Number)
+}
+
+// RepositoryOf returns the repository identity of a dependency endpoint.
+func (c *Client) RepositoryOf(i Issue) string {
+	if i.RepositoryURL != "" {
+		if _, repo, ok := strings.Cut(i.RepositoryURL, "/repos/"); ok {
+			return strings.ToLower(repo)
+		}
+	}
+	return strings.ToLower(c.Repo)
+}

@@ -162,12 +162,35 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error 
 	})
 }
 
-func (s *Kindling) publishClosing(ctx context.Context, n int, body string) error {
+func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {
 	marker, err := encodeMarker(kindClosing, Closing{})
 	if err != nil {
 		return err
 	}
-	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+	if moved != nil {
+		marker = keyMarker(kindClosing, "obsolete")
+		if len(body)+len(marker)+len("\n\n\n") > maxCommentBody {
+			return refusal("The closing account exceeds GitHub's comment limit.")
+		}
+	}
+	var expected string
+	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.MovedRequirements = moved
+		if d.Closing != nil && d.Closing.Marker != marker {
+			d.Closing = nil
+		}
 		setDisplay(&d.Closing, n, marker, body)
-	})
+		expected = d.Closing.text()
+	}); err != nil || moved == nil {
+		return err
+	}
+	// Confirm the account is visible before releasing the obsolete issue's
+	// dependants. The display's key recovers a post with a lost response.
+	comments, err := s.gh.Comments(ctx, n)
+	if err == nil && !slices.ContainsFunc(comments, func(c github.Comment) bool {
+		return c.User.Login == s.self && c.Body == expected
+	}) {
+		return fmt.Errorf("closing account for #%d is not visible yet", n)
+	}
+	return err
 }

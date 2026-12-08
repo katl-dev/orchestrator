@@ -132,6 +132,24 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	})
 }
 
+// Init imports no legacy comments: a ledger comment that is only a key leaves
+// the issue without a document.
+func TestInitIgnoresLegacyDecisions(t *testing.T) {
+	t.Run("latest ledger is a key", func(t *testing.T) {
+		f := newFixture(t)
+		f.edit(func(st *ghState) {
+			st.comment(7, "me", legacyMarker("ledger", `{"attempts":[{"role":"architect","outcome":"planned"}]}`))
+			st.comment(7, "me", legacyMarker("plan", `{"text":"Do not import this."}`))
+			st.comment(7, "me", "<!-- kindling:ledger key:ledger -->")
+		})
+		f.initStore()
+		requireNext(t, f, actPlan)
+		if _, err := os.Stat(f.s.store.issuePath(7)); !os.IsNotExist(err) {
+			t.Fatalf("stat key-only ledger's document = %v, want no file", err)
+		}
+	})
+}
+
 // Rejects a run that refuses a missing store, clears the documents it finds
 // while creating one, or rewrites an existing manifest.
 func TestRunCreatesMissingStore(t *testing.T) {

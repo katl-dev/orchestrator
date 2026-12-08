@@ -58,11 +58,12 @@ func New(repo string, transport http.RoundTripper) (*Client, error) {
 }
 
 type Issue struct {
-	ID     int64  `json:"id"` // what the dependencies API names an issue by
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	State  string `json:"state"`
+	RepositoryURL string `json:"repository_url"`
+	ID            int64  `json:"id"` // what the dependencies API names an issue by
+	Number        int    `json:"number"`
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	State         string `json:"state"`
 	// StateReason is why a closed issue closed: completed, not_planned,
 	// duplicate or reopened. It is empty for an issue closed before GitHub kept
 	// reasons.
@@ -137,6 +138,9 @@ type Label struct {
 }
 
 type PR struct {
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
 	Body   string `json:"body"`
 	Number int    `json:"number"`
 	NodeID string `json:"node_id"` // what GraphQL names it by
@@ -290,7 +294,11 @@ func (c *Client) Items(ctx context.Context, since time.Time) ([]Issue, error) {
 }
 
 func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
-	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), nil)
+	return c.issue(ctx, c.Repo, n)
+}
+
+func (c *Client) issue(ctx context.Context, repo string, n int) (Issue, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/issues/%d", repo, n), nil)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -298,12 +306,24 @@ func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	return i, json.Unmarshal(out, &i)
 }
 
+// ErrIssueBodyChanged reports a stale guarded issue edit.
+var ErrIssueBodyChanged = errors.New("issue changed before body edit")
+
 // SetIssueBody updates just the body and verifies the stored text. A retry
 // after a lost response reads the intended body and skips the patch.
-func (c *Client) SetIssueBody(ctx context.Context, n int, body string) error {
+func (c *Client) SetIssueBody(ctx context.Context, n int, body string, expected ...string) error {
 	i, err := c.Issue(ctx, n)
-	if err != nil || i.Body == body {
+	if err != nil {
 		return err
+	}
+	if len(expected) > 0 && (i.State != "open" || i.PullRequest != nil) {
+		return ErrIssueBodyChanged
+	}
+	if i.Body == body {
+		return nil
+	}
+	if len(expected) > 0 && i.Body != expected[0] {
+		return ErrIssueBodyChanged
 	}
 	if _, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"body": body}); err != nil {
 		return err
@@ -323,7 +343,16 @@ func (c *Client) SubIssues(ctx context.Context, n int) ([]Issue, error) {
 // CloseIssue closes issue n as completed. Closing a closed issue changes
 // nothing.
 func (c *Client) CloseIssue(ctx context.Context, n int) error {
-	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"state": "closed", "state_reason": "completed"})
+	return c.closeIssue(ctx, n, "completed")
+}
+
+// CloseObsoleteIssue closes issue n as not planned.
+func (c *Client) CloseObsoleteIssue(ctx context.Context, n int) error {
+	return c.closeIssue(ctx, n, "not_planned")
+}
+
+func (c *Client) closeIssue(ctx context.Context, n int, reason string) error {
+	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/%d", c.Repo, n), map[string]any{"state": "closed", "state_reason": reason})
 	return err
 }
 
@@ -372,7 +401,7 @@ func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
 	if err := json.Unmarshal(out, &p); err != nil {
 		return nil, err
 	}
-	p.Merged = p.MergedAt != nil
+	p.Merged = p.Merged || p.MergedAt != nil
 	return &p, nil
 }
 

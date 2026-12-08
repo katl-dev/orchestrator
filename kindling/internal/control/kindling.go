@@ -479,7 +479,7 @@ func (s *Kindling) reconciled(n int) {
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
+	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
 }
 
 // ancestor is an open issue that has sub-issues, with its open blockers.
@@ -707,7 +707,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.markStarted(n)
 	}
 	pendingTriage := o.ledger.last()
-	if pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans() {
+	if decision, _ := o.pendingClosure(); decision == nil &&
+		(pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans()) {
 		if err := s.showMaintainerMerge(ctx, o); err != nil {
 			return err
 		}
@@ -745,6 +746,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.handOver(ctx, o, *act.statement)
 	case actUnblock:
 		return s.unblock(ctx, o)
+	case actAssessClosure:
+		return s.start(ctx, o, act, "closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
+	case actApplyClosure:
+		return s.applyClosure(ctx, o)
 	case actTriage:
 		return start("triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
 	case actMerge:
@@ -1192,7 +1197,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 }
 
 // observeSubIssues reads a parent's sub-issues. Only when none is open does it
-// read which closed as not planned carry the maintainer's closing marker,
+// read which closed as not planned have a record of moved requirements,
 // since only then does the parent decide, and which open issues those moved
 // their requirements to.
 func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
@@ -1208,17 +1213,25 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		if sub.StateReason != "not_planned" {
 			continue
 		}
-		comments, err := s.gh.Comments(ctx, sub.Number)
+		doc, err := s.store.load(sub.Number)
 		if err != nil {
 			return err
 		}
-		comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-			_, published := s.store.published.Load(c.ID)
-			return published
-		})
-		closing, err := findMarker[Closing](comments, s.self, kindClosing)
-		if err != nil {
-			return err
+		closing := doc.MovedRequirements
+		if closing == nil {
+			// Older moved-work accounts were recorded in comments.
+			comments, err := s.gh.Comments(ctx, sub.Number)
+			if err != nil {
+				return err
+			}
+			comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
+				_, published := s.store.published.Load(c.ID)
+				return published
+			})
+			closing, err = findMarker[Closing](comments, s.self, kindClosing)
+			if err != nil {
+				return err
+			}
 		}
 		if closing == nil {
 			continue
@@ -1249,7 +1262,7 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 		fmt.Fprintf(&b, "- #%d %s\n", sub.Number, neutralise(oneLine(sub.Title, 200)))
 	}
 	n := o.issue.Number
-	if err := s.publishClosing(ctx, n, b.String()); err != nil {
+	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
 		return err
 	}
 	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))

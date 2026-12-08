@@ -13,8 +13,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// triageJob asks the triager what unblocks an issue and records its attempt,
-// from which derive carries the decision out or hands the issue over.
+// triageJob records whether a stopped issue still holds and the decision
+// about what happens next.
 func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RoleTriager, s.cfg.Roles[config.RoleTriager].Profiles)
@@ -30,7 +30,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	brief, err := s.triageBrief(ctx, o, act.reason)
+	brief, err := s.triageBrief(ctx, o, act.reason, !act.followClosure)
 	if err != nil {
 		return err
 	}
@@ -49,8 +49,14 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = outcomeTriaged, t.Action+": "+t.Reason, &t
-			if t.replans() {
+			if t.Action == triageClose && act.followClosure {
+				rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
+			} else if t.replans() || t.Action == triageClose {
 				rec.TriageTarget = &triageTarget{}
+				if t.Action == triageClose {
+					rec.TriageTarget.SourceScope = closureScope(o.issue)
+					rec.TriageTarget.Stop = act.reason
+				}
 				if o.readablePlan() {
 					rec.TriageTarget.PlanStarted = o.plan.Started
 				}
@@ -63,7 +69,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	return s.appendAttempt(ctx, n, rec)
 }
 
-func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (string, error) {
+func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, allowClosure bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -74,7 +80,15 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string) (
 	}
 	var b strings.Builder
 	b.WriteString(text)
+	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
+		return "", err
+	}
 	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
+	if allowClosure {
+		b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
+	} else {
+		b.WriteString("\nThe designer found that the issue still stands. Choose an ordinary triage action. close_issue is unavailable.\n")
+	}
 	if o.readablePlan() {
 		writePlan(&b, o.plan)
 	}
@@ -193,7 +207,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
-			Kind: kind, Areas: areas, Blocks: []int{n}, Defect: t.Defect, Split: t.Action == triageSplit,
+			Kind: kind, Areas: areas, Blocks: []int{n}, Defect: t.Defect, Distinct: t.Action == triageSplit,
 			KindlingChange: t.KindlingChange,
 		}}, markSplit)
 		var refused refusal
@@ -222,7 +236,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		o.issue.Body = body
 		if t.PRDisposition == prClose {
-			if err := s.closeForReplan(ctx, n, last); err != nil {
+			if err := s.disposeTriagePR(ctx, n, last, "**Closed for replanning.**\n\n"+neutralise(t.Reason)); err != nil {
 				var rejected refusal
 				if errors.As(err, &rejected) {
 					return refuse(rejected.Error())
@@ -299,28 +313,49 @@ func (s *Kindling) checkReplanTarget(ctx context.Context, o observed, a *Attempt
 	if (t.PRDisposition != prKeep && t.PRDisposition != prClose) || target.Head == "" {
 		return refusal("An open pull request requires a keep or close disposition and a recorded head.")
 	}
-	if o.pr != nil && (o.pr.Number != target.PR || o.pr.Head.SHA != target.Head) {
-		return refusal("The pull request or its head changed after triage.")
+	_, err := s.checkTriagePR(ctx, o.issue.Number, o.pr, o.branchHead, target, t.PRDisposition == prClose)
+	return err
+}
+
+func (s *Kindling) checkTriagePR(ctx context.Context, n int, observedPR *github.PR, head string, target *triageTarget, closing bool) (*github.PR, error) {
+	refuse := refusal("The pull request or its head changed after triage.")
+	if observedPR != nil && (observedPR.Number != target.PR || observedPR.Head.SHA != target.Head) {
+		return nil, refuse
+	}
+	if target.PR == 0 {
+		return nil, nil
 	}
 	pr, err := s.gh.PR(ctx, target.PR)
+	if github.IsNotFound(err) {
+		return nil, refuse
+	}
+	if err != nil {
+		return nil, err
+	}
+	if pr == nil || target.Head == "" || pr.Merged || pr.Head.SHA != target.Head ||
+		(pr.State != "open" && (!closing || pr.State != "closed")) {
+		return nil, refuse
+	}
+	if closing {
+		if head != "" && head != target.Head {
+			return nil, refusal("The branch points to a different head than the one shown to triage.")
+		}
+		if err := s.checkStackBase(ctx, n, target.PR); err != nil {
+			return nil, err
+		}
+	}
+	return pr, nil
+}
+
+func (s *Kindling) checkStackBase(ctx context.Context, n, pr int) error {
+	open, err := s.gh.OpenPRs(ctx)
 	if err != nil {
 		return err
 	}
-	if err := checkTriagePR(pr, a); err != nil {
-		return err
-	}
-	if t.PRDisposition == prClose && o.branchHead != "" && o.branchHead != target.Head {
-		return refusal("The branch points to a different head than the one triage chose to close.")
-	}
-	return nil
-}
-
-func checkTriagePR(pr *github.PR, a *Attempt) error {
-	if !pr.Merged && pr.State == "closed" && a.Triage.PRDisposition == prClose {
-		return nil
-	}
-	if pr.Merged || pr.State != "open" || pr.Head.SHA != a.TriageTarget.Head {
-		return refusal("The recorded pull request is no longer open at the head shown to triage.")
+	for _, p := range open {
+		if p.Number != pr && p.Base.Ref == branchName(n) {
+			return refusal(fmt.Sprintf("Open PR #%d still uses the issue's branch as its base. Restack it before continuing.", p.Number))
+		}
 	}
 	return nil
 }
@@ -343,7 +378,7 @@ func replacementBody(issue github.Issue, text string) string {
 		body += "\n\n" + line
 	}
 	for _, marker := range markerRE.FindAllStringSubmatch(issue.Body, -1) {
-		if marker[1] == kindOrigin || marker[1] == kindSplit {
+		if marker[1] == kindOrigin || marker[1] == kindSplit || marker[1] == kindClosingPending {
 			body += "\n\n" + marker[0]
 		}
 	}
@@ -366,23 +401,24 @@ func (s *Kindling) clearSplitMarker(ctx context.Context, n int, body string) err
 	return s.gh.SetIssueBody(ctx, n, clean)
 }
 
-func (s *Kindling) closeForReplan(ctx context.Context, n int, a *Attempt) error {
+func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *Attempt, explanation string) error {
 	target := a.TriageTarget
-	pr, err := s.gh.PR(ctx, target.PR)
+	branch := branchName(n)
+	v, err := s.gh.Observe(ctx, n, branch)
 	if err != nil {
 		return err
 	}
-	if err := checkTriagePR(pr, a); err != nil {
+	pr, err := s.checkTriagePR(ctx, n, v.PR, v.BranchHead, target, true)
+	if err != nil {
 		return err
 	}
 	marker, err := encodeMarker(kindPRClose, a.Started)
 	if err != nil {
 		return err
 	}
-	text := "**Closed for replanning.**\n\n" + neutralise(a.Triage.Reason)
 	if err := s.recordDisplay(ctx, n, func(d *issueDocument) {
 		d.editPR(target.PR, func(p *pullRequestRecords) {
-			addRecord(&p.ReplanClosures, a.Started, target.PR, marker, text)
+			addRecord(&p.ReplanClosures, a.Started, target.PR, marker, explanation)
 		})
 	}); err != nil {
 		return err
@@ -398,25 +434,27 @@ func (s *Kindling) closeForReplan(ctx context.Context, n int, a *Attempt) error 
 			return err
 		}
 	}
-	if pr.Merged {
-		return refusal("The pull request merged before its closure could be confirmed.")
+	if pr.Merged || pr.Head.SHA != target.Head {
+		return refusal("The pull request merged or changed before its closure could be confirmed.")
 	}
 	if pr.State != "closed" {
 		return fmt.Errorf("PR #%d is not yet closed", target.PR)
 	}
 
-	branch := branchName(n)
-	v, err := s.gh.Observe(ctx, n, branch)
+	v, err = s.gh.Observe(ctx, n, branch)
 	if err != nil {
 		return err
 	}
-	if v.PR != nil && v.PR.State == "open" {
+	if v.PR != nil && (v.PR.State == "open" || v.PR.Merged) {
 		return refusal("An open pull request appeared on the branch before deletion.")
 	}
 	switch v.BranchHead {
 	case "":
 		return nil
 	case target.Head:
+		if err := s.checkStackBase(ctx, n, target.PR); err != nil {
+			return err
+		}
 		if err := s.ws.sync(ctx); err != nil {
 			return err
 		}

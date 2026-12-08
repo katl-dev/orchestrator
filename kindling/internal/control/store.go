@@ -26,17 +26,19 @@ type issueStore struct {
 }
 
 type issueDocument struct {
-	Push          *pendingPush                   `json:"push,omitempty"`
-	Ledger        Ledger                         `json:"ledger"`
-	LedgerDisplay *display                       `json:"ledger_display,omitempty"`
-	Plans         []displayRecord[Plan]          `json:"plans,omitempty"`
-	Drafts        []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
-	Statements    []displayRecord[Statement]     `json:"statements,omitempty"`
-	PullRequests  map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
-	Blocked       *display                       `json:"blocked,omitempty"`
-	Closing       *display                       `json:"closing,omitempty"`
-	Duplicates    []display                      `json:"duplicates,omitempty"`
-	Filed         map[int]map[string]int         `json:"filed,omitempty"`
+	Push               *pendingPush                   `json:"push,omitempty"`
+	Ledger             Ledger                         `json:"ledger"`
+	LedgerDisplay      *display                       `json:"ledger_display,omitempty"`
+	Plans              []displayRecord[Plan]          `json:"plans,omitempty"`
+	Drafts             []displayRecord[attemptDrafts] `json:"drafts,omitempty"`
+	Statements         []displayRecord[Statement]     `json:"statements,omitempty"`
+	PullRequests       map[int]pullRequestRecords     `json:"pull_requests,omitempty"`
+	Blocked            *display                       `json:"blocked,omitempty"`
+	Closing            *display                       `json:"closing,omitempty"`
+	MovedRequirements  *Closing                       `json:"moved_requirements,omitempty"`
+	ClosureAssessments []displayRecord[closureResult] `json:"closure_assessments,omitempty"`
+	Duplicates         []display                      `json:"duplicates,omitempty"`
+	Filed              map[int]map[string]int         `json:"filed,omitempty"`
 }
 
 // The ledger is append-only. The pending push owns this half-open span and
@@ -103,6 +105,7 @@ func (d *issueDocument) displays(visit func(*display)) {
 	eachDisplay(d.Plans, visit)
 	eachDisplay(d.Drafts, visit)
 	eachDisplay(d.Statements, visit)
+	eachDisplay(d.ClosureAssessments, visit)
 	for _, pr := range d.PullRequests {
 		eachDisplay(pr.Reviews, visit)
 		eachDisplay(pr.MergeRequests, visit)

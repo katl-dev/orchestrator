@@ -17,16 +17,18 @@ import (
 // These markers identify Kindling displays, a maintainer's closing input,
 // and the draft for which Kindling filed an issue.
 const (
-	kindSplit     = "split" // temporary scheduling marker in the source issue body
-	kindPRClose   = "prclose"
-	kindLedger    = "ledger"
-	kindReview    = "review"
-	kindPlan      = "plan"
-	kindBlocked   = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
-	kindOrigin    = "origin"    // in the body of an issue kindling filed from a draft
-	kindDraft     = "draft"     // in the comment on an issue that a draft repeats
-	kindStatement = "statement" // each comment saying what the maintainer must do
-	kindReady     = "ready"     // a pull request comment asking the maintainer to merge
+	kindClosure        = "closure"
+	kindClosingPending = "closingpending" // schedules recovery after the PR closes
+	kindSplit          = "split"          // temporary scheduling marker in the source issue body
+	kindPRClose        = "prclose"
+	kindLedger         = "ledger"
+	kindReview         = "review"
+	kindPlan           = "plan"
+	kindBlocked        = "blocked"   // one comment saying which issue was linked as a blocker, or that kindling retries
+	kindOrigin         = "origin"    // in the body of an issue kindling filed from a draft
+	kindDraft          = "draft"     // in the comment on an issue that a draft repeats
+	kindStatement      = "statement" // each comment saying what the maintainer must do
+	kindReady          = "ready"     // a pull request comment asking the maintainer to merge
 	// kindClosing marks the comment with which kindling closes an issue it
 	// accounts for. On a sub-issue closed as not planned it says the work was
 	// done elsewhere, which keeps the closure from reading as a dropped
@@ -39,7 +41,7 @@ const (
 // maxCommentBody is GitHub's limit on the length of a comment body.
 const maxCommentBody = 65536
 
-// Closing is the payload of a closing marker.
+// Closing records moved work and decodes legacy closing markers.
 type Closing struct {
 	// Moved lists the issues that carry the closed issue's requirements. The
 	// parent closes only once each is closed.
@@ -190,6 +192,7 @@ type Attempt struct {
 	KeptPRSummary *string           `json:"kept_pr_summary,omitempty"` // checked delivery can recover its PR edit
 	PlanStarted   time.Time         `json:"plan_started,omitzero"`     // plan applied by an author or judged by a reviewer
 	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
+	ClosureFor    time.Time         `json:"closure_for,omitzero"`
 	Replan        *replanCompletion `json:"replan,omitempty"`
 	// Final marks a stuck entry that triage has no further say in.
 	Final       bool       `json:"final,omitempty"`
@@ -243,11 +246,12 @@ const categoryInstallation = "installation"
 
 // Triage is the triager's decision on how a blocked issue proceeds.
 type Triage struct {
-	Action string `json:"action"` // one of the triage constants
-	Reason string `json:"reason"` // what blocks the issue
-	Issue  int    `json:"issue"`  // triageExisting: the open issue that blocks it
-	Title  string `json:"title"`  // filing decisions: the issue to open
-	Body   string `json:"body"`
+	Evidence string `json:"evidence,omitempty"`
+	Action   string `json:"action"` // one of the triage constants
+	Reason   string `json:"reason"` // what blocks the issue
+	Issue    int    `json:"issue"`  // triageExisting: the open issue that blocks it
+	Title    string `json:"title"`  // filing decisions: the issue to open
+	Body     string `json:"body"`
 	// Defect applies to filing decisions. An empty value in an older entry
 	// counts as defectNone.
 	Defect          string `json:"defect"`
@@ -264,6 +268,7 @@ const (
 )
 
 const (
+	triageClose      = "close_issue"
 	triageChange     = "change"
 	triageRedo       = "redo"
 	triageSplit      = "split"
@@ -283,6 +288,8 @@ func (t Triage) replans() bool {
 // triageTarget identifies the evidence shown to the triager. The controller
 // supplies it independently of the model's choice of disposition.
 type triageTarget struct {
+	SourceScope string    `json:"source_scope,omitempty"`
+	Stop        string    `json:"stop,omitempty"`
 	PlanStarted time.Time `json:"plan_started,omitzero"`
 	PR          int       `json:"pr,omitempty"`
 	Head        string    `json:"head,omitempty"`
@@ -451,6 +458,9 @@ const roleArchitect = "architect"
 // were once recorded as the implementer's, and the planner's as the architect's,
 // so those entries still count.
 func authored(a Attempt, role string) bool {
+	if !a.ClosureFor.IsZero() {
+		return false
+	}
 	return a.Role == role ||
 		role == config.RoleDesigner && a.Role == config.RoleImplementer ||
 		role == config.RolePlanner && a.Role == roleArchitect

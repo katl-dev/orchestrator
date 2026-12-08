@@ -92,17 +92,20 @@ const (
 	actUnblock                       // carry out the triager's decision
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
-	actFileDrafts                    // the pull request merged: file its drafts, then close the issue
+	actAssessClosure
+	actApplyClosure
+	actFileDrafts // the pull request merged: file its drafts, then close the issue
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "file-drafts"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts"}[k]
 }
 
 type action struct {
-	kind   actionKind
-	reason string
-	fix    *fixInput // actImplement on an existing PR
+	kind          actionKind
+	reason        string
+	followClosure bool
+	fix           *fixInput // actImplement on an existing PR
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
@@ -143,6 +146,7 @@ type fixInput struct {
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func derive(o observed, limits config.Limits) action {
+	closure, assessment := o.pendingClosure()
 	switch {
 	case o.issue.State != "open":
 		return action{kind: actNone, reason: "issue closed"}
@@ -154,6 +158,16 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	case closure != nil && assessment == nil:
+		return action{kind: actAssessClosure, reason: closure.Triage.Reason}
+	case assessment != nil && assessment.Outcome == closureStands:
+		reason := closure.TriageTarget.Stop + "\n\nThe designer found that the issue still stands. " + assessment.Detail
+		if triageable(o, limits) {
+			return action{kind: actTriage, reason: reason, followClosure: true}
+		}
+		return escalation(causeTriage, "no further triage attempts are available", reason)
+	case assessment != nil:
+		return action{kind: actApplyClosure, reason: assessment.Detail}
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
 	case o.pr != nil && o.pr.Merged:
