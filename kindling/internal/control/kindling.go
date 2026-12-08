@@ -473,7 +473,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	}
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
-		return !ready[n] || i.HasLabel(labelActionNeeded) || i.HasLabel(labelStuck) ||
+		return !ready[n] || i.HasLabel(labelActionNeeded) ||
 			(i.HasLabel(s.cfg.Issues.DesignLabel) && len(blockersOf[n]) > 0)
 	})
 	sweep := time.Since(s.swept) >= sweepInterval
@@ -566,14 +566,14 @@ func (s *Kindling) reconciled(n int) {
 // closes, which the issue list already says, so reconciling it would read
 // GitHub only to wait again. An issue with a pull request is always
 // reconciled so it can take steps that do not need agent admission.
-// A held issue is reconciled too, so that its hold is recorded or upgraded.
+// A held issue is reconciled too, so that its hold is recorded.
 // inherited says an ancestor's blocker holds the issue, which its own count
 // does not show. A parent is always reconciled, because its status and its
 // closing are derived from its sub-issues and not from its blockers. A split
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck)
+	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded)
 }
 
 // ancestor is an open issue that has sub-issues, with its open blockers.
@@ -760,15 +760,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	if v.Issue.State == "open" {
-		if doc.Ledger.raised() {
-			return s.finishHold(ctx, v.Issue)
-		}
-		if doc.Ledger.escalated() && v.Issue.HasLabel(labelActionNeeded) {
-			if err := s.clearRetiredHold(ctx, v.Issue, doc.Ledger); err != nil {
-				return err
-			}
-		}
+	if v.Issue.State == "open" && doc.Ledger.raised() {
+		return s.finishHold(ctx, v.Issue)
 	}
 	if err := s.publishPending(ctx, n); err != nil {
 		return err

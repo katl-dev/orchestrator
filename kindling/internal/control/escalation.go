@@ -31,7 +31,6 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 		}
 		hold := Attempt{
 			Role: roleKindling, Outcome: outcomeRaised, Statement: &st, Started: time.Now(),
-			RetireStuck: o.issue.HasLabel(labelStuck),
 		}
 		if o.pr != nil && o.pr.Merged {
 			hold.Head = o.pr.Head.SHA
@@ -43,8 +42,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 	return s.finishHold(ctx, o.issue)
 }
 
-// finishHold resumes from the statement's marker and the observed label. The
-// held row is durable before cleanup of the retired label can fail.
+// finishHold resumes from the statement's marker and the observed label.
 func (s *Kindling) finishHold(ctx context.Context, issue github.Issue) error {
 	n := issue.Number
 	doc, err := s.store.load(n)
@@ -69,9 +67,6 @@ func (s *Kindling) finishHold(ctx context.Context, issue github.Issue) error {
 	}
 	st := doc.Ledger.last().Statement
 	s.log.Warn("action needed", "issue", n, "cause", st.Cause, "summary", st.Summary)
-	if err := s.clearRetiredHold(ctx, issue, doc.Ledger); err != nil {
-		return err
-	}
 	return s.publishPending(ctx, n)
 }
 
@@ -103,9 +98,6 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 		return err
 	}
 	l := doc.Ledger
-	if err := s.clearRetiredHold(ctx, o.issue, l); err != nil {
-		return err
-	}
 	st := l.last().Statement
 	released := Attempt{Role: roleKindling, Outcome: outcomeReleased, Started: time.Now()}
 	if st != nil && st.Cause == causeUnassignedDrafts {
@@ -116,20 +108,6 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 	}
 	s.log.Info("released", "issue", n)
 	s.queue.add(n)
-	return nil
-}
-
-// Both labels can survive an interrupted upgrade. Retrying checks the retired
-// label and uses the hold to distinguish an upgrade from a hand-applied hold.
-func (s *Kindling) clearRetiredHold(ctx context.Context, issue github.Issue, l Ledger) error {
-	if !issue.HasLabel(labelStuck) {
-		return nil
-	}
-	hold := l.last()
-	before := Ledger{Attempts: l.Attempts[:l.lastIndex()]}
-	if hold.RetireStuck || hold.Statement != nil && hold.Statement.Cause == causeUpgrade || before.derivedHold() {
-		return s.gh.RemoveLabel(ctx, issue.Number, labelStuck)
-	}
 	return nil
 }
 

@@ -249,11 +249,6 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	if err := s.stateBlocked(ctx, n, text); err != nil {
 		return err
 	}
-	if o.issue.HasLabel(labelStuck) {
-		if err := s.gh.RemoveLabel(ctx, n, labelStuck); err != nil {
-			return err
-		}
-	}
 	detail := t.Reason
 	if blocker != nil && blocker.State == "open" {
 		detail = fmt.Sprintf("blocked by #%d: %s", blocker.Number, t.Reason)

@@ -321,11 +321,6 @@ continues with a fresh attempt and triage allowance, and your comments on the
 issue go into the next brief. You can also add the label yourself to hold an
 issue. A job already running when you add it can finish.
 
-`kindling/stuck` is retired. An open selected issue that still carries it is
-triaged if kindling applied it for a question or a spent limit; any other such
-hold, including one you applied, becomes Action needed before the old label is
-removed.
-
 After each implementer turn kindling reloads the worktree's development shell
 and runs `commands.refresh` with network, so a tool added to `flake.nix` or a
 dependency added to the code is there for the checks and the next turn. This

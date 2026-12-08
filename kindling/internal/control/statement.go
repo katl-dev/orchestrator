@@ -42,7 +42,6 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - need: the question
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
-//   - upgrade: the reason recorded for the old hold, or ""
 //   - independence: the role, the head and the configuration problem
 //   - parent: the sub-issues closed without being done
 //   - drafts: what keeps the drafts from being filed
@@ -86,15 +85,6 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "follow-ups need a filing decision"
 		st.Why = "Kindling cannot tell which of the stored follow-ups still apply to the merged change."
 		st.Do = "File the drafts that still apply and drop the rest. Removing the label acknowledges that decision and lets Kindling close the issue."
-	case causeUpgrade:
-		st.Summary = "a hold from before the upgrade"
-		st.Category = categoryInstallation
-		st.Blocks = "The issue carried `" + labelStuck + "`, which `" + labelActionNeeded + "` replaces."
-		if facts[0] != "" {
-			st.Blocks += " Kindling recorded the reason as: " + facts[0]
-		}
-		st.Why = "The hold is yours, or its reason is one only you can address."
-		st.Do = "Resolve whatever the hold was for, if anything is left of it."
 	}
 	return st
 }
