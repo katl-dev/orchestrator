@@ -58,7 +58,9 @@ failure an operator can clear, and it is not a style preference.
 
 - Give it a `draft`: a `key` (lower-case words joined by hyphens, unique among
   your follow-ups), a `kind` of `task`, `design` or `spike`, a `title`, `areas`,
-  and a `body` in this repository's form that states a `**Done when:**`. `parent`
+  and a `body` that states its Done-when on a line of its own that begins
+  exactly `**Done when:**`, bold and with the colon, followed by the criteria
+  (a heading such as `## Done when` is not recognised). `parent`
   is 0, which means this issue's parent; leave `after`, `blocked_by` and
   `blocks` empty unless an open issue requires them.
 - Return at most `limits.review_followups` of them (3 by default). A result with

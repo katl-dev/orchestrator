@@ -87,8 +87,10 @@ When an absolute requirement ("never", "always", "every") is what makes a design
   leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
   to establish. A task that cannot start until such a point is settled lists
   that draft in `after`, by its one-based position in your list.
-- Each body is in this repository's form and states a `**Done when:**` as
-  behaviour a test or a reader can observe. A task's body says what to build
+- Each body states its Done-when as behaviour a test or a reader can observe,
+  on a line of its own that begins exactly `**Done when:**`, bold and with the
+  colon, followed by the criteria. Kindling finds the Done-when only by that
+  line, and a heading such as `## Done when` is not recognised. A task's body says what to build
   and what is out of scope.
 - Search the tracker first. Do not draft work that an open issue already
   covers: a task that needs it names that issue in `blocked_by`. When the work
