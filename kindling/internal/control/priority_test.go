@@ -61,7 +61,7 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 		st.Edges = map[int][]int{14: {13}, 13: {11}, 16: {12}}
 		st.Parents = map[int]int{15: 16, 17: 99, 18: 98}
 		st.ParentRepos = map[int]string{15: "other/repo", 17: "other/repo"}
-		st.ForeignBlockers = map[int][]github.Issue{14: {{Number: 7, ID: 9999, State: "open"}}}
+		st.ForeignBlockers = map[int][]github.Issue{14: {{Number: 7, ID: 9999, State: "open", RepositoryURL: "https://api.github.com/repos/other/repo"}}}
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
