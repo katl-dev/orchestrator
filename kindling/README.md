@@ -36,6 +36,13 @@ The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
 change to `kindling/` takes effect only when you rebuild it.
 
+To run it as the user service `kindling.service` instead, which outlives the
+terminal and logs to the journal, run `kindling/systemd-run` from a shell that
+has the tools below on `PATH`. It passes its arguments to `kindling run` and
+reads the configuration from `$KINDLING_CONFIG`, by default
+`kindling/kindling.toml`. Follow it with `journalctl --user -u kindling -f`;
+`systemctl --user stop kindling` drains it, as the first signal below does.
+
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
 

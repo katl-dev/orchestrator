@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Starts kindling as the transient user service kindling.service, which
+# outlives the terminal and logs to the journal. Arguments after the script's
+# name go to `kindling run`.
+#
+# The service takes PATH and SSH_AUTH_SOCK from the caller, because kindling
+# needs gh, git, nix and bwrap and pushes over SSH, and a user service would
+# otherwise see neither.
+#
+# KillMode=mixed sends the stop signal to kindling alone, which drains; its
+# children run in their own process groups and finish their attempts. A second
+# SIGTERM cancels the jobs:
+#   systemctl --user kill --kill-whom=main -s TERM kindling
+# Past TimeoutStopSec systemd kills everything, and the next start records the
+# attempts still running as abandoned.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+exec systemd-run --user --unit=kindling --description=kindling \
+	--working-directory="$PWD" \
+	--setenv=PATH --setenv=SSH_AUTH_SOCK \
+	--property=KillMode=mixed --property=TimeoutStopSec=50min \
+	"$(command -v kindling)" run -config "${KINDLING_CONFIG:-kindling/kindling.toml}" "$@"
