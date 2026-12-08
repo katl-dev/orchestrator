@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,9 +20,15 @@ import (
 )
 
 func TestPing(t *testing.T) {
+	var held atomic.Bool
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"workstation": "workstation-token",
 		"laptop":      "laptop-token",
+	}, func() error {
+		if held.Load() {
+			return errors.New("store is missing")
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +99,22 @@ func TestPing(t *testing.T) {
 		_, err := client.Ping(ctx, request)
 		if status.Code(err) != codes.ResourceExhausted {
 			t.Fatalf("oversized Ping error = %v, want ResourceExhausted", err)
+		}
+	})
+
+	// An authenticated caller needs the reason, but checking readiness
+	// before authentication would reveal it to a tokenless caller.
+	t.Run("held store", func(t *testing.T) {
+		held.Store(true)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer maintainer-token")
+		if _, err := client.Ping(auth, &apiv1.PingRequest{}); status.Code(err) != codes.Unavailable ||
+			!strings.Contains(status.Convert(err).Message(), "store not in use: store is missing") {
+			t.Fatalf("authenticated Ping = %v, want Unavailable naming the missing store", err)
+		}
+		if _, err := client.Ping(ctx, &apiv1.PingRequest{}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("tokenless Ping = %v, want Unauthenticated", err)
 		}
 	})
 }

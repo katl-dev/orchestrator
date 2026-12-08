@@ -125,7 +125,7 @@ func TestControllerResumesAfterRecordedStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reopened := openStore(t, path)
+	reopened := reopenStore(t, path, "o/r")
 	resumed := make(chan error, 1)
 	second, err := NewController(reopened, WorkItem, time.Hour, func(ctx context.Context, key Key) (time.Duration, error) {
 		recorded, err := reopened.StepRecorded(ctx, key, step.Step)

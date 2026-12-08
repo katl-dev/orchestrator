@@ -20,7 +20,7 @@ const maxMessageSize = 1 << 20
 // NewServer registers Ping and returns a server ready for other API services
 // to register. Serve it on a dedicated TCP listener behind the internal
 // gateway, which terminates TLS.
-func NewServer(maintainerToken string, runnerTokens map[string]string) (*grpc.Server, error) {
+func NewServer(maintainerToken string, runnerTokens map[string]string, ready func() error) (*grpc.Server, error) {
 	callers := make(map[[sha256.Size]byte]Caller, len(runnerTokens)+1)
 	if !validToken(maintainerToken) {
 		return nil, errors.New("invalid maintainer token")
@@ -44,7 +44,15 @@ func NewServer(maintainerToken string, runnerTokens map[string]string) (*grpc.Se
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(maxMessageSize),
 		grpc.MaxSendMsgSize(maxMessageSize),
-		grpc.UnaryInterceptor(authenticator(callers).authenticate),
+		grpc.ChainUnaryInterceptor(
+			authenticator(callers).authenticate,
+			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				if err := ready(); err != nil {
+					return nil, status.Errorf(codes.Unavailable, "store not in use: %v", err)
+				}
+				return handler(ctx, req)
+			},
+		),
 	)
 	apiv1.RegisterAPIServer(server, pingService{})
 	return server, nil
