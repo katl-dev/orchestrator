@@ -1,0 +1,130 @@
+package roles
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+)
+
+func TestRareFailureRule(t *testing.T) {
+	// docs/design/delivery.md#review-convergence names these four roles.
+	judges := []string{"designer", "planner", "reviewer", "triager"}
+	const operator = "For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost."
+	const requirement = "A requirement that forces heavy machinery to meet such a case is questioned before anything is designed to meet it."
+
+	names := Names()
+	if !slices.Contains(names, "reviewer") {
+		t.Fatal("reviewer template is missing")
+	}
+	for _, name := range judges {
+		if !slices.Contains(names, name) {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			body := strings.Join(strings.Fields(loadRole(t, name).Body), " ")
+			for _, sentence := range []string{operator, requirement} {
+				if !strings.Contains(body, sentence) {
+					t.Errorf("missing rule sentence %q", sentence)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewerGrounds(t *testing.T) {
+	reviewer := loadRole(t, "reviewer")
+	finding := reviewer.groups["finding"]
+	i := slices.IndexFunc(finding, func(e Entry) bool { return e.Name == "ground" })
+	if i < 0 {
+		t.Fatal("finding has no ground")
+	}
+	ground := finding[i]
+	if ground.Type != "Choice" || !slices.Equal(ground.Values, []string{"done_when", "regression", "rule"}) ||
+		len(ground.When) != 1 || !slices.Equal(ground.When["severity"], []string{"blocking"}) {
+		t.Errorf("unexpected ground declaration: %+v", ground)
+	}
+	body := strings.Join(strings.Fields(reviewer.Body), " ")
+	const exclusion = "A failure that needs two independent faults, or a race with the maintainer, is not a finding of any severity"
+	if !strings.Contains(body, exclusion) {
+		t.Error("reviewer body omits the two-faults or maintainer-race exclusion")
+	}
+}
+
+func loadRole(t *testing.T, name string) *Template {
+	t.Helper()
+	role, err := Load(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return role
+}
+
+func TestParseRefuses(t *testing.T) {
+	const common = "+++\n+++\nShared instructions.\n"
+	const header = "role = \"example\"\naccess = \"write\"\n"
+	const line = "[[result]]\nname = \"summary\"\ntype = \"Line\"\n"
+	const choice = "[[result]]\nname = \"status\"\ntype = \"Choice\"\nvalues = [\"done\"]\n"
+	const file = "[[result]]\nname = \"report\"\ntype = \"File\"\nfile = \"report.md\"\n"
+	const group = "[[group.detail]]\nname = \"body\"\ntype = \"Prose\"\n"
+	wrap := func(front string) []byte { return []byte("+++\n" + front + "+++\nRole instructions.\n") }
+
+	good := header + choice + line + "max = 100\nlist = 5\nmin = 1\nwhen = {status = [\"done\"]}\n" + file
+	if _, err := Parse("example", []byte(common), wrap(good)); err != nil {
+		t.Fatalf("valid declaration refused: %v", err)
+	}
+	cases := []struct {
+		name    string
+		role    string
+		shared  string
+		message string
+	}{
+		{"unknown key", header + "unknown = true\n" + line, common, "unknown key"},
+		{"unknown entry key", header + line + "unknown = true\n", common, "unknown key"},
+		{"unknown limit", header + "[limits]\nunknown = 1\n" + line, common, "unknown key"},
+		{"unknown type", header + strings.Replace(line, "Line", "Text", 1), common, "unknown type"},
+		{"unknown group", header + "[[result]]\nname = \"detail\"\ngroup = \"missing\"\n", common, "unknown group"},
+		{"values on Line", header + line + "values = []\n", common, "only Choice accepts values"},
+		{"Choice without values", header + strings.Split(choice, "values")[0], common, "values are required for Choice"},
+		{"file on Line", header + line + "file = \"\"\n", common, "only File accepts file"},
+		{"File without file", header + strings.Split(file, "file =")[0], common, "a name in the output folder is required for File"},
+		{"duplicate file", header + file + strings.Replace(file, "name = \"report\"", "name = \"another\"", 1), common, "duplicate file"},
+		{"list on File", header + file + "list = 1\n", common, "list is not allowed on File"},
+		{"max exceeds cap", header + line + "max = 121\n", common, "max must be between"},
+		{"when names absent sibling", header + line + "when = {status = [\"done\"]}\n", common, "sibling Choice"},
+		{"when names Line", header + line + choice + "when = {summary = [\"done\"]}\n", common, "sibling Choice"},
+		{"when names absent value", header + choice + line + "when = {status = [\"missing\"]}\n", common, "is not in Choice"},
+		{"paths on read role", strings.Replace(header, "write", "read", 1) + "paths = []\n" + line, common, "cannot declare paths"},
+		{"web on independent role", header + "web = true\ndiffer_from_author = true\n" + line, common, "requires web to be false"},
+		{"role mismatch", strings.Replace(header, "example", "different", 1) + line, common, "match the file name"},
+		{"duplicate group", header + line + group, string(wrap(group)), "also declared in common.md"},
+		{"minimum exceeds list", header + line + "list = 2\nmin = 3\n", common, "min requires a list"},
+		{"minimum without list", header + line + "min = 0\n", common, "min requires a list"},
+		{"common role key", header + line, string(wrap(header)), "unknown key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse("example", []byte(tc.shared), wrap(tc.role))
+			if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("want %q, got %v", tc.message, err)
+			}
+		})
+	}
+}
+
+func TestParseRoleSettings(t *testing.T) {
+	reviewer := loadRole(t, "reviewer")
+	if reviewer.Access != agent.ReadOnly || reviewer.Web || !reviewer.DifferFromAuthor {
+		t.Errorf("unexpected reviewer access: %s, web %t, independence %t", reviewer.Access, reviewer.Web, reviewer.DifferFromAuthor)
+	}
+	implementer := loadRole(t, "implementer")
+	if implementer.Access != agent.Write || !implementer.Web || implementer.DifferFromAuthor {
+		t.Errorf("unexpected implementer access: %s, web %t, independence %t", implementer.Access, implementer.Web, implementer.DifferFromAuthor)
+	}
+	want := Limits{TurnRuntime: 30 * time.Minute, HandoverRuntime: 5 * time.Minute, Compactions: 2, Rounds: 3}
+	if implementer.Limits != want {
+		t.Errorf("implementer limits = %+v, want %+v", implementer.Limits, want)
+	}
+}

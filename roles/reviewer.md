@@ -115,6 +115,15 @@ ground. Anything else is a `nit`. A failure that needs two independent faults,
 or a race with the maintainer, is not a finding of any severity: rare failures
 ship, and one that then occurs is a bug in its own issue.
 
+For a rare failure, a step the operator takes is a valid answer: if a volume
+is lost, the operator restores it from backup, and what changed since is lost.
+A requirement that forces heavy machinery to meet such a case is questioned
+before anything is designed to meet it. A change that leaves such a failure
+to an operator step therefore has no finding for it. When the issue or a
+design requires machinery of that kind, return `design` and say what the
+requirement costs and what relaxing it would give, instead of asking for the
+machinery.
+
 ## Report everything in one pass
 
 Each round of review costs a fix and another review, so a first review reports

@@ -24,6 +24,8 @@ func validGround(g string) bool {
 // the result. A blocking finding must name a ground, and a carried finding must
 // be a blocking one of the earlier review. A review may carry at most limit
 // follow-ups. Nits are never refused.
+// Deliberate duplication: join with roles.reviewerProblems and its template
+// checks when kindling loads its reviewer from roles/ (#214).
 func refusals(findings []Finding, earlier *Review, limit int) []string {
 	var problems []string
 	if n := len(followUpDrafts(findings)); n > limit {

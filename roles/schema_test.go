@@ -1,0 +1,277 @@
+package roles
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+type schemaNode struct {
+	Type                 json.RawMessage
+	Properties           json.RawMessage
+	Required             []string
+	AdditionalProperties *bool
+	AnyOf                []json.RawMessage
+	Items                json.RawMessage
+	MaxItems             *int
+	MinItems             *int
+	Minimum              *int
+	MaxLength            json.RawMessage
+	Enum                 []any
+	Description          string
+}
+
+func readSchema(t *testing.T, data json.RawMessage) schemaNode {
+	t.Helper()
+	var node schemaNode
+	if err := json.Unmarshal(data, &node); err != nil {
+		t.Fatal(err)
+	}
+	return node
+}
+
+func orderedProperties(t *testing.T, data json.RawMessage) ([]string, map[string]json.RawMessage) {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(data))
+	open, err := d.Token()
+	if err != nil || open != json.Delim('{') {
+		t.Fatalf("expected properties object, got %s (%v)", data, err)
+	}
+	keys := make([]string, 0)
+	properties := make(map[string]json.RawMessage)
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		name := key.(string)
+		keys = append(keys, name)
+		properties[name] = value
+	}
+	return keys, properties
+}
+
+func TestEveryTemplateLoads(t *testing.T) {
+	names := Names()
+	if !slices.IsSorted(names) || !slices.Contains(names, "reviewer") ||
+		!slices.Contains(names, "implementer") || slices.Contains(names, "common") {
+		t.Fatalf("unexpected role names %v", names)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			schema := loadRole(t, name).Schema()
+			if string(readSchema(t, schema).Type) != `"object"` {
+				t.Fatal("root schema is not an object")
+			}
+			checkStrictSchema(t, schema)
+		})
+	}
+}
+
+func checkStrictSchema(t *testing.T, data json.RawMessage) {
+	t.Helper()
+	node := readSchema(t, data)
+	if node.MaxLength != nil {
+		t.Errorf("maxLength is not supported: %s", data)
+	}
+	if string(node.Type) == `"object"` {
+		keys, properties := orderedProperties(t, node.Properties)
+		if node.AdditionalProperties == nil || *node.AdditionalProperties || node.Required == nil ||
+			!slices.Equal(keys, node.Required) || len(keys) != len(properties) {
+			t.Errorf("object does not require exactly its properties: %s", data)
+		}
+		for _, name := range keys {
+			checkStrictSchema(t, properties[name])
+		}
+	}
+	for _, variant := range node.AnyOf {
+		checkStrictSchema(t, variant)
+	}
+	if node.Items != nil {
+		checkStrictSchema(t, node.Items)
+	}
+}
+
+func TestSchemaFollowsDeclaration(t *testing.T) {
+	for _, name := range Names() {
+		t.Run(name, func(t *testing.T) {
+			role := loadRole(t, name)
+			checkDeclaredObject(t, role, role.Result, readSchema(t, role.Schema()))
+		})
+	}
+}
+
+func checkDeclaredObject(t *testing.T, role *Template, entries []Entry, object schemaNode) {
+	t.Helper()
+	keys, properties := orderedProperties(t, object.Properties)
+	var declared []string
+	for _, entry := range entries {
+		if entry.Type == "File" {
+			continue
+		}
+		declared = append(declared, entry.Name)
+		t.Run(entry.Name, func(t *testing.T) {
+			node := readSchema(t, properties[entry.Name])
+			if !strings.Contains(node.Description, entry.Doc) {
+				t.Errorf("description %q omits %q", node.Description, entry.Doc)
+			}
+			if cap := entry.Cap(); cap != 0 && !strings.Contains(strings.ReplaceAll(node.Description, ",", ""), strconv.Itoa(cap)) {
+				t.Errorf("description %q omits cap %d", node.Description, cap)
+			}
+
+			wantType := "object"
+			switch entry.Type {
+			case "Line", "Prose", "Choice":
+				wantType = "string"
+			case "Issue reference":
+				wantType = "integer"
+			}
+			nullable := entry.Optional || entry.When != nil
+			if entry.List > 0 {
+				requireSchemaType(t, node, "array", nullable)
+				if node.MaxItems == nil || *node.MaxItems != entry.List || node.MinItems == nil || *node.MinItems != entry.Min {
+					t.Errorf("array bounds do not match declaration: %s", properties[entry.Name])
+				}
+				node = readSchema(t, node.Items)
+				requireSchemaType(t, node, wantType, false)
+			} else if wantType == "object" && nullable {
+				if node.Type != nil || len(node.AnyOf) != 2 {
+					t.Fatalf("expected object and null alternatives: %s", properties[entry.Name])
+				}
+				requireSchemaType(t, readSchema(t, node.AnyOf[1]), "null", false)
+				node = readSchema(t, node.AnyOf[0])
+				requireSchemaType(t, node, "object", false)
+			} else {
+				requireSchemaType(t, node, wantType, nullable)
+			}
+
+			switch entry.Type {
+			case "Choice":
+				var expected []any
+				for _, value := range entry.Values {
+					expected = append(expected, value)
+				}
+				if nullable && entry.List == 0 {
+					expected = append(expected, nil)
+				}
+				if !slices.Equal(node.Enum, expected) {
+					t.Errorf("enum = %v, want %v", node.Enum, expected)
+				}
+			case "Issue reference":
+				if node.Minimum == nil || *node.Minimum != 1 {
+					t.Error("issue reference has no positive minimum")
+				}
+			case "Location":
+				checkBuiltInObject(t, node, []string{"path", "line"}, []string{"string", "integer"})
+			case "Commit message":
+				checkBuiltInObject(t, node, []string{"subject", "body"}, []string{"string", "string"})
+			}
+			if entry.Group != "" {
+				checkDeclaredObject(t, role, role.groups[entry.Group], node)
+			}
+		})
+	}
+	if !slices.Equal(keys, declared) {
+		t.Errorf("property order = %v, want %v", keys, declared)
+	}
+}
+
+func requireSchemaType(t *testing.T, node schemaNode, kind string, nullable bool) {
+	t.Helper()
+	if nullable {
+		var types []string
+		if err := json.Unmarshal(node.Type, &types); err != nil || !slices.Equal(types, []string{kind, "null"}) {
+			t.Errorf("type = %s, want %q or null", node.Type, kind)
+		}
+	} else if string(node.Type) != strconv.Quote(kind) || len(node.AnyOf) != 0 {
+		t.Errorf("type = %s, want %q", node.Type, kind)
+	}
+}
+
+func checkBuiltInObject(t *testing.T, node schemaNode, names, kinds []string) {
+	t.Helper()
+	keys, properties := orderedProperties(t, node.Properties)
+	if !slices.Equal(keys, names) {
+		t.Errorf("keys = %v, want %v", keys, names)
+	}
+	for i, name := range names {
+		field := readSchema(t, properties[name])
+		requireSchemaType(t, field, kinds[i], false)
+		if kinds[i] == "integer" && (field.Minimum == nil || *field.Minimum != 1) {
+			t.Errorf("%s has no positive minimum", name)
+		}
+	}
+}
+
+func TestDerivedFromTemplateText(t *testing.T) {
+	common, err := templates.ReadFile("common.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := templates.ReadFile("reviewer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := strings.NewReplacer(
+		"list = 30", "list = 2",
+		`values = ["approve", "changes", "design"]`, `values = ["approve", "changes", "design", "defer"]`,
+		"max = 2000", "max = 100",
+	).Replace(string(original))
+	role, err := Parse("reviewer", common, []byte(modified))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, properties := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+	findings := readSchema(t, properties["findings"])
+	if findings.MaxItems == nil || *findings.MaxItems != 2 {
+		t.Errorf("schema ignored the new findings bound: %s", properties["findings"])
+	}
+	if !strings.Contains(readSchema(t, properties["summary"]).Description, "At most 100 characters") {
+		t.Error("schema ignored the new summary cap")
+	}
+
+	result := reviewResult("defer", nit, nit, nit)
+	if err := loadRole(t, "reviewer").Validate([]byte(reviewResult("approve", nit, nit, nit)), Context{}); err != nil {
+		t.Fatalf("unmodified template should accept three findings: %v", err)
+	}
+	assertProblems(t, role.Validate([]byte(result), Context{}), "findings")
+	result = reviewResult("defer", nit, nit)
+	assertProblems(t, loadRole(t, "reviewer").Validate([]byte(result), Context{}), "verdict")
+	if err := role.Validate([]byte(result), Context{}); err != nil {
+		t.Errorf("modified template rejected the new verdict: %v", err)
+	}
+}
+
+func TestFileDeclaration(t *testing.T) {
+	role, err := Parse("example", []byte("+++\n+++\n"), []byte(`+++
+role = "example"
+access = "read"
+[[result]]
+name = "report"
+type = "File"
+file = "report.md"
+doc = "The report."
++++
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := role.Files()
+	if len(files) != 1 || files[0].File != "report.md" || files[0].Cap() != 30000 {
+		t.Errorf("unexpected files: %+v", files)
+	}
+	keys, _ := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+	if len(keys) > 0 {
+		t.Errorf("file is represented in the schema: %v", keys)
+	}
+	if err := role.Validate([]byte(`{}`), Context{}); err != nil {
+		t.Errorf("validation requires a file property: %v", err)
+	}
+}

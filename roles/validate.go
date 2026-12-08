@@ -1,0 +1,197 @@
+package roles
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Context supplies facts from the brief needed to check a role's result.
+type Context struct {
+	LaterRound      bool
+	EarlierBlocking []int
+}
+
+// Problem reports an invalid value at its path in the result.
+type Problem struct {
+	Path    string
+	Message string
+}
+
+// Invalid collects the problems for a result repair.
+type Invalid struct {
+	Problems []Problem
+}
+
+func (e *Invalid) Error() string {
+	lines := make([]string, 0, len(e.Problems))
+	for _, problem := range e.Problems {
+		lines = append(lines, problem.Path+": "+problem.Message)
+	}
+	return strings.Join(lines, "\n")
+}
+
+type document = map[string]any
+
+var roleRules = map[string]func(document, Context) []Problem{
+	"reviewer": reviewerProblems,
+}
+
+// Validate checks the document's shape, conditional fields, and role rules.
+func (t *Template) Validate(result []byte, c Context) error {
+	decoder := json.NewDecoder(bytes.NewReader(result))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return &Invalid{Problems: []Problem{{"$", err.Error()}}}
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return &Invalid{Problems: []Problem{{"$", "expected exactly one JSON document"}}}
+	}
+	doc, ok := value.(document)
+	if !ok {
+		return &Invalid{Problems: []Problem{{"$", "expected an object"}}}
+	}
+
+	var invalid Invalid
+	t.validateObject(t.Result, doc, "", &invalid)
+	if rules := roleRules[t.Role]; rules != nil {
+		invalid.Problems = append(invalid.Problems, rules(doc, c)...)
+	}
+	if len(invalid.Problems) != 0 {
+		return &invalid
+	}
+	return nil
+}
+
+func (t *Template) validateObject(entries []Entry, doc document, parent string, invalid *Invalid) {
+	properties := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Type == fileType {
+			continue
+		}
+		properties[entry.Name] = true
+		path := propertyPath(parent, entry.Name)
+		value, exists := doc[entry.Name]
+		if !exists {
+			invalid.Problems = append(invalid.Problems, Problem{path, "required property is missing"})
+			continue
+		}
+
+		active := true
+		for name, allowed := range entry.When {
+			actual, ok := doc[name].(string)
+			if !ok || !slices.Contains(allowed, actual) {
+				active = false
+				break
+			}
+		}
+		switch {
+		case value == nil:
+			if active && !entry.Optional {
+				invalid.Problems = append(invalid.Problems, Problem{path, "must be non-null"})
+			}
+		case entry.List > 0:
+			t.validateList(entry, value, path, invalid)
+		default:
+			t.validateValue(entry, value, path, invalid)
+		}
+		if value != nil && !active {
+			invalid.Problems = append(invalid.Problems, Problem{path, "must be null when its condition does not hold"})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(doc)) {
+		if !properties[name] {
+			invalid.Problems = append(invalid.Problems, Problem{propertyPath(parent, name), "unknown property"})
+		}
+	}
+}
+
+func propertyPath(parent, name string) string {
+	if parent == "" {
+		return name
+	}
+	return parent + "." + name
+}
+
+func (t *Template) validateList(e Entry, value any, path string, invalid *Invalid) {
+	items, ok := value.([]any)
+	if !ok {
+		invalid.Problems = append(invalid.Problems, Problem{path, "expected an array"})
+		return
+	}
+	if len(items) < e.Min || len(items) > e.List {
+		message := fmt.Sprintf("expected between %d and %d items, got %d", e.Min, e.List, len(items))
+		invalid.Problems = append(invalid.Problems, Problem{path, message})
+	}
+	for i, item := range items {
+		t.validateValue(e, item, fmt.Sprintf("%s[%d]", path, i), invalid)
+	}
+}
+
+func (t *Template) validateValue(e Entry, value any, path string, invalid *Invalid) {
+	var message string
+	switch e.kind() {
+	case jsonString:
+		text, ok := value.(string)
+		if !ok {
+			message = "expected a string"
+		} else if e.Type == choiceType && !slices.Contains(e.Values, text) {
+			message = fmt.Sprintf("expected one of %q", e.Values)
+		}
+	case jsonInteger:
+		number, ok := value.(json.Number)
+		// The decoder already checked JSON number syntax. Check the spelling
+		// without rounding or imposing an upper bound absent from the schema.
+		if !ok || number[0] == '-' || number == "0" || strings.ContainsAny(string(number), ".eE") {
+			message = "expected an integer of at least 1"
+		}
+	case jsonObject:
+		if doc, ok := value.(document); ok {
+			t.validateObject(t.fields(e), doc, path, invalid)
+		} else {
+			message = "expected an object"
+		}
+	}
+	if message != "" {
+		invalid.Problems = append(invalid.Problems, Problem{path, message})
+	}
+}
+
+// Deliberate duplication: join with refusals in kindling/internal/control/review.go
+// when kindling loads its reviewer from roles/ (#214).
+func reviewerProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	blocking := false
+	findings, _ := doc["findings"].([]any)
+	for i, item := range findings {
+		finding, ok := item.(document)
+		if !ok {
+			continue
+		}
+		if finding["severity"] == "blocking" {
+			blocking = true
+		}
+		if origin, ok := finding["origin"].(string); ok && !c.LaterRound && origin != "new" {
+			path := fmt.Sprintf("findings[%d].origin", i)
+			problems = append(problems, Problem{path, "first review findings must be new"})
+		}
+		if carries, ok := finding["carries"].(string); ok && c.LaterRound {
+			number, err := strconv.Atoi(carries)
+			if err != nil || number <= 0 || strings.TrimLeft(carries, "0123456789") != "" || !slices.Contains(c.EarlierBlocking, number) {
+				path := fmt.Sprintf("findings[%d].carries", i)
+				problems = append(problems, Problem{path, "must name a blocking finding from the earlier review"})
+			}
+		}
+	}
+	if verdict := doc["verdict"]; (verdict == "changes" || verdict == "design") && !blocking {
+		problems = append(problems, Problem{"verdict", "changes and design require a blocking finding"})
+	}
+	return problems
+}
