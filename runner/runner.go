@@ -12,14 +12,17 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
-	syncInterval = 5 * time.Second
-	syncTimeout  = 10 * time.Second
-	maxBackoff   = time.Minute
+	syncInterval   = 5 * time.Second
+	syncTimeout    = 10 * time.Second
+	maxBackoff     = time.Minute
+	attemptTimeout = time.Minute
 )
 
 // Config supplies the API client, local capacity and signed-in harnesses.
@@ -36,13 +39,16 @@ type Config struct {
 
 // Runner holds leases and pending results for the lifetime of one process.
 type Runner struct {
-	cfg Config
+	cfg          Config
+	execute      func(context.Context, *apiv1.Lease) *apiv1.AttemptResult
+	runtimeLimit time.Duration
 
-	mu       sync.Mutex
-	attempts map[string]*attempt
-	waiting  []*attempt
-	held     map[string]int
-	running  sync.WaitGroup
+	mu           sync.Mutex
+	attempts     map[string]*attempt
+	waiting      []*attempt
+	held         map[string]int
+	running      sync.WaitGroup
+	resultOffset int
 }
 
 type attempt struct {
@@ -52,14 +58,15 @@ type attempt struct {
 	result   *apiv1.AttemptResult
 }
 
-// New creates a runner with no held leases.
+// New creates a runner with no held leases. Execution capacity stays at zero
+// until there is a launcher that enforces the attempt's access boundary.
 func New(cfg Config) *Runner {
 	cfg.Labels = append(slices.Clone(cfg.Labels), slices.Collect(maps.Keys(cfg.Harnesses))...)
 	slices.Sort(cfg.Labels)
 	cfg.Labels = slices.Compact(cfg.Labels)
 	cfg.Slots = maps.Clone(cfg.Slots)
 	cfg.Harnesses = maps.Clone(cfg.Harnesses)
-	return &Runner{cfg: cfg, attempts: make(map[string]*attempt), held: make(map[string]int)}
+	return &Runner{cfg: cfg, runtimeLimit: attemptTimeout, attempts: make(map[string]*attempt), held: make(map[string]int)}
 }
 
 // Run syncs until ctx is cancelled, then waits for its child processes to exit.
@@ -110,7 +117,10 @@ func (r *Runner) request() *apiv1.SyncRequest {
 
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
-		free[slot] = total - r.held[slot]
+		free[slot] = 0
+		if r.execute != nil {
+			free[slot] = total - r.held[slot]
+		}
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.cfg.Labels}
 	for _, a := range r.waiting {
@@ -126,10 +136,41 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	for _, id := range slices.Sorted(maps.Keys(r.attempts)) {
 		a := r.attempts[id]
 		req.Attempts = append(req.Attempts, &apiv1.AttemptReport{
-			AttemptId: id, Generation: a.lease.GetGeneration(), Result: a.result,
+			AttemptId: id, Generation: a.lease.GetGeneration(),
 		})
 	}
+	r.addResults(req)
 	return req
+}
+
+// Running and ended leases both get an identity report first. Results share
+// the remaining space and rotate so an unacknowledged result cannot monopolize
+// it. A result that needs more space stays in memory for keyed uploads.
+func (r *Runner) addResults(req *apiv1.SyncRequest) {
+	var pending []*apiv1.AttemptReport
+	for _, report := range req.Attempts {
+		if r.attempts[report.AttemptId].result != nil {
+			pending = append(pending, report)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	remaining := apitransport.MaxMessageSize - proto.Size(req)
+	start := r.resultOffset % len(pending)
+	r.resultOffset = (start + 1) % len(pending)
+	for i := range pending {
+		report := pending[(start+i)%len(pending)]
+		wrapped := &apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{report}}
+		base := proto.Size(wrapped)
+		report.Result = r.attempts[report.AttemptId].result
+		extra := proto.Size(wrapped) - base
+		if extra > remaining {
+			report.Result = nil
+		} else {
+			remaining -= extra
+		}
+	}
 }
 
 func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) {
@@ -181,6 +222,10 @@ func (r *Runner) startWaiting(ctx context.Context) {
 		if a.result != nil {
 			continue
 		}
+		if r.execute == nil {
+			a.result = &apiv1.AttemptResult{Outcome: string(measures.OutcomeFailed)}
+			continue
+		}
 		if !r.fits(a.lease.GetSlots()) {
 			waiting = append(waiting, a)
 			continue
@@ -189,13 +234,32 @@ func (r *Runner) startWaiting(ctx context.Context) {
 		for slot, count := range a.lease.GetSlots() {
 			r.held[slot] += int(count)
 		}
-		attemptCtx, cancel := context.WithCancel(ctx)
+		attemptCtx, cancel := context.WithTimeout(ctx, r.runtimeLimit)
 		a.cancel = cancel
 		r.running.Add(1)
 		go r.runAttempt(ctx, attemptCtx, a)
 	}
 	clear(r.waiting[len(waiting):])
 	r.waiting = waiting
+}
+
+func (r *Runner) runAttempt(ctx, attemptCtx context.Context, a *attempt) {
+	defer r.running.Done()
+	result := r.execute(attemptCtx, a.lease)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if attemptCtx.Err() != nil {
+		result.Outcome = string(measures.OutcomeStopped)
+		result.UsageFinal = false
+	}
+	a.cancel()
+	a.cancel = nil
+	a.result = result
+	for slot, count := range a.lease.GetSlots() {
+		r.held[slot] -= int(count)
+	}
+	r.startWaiting(ctx)
 }
 
 func (r *Runner) fits(slots map[string]int32) bool {

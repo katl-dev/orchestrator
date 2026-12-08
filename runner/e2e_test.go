@@ -49,6 +49,12 @@ func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness ag
 	}
 }
 
+func testRunner(cfg Config) *Runner {
+	r := New(cfg)
+	r.execute = r.executeTestAttempt
+	return r
+}
+
 type gatedHarness struct {
 	agent.Harness
 	started chan struct{}
@@ -226,7 +232,7 @@ func observeWorkItem(t *testing.T, store *controlplane.Store, key controlplane.K
 
 func assertFakeResult(t *testing.T, record controlplane.AttemptRecord) {
 	t.Helper()
-	if record.Outcome != measures.OutcomeDone || record.UsageSequence != 1 ||
+	if record.Outcome != measures.OutcomeDone || record.UsageSequence != 1 || !record.UsageFinal ||
 		record.Usage["model-a"] != (agent.Tokens{Input: 13, Output: 11, CacheRead: 10, CacheWriteShort: 14}) ||
 		record.Usage["model-b"] != (agent.Tokens{Input: 4, Output: 1, CacheRead: 6, CacheWriteShort: 2}) ||
 		string(record.Result) != `{"status":"done"}` {
@@ -240,7 +246,7 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 
 	t.Run("result returns within grace", func(t *testing.T) {
 		sys := startLeaseSystem(t)
-		a := New(runnerConfig(t, sys.client, "a-token", harness))
+		a := testRunner(runnerConfig(t, sys.client, "a-token", harness))
 		sys.want(t, key)
 		syncOnce(t, a)
 		waitForAttempts(t, a)
@@ -266,9 +272,9 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 	t.Run("expiry reschedules and fences late result", func(t *testing.T) {
 		sys := startLeaseSystem(t)
 		reconciled := observeWorkItem(t, sys.store, key)
-		a := New(runnerConfig(t, sys.client, "a-token", harness))
+		a := testRunner(runnerConfig(t, sys.client, "a-token", harness))
 		gate, release := gateDecode(t, harness)
-		b := New(runnerConfig(t, sys.client, "b-token", gate))
+		b := testRunner(runnerConfig(t, sys.client, "b-token", gate))
 
 		sys.want(t, key)
 		syncOnce(t, a)
@@ -307,4 +313,33 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 			t.Fatalf("replacement was not renewed by its runner: %+v", record)
 		}
 	})
+}
+
+func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
+	sys := startLeaseSystem(t)
+	harness := stallWithInheritedStdout(t)
+	r := testRunner(runnerConfig(t, sys.client, "a-token", harness))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	syncOnce(t, r)
+	waitFor(t, harness.started)
+	id := onlyReport(t, r).GetAttemptId()
+
+	sys.reconcile(t, "a", 5*time.Minute+time.Second)
+	sys.check(t, id, measures.StateExpired)
+	syncOnce(t, r)
+	waitForAttempts(t, r)
+
+	report := onlyReport(t, r).GetResult()
+	if report.GetOutcome() != "stopped" || report.GetUsageFinal() || report.GetUsage()["model-a"].GetInput() != 7 {
+		t.Fatalf("interrupted result = %v, want stopped with partial usage", report)
+	}
+	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 {
+		t.Fatalf("slots after stop = %v, want agent:1", slots)
+	}
+	syncOnce(t, r)
+	stored := sys.check(t, id, measures.StateSettled)
+	if stored.Settlement != measures.SettlementFenced || stored.Outcome != measures.OutcomeStopped ||
+		stored.UsageFinal || stored.Usage["model-a"].Input != 7 {
+		t.Fatalf("late stopped result = %+v, want fenced with partial usage", stored)
+	}
 }

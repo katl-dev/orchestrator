@@ -44,6 +44,9 @@ func ParseProfile(s string) (Profile, error) {
 func (p Profile) String() string { return p.Harness + "/" + p.Model + "/" + p.Effort }
 
 // ModelAlias is the key of the model table: "harness/model".
+//
+// Deliberate duplication: agent/profile.go defines the key for the top-level
+// Profile. Share that method once kindling uses agent.Profile directly.
 func (p Profile) ModelAlias() string { return p.Harness + "/" + p.Model }
 
 // Spec is everything an attempt needs. It carries no harness-specific field.

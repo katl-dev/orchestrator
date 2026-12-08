@@ -247,7 +247,7 @@ func transitionAttempt(ctx context.Context, tx *sql.Tx, record *AttemptRecord, s
 // GrantAttempt creates an open attempt and assigns its generation atomically.
 // The caller checks whether a previous reconcile already granted the lease.
 func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, error) {
-	return s.grantAttempt(ctx, grant, time.Now())
+	return s.grantAttempt(ctx, grant, time.Now(), nil)
 }
 
 func validateGrant(grant Grant) error {
@@ -257,7 +257,7 @@ func validateGrant(grant Grant) error {
 	return nil
 }
 
-func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time) (AttemptRecord, error) {
+func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, admit func(AttemptRecord) bool) (AttemptRecord, error) {
 	if err := validateGrant(grant); err != nil {
 		return AttemptRecord{}, err
 	}
@@ -278,6 +278,10 @@ func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time) (At
 	record := AttemptRecord{
 		Grant: grant, ID: id, Generation: generation + 1,
 		State: measures.StateOpen, Granted: at.UTC(),
+	}
+	// Admission sees the actual ID and generation before a grant can commit.
+	if admit != nil && !admit(record) {
+		return AttemptRecord{}, nil
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -591,11 +595,15 @@ func (s *Store) openAttempts(ctx context.Context, runner string) ([]AttemptRecor
 	return records, rows.Err()
 }
 
-func (s *Store) itemBusy(ctx context.Context, workItem string) (bool, error) {
-	var busy bool
+func (s *Store) busyAttemptPhase(ctx context.Context, workItem string) (measures.State, error) {
+	var phase measures.State
 	err := s.db.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM attempts
-			WHERE json_extract(data, '$.work_item') = ? AND phase IN ('open', 'ended'))
-	`, workItem).Scan(&busy)
-	return busy, err
+		SELECT phase FROM attempts
+		WHERE json_extract(data, '$.work_item') = ? AND phase IN ('open', 'ended')
+		ORDER BY phase = 'ended' DESC LIMIT 1
+	`, workItem).Scan(&phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return phase, err
 }

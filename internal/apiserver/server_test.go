@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -126,7 +128,8 @@ func TestPing(t *testing.T) {
 	})
 }
 
-func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
+func testSyncStore(t *testing.T) *controlplane.Store {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "store.db")
 	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
 		t.Fatal(err)
@@ -136,6 +139,11 @@ func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
+	store := testSyncStore(t)
 	var active atomic.Pointer[controlplane.Leases]
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"a": "a-token", "b": "b-token",
@@ -172,5 +180,99 @@ func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
 		if err != nil || resource.Phase != "healthy" || !strings.Contains(string(resource.Data), `"build":"build-`+runner+`"`) {
 			t.Fatalf("runner %s = %+v, error = %v", runner, resource, err)
 		}
+	}
+}
+
+func syncWithLeases(t *testing.T, leases *controlplane.Leases) func(*apiv1.SyncRequest) *apiv1.SyncResponse {
+	t.Helper()
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token"},
+		func() error { return nil }, func() *controlplane.Leases { return leases })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	return func(request *apiv1.SyncRequest) *apiv1.SyncResponse {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer a-token")
+		reply, err := client.Sync(auth, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+}
+
+func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	brief := strings.Repeat("x", 300<<10)
+	for i := range 4 {
+		if err := leases.Want(controlplane.Job{
+			Grant: controlplane.Grant{WorkItem: strconv.Itoa(i), Role: "author"},
+			Brief: brief,
+			Slots: map[string]int{"agent": 1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	request := &apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 4}}
+	first := sync(request).GetGranted()
+	if len(first) != 3 {
+		t.Fatalf("first reply granted %d leases, want 3", len(first))
+	}
+	second := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 1}}).GetGranted()
+	if len(second) != 1 || second[0].GetWorkItem() != "3" || second[0].GetGeneration() != 1 || second[0].GetBrief() != brief {
+		t.Fatalf("remaining work was not delivered as a first grant: %d leases", len(second))
+	}
+	attempt, err := store.Attempt(t.Context(), second[0].GetAttemptId())
+	if err != nil || attempt.Generation != 1 || attempt.WorkItem != "3" {
+		t.Fatalf("persisted remaining attempt = %+v, error = %v", attempt, err)
+	}
+}
+
+func TestSyncIgnoresInvalidResultsAndRenewsOtherLeases(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	for _, item := range []string{"a", "b", "c"} {
+		if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: item, Role: "author"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	granted := sync(&apiv1.SyncRequest{}).GetGranted()
+	if len(granted) != 3 {
+		t.Fatalf("granted %d leases, want 3", len(granted))
+	}
+	request := &apiv1.SyncRequest{}
+	for i, result := range []*apiv1.AttemptResult{
+		{Outcome: "invented", Body: []byte(`{}`)},
+		{Outcome: "done", Body: []byte(`{`)},
+		nil,
+	} {
+		request.Attempts = append(request.Attempts, &apiv1.AttemptReport{
+			AttemptId: granted[i].GetAttemptId(), Generation: granted[i].GetGeneration(), Result: result,
+		})
+	}
+
+	reply := sync(request)
+	if len(reply.GetAcknowledged()) != 0 {
+		t.Fatalf("invalid results were acknowledged: %v", reply.GetAcknowledged())
+	}
+	for _, lease := range granted {
+		record, err := store.Attempt(t.Context(), lease.GetAttemptId())
+		if err != nil || record.State != measures.StateOpen || record.Outcome != "" || len(record.Result) != 0 || record.Renewed.IsZero() {
+			t.Fatalf("attempt %q did not remain open and renew: %+v, %v", lease.GetWorkItem(), record, err)
+		}
+	}
+
+	request.Attempts[0].Result = &apiv1.AttemptResult{Outcome: "done", Body: []byte(`{}`), UsageFinal: true, UsageSequence: 1}
+	sync(request)
+	record, err := store.Attempt(t.Context(), granted[0].GetAttemptId())
+	if err != nil || record.State != measures.StateEnded || !record.UsageFinal {
+		t.Fatalf("corrected final result = %+v, error = %v", record, err)
 	}
 }

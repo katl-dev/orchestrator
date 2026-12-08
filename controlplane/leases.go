@@ -41,6 +41,9 @@ type SyncReport struct {
 	FreeSlots   map[string]int
 	BuildQueued bool
 	Attempts    []AttemptReport
+	// AdmitGrant may reserve space for a candidate in the encoded reply.
+	// The answer includes every report decision and previously admitted grant.
+	AdmitGrant func(SyncAnswer, LeaseGrant) bool
 }
 
 // AttemptReport identifies a held lease and optionally carries its result.
@@ -119,6 +122,13 @@ func (l *Leases) Want(job Job) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	phase, err := l.store.busyAttemptPhase(context.Background(), job.WorkItem)
+	if err != nil {
+		return err
+	}
+	if phase == measures.StateEnded {
+		return nil
+	}
 	l.demand[job.WorkItem] = job
 	return nil
 }
@@ -184,6 +194,11 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		if ended.State == measures.StateSettled {
 			answer.Stop = append(answer.Stop, report.ID)
 			answer.Acknowledged = append(answer.Acknowledged, report.ID)
+		} else {
+			// Demand repeated during the open lease can replace an expired
+			// attempt. A current result consumes it and leaves the next
+			// scheduling decision to the WorkItem controller.
+			delete(l.demand, record.WorkItem)
 		}
 		return nil
 	}
@@ -225,11 +240,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		// Sync holds the lease mutex across this read and grant. All dispatches
 		// use this path, so another grant cannot slip between the two.
-		busy, err := l.store.itemBusy(ctx, job.WorkItem)
+		phase, err := l.store.busyAttemptPhase(ctx, job.WorkItem)
 		if err != nil {
 			return err
 		}
-		if busy {
+		if phase != "" {
 			continue
 		}
 
@@ -238,9 +253,19 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		if job.P0 {
 			job.Grace = l.cfg.P0Grace
 		}
-		record, err := l.store.grantAttempt(ctx, job.Grant, now)
+		lease := LeaseGrant{
+			WorkItem: job.WorkItem, Role: job.Role, Profile: job.Profile,
+			Brief: job.Brief, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace,
+		}
+		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
+			lease.ID, lease.Generation = candidate.ID, candidate.Generation
+			return report.AdmitGrant == nil || report.AdmitGrant(*answer, lease)
+		})
 		if err != nil {
 			return err
+		}
+		if record.ID == "" {
+			continue
 		}
 		for slot, count := range job.Slots {
 			if count > 0 {
@@ -250,11 +275,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		// A retry can take new demand. This grant stays busy even if the
 		// answer is lost, and expires when the runner never reports it.
 		delete(l.demand, job.WorkItem)
-		answer.Granted = append(answer.Granted, LeaseGrant{
-			ID: record.ID, Generation: record.Generation, WorkItem: job.WorkItem,
-			Role: job.Role, Profile: job.Profile, Brief: job.Brief,
-			Slots: maps.Clone(job.Slots), TimeLeft: job.Grace,
-		})
+		answer.Granted = append(answer.Granted, lease)
 	}
 	return nil
 }

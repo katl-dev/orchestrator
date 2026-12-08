@@ -18,6 +18,9 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
+		// Deliberate duplication: runner/launcher_test.go also kills the
+		// child group on cancel. Share it if a production runner needs
+		// process-group supervision outside systemd.
 		// The group id is the child's pid because Setpgid made it the leader.
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err

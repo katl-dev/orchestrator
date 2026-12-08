@@ -262,10 +262,19 @@ func TestResultsWaitForSettlement(t *testing.T) {
 	}
 	checkAttempt(t, leases, lease.ID, measures.StateEnded)
 
+	wantJob(t, leases, job)
 	if _, err := leases.store.SettleApplied(t.Context(), lease.ID); err != nil {
 		t.Fatal(err)
 	}
-	requireStoppedAndAcknowledged(t, syncRunner(t, leases, "a", report), lease.ID)
+	answer = syncRunner(t, leases, "a", report)
+	requireStoppedAndAcknowledged(t, answer, lease.ID)
+	if len(answer.Granted) != 0 {
+		t.Fatalf("settlement dispatched stale demand: %+v", answer.Granted)
+	}
+	wantJob(t, leases, job)
+	if next := oneGrant(t, syncRunner(t, leases, "a", SyncReport{})); next.Generation != 2 {
+		t.Fatalf("fresh scheduling decision granted generation %d, want 2", next.Generation)
+	}
 }
 
 func TestReportAfterDeadlineIsFenced(t *testing.T) {

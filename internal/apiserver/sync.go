@@ -2,13 +2,16 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func (s apiService) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
@@ -40,6 +43,20 @@ func (s apiService) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.Sy
 			Result: decodeResult(attempt.GetResult()),
 		})
 	}
+	remaining := apitransport.MaxMessageSize
+	firstGrant := true
+	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant controlplane.LeaseGrant) bool {
+		if firstGrant {
+			remaining -= proto.Size(encodeAnswer(answer))
+			firstGrant = false
+		}
+		size := proto.Size(&apiv1.SyncResponse{Granted: []*apiv1.Lease{encodeLease(grant)}})
+		if size > remaining {
+			return false
+		}
+		remaining -= size
+		return true
+	}
 	answer, err := leases.Sync(ctx, caller.RunnerName, report)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -48,28 +65,44 @@ func (s apiService) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.Sy
 		return nil, status.Errorf(codes.Internal, "sync runner: %v", err)
 	}
 
+	return encodeAnswer(answer), nil
+}
+
+func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged}
 	for _, lease := range answer.Granted {
-		slots := make(map[string]int32, len(lease.Slots))
-		for name, count := range lease.Slots {
-			slots[name] = int32(count)
-		}
-		response.Granted = append(response.Granted, &apiv1.Lease{
-			AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
-			Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
-			TimeLeftMillis: lease.TimeLeft.Milliseconds(),
-		})
+		response.Granted = append(response.Granted, encodeLease(lease))
 	}
 	for _, renewal := range answer.Renewed {
 		response.Renewed = append(response.Renewed, &apiv1.Renewal{
 			AttemptId: renewal.ID, TimeLeftMillis: renewal.TimeLeft.Milliseconds(),
 		})
 	}
-	return response, nil
+	return response
+}
+
+func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
+	slots := make(map[string]int32, len(lease.Slots))
+	for name, count := range lease.Slots {
+		slots[name] = int32(count)
+	}
+	return &apiv1.Lease{
+		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
+		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
+		TimeLeftMillis: lease.TimeLeft.Milliseconds(),
+	}
 }
 
 func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	if result == nil {
+		return nil
+	}
+	outcome, body := measures.Outcome(result.GetOutcome()), result.GetBody()
+	sequence := result.GetUsageSequence()
+	if !outcome.Valid() || (len(body) != 0 && !json.Valid(body)) ||
+		sequence < 0 || (result.GetUsageFinal() && sequence == 0) {
+		// Treat this entry as a heartbeat. The runner can report a corrected
+		// result without delaying the rest of the batch.
 		return nil
 	}
 	usage := make(map[string]agent.Tokens, len(result.GetUsage()))
@@ -81,7 +114,7 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 		}
 	}
 	return &controlplane.AttemptResult{
-		Outcome: measures.Outcome(result.GetOutcome()), Need: result.GetNeed(), Verdict: result.GetVerdict(),
-		Usage: usage, UsageSequence: result.GetUsageSequence(), Body: result.GetBody(),
+		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
+		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body,
 	}
 }

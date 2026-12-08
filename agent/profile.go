@@ -29,6 +29,9 @@ func (p Profile) String() string {
 }
 
 // ModelAlias is the configuration key for the profile's model.
+//
+// Deliberate duplication: kindling/internal/agent defines the key for its own
+// Profile. Share this method once kindling uses agent.Profile directly.
 func (p Profile) ModelAlias() string {
 	return p.Harness + "/" + p.Model
 }

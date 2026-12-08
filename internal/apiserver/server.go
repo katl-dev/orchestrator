@@ -10,13 +10,12 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
-
-const maxMessageSize = 1 << 20
 
 // NewServer registers the API on a server for the dedicated TCP listener
 // behind the internal gateway, which terminates TLS.
@@ -42,8 +41,8 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, ready fun
 	}
 
 	server := grpc.NewServer(
-		grpc.MaxRecvMsgSize(maxMessageSize),
-		grpc.MaxSendMsgSize(maxMessageSize),
+		grpc.MaxRecvMsgSize(apitransport.MaxMessageSize),
+		grpc.MaxSendMsgSize(apitransport.MaxMessageSize),
 		grpc.UnaryInterceptor(authenticator(callers).authenticate),
 	)
 	apiv1.RegisterAPIServer(server, apiService{ready: ready, leases: leases})

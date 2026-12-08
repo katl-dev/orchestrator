@@ -41,6 +41,8 @@ message AttemptResult {
   map<string, Tokens> usage = 4;
   int64 usage_sequence = 5;
   bytes body = 6;
+  // True when the runner received the stream's closing usage totals.
+  bool usage_final = 7;
 }
 
 message Tokens {
