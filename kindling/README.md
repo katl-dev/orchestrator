@@ -34,9 +34,9 @@ kindling run -config kindling/kindling.toml
 
 The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
-change to `kindling/` takes effect only when you rebuild it. The configuration
-requires `[roles.risky-change-reviewer]`, with profiles from at least two
-model families.
+change to `kindling/` takes effect only when you rebuild it ([Running a newer
+build](#running-a-newer-build)). The configuration requires
+`[roles.risky-change-reviewer]`, with profiles from at least two model families.
 
 To run it as the user service `kindling.service` instead, which outlives the
 terminal and logs to the journal, run `kindling/systemd-run` from a shell that
@@ -308,8 +308,43 @@ draft and posts one comment on it asking you to merge it with
 `gh pr merge <number> --repo <repository> --squash`; kindling closes the issue after your merge, once its drafts are filed.
 A rebase posts nothing further, and a head the author changed is asked about
 again. To have it changed instead, comment on the pull request after that
-request: the head goes back to the author with your comment. Rebuild and
-restart kindling for a merged change to take effect.
+request: the head goes back to the author with your comment.
+
+### Running a newer build
+
+Kindling stays at stop-and-print: it never rebuilds, re-executes or restarts
+itself, and nothing supervises it to do so. You rebuild it and restart it, as
+[Running it](#running-it) says; the drain on the first signal lets the attempts
+in flight finish first. A merged change to kindling takes effect only then.
+
+The rule kindling applies while its build is behind is the orchestrator's, in
+[How a merged change takes effect](../docs/design/issues.md#how-a-merged-change-takes-effect):
+
+- *Saying so.* The commit the binary was built from is in its build
+  information. On each resync kindling compares it with the default branch
+  under the paths the binary is built from, and while they differ it logs once
+  per default-branch head that the branch holds changes the running build
+  lacks, with both commits and the steps in `self.rebuild`, and `kindling
+  status` prints the same first. It keeps working every issue.
+- *Holding an issue.* An issue whose closed blocker, linked by kindling, merged
+  a commit that changes those paths and that the build does not contain, with
+  no attempt recorded on the issue since, becomes Action needed, by the fixed
+  `rebuild` statement, before any attempt the blocker grants is spent. Removing the label evaluates the condition again; a
+  build that still lacks the commit raises the statement anew and spends no
+  attempt. A binary whose build information carries no commit logs that once
+  and applies neither part.
+
+The paths the binary is built from are `kindling/` and the top-level packages it
+imports (`agent/`, `issues/`), with `go.mod`, `go.sum` and `flake.nix`, listed
+in `self.sources`. They are wider than `self.paths`, which only decide what you
+merge: a change to `issues/` that kindling merged itself still needs a rebuild
+before kindling runs it.
+
+| Considered | Outcome |
+| --- | --- |
+| A supervised rebuild: kindling drains and exits with a status reserved for "rebuild me", and a systemd user unit builds the merged default branch in a clean checkout, runs the checks and a start-up self-check, switches to the new binary, keeps the old one to switch back to, and stops at its start limit | Rejected. It is a second program to build, test and keep working beside kindling, for a step you already take: you merge every change under `self.paths`, so you are there when most rebuilds fall due, and the hold rule keeps the issues that need the newer build from spending attempts until you rebuild. The orchestrator itself puts a merged change in place through its deployment and runners, never through a supervisor of kindling, so the unit would teach it nothing. It would also run code under `agent/` and `issues/` that only a model reviewed, outside the sandbox and with your GitHub sign-in, unless `self.paths` grew to cover them and put you in the path of most of the orchestrator's work. |
+| Rebuild and re-execute in place | Rejected for the reason the orchestrator rejects it: nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts. |
+| Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it waits on you and spends nothing. |
 
 ## Action needed
 
