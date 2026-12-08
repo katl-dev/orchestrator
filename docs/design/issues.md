@@ -17,7 +17,7 @@ The requirement is stated independently of the current code.
 5. No agent labels, links, files or closes anything. An agent returns a decision, and the control loop validates it and carries it out.
 6. A design issue that blocks work is worked without asking. The maintainer is needed only for a choice that changes the north star or a stated requirement.
 7. Filing an issue never creates a duplicate and never repeats without bound.
-8. What `katl-queue` does is the orchestrator's own work, in packages of this repository that any caller can import.
+8. What `katl-queue` does to run the development workflow, its issue intake, issue graph and merge queue, is the orchestrator's own work, in packages of this repository that any caller can import.
 9. An investigation that blocks work is worked too. It ends in a report that lasts and in the issues its answer calls for, and closing it never releases work that its answer says must wait.
 10. A merged change to the orchestrator's own code takes effect in a way that someone accountable chose. When work needs a newer build, either the maintainer is told exactly how to make one, or a supervisor outside the process makes it; in both cases unrelated work continues, the running process never replaces itself, and no change to that code reaches the default branch unless the maintainer merged it.
 
@@ -451,6 +451,14 @@ From Action needed the maintainer either supplies what was missing and removes t
 
 The share of spikes that end `inconclusive`, and the number of issues one spike causes, are measured.
 
+**Thirty is the bound, and a result may name up to five spikes.** The thirty is a ceiling on what one question can file, not on what is worked, and the issues in it are of two kinds that are each bounded by something else. A follow-up that names a dependant is filed because work already selected cannot start without it, so fewer follow-ups would leave that work waiting on an answer the report gave. A follow-up that names none is filed with nothing waiting on it, which makes it found work ([releases.md](releases.md#found-work)): its priority, its admission to a release and the number filed per release are bounded there. A design issue a follow-up files raises its own spikes only through a designer's unknowns, under the cap of [Design issues](#design-issues), so a tighter spike rule would not bound that path either.
+
+| Considered | Outcome |
+| --- | --- |
+| A result names at most one further spike, so one spike causes at most ten issues | Rejected. A report that finds two independent facts still unknown must then drop one or dress it as a design issue, whose designer cannot decide without it and raises it again as a spike. The ten would hold only on paper. |
+| Decide from the measured issues per spike | Rejected as the way to set the bound now. No spike has been worked by the control loop, so there is nothing to measure, and the bound must hold from the first one. The measure stays, and a count that shows spikes filing work that nothing needed is a problem in this design, filed as an issue like any other. |
+| Thirty, with follow-ups that wait on nothing treated as found work | Chosen. |
+
 ### Repeats and crashes
 
 Every step of grooming looks for its own earlier effect before it acts, so a crash or a second pass costs nothing.
@@ -472,7 +480,15 @@ The Investigator is a role ([roles.md](roles.md#designs-spikes-and-triage)), a s
 
 Every issue the orchestrator files goes through one intake path, which is `katl-queue`'s issue intake moved here ([Moving katl-queue](#moving-katl-queue)).
 
-**Mechanism carried over.** Intake scores a draft against a corpus of issues by TF-IDF cosine over titles, bodies and shared identifiers such as paths and issue references. A score of 0.40 or an identical text is a strong match, and 0.20 is the floor for reporting. A strong open match needs a decision before anything is filed: the draft duplicates it, or is distinct from it. A bug that strongly matches an earlier bug, open or closed, needs a second decision: it recurs the same failure class, or it is unrelated for a stated reason; two earlier bugs of one class open an audit issue. A batch report lists likely duplicate pairs among open issues and clusters of related bugs without an audit.
+**Mechanism carried over.** Intake scores a draft against a corpus of issues by TF-IDF cosine over titles, bodies and shared identifiers such as paths and issue references. A score at or above the strong floor, or an identical text, is a strong match, and the match floor is the lowest score reported. A strong open match needs a decision before anything is filed: the draft duplicates it, or is distinct from it. A bug that strongly matches an earlier bug, open or closed, needs a second decision: it recurs the same failure class, or it is unrelated for a stated reason; two earlier bugs of one class open an audit issue. A batch report lists likely duplicate pairs among open issues and clusters of related bugs without an audit.
+
+**The floors are the target's.** A TF-IDF score depends on the corpus it is computed against: a term's weight falls with the share of issues that use it, so in a small repository whose issues share one design vocabulary, distinct work scores high. In this repository two distinct drafts of one design scored 0.648 against a corpus of two unrelated issues ([#219](https://github.com/katl-dev/orchestrator/issues/219)). One pair of values cannot be right for katl's corpus and for this one, so the match floor and the strong floor are the `match_floor` and `strong_floor` of the intake configuration ([target-repository.md](target-repository.md#intake-and-queue-data)), 0.20 and 0.40 by default. Those are the values `katl-queue` was tuned with on katl's issues, and katl keeps them. A target's own values come from replaying its closed issues through the scorer: pairs a person closed as duplicates against pairs known to be distinct, such as the drafts of one batch. The two errors are unequal, as with the default decision below: a strong floor set too low costs a decision for each draft it catches, and one set too high files a duplicate unasked, which the share of filed issues later closed as duplicates shows.
+
+| Considered for the floors | Outcome |
+| --- | --- |
+| Keep `katl-queue`'s constants for every target | Rejected. They were tuned on one corpus, and the evidence above shows a smaller one scoring distinct work above the strong floor. |
+| Normalise the score by the corpus's size, so one pair of values serves every target | Rejected. It changes the scorer the move carries over unchanged, and no rule for it has been measured on either repository. |
+| Values in the target's intake configuration, defaulting to katl's, and set for a target from a replay of its own issues | Chosen. |
 
 **Who decides without a human.** In `katl-dev/katl` an agent runs the command and passes the decisions as flags, which gives the agent the authority to file. Here the decision is a result field and the control loop is the one that acts.
 
@@ -545,13 +561,47 @@ The controllers import these packages, and the packages import none of their cal
 | 2. Issue graph | `parents`, `parentsquery`, and the dependency reading in `plan` | The graph-wide cycle check, the status comment and next-issue order; the Scope controller |
 | 3. Pull-request state | `world`, `blocked`, `why`, `plan`, the review records | The Review and Merge controllers |
 | 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | The Merge controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) |
-| 5. CI upkeep | `prune`, `cicost`, `cache` | katl's workflows only |
+| 5. CI upkeep | `prune`, `cicost`, `cache` | Nothing here: it stays in katl ([CI upkeep stays in katl](#ci-upkeep-stays-in-katl)) |
 
 **Decided:** code from a later slice may be copied in earlier when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 3 and 4 are designed with the Merge controller, and this design fixes only that they move.
 
 Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the strong match read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
 
-**katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. When the last slice is cut over, `cmd/katl-queue` is deleted. This repository uses Git's SHA-256 object format, which Nix cannot open.
+**katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. When the last slice that moves is cut over, `cmd/katl-queue` is deleted whole.
+
+### CI upkeep stays in katl
+
+`prune-runs`, `ci-cost` and `cache` tend katl's GitHub Actions. `prune-runs` cancels the runs of merge groups that GitHub's merge queue has superseded, from a workflow that a queue ref's deletion and a ten-minute schedule start. `ci-cost` reports runner-minutes and queue time by workflow and job. `cache` holds the Actions cache to the repository's cache policy from a daily workflow. Each runs in katl's own workflows with the workflow's token, and none decides anything the control loop decides: no issue, dependency, merge order or label follows from its output. They are upkeep of the infrastructure that checks the product, which the orchestrator calls and does not replace, and the orchestrator does none of their jobs: the budget measures model spend, not runner-minutes ([budget.md](budget.md)).
+
+They therefore stay katl's. The change in katl that cuts over the last slice that moves puts the three in a command of katl's own, which katl names, and deletes `cmd/katl-queue` whole, so `katl-queue` still ends with no copy. That command keeps the `go run` from katl's checkout that its workflows use today.
+
+| Considered | Outcome |
+| --- | --- |
+| Move them last, so that `katl-queue` can be deleted whole | Rejected. Deleting it whole needs only that they leave it, not that they come here. Moving them would put code here that serves one target's CI and nothing of the control loop, and katl's scheduled workflows would need Nix and a pinned `seter` to cancel a run or prune a cache. |
+| `prune-runs` moves with slice 4, because superseded merge groups follow from merges | Rejected. The Merge controller decides what merges, and cancelling the runs GitHub's queue left behind changes none of its decisions; the event that starts it reaches a workflow in katl, not the control plane. |
+| Keep them in katl, in a command of its own | Chosen. |
+
+### How katl obtains seter
+
+From the first cut-over, katl runs `seter` in three places: `scripts/katl-issue` and `scripts/katl-queue`, its development shell, and the scheduled workflows that run a moved subcommand (one writes slice 1b's batch report daily, and another slice 2's parent report). katl obtains it as a flake input that fetches GitHub's archive of one commit of this repository:
+
+```nix
+inputs.seter.url = "https://github.com/katl-dev/orchestrator/archive/<commit>.tar.gz";
+```
+
+Nix fetches such an input as a `tarball` and locks it by the hash of its unpacked contents in katl's `flake.lock`. It reads no Git object, so this repository's SHA-256 object format, which Nix cannot open, does not matter. The commit in the address says which build katl runs, and the lock's hash makes the fetch reproducible. The input keeps its own `nixpkgs`, so katl runs what this repository's checks built, at the cost of a second `nixpkgs` in katl's lock.
+
+katl's flake exposes the input's `seter` package as its own and adds it to the development shell. `scripts/katl-issue` and `scripts/katl-queue` run that package with katl's target configuration, so a contributor, the agent team and a workflow all run the build katl's lock names. A workflow that runs a moved subcommand runs it through a wrapper and installs Nix the way katl's other Nix workflows do. The pin moves only in a change in katl that edits the address and relocks: each cut-over makes one, and so does any later change in katl that needs a newer `seter`. After the repository is renamed ([human-interface.md](human-interface.md#identities-that-carry-the-name)), GitHub redirects the old address, and the next change that moves the pin writes the new one.
+
+This repository's flake therefore offers a `seter` package for every system katl's development shell declares, which includes `aarch64-darwin` beside the two Linux systems. On Linux it holds all three commands; on a system where no runner runs, it holds `seter` alone.
+
+| Considered | Outcome |
+| --- | --- |
+| A `github:` flake input | Rejected. Nix records the input's commit as a Git revision that it parses as a SHA-1 name, so a 64-digit SHA-256 commit fails, as flake commands do in such repositories ([Lix #619](https://git.lix.systems/lix-project/lix/issues/619)). |
+| A `git+https:` flake input | Rejected. It reads the repository's objects, which Nix cannot do here; this repository runs its own shell as `path:.` for that reason. |
+| A Go module, run with `go run` at a version | Rejected. The command would come from whichever Go toolchain the machine or the workflow has, not from katl's flake, against the rule that an environment comes from the commit; the module's path changes at the rename; and the Go toolchain's fetch of a SHA-256 repository is unverified. |
+| A binary this repository publishes, pinned by hash | Rejected. It needs a release process, a build for every system and a place to host them, for a tool that has no releases, when the flake already builds it from source. |
+| A flake input over GitHub's archive of one commit, locked by content hash | Chosen. |
 
 ## Changes to the orchestrator's own code
 

@@ -90,6 +90,8 @@ bug_kinds = ["kind/bug"]
 area_prefix = "area/"
 priority_prefix = "priority/"
 required_section = "Acceptance criteria"
+match_floor = 0.20                  # the lowest score intake reports
+strong_floor = 0.40                 # a score at or above it is a strong match
 
 # Data the Merge controller needs from the repository, defined with #36.
 # There is no queue command.
@@ -177,7 +179,7 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 ### Intake and queue data
 
-`[intake]` carries what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the issue kinds, which of them are bugs, the label prefixes for area and priority, and the section a draft must contain. This repository's are `kind/task`, `kind/design` and `kind/spike`, no bug kind, and "Done when".
+`[intake]` carries what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the issue kinds, which of them are bugs, the label prefixes for area and priority, the section a draft must contain, and the scorer's two floors. This repository's are `kind/task`, `kind/design` and `kind/spike`, no bug kind, and "Done when". The floors default to the values `katl-queue` was tuned with, and a target sets its own from a replay of its issues ([issues.md](issues.md#filing-an-issue)).
 
 `[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold, and its keys are defined with that controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) and slices 3 and 4 of the move. The queue is the orchestrator's own, so there is no command to enqueue or report queue state. The checks a merge requires are read from the default branch's rules on GitHub and are not repeated here, so they have one owner.
 

@@ -17,7 +17,7 @@ The current setup keeps working at every phase of the move, so stopping halfway 
 | Escalation table | Controller rules, with Decision as the fallback |
 | Checkpoint files | Orchestrator SQLite and the event log |
 | `scripts/codex-role` | The agent layer's Codex adapter |
-| `katl-queue` | Moved into this repository slice by slice, as the `issues` and `queue` packages the controllers use; katl's copy is deleted as each slice is cut over ([issues.md](issues.md#moving-katl-queue)) |
+| `katl-queue` | Moved into this repository slice by slice, as the `issues` and `queue` packages the controllers use; katl's copy is deleted as each slice is cut over ([issues.md](issues.md#moving-katl-queue)). Its CI upkeep (`prune-runs`, `ci-cost`, `cache`) stays katl's, in a command of its own ([issues.md](issues.md#ci-upkeep-stays-in-katl)) |
 
 The agent team keeps `scripts/katl-issue` and `scripts/katl-queue` throughout: each becomes a wrapper around this repository's command when its slice is cut over ([issues.md](issues.md#moving-katl-queue)).
 
