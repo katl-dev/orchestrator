@@ -44,7 +44,7 @@ Because `store.json` names only the repository, the store is what makes a machin
 | Issue, pull request, head, CI, labels, links, sub-issues, issue type | GitHub | Itself |
 | `kindling/action-needed`, the one label that is state, and `kindling/skip` | GitHub | Itself; the maintainer sets and removes them |
 | `kindling/maintainer-merge` | Derived from the pull request's changed paths | Itself, written and never read |
-| The `closing` marker on a sub-issue closed as not planned, with the issues in `moved` that carry its requirements ([issues.md](../docs/design/issues.md#sub-issues)) | GitHub: a maintainer input, read like a label | The maintainer's closing comment |
+| Closure assessment and the destinations of moved requirements ([issues.md](../docs/design/issues.md#sub-issues)) | The issue's document | The assessment reason and the closing account |
 | Attempts: role, profile, session, outcome, rounds, environment, tokens, rates, spend, heads written and rewritten | The issue's document | The ledger comment, a table rendered from the document |
 | The writer of each head kindling pushed | The issue's document | Nothing |
 | Plans | The issue's document | One comment per plan |
@@ -56,7 +56,9 @@ Because `store.json` names only the repository, the store is what makes a machin
 
 Kindling renders its comment displays from stored records. Each display carries a marker that identifies it, including encoded markers used as opaque keys. If a record lacks a published address, a pass searches for the exact marker before posting, so it can find a comment posted before a stop and record its address. The tracker tools and briefs strip markers from text a model reads.
 
-Kindling reads two marker inputs from GitHub. The `closing` marker with `moved` is the maintainer's account of where a dropped sub-issue's requirements went. Kindling never writes `moved`, and the parent reads it from the sub-issue's maintainer comments. Kindling also reads the key in the body of an issue it filed from a draft. Filing happens on GitHub, so that key prevents a repeat from filing the same draft twice even if the store lacks the record. If the maintainer deletes the key, a later pass of the same batch can file the draft again.
+Kindling saves the closure assessment and its attempt entry together before publishing the reason. Once the transfers and pull request disposal are verified, Kindling saves the moved destinations with the closing comment. A parent reads those destinations from the store. For older sub-issues without that record, Kindling still reads the maintainer's legacy `closing` marker with `moved`; kindling never writes `moved` itself.
+
+The key in the body of an issue kindling filed from a draft stays, because filing happens on GitHub and that key is what stops a repeat from filing a draft twice, whatever the store holds. That key is a second source the maintainer can edit: deleting it by hand lets a later pass of the same batch file the draft again, which is the maintainer's to notice, as any duplicate is.
 
 Some of kindling's state lives on the machine outside `store/` and is not part of the store. Each issue's worktree, with the `handback.md` a failed attempt leaves for the next, is disposable: losing it costs the next attempt context, not work. Each harness keeps its sessions under `<state_dir>/harness/<name>`, and an attempt resumes a session only when the role's last attempt ended done. A resume whose session files are gone fails as a harness failure, and the attempt after it starts a new session. The tracker's corpus and the status of each issue are held in memory and rebuilt from GitHub and the store on start.
 

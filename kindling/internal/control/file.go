@@ -76,8 +76,16 @@ type draft struct {
 	// Defect is one of the defect constants, set only by triage. The json:"-"
 	// tag keeps it out of a designer's result and out of the stored
 	// draft, so a designer's draft can never carry it.
-	Defect string `json:"-"`
-	Split  bool   `json:"-"` // an explicit triage split requires its own issue
+	Defect    string `json:"-"`
+	OriginKey string `json:"-"`
+	Distinct  bool   `json:"-"` // a split or closure draft requires its own issue
+}
+
+func (d draft) originKey() string {
+	if d.OriginKey != "" {
+		return d.OriginKey
+	}
+	return d.Key
 }
 
 // standing is the issue that stands for a draft.
@@ -138,14 +146,6 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	if err != nil {
 		return nil, err
 	}
-	// A split source must stay scheduled before any dependency is written.
-	// The hook runs after validation, so an invalid draft needs no marker.
-	if len(beforeFiling) > 0 && beforeFiling[0] != nil {
-		if err := beforeFiling[0](); err != nil {
-			return nil, err
-		}
-	}
-
 	all, err := s.gh.Items(ctx, time.Time{})
 	if err != nil {
 		return nil, err
@@ -157,9 +157,21 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 		}
 	}
 	filedFor := s.filedFor(source, known)
+	for _, d := range drafts {
+		if i, ok := filedFor[d.originKey()]; ok && d.OriginKey != "" && i.State != "open" {
+			return nil, refusal(fmt.Sprintf("Draft %q was filed as #%d, which has since closed.", d.Key, i.Number))
+		}
+	}
+	// Validate drafts and recovered filings before scheduling a split or
+	// writing any closure transfers.
+	if len(beforeFiling) > 0 && beforeFiling[0] != nil {
+		if err := beforeFiling[0](); err != nil {
+			return nil, err
+		}
+	}
 	batch := map[string]bool{}
 	for _, d := range drafts {
-		batch[d.Key] = true
+		batch[d.originKey()] = true
 	}
 	// parents holds each issue's parent as the corpus groups by it. An issue
 	// filed for a draft here has the parent the draft resolved to, whether or not
@@ -195,14 +207,14 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			parent = resolved[k].Number
 		}
 
-		if i, ok := filedFor[d.Key]; ok {
+		if i, ok := filedFor[d.originKey()]; ok {
 			stood[k] = standing{Issue: i}
 			parents[i.Number] = parent
 			continue
 		}
 
 		draftNote := note
-		if !d.Split {
+		if !d.Distinct {
 			corpus := map[int]issues.Text{}
 			for _, i := range all {
 				if s.comparableTo(i, d, source, home, parent, now) && !s.ownedByBatch(i, source, batch) {
@@ -254,7 +266,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			d.Filed[source] = make(map[string]int)
 		}
 		for i, result := range stood {
-			d.Filed[source][drafts[i].Key] = result.Issue.Number
+			d.Filed[source][drafts[i].originKey()] = result.Issue.Number
 		}
 	}); err != nil {
 		return nil, err
@@ -466,7 +478,7 @@ func hasDoneWhen(body string) bool {
 // parent. A repeat is detected by the next pass, which finds the origin marker
 // in the issue kindling authored.
 func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft, parent int) (github.Issue, error) {
-	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.Key})
+	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey()})
 	if err != nil {
 		return github.Issue{}, err
 	}
@@ -567,13 +579,16 @@ func (s *Kindling) linkDrafts(ctx context.Context, drafts []draft, stood []stand
 	if err != nil {
 		return err
 	}
-	links = append(links, acceptance...)
+	return s.applyLinks(ctx, append(links, acceptance...))
+}
+
+func (s *Kindling) applyLinks(ctx context.Context, links []link) error {
 	links = slices.DeleteFunc(links, func(l link) bool {
-		return l.waiting.Number == l.blocker.Number || l.waiting.State != "open" || l.blocker.State != "open"
+		return l.waiting.ID == l.blocker.ID || l.waiting.State != "open" || l.blocker.State != "open"
 	})
-	seen := map[[2]int]bool{}
+	seen := map[[2]int64]bool{}
 	links = slices.DeleteFunc(links, func(l link) bool {
-		key := [2]int{l.waiting.Number, l.blocker.Number}
+		key := [2]int64{l.waiting.ID, l.blocker.ID}
 		repeat := seen[key]
 		seen[key] = true
 		return repeat

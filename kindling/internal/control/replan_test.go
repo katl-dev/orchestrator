@@ -28,7 +28,7 @@ func replanFixture(t *testing.T, results []string, scripts ...string) (*fixture,
 	f.s.cfg.Slots = 1
 	f.s.cfg.Limits.Triages = 2
 	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	for _, role := range []string{config.RolePlanner, config.RoleImplementer, config.RoleTriager} {
+	for _, role := range []string{config.RolePlanner, config.RoleImplementer, config.RoleTriager, config.RoleDesigner} {
 		f.s.cfg.Roles[role] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	}
 	f.s.cfg.Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/d/low", "two/c/low"}}
@@ -555,7 +555,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		t.Errorf("release lost the accepted plan: %s (%s)", next.kind, next.reason)
 	}
 	for _, i := range []int{1, 4} {
-		briefHas(t, h.specs[i].Brief, []string{replanReason, scopeChange}, []string{priorPlanText})
+		briefHas(t, h.specs[i].Brief, []string{replanReason, scopeChange, "the queue expires leases."}, []string{priorPlanText, "Original scope"})
 		briefHas(t, h.specs[i+1].Brief, []string{newPlanText}, []string{priorPlanText, replanReason})
 	}
 

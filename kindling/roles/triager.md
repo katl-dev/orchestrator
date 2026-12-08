@@ -13,8 +13,7 @@ bounded attempt, and change nothing. Kindling carries out your decision.
 
 ## Decide
 
-Check the claimed obstacle against the repository before accepting it. Then
-pick one action:
+First check that the issue still holds. Read the linked work, search the tracker for unlinked work, and check the current default branch. If the work still matters but the issue text is outdated, use `redo` where the brief offers it. Check the claimed obstacle against the repository before accepting it, then pick one action.
 
 - `retry`: nothing in fact blocks the issue, or what did has since been fixed.
   Say in `reason` why another attempt will go differently.
@@ -30,6 +29,7 @@ pick one action:
 - `split`: file the independent part that must land first as a task blocking
   this issue. Give the first part its own `title` and `body`. State what remains
   in `guidance` so it can be planned afresh when the blocker closes.
+- `close_issue` recommends closing an obsolete issue. Give the reason and cite the evidence in `evidence`. The designer checks the finding and accounts for the remaining work. Choose this only when the brief offers it.
 - `maintainer`: only the maintainer can resolve it, because it needs access,
   money, a change to the north star or to a stated requirement, or a change
   under `kindling/`, which takes effect only when they rebuild it.
@@ -60,6 +60,7 @@ When reviews did not converge because each round asked to guard a more remote ca
 - `action`: as above.
 - `reason`: what blocks the issue, in one to three plain sentences that make
   sense without any log. When `maintainer`, say exactly what they must do.
+- `evidence` cites what shows the source should close for `close_issue`. Leave it empty for other decisions.
 - `issue`: the blocking issue's number for `existing`, otherwise 0.
 - `title`, `body`: for `task`, `design` and `split`, otherwise empty.
 - `kindling_change`: true when the issue you file is expected to touch

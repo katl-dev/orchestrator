@@ -126,10 +126,11 @@ var (
 	triagerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition", "kindling_change"],
+  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change"],
   "properties": {
-    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split"]},
+    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"]},
     "reason": {"type": "string"},
+    "evidence": {"type": "string"},
     "issue": {"type": "integer"},
     "title": {"type": "string"},
     "body": {"type": "string"},
@@ -218,7 +219,7 @@ type agentTurn struct {
 // runAgent keeps an interrupted launch within the same logical round. A
 // killed stream may report usage, but its session is unsafe to resume.
 func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
-	turn agentTurn, baseline []agent.Usage, files map[string]string,
+	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	var total Attempt
 	fresh := turn.freshBrief
@@ -229,7 +230,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		if err := s.beginTurn(ctx, n, nil); err != nil {
 			return agentRun{}, err
 		}
-		run, err := s.runAgentTurn(ctx, n, role, profile, env, work, turn.text, turn.resume, baseline, files)
+		run, err := s.runAgentTurn(ctx, n, role, profile, env, work, turn.text, turn.resume, baseline, files, readOnlySchema...)
 		total.addRun(run)
 		if !errors.Is(err, errSlotInterrupted) {
 			run.usage, run.cost, run.other = total.Usage, total.Cost, total.OtherModels
@@ -243,7 +244,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
 func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
-	brief, resume string, baseline []agent.Usage, files map[string]string,
+	brief, resume string, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	p, model := s.cfg.Profile(profile)
 	h := s.harnesses[p.Harness]
@@ -277,6 +278,10 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string
 		config.RoleDesigner:    draftingSchema,
 		config.RoleTriager:     triagerSchema,
 	}[role]
+	writable := writes(role)
+	if len(readOnlySchema) > 0 {
+		schema, writable = readOnlySchema[0], false
+	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
 		Instructions: s.cfg.Instructions[role], Brief: brief,
@@ -287,7 +292,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string
 	if err != nil {
 		return agentRun{}, err
 	}
-	box := s.box(env, work, writes(role), l.Needs.Network)
+	box := s.box(env, work, writable, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)

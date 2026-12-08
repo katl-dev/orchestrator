@@ -243,7 +243,7 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	bwrap := "#!/bin/sh\n" +
 		"while [ \"$#\" -gt 0 ]; do\n" +
 		"  case \"$1\" in\n" +
-		"    --bind|--ro-bind) if [ \"$3\" = /work ]; then work=$2; fi; shift 3;;\n" +
+		"    --bind|--ro-bind) if [ \"$3\" = /work ]; then work=$2; export KINDLING_TEST_WORK_MOUNT=$1; fi; shift 3;;\n" +
 		"    --) shift; cd \"$work\" && exec \"$@\"; exit 1;;\n" +
 		"    *) shift;;\n" +
 		"  esac\n" +

@@ -9,6 +9,7 @@ package tracker
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -191,7 +192,7 @@ func (s *Server) search(ctx context.Context, _ *mcp.CallToolRequest, a searchArg
 		if _, ok := s.render(i.User.Login, i.Title); !ok {
 			title = "(title by " + i.User.Login + " withheld)"
 		}
-		fmt.Fprintf(&b, "#%d %s %s %.2f %s\n", i.Number, kind(i), stateOf(i), m.Score, title)
+		fmt.Fprintf(&b, "#%d %s %s %.2f %s\n", i.Number, Kind(i), State(i), m.Score, title)
 	}
 	s.mu.Unlock()
 	if found == 0 {
@@ -228,7 +229,7 @@ func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "#%d %s (%s, %s)\n", i.Number, s.visible(i.User.Login, i.Title, "title"), kind(i), stateOf(i))
+	fmt.Fprintf(&b, "#%d %s (%s, %s)\n", i.Number, s.visible(i.User.Login, i.Title, "title"), Kind(i), State(i))
 	if len(i.Labels) > 0 {
 		names := make([]string, len(i.Labels))
 		for k, l := range i.Labels {
@@ -238,6 +239,9 @@ func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (
 	}
 	writeRefs(&b, "blocked by", blockedBy)
 	writeRefs(&b, "blocks", blocking)
+	if body, admitted := s.render(i.User.Login, i.Body); admitted && i.PullRequest == nil {
+		fmt.Fprintf(&b, "body revision: %s\n", BodyRevision(body))
+	}
 	fmt.Fprintf(&b, "\n%s\n", s.visible(i.User.Login, i.Body, "body"))
 	for _, c := range comments {
 		fmt.Fprintf(&b, "\n--- %s, %s\n%s\n", c.User.Login, c.CreatedAt.UTC().Format(time.RFC3339), s.visible(c.User.Login, c.Body, "comment"))
@@ -266,18 +270,23 @@ func writeRefs(b *strings.Builder, label string, refs []github.Issue) {
 	fmt.Fprintf(b, "%s: %s\n", label, strings.Join(parts, ", "))
 }
 
-func kind(i github.Issue) string {
+func Kind(i github.Issue) string {
 	if i.PullRequest != nil {
 		return "pull"
 	}
 	return "issue"
 }
 
-func stateOf(i github.Issue) string {
+func State(i github.Issue) string {
 	if i.PullRequest != nil && i.PullRequest.MergedAt != nil {
 		return "merged"
 	}
 	return i.State
+}
+
+// BodyRevision identifies the exact body visible to an attempt.
+func BodyRevision(visibleBody string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(visibleBody)))
 }
 
 func text(s string) *mcp.CallToolResult {

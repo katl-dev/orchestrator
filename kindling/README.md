@@ -303,8 +303,12 @@ request repeats instead of opening another. The issue waits, and continues with 
 allowance when the blocker closes. One comment on the issue says what blocks
 it.
 
+Triage first checks whether the issue still holds against current linked work, a tracker search and the default branch. A `close_issue` recommendation runs one read-only designer to account for every requirement and Done-when criterion. If the designer finds the issue still stands, triage continues within its budget with the designer’s reason. An unresolved assessment raises Action needed.
+
+For a confirmed closure, kindling saves the account in its local store before integrating moved work into existing issue bodies or filing keyed drafts. It verifies both directions of the dependency transfer, closes only the recorded pull request without merging, and deletes its branch with a lease on the recorded head. A changed pull request, ref or destination body, a stacked pull request, or a dependency cycle can require Action needed. Once the transfers and pull request cleanup are visible, kindling records the destinations locally, posts where the work went and closes the source as not planned. Its parent keeps waiting for the moved work.
+
 A `change` revises a readable plan with triage's guidance and the latest review of the recorded pull request. A
-`redo` starts the plan afresh. A `split` files the first part as a sibling or
+`redo` starts the plan afresh from the corrected issue when the work still matters. A `split` files the first part as a sibling or
 standalone blocker and plans the remainder once the blockers close. All
 three rewrite the issue body and leave the prior plan comments readable.
 When a pull request is open, triage chooses whether to keep it for delivery
@@ -390,7 +394,7 @@ Action needed too. An explicit split skips similarity matching. Its
 origin key recovers the first part even after it closes, and the closed
 part settles the wait. A marker in the source body keeps it scheduled
 between filing and completion, and the ledger records the decision and
-its completion.
+its completion. A closure draft likewise skips similarity matching and recovers by the close decision and its draft key. A closure destination that has since closed needs resolution before the source can close.
 
 [docs/design/issues.md](../docs/design/issues.md) describes these states. What
 of it kindling does not yet implement is tracked in the sub-issues of #171.

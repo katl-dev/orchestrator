@@ -24,8 +24,9 @@ import (
 type ghState struct {
 	Issue        github.Issue
 	PR           *github.PR
-	OlderPRs     []github.PR
+	OtherPRs     []github.PR
 	NextComment  int
+	RenderedWork map[string]any
 	Comments     map[int][]github.Comment
 	Behind       int
 	CIConclusion string
@@ -245,6 +246,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case observing:
 			out(map[string]any{"data": g.observe(st, vars)})
+		case vars["timeline"] != nil:
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": st.RenderedWork}}})
 		case reading: // IssueGraph
 			number := int(n.(float64))
 			var node map[string]any
@@ -276,7 +279,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		st.Writes = append(st.Writes, r.Method+" "+route)
 		fail := len(st.Writes) == st.FailAt
-		if st.FailOn == r.Method+" "+route {
+		if st.FailOn == r.Method+" "+route || (st.FailOn == "close "+route && r.Method == "PATCH" && body["state"] == "closed") {
 			fail, st.FailOn = true, ""
 		}
 		if fail && !st.Lost {
@@ -436,8 +439,20 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(route, "blocked_by"):
 		n, _ := strconv.Atoi(parts[1])
 		out(append(st.blockers(n), st.ForeignBlockers[n]...))
+	case strings.HasSuffix(route, "/dependencies/blocking"):
+		n, _ := strconv.Atoi(parts[1])
+		dependants := []github.Issue{}
+		for _, i := range st.all() {
+			if slices.Contains(st.Edges[i.Number], n) {
+				dependants = append(dependants, i)
+			}
+		}
+		out(dependants)
 	case route == "pulls":
-		prs := append([]github.PR{}, st.OlderPRs...)
+		prs := append([]github.PR{}, st.OtherPRs...)
+		if r.URL.Query().Get("state") == "open" {
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return pr.State != "open" })
+		}
 		if p := g.pull(st); p != nil && (!st.TrackPR || r.URL.Query().Get("state") != "open" || p.State == "open") {
 			prs = append(prs, *p)
 		}
