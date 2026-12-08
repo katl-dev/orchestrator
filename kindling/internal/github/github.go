@@ -84,6 +84,8 @@ type Issue struct {
 	// reads set it.
 	ParentURL string     `json:"parent_issue_url"`
 	ClosedAt  *time.Time `json:"closed_at"`
+	// UpdatedAt moves on any change to the issue itself, a comment included.
+	UpdatedAt time.Time `json:"updated_at"`
 	// Type is the issue's type, nil for an issue without one.
 	Type *IssueType `json:"type"`
 }

@@ -548,7 +548,7 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 		"issueType":      typeNode,
 		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
 		"state": strings.ToUpper(i.State), "stateReason": strings.ToUpper(i.StateReason),
-		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode,
+		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode, "updatedAt": i.UpdatedAt,
 		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
 		"labels":                   map[string]any{"nodes": i.Labels},
 		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
