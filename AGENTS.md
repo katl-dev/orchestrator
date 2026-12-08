@@ -48,6 +48,7 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 ## Engineering
 
 - Write Go. Keep shell to small glue.
+- When code requires exact wording or structure in what a model writes, such as a heading, a marker or a field's format, the instructions of every role whose output reaches that code state the exact form, or the role is given a template to copy. A model cannot follow a format it was never shown.
 - Get tools through the flake's development shell, never through `go install`, `pip` or `npm -g`. Add a tool by adding it to `flake.nix`.
 - The development shell holds tools only. It never builds or references an output of this repository, such as the control plane or its image, because the shell must load whatever state the code is in: a change that breaks the build would otherwise break the shell an author needs to repair it. Run such an output through a package or an app of the flake instead.
 - Give every decision one owner within this repository. Before adding code that parses, renders, derives, resolves, retries, times out or names a fixed identity, search for the code that already owns it and call or extend that. Search by the value's nouns and by its literal or command, not by the name you mean to give it.

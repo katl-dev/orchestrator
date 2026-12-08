@@ -35,15 +35,27 @@ First check that the issue still holds. Read the linked work, search the tracker
   under `kindling/`, which takes effect only when they rebuild it.
 
 For `change`, `redo` and `split`, write a complete `replacement_body` for
-the work that will stay on this issue, including a checkable Done when.
+the work that will stay on this issue, including a checkable Done when in the
+form below.
 These decisions are available only when the brief offers them. If the brief
 shows an open pull request, choose `keep` when its change can be adapted to the
 next plan and `close` when the next author needs to start from the default
 branch.
 
 A new issue is the whole brief of whoever works on it: state the problem, what
-to change and a "Done when" that can be checked. It must be smaller than, and
+to change and a Done when that can be checked. It must be smaller than, and
 different from, the blocked issue. Leave out the history of attempts.
+
+Every body you write states its Done when on a line of its own that begins
+exactly `**Done when:**`, bold and with the colon, followed by the criteria:
+
+```markdown
+**Done when:** a test shows that ...
+```
+
+Kindling finds the Done when only by that line. A heading such as
+`## Done when` is not recognised, and a split whose `body` lacks the line is
+refused.
 
 When the issue you file fixes a defect in code that is already merged, its body
 states the root cause, with the file and the reasoning that show it, or, when
