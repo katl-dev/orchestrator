@@ -1,6 +1,6 @@
-// Package measures computes dollars per merged PR and the overhead shares from
-// records, as one pure function, and exposes its output as gauges. The records
-// and formulas are defined in docs/design/budget.md.
+// Package measures computes dollars per merged PR and overhead shares from
+// attempt records and GitHub facts and exposes the results as gauges. The
+// records and formulas are defined in docs/design/budget.md.
 package measures
 
 import (
@@ -9,13 +9,13 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 )
 
-// LaneNone is the lane of a line on an issue that no lane selects.
+// LaneNone is the lane of an attempt without a selected lane.
 const LaneNone = "none"
 
-// State is how far a ledger line has moved.
+// State is how far an attempt has moved.
 type State string
 
-// The states of a ledger line, in the order a line moves through them.
+// The states of an attempt, in the order it moves through them.
 const (
 	StateOpen    State = "open"
 	StateExpired State = "expired"
@@ -23,7 +23,7 @@ const (
 	StateSettled State = "settled"
 )
 
-// Settlement says what became of a settled line's result.
+// Settlement says what became of a settled attempt's result.
 type Settlement string
 
 // The settlements.
@@ -42,38 +42,28 @@ const (
 	OutcomeFailed  Outcome = "failed"
 )
 
-// Line is the ledger line of one attempt on one issue it is charged to. An
-// attempt's facts are read from the line on its primary issue; only Issue, Lane
-// and Shares are read from the others.
-type Line struct {
-	Issue        int
-	AttemptID    string
-	Generation   int
-	Role         string
-	Profile      string // profile text
-	Lane         string
-	Shares       int // number of issues the attempt is shared between
-	PrimaryIssue int
-	State        State
-	Settlement   Settlement
-	Outcome      Outcome
-	Need         string
-	Granted      time.Time
-	Ended        time.Time               // zero until the attempt ends
-	Usage        map[string]agent.Tokens // by model ID
-	// UsageSequence is zero while the line holds no usage.
-	UsageSequence int64
-	UsageFinal    bool
-}
-
-// AttemptRow is what only the store keeps about one attempt.
-type AttemptRow struct {
-	AttemptID           string
+// Attempt holds the facts recorded for one attempt.
+type Attempt struct {
+	ID                  string
+	Generation          int64
+	Role                string
+	Profile             string
+	Lane                string
+	Issues              []int // issues charged, if any
+	State               State
+	Settlement          Settlement
+	Outcome             Outcome
+	Need                string
+	Granted             time.Time
+	Ended               time.Time
+	Usage               map[string]agent.Tokens // by model ID
+	UsageSequence       int64                   // zero while the attempt holds no usage
+	UsageFinal          bool
+	Rates               map[string]agent.Price // by model ID
 	Compactions         int
 	CompactionsObserved bool
 	Loads               map[agent.LoadKind]map[string]agent.Tokens // by model ID
 	LoadsObserved       bool
-	Sequence            int64
 }
 
 // MergedPR is a merged pull request and the issue of its WorkItem.
@@ -83,13 +73,9 @@ type MergedPR struct {
 	Merged time.Time
 }
 
-// Records are the inputs of Compute other than the price table.
+// Records are the inputs of Compute.
 type Records struct {
-	Lines     []Line
-	Attempts  []AttemptRow
+	Attempts  []Attempt
 	MergedPRs []MergedPR
 	Closed    map[int]bool // closed issues; an absent issue is open
-	// UnattributedIssue holds the lines of attempts that serve no issue, or is
-	// zero when there is none.
-	UnattributedIssue int
 }

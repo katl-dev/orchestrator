@@ -108,7 +108,11 @@ type Store struct {
 	identity Identity
 
 	mu          sync.Mutex
-	controllers map[*Controller]struct{}
+	subscribers map[*subscriber]struct{}
+}
+
+type subscriber struct {
+	enqueue func(Key)
 }
 
 // Open opens an initialised store for the configured repository.
@@ -134,7 +138,7 @@ func Open(ctx context.Context, path, repository string) (*Store, error) {
 	if latest.Valid {
 		identity.LatestRecordedAt = time.Unix(0, max(latest.Int64, identity.CreatedAt.UnixNano())).UTC()
 	}
-	return &Store{db: db, identity: identity, controllers: make(map[*Controller]struct{})}, nil
+	return &Store{db: db, identity: identity, subscribers: make(map[*subscriber]struct{})}, nil
 }
 
 // Identity returns the store identity observed when the store was opened.
@@ -377,7 +381,7 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 	return tx.Commit()
 }
 
-// Close releases the database after its controllers have stopped.
+// Close releases the database after its users have stopped.
 func (s *Store) Close() error { return s.db.Close() }
 
 type rowQuerier interface {
@@ -495,14 +499,28 @@ func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause 
 	return err
 }
 
+// subscribe registers an enqueue callback. It runs under the store's
+// subscription lock and must return promptly without calling back into the store.
+func (s *Store) subscribe(enqueue func(Key)) (unsubscribe func()) {
+	sub := &subscriber{enqueue: enqueue}
+	s.mu.Lock()
+	s.subscribers[sub] = struct{}{}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.subscribers, sub)
+		s.mu.Unlock()
+	}
+}
+
 func (s *Store) notify(keys ...Key) {
 	// Call only after commit. The startup scan recovers a notification
 	// lost between commit and enqueue.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for controller := range s.controllers {
+	for sub := range s.subscribers {
 		for _, key := range keys {
-			controller.Enqueue(key)
+			sub.enqueue(key)
 		}
 	}
 }

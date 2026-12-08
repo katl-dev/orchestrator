@@ -1,0 +1,122 @@
+package controlplane
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+func runMeasures(t *testing.T, loop *MeasuresLoop) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+func settleMeasuredAttempt(t *testing.T, store *Store) AttemptRecord {
+	t.Helper()
+	ctx := t.Context()
+	grant := grantAttempt(t, store, Grant{
+		WorkItem: "A", Role: "implementer", Profile: "fixture/model/medium", Lane: "build", Charged: []int{7},
+	})
+	record, apply, err := store.EndAttempt(ctx, grant.ID, AttemptResult{Outcome: measures.OutcomeDone})
+	if err != nil || !apply {
+		t.Fatalf("end attempt = (%t, %v), want result to apply", apply, err)
+	}
+	if changed, err := store.SettleApplied(ctx, grant.ID); err != nil || !changed {
+		t.Fatalf("settle attempt = (%t, %v), want change", changed, err)
+	}
+	return record
+}
+
+func waitForMeasures(t *testing.T, handler http.Handler, present, absent string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequestWithContext(ctx, http.MethodGet, "/metrics", nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("scrape = %d: %s", res.Code, res.Body)
+		}
+		body := res.Body.String()
+		if strings.Contains(body, present) && (absent == "" || !strings.Contains(body, absent)) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("scrape never showed %q with %q absent:\n%s", present, absent, body)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+const (
+	useful7dSeries = "katl_orchestrator_attempts{class=\"useful\",profile=\"fixture/model/medium\",role=\"implementer\",window=\"7d\"}"
+	useful7d       = useful7dSeries + " 1\n"
+	useful28d      = "katl_orchestrator_attempts{class=\"useful\",profile=\"fixture/model/medium\",role=\"implementer\",window=\"28d\"} 1\n"
+)
+
+func TestMeasuresRecomputeOnChanges(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	exporter := measures.NewExporter()
+	var merged atomic.Pointer[measures.MergedPR]
+	loop, err := NewMeasuresLoop(store, exporter, func(context.Context) ([]measures.MergedPR, map[int]bool, error) {
+		if pr := merged.Load(); pr != nil {
+			return []measures.MergedPR{*pr}, map[int]bool{7: true}, nil
+		}
+		return nil, nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The timer cannot account for either update within the scrape deadline.
+	loop.interval = time.Hour
+	runMeasures(t, loop)
+	handler := exporter.Handler()
+	waitForMeasures(t, handler, "# TYPE katl_orchestrator_inexact_attempts gauge", useful7d)
+
+	settleMeasuredAttempt(t, store)
+	const merged7d = "katl_orchestrator_merged_prs{lane=\"build\",window=\"7d\"} 1\n"
+	waitForMeasures(t, handler, useful7d, merged7d)
+
+	merged.Store(&measures.MergedPR{Number: 8, Issue: 7, Merged: time.Now()})
+	loop.Changed()
+	waitForMeasures(t, handler, merged7d, "")
+}
+
+func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	record := settleMeasuredAttempt(t, store)
+	exporter := measures.NewExporter()
+	loop, err := NewMeasuresLoop(store, exporter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.interval = 25 * time.Millisecond
+	var clock atomic.Int64
+	first := record.Ended.Add(time.Second)
+	clock.Store(first.UnixNano())
+	loop.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	runMeasures(t, loop)
+	handler := exporter.Handler()
+	waitForMeasures(t, handler, useful7d, "")
+
+	// With no store write or explicit notification, only a tick can age it out.
+	clock.Store(first.Add(8 * 24 * time.Hour).UnixNano())
+	waitForMeasures(t, handler, useful28d, useful7dSeries)
+}

@@ -24,7 +24,7 @@ const (
 	ClassUseful     Class = "useful"
 )
 
-// Charge says what a line's share of spend was spent toward.
+// Charge says what an attempt's share of spend was spent toward.
 type Charge string
 
 // The charges.
@@ -129,7 +129,7 @@ type (
 
 // Figures holds sums only, so that a ratio is divided after any aggregation.
 type Figures struct {
-	// PRDollars holds the PRs merged in the 28-day window. A PR that no line
+	// PRDollars holds the PRs merged in the 28-day window. A PR that no attempt
 	// is charged to has a zero under an empty role, here and in
 	// MergedPRDollars.
 	PRDollars            map[PRRole]float64
@@ -149,26 +149,23 @@ type Figures struct {
 	Inexact              map[InexactKey]int
 }
 
-// attempt is one attempt's facts, read from its primary line.
 type attempt struct {
-	primary Line
-	lines   []Line
-	row     *AttemptRow
+	Attempt
 	class   Class
 	spend   float64
 	inexact []Reason
 }
 
-// share is one line charged to a merged PR.
+// share is the part of an attempt's spend charged to one issue.
 type share struct {
 	attempt *attempt
-	line    Line
+	dollars float64
 }
 
 // Compute derives the figures at now. It reads no clock and counts no events,
 // so computing the same records again gives the same figures.
-func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, error) {
-	attempts, err := collectAttempts(r, prices)
+func Compute(r Records, now time.Time) (Figures, error) {
+	attempts, err := collectAttempts(r.Attempts)
 	if err != nil {
 		return Figures{}, err
 	}
@@ -201,14 +198,19 @@ func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, 
 
 	attributed := map[int][]share{} // by PR number
 	for _, a := range attempts {
-		for _, line := range a.lines {
-			charge, pr := chargeOf(line, a.primary.Granted, merges[line.Issue], r)
+		issues := a.Issues
+		if len(issues) == 0 {
+			issues = []int{0}
+		}
+		dollars := a.spend / float64(len(issues))
+		for _, issue := range issues {
+			charge, pr := chargeOf(issue, a.Granted, merges[issue], r.Closed[issue])
 			if charge == ChargeMerged {
-				attributed[pr] = append(attributed[pr], share{a, line})
+				attributed[pr] = append(attributed[pr], share{a, dollars})
 			}
 			for _, w := range windows {
-				if within(a.primary.Ended, now, w.length) {
-					f.ChargedDollars[WindowLaneCharge{w.name, line.Lane, charge}] += a.spend / float64(line.Shares)
+				if within(a.Ended, now, w.length) {
+					f.ChargedDollars[WindowLaneCharge{w.name, a.Lane, charge}] += dollars
 				}
 			}
 		}
@@ -217,7 +219,7 @@ func Compute(r Records, prices map[string]agent.Price, now time.Time) (Figures, 
 	prs := slices.SortedFunc(slices.Values(r.MergedPRs), func(a, b MergedPR) int { return cmp.Compare(a.Number, b.Number) })
 	for _, w := range windows {
 		f.addMergedPRs(w.name, w.length, prs, attributed, now)
-		f.addEnded(w.name, w.length, attempts, prices, now)
+		f.addEnded(w.name, w.length, attempts, now)
 	}
 	return f, nil
 }
@@ -229,10 +231,10 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 		if !within(pr.Merged, now, length) {
 			continue
 		}
-		lane, generation := LaneNone, 0
+		lane, generation := LaneNone, int64(0)
 		for i, s := range attributed[pr.Number] {
-			if i == 0 || s.line.Generation > generation {
-				lane, generation = s.line.Lane, s.line.Generation
+			if i == 0 || s.attempt.Generation > generation {
+				lane, generation = s.attempt.Lane, s.attempt.Generation
 			}
 		}
 		f.MergedPRs[WindowLane{window, lane}]++
@@ -244,7 +246,7 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 		}
 		own := map[*attempt]bool{}
 		for _, s := range attributed[pr.Number] {
-			role, dollars := s.attempt.primary.Role, s.attempt.spend/float64(s.line.Shares)
+			role, dollars := s.attempt.Role, s.dollars
 			f.MergedPRDollars[WindowLaneRole{window, lane, role}] += dollars
 			// The per-PR figure is published once, over the longest window.
 			if window == Window28Days {
@@ -260,33 +262,33 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 }
 
 // addEnded adds the figures grouped by when an attempt ended.
-func (f *Figures) addEnded(window Window, length time.Duration, attempts []*attempt, prices map[string]agent.Price, now time.Time) {
+func (f *Figures) addEnded(window Window, length time.Duration, attempts []*attempt, now time.Time) {
 	ended := map[*attempt]bool{}
 	for _, a := range attempts {
-		if a.class == ClassRunning || !within(a.primary.Ended, now, length) {
+		if a.class == ClassRunning || !within(a.Ended, now, length) {
 			continue
 		}
 		ended[a] = true
-		role := WindowRole{window, a.primary.Role}
-		profile := WindowRoleProfile{window, a.primary.Role, a.primary.Profile}
-		f.SpendDollars[WindowRoleClass{window, a.primary.Role, a.class}] += a.spend
-		f.Attempts[WindowRoleProfileClass{window, a.primary.Role, a.primary.Profile, a.class}]++
+		role := WindowRole{window, a.Role}
+		profile := WindowRoleProfile{window, a.Role, a.Profile}
+		f.SpendDollars[WindowRoleClass{window, a.Role, a.class}] += a.spend
+		f.Attempts[WindowRoleProfileClass{window, a.Role, a.Profile, a.class}]++
 
 		// Adding zero keeps a series for a group that nothing was measured in,
 		// so its coverage reads as none and not as absent.
 		var read, written int64
-		for _, t := range a.primary.Usage {
+		for _, t := range a.Usage {
 			read += t.CacheRead
 			written += t.TotalWrites()
 		}
 		f.CacheReadTokens[profile] += read
 		f.CacheWriteTokens[profile] += written
 
-		compactions := a.row != nil && a.row.CompactionsObserved
+		compactions := a.CompactionsObserved
 		f.Compactions[profile] += 0
 		f.CompactionObserved[profile] += 0
 		if compactions {
-			f.Compactions[profile] += a.row.Compactions
+			f.Compactions[profile] += a.Compactions
 			f.CompactionObserved[profile]++
 		}
 
@@ -295,21 +297,21 @@ func (f *Figures) addEnded(window Window, length time.Duration, attempts []*atte
 		f.ReloadCohortDollars[role] += 0
 		f.ReloadDollars[WindowRoleKind{window, role.Role, agent.LoadResume}] += 0
 		f.ReloadDollars[WindowRoleKind{window, role.Role, agent.LoadCompaction}] += 0
-		if a.row == nil || !a.row.LoadsObserved || len(a.inexact) > 0 {
+		if !a.LoadsObserved || len(a.inexact) > 0 {
 			continue
 		}
-		f.StartupDollars[role] += loadDollars(a.row.Loads[agent.LoadStart], prices)
+		f.StartupDollars[role] += loadDollars(a.Loads[agent.LoadStart], a.Rates)
 		f.StartupCohortDollars[role] += a.spend
 		if !compactions {
 			continue
 		}
 		for _, kind := range []agent.LoadKind{agent.LoadResume, agent.LoadCompaction} {
-			f.ReloadDollars[WindowRoleKind{window, role.Role, kind}] += loadDollars(a.row.Loads[kind], prices)
+			f.ReloadDollars[WindowRoleKind{window, role.Role, kind}] += loadDollars(a.Loads[kind], a.Rates)
 		}
 		f.ReloadCohortDollars[role] += a.spend
 	}
 	f.addInexact(InexactKey{Figure: FigureSpendDollars, Window: window}, ended)
-	// Spend by charge sums the lines of the same attempts.
+	// Spend by charge sums the shares of the same attempts.
 	f.addInexact(InexactKey{Figure: FigureChargedDollars, Window: window}, ended)
 }
 
@@ -328,114 +330,106 @@ func (f *Figures) addInexact(key InexactKey, summed map[*attempt]bool) {
 	}
 }
 
-// collectAttempts joins lines and rows by attempt ID, in a fixed order so that
-// sums of floating-point dollars repeat exactly.
-func collectAttempts(r Records, prices map[string]agent.Price) ([]*attempt, error) {
-	lines := map[string][]Line{}
-	for _, line := range r.Lines {
-		if err := validate(line); err != nil {
-			return nil, fmt.Errorf("line of attempt %q on issue %d: %w", line.AttemptID, line.Issue, err)
+// collectAttempts orders attempts by ID so floating-point sums repeat exactly.
+func collectAttempts(records []Attempt) ([]*attempt, error) {
+	ordered := slices.SortedFunc(slices.Values(records), func(a, b Attempt) int { return cmp.Compare(a.ID, b.ID) })
+	attempts := make([]*attempt, 0, len(ordered))
+	for i, record := range ordered {
+		if i > 0 && record.ID == ordered[i-1].ID {
+			return nil, fmt.Errorf("duplicate attempt ID %q", record.ID)
 		}
-		lines[line.AttemptID] = append(lines[line.AttemptID], line)
-	}
-	rows := map[string]*AttemptRow{}
-	for _, row := range r.Attempts {
-		rows[row.AttemptID] = &row
-	}
-	attempts := make([]*attempt, 0, len(lines))
-	for _, id := range slices.Sorted(maps.Keys(lines)) {
-		own := lines[id]
-		slices.SortFunc(own, func(a, b Line) int { return cmp.Compare(a.Issue, b.Issue) })
-		primary := own[0]
-		for _, line := range own {
-			if line.Issue == line.PrimaryIssue {
-				primary = line
-			}
+		if err := validate(record); err != nil {
+			return nil, fmt.Errorf("attempt %q: %w", record.ID, err)
 		}
-		a := &attempt{primary: primary, lines: own, row: rows[id], class: classOf(primary)}
-		a.spend, a.inexact = spendOf(primary, prices)
+		if record.Lane == "" {
+			record.Lane = LaneNone
+		}
+		a := &attempt{Attempt: record, class: classOf(record)}
+		a.spend, a.inexact = spendOf(record)
 		attempts = append(attempts, a)
 	}
 	return attempts, nil
 }
 
-func validate(line Line) error {
-	if line.Shares < 1 {
-		return fmt.Errorf("shared between %d issues", line.Shares)
+func validate(a Attempt) error {
+	seen := make(map[int]bool, len(a.Issues))
+	for _, issue := range a.Issues {
+		if seen[issue] {
+			return fmt.Errorf("repeated issue %d", issue)
+		}
+		seen[issue] = true
 	}
-	switch line.State {
+	switch a.State {
 	case StateOpen, StateExpired, StateEnded, StateSettled:
 	default:
-		return fmt.Errorf("unknown state %q", line.State)
+		return fmt.Errorf("unknown state %q", a.State)
 	}
-	switch line.Settlement {
+	switch a.Settlement {
 	case SettlementApplied, SettlementFenced:
 	case "":
-		if line.State == StateSettled {
+		if a.State == StateSettled {
 			return fmt.Errorf("settled without a settlement")
 		}
 	default:
-		return fmt.Errorf("unknown settlement %q", line.Settlement)
+		return fmt.Errorf("unknown settlement %q", a.Settlement)
 	}
-	switch line.Outcome {
+	switch a.Outcome {
 	case OutcomeDone, OutcomeStopped, OutcomeFailed:
 	case "":
-		if line.Settlement == SettlementApplied {
+		if a.Settlement == SettlementApplied {
 			return fmt.Errorf("applied without an outcome")
 		}
 	default:
-		return fmt.Errorf("unknown outcome %q", line.Outcome)
+		return fmt.Errorf("unknown outcome %q", a.Outcome)
 	}
 	return nil
 }
 
-func classOf(line Line) Class {
+func classOf(a Attempt) Class {
 	switch {
-	case line.State == StateOpen:
+	case a.State == StateOpen:
 		return ClassRunning
-	case line.State == StateExpired:
+	case a.State == StateExpired:
 		return ClassLost
-	case line.State == StateEnded:
+	case a.State == StateEnded:
 		return ClassPending
-	case line.Settlement == SettlementFenced:
+	case a.Settlement == SettlementFenced:
 		return ClassSuperseded
-	case line.Outcome == OutcomeFailed:
+	case a.Outcome == OutcomeFailed:
 		return ClassFailed
-	case line.Outcome == OutcomeStopped:
+	case a.Outcome == OutcomeStopped:
 		return ClassStopped
 	default:
 		return ClassUseful
 	}
 }
 
-// chargeOf takes the attempt's grant time, from its primary line, and the merges
-// of the line's issue, earliest first. It returns the PR number when the charge
-// is merged.
-func chargeOf(line Line, granted time.Time, merges []MergedPR, r Records) (Charge, int) {
+// chargeOf returns the charge for an issue's share and its PR number if merged.
+// Merges are ordered earliest first.
+func chargeOf(issue int, granted time.Time, merges []MergedPR, closed bool) (Charge, int) {
+	if issue == 0 {
+		return ChargeUnattributed, 0
+	}
 	for _, pr := range merges {
 		if pr.Merged.After(granted) {
 			return ChargeMerged, pr.Number
 		}
 	}
-	switch {
-	case r.UnattributedIssue != 0 && line.Issue == r.UnattributedIssue:
-		return ChargeUnattributed, 0
-	case r.Closed[line.Issue]:
+	if closed {
 		return ChargeAbandoned, 0
-	default:
-		return ChargeOpen, 0
 	}
+	return ChargeOpen, 0
 }
 
-// spendOf prices a line's usage. A model without a price is left out and
-// reported, never priced at zero as if that were its price.
-func spendOf(line Line, prices map[string]agent.Price) (float64, []Reason) {
+// spendOf prices an attempt's usage at its recorded rates. A model without a
+// rate is left out and reported.
+func spendOf(a Attempt) (float64, []Reason) {
 	var spend float64
 	var unpriced, retention bool
-	for _, model := range slices.Sorted(maps.Keys(line.Usage)) {
-		tokens := line.Usage[model]
+	for _, model := range slices.Sorted(maps.Keys(a.Usage)) {
+		tokens := a.Usage[model]
 		retention = retention || tokens.CacheWriteUnstated > 0
-		price, ok := prices[model]
+		price, ok := a.Rates[model]
 		if !ok {
 			unpriced = true
 			continue
@@ -443,9 +437,9 @@ func spendOf(line Line, prices map[string]agent.Price) (float64, []Reason) {
 		spend += price.Cost(tokens)
 	}
 	var inexact []Reason
-	if line.UsageSequence == 0 {
+	if a.UsageSequence == 0 {
 		inexact = append(inexact, ReasonMissing)
-	} else if !line.UsageFinal {
+	} else if !a.UsageFinal {
 		inexact = append(inexact, ReasonPartial)
 	}
 	if unpriced {
@@ -458,14 +452,17 @@ func spendOf(line Line, prices map[string]agent.Price) (float64, []Reason) {
 }
 
 // loadDollars prices the input side of load requests; their output is work.
-// Loads are part of the usage of an attempt whose spend is exact, so every
-// model here has a price.
+// Only models with a recorded rate contribute.
 func loadDollars(loads map[string]agent.Tokens, prices map[string]agent.Price) float64 {
 	var dollars float64
 	for _, model := range slices.Sorted(maps.Keys(loads)) {
+		price, ok := prices[model]
+		if !ok {
+			continue
+		}
 		tokens := loads[model]
 		tokens.Output = 0
-		dollars += prices[model].Cost(tokens)
+		dollars += price.Cost(tokens)
 	}
 	return dollars
 }

@@ -215,7 +215,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", ready.serveHTTP)
-	mux.Handle("/", measures.NewExporter().Handler())
+	exporter := measures.NewExporter()
+	mux.Handle("/", exporter.Handler())
 	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiDone := make(chan error, 1)
 	metricsDone := make(chan error, 1)
@@ -225,7 +226,21 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 
 	checkCtx, stopChecking := context.WithCancel(ctx)
 	storeDone := make(chan *controlplane.Store, 1)
-	go func() { storeDone <- waitForStore(checkCtx, cfg, &ready, log) }()
+	go func() {
+		store := waitForStore(checkCtx, cfg, &ready, log)
+		defer func() { storeDone <- store }()
+		if store == nil {
+			return
+		}
+
+		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
+		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)
+		if err != nil {
+			log.Error("start budget measures", "error", err)
+			return
+		}
+		loop.Run(checkCtx)
+	}()
 	defer func() {
 		if store := <-storeDone; store != nil {
 			err = errors.Join(err, store.Close())
