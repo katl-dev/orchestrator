@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -31,9 +32,10 @@ func TestRecordedStreams(t *testing.T) {
 			name: "run",
 			want: []agent.Event{
 				session,
-				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Input: 2, CacheWrite: 32826}},
-				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Input: 4, CacheRead: 32826, CacheWrite: 33147}},
-				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Input: 4, Output: 456, CacheRead: 32826, CacheWrite: 33147}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 2, CacheWriteLong: 32826}}},
+				{Kind: agent.EventLoad, Load: agent.Load{Kind: agent.LoadStart, ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 2, CacheWriteLong: 32826}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 4, CacheRead: 32826, CacheWriteLong: 33147}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 4, Output: 456, CacheRead: 32826, CacheWriteLong: 33147}}},
 				{Kind: agent.EventResult, Result: json.RawMessage(`{"answer":"hi"}`)},
 				done,
 			},
@@ -43,8 +45,9 @@ func TestRecordedStreams(t *testing.T) {
 			resume: &id,
 			want: []agent.Event{
 				session,
-				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Input: 2, CacheRead: 33147, CacheWrite: 232}},
-				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Input: 2, Output: 52, CacheRead: 33147, CacheWrite: 232}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 2, CacheRead: 33147, CacheWriteLong: 232}}},
+				{Kind: agent.EventLoad, Load: agent.Load{Kind: agent.LoadResume, ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 2, CacheRead: 33147, CacheWriteLong: 232}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "claude-haiku-5-5", Tokens: agent.Tokens{Input: 2, Output: 52, CacheRead: 33147, CacheWriteLong: 232}}},
 				{Kind: agent.EventResult, Result: json.RawMessage(`{"answer":"again"}`)},
 				done,
 			},
@@ -75,8 +78,12 @@ func TestDecodeRejectsSessionTotalsWithoutAttemptUsage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "without attempt-scoped usage") {
 		t.Errorf("decode error = %v, want missing attempt-scoped usage error", err)
 	}
-	if len(events) != 1 || events[0].Kind != agent.EventUsage || events[0].Usage != (agent.Usage{ModelID: "m", Input: 2}) {
-		t.Errorf("events = %+v, want only the usage observed during the attempt", events)
+	want := []agent.Event{
+		{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 2}}},
+		{Kind: agent.EventLoad, Load: agent.Load{Kind: agent.LoadStart, ModelID: "m", Tokens: agent.Tokens{Input: 2}}},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Errorf("events = %+v, want %+v", events, want)
 	}
 }
 
@@ -90,9 +97,71 @@ func TestCompactionAndLimit(t *testing.T) {
 	conformance.Check(t, claude.New(executable, "/state/claude"), nil, stream, []agent.Event{
 		{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 1}},
 		{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 2}},
-		{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Input: 12, Output: 8}},
+		{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 12, Output: 8}}},
 		{Kind: agent.EventEnd, End: agent.EndLimit},
 	})
+}
+
+func TestCacheWriteReconciliation(t *testing.T) {
+	const assistant = `{"type":"assistant","message":{"id":"a","model":"m","usage":{"input_tokens":2,"cache_creation_input_tokens":120`
+	const result = `{"type":"result","subtype":"error_max_turns","model_usage_since_last_result":{"m":{"inputTokens":2,"outputTokens":8,"cacheCreationInputTokens":120`
+	const requestSplit = `,"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":100}`
+	const resultSplit = `,"cacheCreationEphemeral5mInputTokens":20,"cacheCreationEphemeral1hInputTokens":100`
+
+	for _, test := range []struct {
+		name          string
+		requestFields string
+		resultFields  string
+		requestTokens agent.Tokens
+	}{
+		{"retention stated per request only", requestSplit, "", agent.Tokens{Input: 2, CacheWriteShort: 20, CacheWriteLong: 100}},
+		{"retention stated at the end only", "", resultSplit, agent.Tokens{Input: 2, CacheWriteUnstated: 120}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stream := []byte(assistant + test.requestFields + "}}}\n" + result + test.resultFields + "}}}\n")
+			conformance.Check(t, claude.New(executable, "/state/claude"), nil, stream, []agent.Event{
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: test.requestTokens}},
+				{Kind: agent.EventLoad, Load: agent.Load{Kind: agent.LoadStart, ModelID: "m", Tokens: test.requestTokens}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 2, Output: 8, CacheWriteShort: 20, CacheWriteLong: 100}}},
+				{Kind: agent.EventEnd, End: agent.EndLimit},
+			})
+		})
+	}
+}
+
+func TestFirstRequestAndCompactionLoads(t *testing.T) {
+	const boundary = `{"type":"system","subtype":"compact_boundary"}` + "\n"
+	const a = `{"type":"assistant","message":{"id":"a","model":"m","usage":{"input_tokens":2}}}` + "\n"
+	const b = `{"type":"assistant","message":{"id":"b","model":"m","usage":{"input_tokens":3}}}` + "\n"
+	const c = `{"type":"assistant","message":{"id":"c","model":"m","usage":{"input_tokens":7,"cache_read_input_tokens":5}}}` + "\n"
+	const d = `{"type":"assistant","message":{"id":"d","model":"m","usage":{"input_tokens":11}}}` + "\n"
+	const result = `{"type":"result","subtype":"error_max_turns","model_usage_since_last_result":{"m":{"inputTokens":23,"outputTokens":13,"cacheReadInputTokens":5}}}`
+	stream := []byte(boundary + a + a + b + boundary + b + boundary + c + c + d + result)
+	resume := agent.Session("thread")
+
+	for _, test := range []struct {
+		kind   agent.LoadKind
+		resume *agent.Session
+	}{
+		{agent.LoadStart, nil},
+		{agent.LoadResume, &resume},
+	} {
+		t.Run(string(test.kind), func(t *testing.T) {
+			conformance.Check(t, claude.New(executable, "/state/claude"), test.resume, stream, []agent.Event{
+				{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 1}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 2}}},
+				{Kind: agent.EventLoad, Load: agent.Load{Kind: test.kind, ModelID: "m", Tokens: agent.Tokens{Input: 2}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 5}}},
+				{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 2}},
+				{Kind: agent.EventCompaction, Compaction: agent.Compaction{Count: 3}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 12, CacheRead: 5}}},
+				{Kind: agent.EventLoad, Load: agent.Load{Kind: agent.LoadCompaction, ModelID: "m", Tokens: agent.Tokens{Input: 7, CacheRead: 5}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 23, CacheRead: 5}}},
+				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "m", Tokens: agent.Tokens{Input: 23, Output: 13, CacheRead: 5}}},
+				{Kind: agent.EventEnd, End: agent.EndLimit},
+			})
+		})
+	}
 }
 
 func TestPrepareReadOnlyResume(t *testing.T) {

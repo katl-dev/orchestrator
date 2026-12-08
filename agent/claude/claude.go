@@ -29,6 +29,7 @@ func (*Harness) Capabilities() agent.Capabilities {
 		Efforts:                []string{"low", "medium", "high", "xhigh", "max"},
 		Resume:                 true,
 		CompactionEvents:       true,
+		RequestUsage:           true,
 		NativeStructuredResult: true,
 		SubagentControl:        true,
 	}

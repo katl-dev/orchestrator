@@ -32,14 +32,14 @@ func TestConformance(t *testing.T) {
 		{
 			name:   "run",
 			next:   runResume,
-			usage:  agent.Usage{Input: 19185, Output: 28},
+			usage:  agent.Usage{Tokens: agent.Tokens{Input: 19185, Output: 28}},
 			result: json.RawMessage("{\"answer\":\"I can’t access `a.txt` in this read-only workspace.\"}"),
 		},
 		{
 			name:   "resume",
 			resume: &previous,
 			next:   `{"thread_id":"` + recordedThread + `","usage":{"input_tokens":57621,"output_tokens":48,"cached_input_tokens":25856,"cache_write_input_tokens":0}}`,
-			usage:  agent.Usage{Input: 12580, Output: 20, CacheRead: 25856},
+			usage:  agent.Usage{Tokens: agent.Tokens{Input: 12580, Output: 20, CacheRead: 25856}},
 			result: json.RawMessage(`{"answer":"three"}`),
 		},
 	} {
@@ -56,6 +56,20 @@ func TestConformance(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCacheWritesHaveUnstatedRetention(t *testing.T) {
+	stream := []byte(`{"type":"thread.started","thread_id":"thread"}
+{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"output_tokens":7,"cached_input_tokens":500,"cache_write_input_tokens":300}}
+`)
+	next := agent.Session(`{"thread_id":"thread","usage":{"input_tokens":1000,"output_tokens":7,"cached_input_tokens":500,"cache_write_input_tokens":300}}`)
+	conformance.Check(t, codex.New("/tools/codex", "/state/codex"), nil, stream, []agent.Event{
+		{Kind: agent.EventSession, Session: "thread"},
+		{Kind: agent.EventUsage, Usage: agent.Usage{Tokens: agent.Tokens{Input: 200, Output: 7, CacheRead: 500, CacheWriteUnstated: 300}}},
+		{Kind: agent.EventResult, Result: json.RawMessage(`{}`)},
+		{Kind: agent.EventEnd, End: agent.EndDone, Resume: &next},
+	})
 }
 
 func TestFailedTurnDiscardsEarlierMessage(t *testing.T) {

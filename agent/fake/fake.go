@@ -31,6 +31,7 @@ func (*Harness) Capabilities() agent.Capabilities {
 		Efforts:          []string{"default"},
 		CompactionEvents: true,
 		StreamingUsage:   true,
+		RequestUsage:     true,
 	}
 }
 
@@ -43,17 +44,15 @@ type scriptEvent struct {
 	Kind       agent.EventKind
 	Session    agent.Session
 	UsageDelta *usageDelta
+	Load       agent.Load
 	Compaction agent.Compaction
 	Result     json.RawMessage
 	End        agent.EndReason
 }
 
 type usageDelta struct {
-	ModelID    string
-	Input      int64
-	Output     int64
-	CacheRead  int64
-	CacheWrite int64
+	ModelID string
+	agent.Tokens
 }
 
 func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
@@ -70,6 +69,7 @@ func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event
 		event := agent.Event{
 			Kind:       record.Kind,
 			Session:    record.Session,
+			Load:       record.Load,
 			Compaction: record.Compaction,
 			Result:     record.Result,
 			End:        record.End,
@@ -81,10 +81,7 @@ func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event
 			}
 			total := usage[delta.ModelID]
 			total.ModelID = delta.ModelID
-			total.Input += delta.Input
-			total.Output += delta.Output
-			total.CacheRead += delta.CacheRead
-			total.CacheWrite += delta.CacheWrite
+			total.Tokens = total.Add(delta.Tokens)
 			usage[delta.ModelID] = total
 			event.Usage = total
 		}

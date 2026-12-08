@@ -42,16 +42,6 @@ const (
 	OutcomeFailed  Outcome = "failed"
 )
 
-// LoadKind says why a model request had to be given its context.
-type LoadKind string
-
-// The load kinds.
-const (
-	LoadStart      LoadKind = "start"
-	LoadResume     LoadKind = "resume"
-	LoadCompaction LoadKind = "compaction"
-)
-
 // Line is the ledger line of one attempt on one issue it is charged to. An
 // attempt's facts are read from the line on its primary issue; only Issue, Lane
 // and Shares are read from the others.
@@ -81,7 +71,7 @@ type AttemptRow struct {
 	AttemptID           string
 	Compactions         int
 	CompactionsObserved bool
-	Loads               map[LoadKind]map[string]agent.Tokens // by model ID
+	Loads               map[agent.LoadKind]map[string]agent.Tokens // by model ID
 	LoadsObserved       bool
 	Sequence            int64
 }

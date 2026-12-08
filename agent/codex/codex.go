@@ -202,15 +202,19 @@ func (*Harness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.
 
 			// Subtract the preceding thread totals before pricing cached input separately.
 			input := line.Usage.Input - baseline.Input
-			usage := agent.Usage{
-				Output:     line.Usage.Output - baseline.Output,
-				CacheRead:  line.Usage.CacheRead - baseline.CacheRead,
-				CacheWrite: line.Usage.CacheWrite - baseline.CacheWrite,
-			}
-			if input < 0 || usage.Output < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 {
+			writes := line.Usage.CacheWrite - baseline.CacheWrite
+			usage := agent.Usage{Tokens: agent.Tokens{
+				Output:    line.Usage.Output - baseline.Output,
+				CacheRead: line.Usage.CacheRead - baseline.CacheRead,
+				// OpenAI charges different write rates for different lifetimes,
+				// and exec --json omits the lifetime.
+				// https://developers.openai.com/api/docs/guides/prompt-caching
+				CacheWriteUnstated: writes,
+			}}
+			if input < 0 || usage.Output < 0 || usage.CacheRead < 0 || writes < 0 {
 				return errors.New("thread usage is below the Codex resume baseline")
 			}
-			usage.Input = max(input-usage.CacheRead-usage.CacheWrite, 0)
+			usage.Input = max(input-usage.CacheRead-writes, 0)
 			if err := emit(agent.Event{Kind: agent.EventUsage, Usage: usage}); err != nil {
 				return err
 			}
