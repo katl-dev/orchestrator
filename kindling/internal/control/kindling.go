@@ -395,6 +395,16 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
+	epicOf := map[int]int{}
+	for n, ancestors := range ancestorsOf {
+		for _, a := range ancestors {
+			if isEpic(a.issue) && s.selects(a.issue) {
+				epicOf[n] = a.issue.Number
+				break
+			}
+		}
+	}
+
 	selected := map[int]bool{}
 	var chosen []github.Issue
 	pick := func(i github.Issue) {
@@ -468,6 +478,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.mu.Lock()
 	s.setRanksLocked(keys)
 	s.selected = selected
+	s.epicOf = epicOf
 	if len(unreadableLineage) == 0 {
 		s.recordStalls(report)
 	}

@@ -174,8 +174,8 @@ func TestConflictMarkers(t *testing.T) {
 	}
 }
 
-// A later review sees what the fix changed, not the whole change again, and
-// gets nothing rather than a misleading diff when the head was rebased.
+// The diff compares the earlier and current heads, so it includes the fix
+// and, after a rebase, changes from the base as well.
 func TestChangesSince(t *testing.T) {
 	r := newGitRepo(t)
 	reviewed := r.commit("kindling/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
@@ -188,9 +188,9 @@ func TestChangesSince(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, ok, err := r.ws.changesSince(ctx, work, reviewed)
-	if err != nil || !ok {
-		t.Fatalf("ok=%v err=%v", ok, err)
+	diff, err := r.ws.changesSince(ctx, work, reviewed)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(diff, "c.txt") || strings.Contains(diff, "b.txt") || strings.Contains(diff, "a.txt") {
 		t.Errorf("diff since the review should touch only c.txt:\n%s", diff)
@@ -199,11 +199,15 @@ func TestChangesSince(t *testing.T) {
 	if clean, err := r.ws.rebase(ctx, work, "origin/main"); err != nil || !clean {
 		t.Fatalf("rebase: clean=%v err=%v", clean, err)
 	}
-	if _, ok, err := r.ws.changesSince(ctx, work, reviewed); err != nil || ok {
-		t.Errorf("after a rebase: ok=%v err=%v, want no diff", ok, err)
+	diff, err = r.ws.changesSince(ctx, work, reviewed)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok, err := r.ws.changesSince(ctx, work, strings.Repeat("0", 40)); err != nil || ok {
-		t.Errorf("unknown commit: ok=%v err=%v, want no diff", ok, err)
+	if !strings.Contains(diff, "c.txt") || !strings.Contains(diff, "a.txt") || strings.Contains(diff, "b.txt") {
+		t.Errorf("diff after a rebase should touch only c.txt and a.txt:\n%s", diff)
+	}
+	if _, err := r.ws.changesSince(ctx, work, strings.Repeat("0", 40)); err == nil {
+		t.Error("unknown commit: want an error")
 	}
 }
 

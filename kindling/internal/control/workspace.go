@@ -190,15 +190,11 @@ func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) 
 	return w.git(ctx, dir, nil, "diff", base+"...HEAD")
 }
 
-// changesSince returns the diff from prev to dir's HEAD. It reports false when
-// HEAD does not descend from prev, as after a rebase, or when prev is no
-// longer in the mirror.
-func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string, bool, error) {
-	if _, err := w.git(ctx, dir, nil, "merge-base", "--is-ancestor", prev, "HEAD"); err != nil {
-		return "", false, nil
-	}
-	diff, err := w.git(ctx, dir, nil, "diff", prev, "HEAD")
-	return diff, err == nil, err
+// changesSince diffs prev and dir's HEAD with zero context, whatever their
+// ancestry. After a rebase the diff also includes what the base gained.
+// It fails when prev is no longer in the mirror.
+func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string, error) {
+	return w.git(ctx, dir, nil, "diff", "-U0", prev, "HEAD")
 }
 
 func (w *workspace) stage(ctx context.Context, dir string) error {
@@ -242,16 +238,6 @@ func (w *workspace) discard(ctx context.Context, dir string) error {
 // hunkRE matches a hunk header's line numbers, which shift whenever the base
 // does. It captures the new side's first line and, when given, its count.
 var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
-
-// addedSince returns the lines dir's HEAD adds to from, whatever their
-// ancestry, as a path to line numbers in HEAD's version.
-func (w *workspace) addedSince(ctx context.Context, dir, from string) (map[string]map[int]bool, error) {
-	diff, err := w.git(ctx, dir, nil, "diff", "-U0", from, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	return addedLines(diff), nil
-}
 
 // addedLines reads the new-side lines a -U0 diff adds. Context and deleted
 // lines are not added, an omitted count is 1, and a count of 0, a pure

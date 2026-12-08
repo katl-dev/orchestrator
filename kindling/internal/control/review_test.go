@@ -438,6 +438,67 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 	}
 }
 
+// After a rebase the reviewer sees the zero-context diff that sets which
+// lines can support new blocking findings. An ancestry check would hide it,
+// and a context diff would report more of a.go as added than demotion uses.
+func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
+	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges,
+		blockingAt("a.go", 5, groundRule, 0), blockingAt("a.go", 9, groundRule, 0))}}
+	f, reviewed := reviewFixture(t, h, false, "")
+	r := f.repo
+	// The earlier head must already be in the mirror when the branch moves.
+	r.fetch()
+	r.commit("main", map[string]string{"b.go": "package example\n"}, "main moves")
+	branch := branchName(7)
+	r.run(r.origin, "checkout", "-q", branch)
+	r.run(r.origin, "rebase", "-q", "main")
+	r.run(r.origin, "checkout", "-q", "main")
+
+	lines := r.run(r.origin, "show", reviewed+":a.go") + "\n"
+	fixed := strings.Replace(lines, "\nline 5\n", "\nline five\n", 1)
+	head := r.commit(branch, map[string]string{"a.go": fixed}, "fix")
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	f.seedReview(Review{
+		Head: reviewed, Verdict: outcomeChanges, Profile: "one/a/high",
+		Findings: []Finding{blockingAt("a.go", 2, groundRule, 0)},
+	})
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(h.specs) != 1 {
+		t.Fatalf("%d reviewer runs, want 1", len(h.specs))
+	}
+	spec := h.specs[0]
+	if !strings.Contains(spec.Brief, "/launch/changes.patch") {
+		t.Error("review brief does not mention /launch/changes.patch")
+	}
+	diff, err := os.ReadFile(filepath.Join(spec.LaunchHostDir, "changes.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[int]bool{"a.go": {5: true}, "b.go": {1: true}}
+	if got := addedLines(string(diff)); !maps.EqualFunc(got, want, maps.Equal) {
+		t.Errorf("added lines in the reviewer's patch = %v, want %v", got, want)
+	}
+
+	reviews := f.postedReviews()
+	if len(reviews) != 2 || reviews[1].Head != head {
+		t.Fatalf("posted reviews = %+v, want the earlier review and a review of %s", reviews, head)
+	}
+	findings := reviews[1].Findings
+	if len(findings) != 2 {
+		t.Fatalf("posted findings = %+v, want findings at a.go:5 and a.go:9", findings)
+	}
+	if got := findings[0]; got.Path != "a.go" || got.Line != 5 || got.Severity != severityBlocking || got.Demoted {
+		t.Errorf("first finding = %+v, want a blocking finding at a.go:5", got)
+	}
+	if got := findings[1]; got.Path != "a.go" || got.Line != 9 || got.Severity != severityNit || !got.Demoted {
+		t.Errorf("second finding = %+v, want a finding demoted to a nit at a.go:9", got)
+	}
+}
+
 // A carry that names nothing blocking in the earlier review is refused, as is
 // one with no earlier review at all.
 func TestRefusalsOfCarries(t *testing.T) {

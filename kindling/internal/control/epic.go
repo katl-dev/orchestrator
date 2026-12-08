@@ -106,23 +106,6 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 		}
 	}
 
-	epicOf := map[int]int{}
-	for n, i := range open {
-		seen := map[int]bool{n: true}
-		for p := s.gh.ParentOf(i); p != 0 && !seen[p]; {
-			seen[p] = true
-			a, listed := open[p]
-			if !listed {
-				break
-			}
-			if isEpic(a) {
-				epicOf[n] = p
-				break
-			}
-			p = s.gh.ParentOf(a)
-		}
-	}
-
 	sorted := slices.SortedFunc(maps.Keys(reports), func(a, b Report) int {
 		if a.Issue != b.Issue {
 			return a.Issue - b.Issue
@@ -136,7 +119,7 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			s.log.Warn("epic problem", "issue", r.Issue, "problem", r.Problem)
 		}
 	}
-	s.epicOf, s.epics, s.reports = epicOf, epics, sorted
+	s.epics, s.reports = epics, sorted
 	return nil
 }
 
