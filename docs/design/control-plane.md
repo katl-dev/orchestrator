@@ -29,7 +29,7 @@ Every phase change is an event row with a timestamp and the cause. That log repl
 | Inputs on GitHub | Issues with their state, title, body and type; labels, milestones and assignees; blocked-by and sub-issue links; pull requests with their heads, state and merges; check results and the queue's state; Lane config and target configuration ([target-repository.md](target-repository.md#the-file)) in the repo | GitHub and the repo | Read again by the resync |
 | The control plane's own | WorkItems and their phase; each issue's history; attempts with their leases, generations, pushes, usage and spend; plans, reviews' verdicts, Decisions, Approvals and their answers; drafts in force; release evidence; the maintainer's writes through the API; step intents and checkpoints; the event log, plan usage readings and calibration | The store | Restored from the backup. What changed after the backup was taken is lost |
 | Runners' | What is running now, sessions, worktrees, results not yet acknowledged, round reports of open work items | Each runner's `runner.db` and `reports/` | Reported in the next sync |
-| Written for people | The status comment with its attempts table, plans, reviews, statements, Decisions and their answers, evidence, drafts and closing comments | GitHub comments and reviews | Nothing to restore: no controller reads them back |
+| Written for people | The status comment with its attempts table, plans, reviews and the review check, statements, Decisions and their answers, evidence, drafts and closing comments | GitHub comments, reviews and check runs | Nothing to restore: no controller reads them back |
 
 **Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume. The proposal in [deployment.md](deployment.md#store-and-backup) backs it up hourly with volsync and states the operator's steps to restore a backup and to initialise a new store. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
 
@@ -49,7 +49,7 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 | --- | --- | --- | --- |
 | Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; gives found work its release; applies the admission rule after a cut ([releases.md](releases.md#admission)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
 | WorkItem | WorkItems, PRs, gate results, queue state | Requests a plan, starts an implementer, resumes it for fix rounds, enqueues, closes on merge | Planning, implementing, debugging; a third fix round (Decision) |
-| Review | PR heads, risk labels, plans, review results | Classifies each head's risk from its paths, the risk label and the plan in force ([Risk class](#risk-class)), starts the reviewer, routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
+| Review | PR heads, risk labels, plans, review results | Classifies each head's risk from its paths, the risk label and the plan in force ([Risk class](#risk-class)), starts the reviewer, posts each review and the head's review check ([Reviews and plans](#reviews-and-plans)), routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
 | Merge | Merge-ready PRs, queue state | Enqueues, submits stacks and applies pull-request state labels through the `queue` package ([issues.md](issues.md#moving-katl-queue)); watches ejections | Never; an ejection goes back to the WorkItem controller |
 | Release | Release resources, release runs, release issues | Opens and plans the next release, cuts by the cut rule, records evidence and takes each publishing step through the target's release tooling, backports admitted fixes, abandons a version, closes the milestone, prepares advisories ([releases.md](releases.md)) | Planning a release (Release planner), release notes check, a failed release run (Journey judge) |
 | Runner | Runner heartbeats, leases | Marks runners healthy or lost, expires leases, reschedules attempts | Never |
@@ -216,9 +216,9 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Admission, lane and order | GitHub | The Scope controller's admission rule over the issue, its labels, milestone and blocked-by links |
 | Phase | Store | The function above |
 | Brief | Rendered at each dispatch | From admitted text, the plan and the hand-back; never read back as state |
-| Plan and its review | Store | The Planner attempt's plan, with the head it was made from, and the plan review's verdict. The plan comment on the issue is written for people |
+| Plan | Store | The Planner attempt's plan, with the head it was made from. No role reviews a plan ([roles.md](roles.md)). The plan comment on the issue is written for people ([Reviews and plans](#reviews-and-plans)) |
 | Pull request, head and stack position | GitHub | The pull request whose head branch is the WorkItem's branch name; its base branch gives the stack position |
-| Review in force, reviewer's profile | Store | As defined above; the Review names the reviewer attempt, and that attempt names its profile. The review on GitHub is written for people and for the target's branch rules |
+| Review in force, reviewer's profile | Store | As defined above; the Review names the reviewer attempt, and that attempt names its profile. The review and the review check on GitHub are written for people and for the target's branch rules ([Reviews and plans](#reviews-and-plans)) |
 | Verdicts posted nowhere: Re-checker, Journey judge | Store | The attempt's verdict, with the head it judged |
 | Profile that wrote the head | Store | The attempt one of whose pushes is the head |
 | Reviews asking for changes since the last plan | Store | Reviewer attempts with that verdict and a generation above the latest Planner attempt's |
@@ -245,9 +245,30 @@ The phase says what kind of step is next, and the item's attempts and configurat
 
 ### What GitHub shows
 
-What the control plane writes on GitHub beyond the native constructs is written for people and never read back: the status comment, plans, reviews, Decisions and their answers, statements, evidence, drafts and closing comments. A comment that someone edits or deletes therefore changes nothing a controller decides, and a status comment that is gone is written again on the next pass. The markers these objects carry serve only to find a write after a crash or a lost response ([Repeated GitHub writes](#repeated-github-writes)).
+What the control plane writes on GitHub beyond the native constructs is written for people and never read back: the status comment, plans, reviews and the review check, Decisions and their answers, statements, evidence, drafts and closing comments. A comment that someone edits or deletes therefore changes nothing a controller decides, and a status comment that is gone is written again on the next pass. The markers these objects carry serve only to find a write after a crash or a lost response ([Repeated GitHub writes](#repeated-github-writes)).
 
 **The attempts table.** The status comment of each issue ([issues.md](issues.md#the-status-comment)) holds a table rendered from the store with a row for every attempt charged to the issue: its generation, role, profile, state and outcome, grant and end times, tokens by kind, the rates it was priced at, its share and its spend. The maintainer can read on the issue what each attempt used and check its dollars by hand. The target repository is public, so the table holds no text from a result, no prompt and no runner name.
+
+### Reviews and plans
+
+Status: proposal
+
+**Requirement.** Every review round and every plan stays readable on GitHub after later ones. Nothing the control plane posts for a round is rewritten by the next, so the maintainer and a later reader of a pull request see what earlier rounds found. GitHub's view of a head shows whether the orchestrator reviewed it and with what verdict. None of it is read back: the review in force and the plan in force are the store's ([Phase](#phase)).
+
+| Considered | Outcome |
+| --- | --- |
+| One comment per pull request, rewritten with each round's findings | Rejected. A rewrite loses the earlier rounds: on [#9](https://github.com/katl-dev/orchestrator/issues/9) the earlier reviews of a pull request survived only in local stream files. |
+| A review from the orchestrator App with `APPROVE` or `REQUEST_CHANGES` as its event | Rejected. The orchestrator App opens every pull request it reviews ([Every write](#every-write)), and GitHub refuses both verdicts from a pull request's author, as it refuses them from the maintainer on their own. A request for changes would also stay in force on GitHub until an approval or a dismissal cleared it. |
+| A third App that only reviews, submitting both verdicts | Rejected. It costs a registration and a key, its approvals must be dismissed when the head moves, and what it would enforce is already enforced: the Merge controller enqueues only a head whose review in force approves. katl requires no approving review in its branch rules; `katl-queue` reads its review records from comments. It is the way to take if a target must have GitHub itself require an approval. |
+| A comment review per round on the commit it reviewed, with the verdict also as a check run on the head | Chosen. |
+
+**A review** is one pull request review from the orchestrator App per reviewer attempt, a keyed create ([Every write](#every-write)). Its commit is the head the reviewer judged, so GitHub shows it against that commit and marks its inline comments outdated once the head moves. Its event is `COMMENT`, which GitHub accepts from the author. Its body opens with the verdict and the risk class, then the review summary, then each finding whose line is not in that head's diff, as code text naming its Location, then the marker. A finding whose line is in the diff is an inline comment on that line ([delivery.md](delivery.md#what-a-result-may-cause)). A comment review changes no pull request's mergeability and is never dismissed: the next round is a new review, and the earlier ones stay.
+
+**The review check** is a check run named `<prefix>/review`, with the orchestrator's tool prefix ([issues.md](issues.md#labels)), that the Review controller keeps on every head of a pull request it works, in the form a gate result takes. It is queued when the controller classifies the head and concludes `success` when the review in force approves, `failure` when it asks for changes or returns `design`, and `neutral` when the head's risk class needs no review. Its title states the verdict and the risk class, and its summary links the review in force, which is the earlier head's review when a Re-checker found that it holds. The check is reported on pull request heads and never on a merge group's commit, so a target's ruleset may require it only on a branch without a merge queue: on a branch with one, it would hold every merge group. katl's branches merge through the merge queue and leave it unrequired, and the merge gate stays the store's.
+
+**A plan** is one comment on the issue per Planner attempt, a keyed create whose marker is keyed by the issue and the attempt, posted once and never edited. A replan posts a new comment, and the earlier plans stay. No role reviews a plan ([roles.md](roles.md)), so no plan review is posted.
+
+Kindling is not the control plane and is not bound by this section: it signs in as the maintainer, on whose own pull requests GitHub refuses either verdict, and keeps one comment per review and per plan.
 
 ### Starting on a store
 
@@ -288,7 +309,7 @@ This section is the rule that [Acknowledgement is the commit point](#attempts-an
 
 **Three forms.** Every write takes one of them, and the [table](#every-write) below names each write's form.
 
-- *Set.* The write states a value: a label present or absent, a milestone, an issue's state, a blocked-by link, a title or body, a ref at a commit, a review dismissed. The controller reads the value and writes only when it differs, and takes GitHub's answer that the value already holds, such as a 404 for removing an absent label or a 422 for a link or ref that exists, as success. A repeat is found by the read, and is harmless without it. Before a result is acknowledged, the values its writes set are read back from GitHub rather than from the cache.
+- *Set.* The write states a value: a label present or absent, a milestone, an issue's state, a blocked-by link, a title or body, a ref at a commit. The controller reads the value and writes only when it differs, and takes GitHub's answer that the value already holds, such as a 404 for removing an absent label or a 422 for a link or ref that exists, as success. A repeat is found by the read, and is harmless without it. Before a result is acknowledged, the values its writes set are read back from GitHub rather than from the cache.
 - *Keyed record.* One object per key, rewritten in place: the status comment, the evidence of a head. The writer edits the object its checkpoint names when the rendering differs, and creates it when there is none or the object is gone.
 - *Keyed create.* An object posted once and never rewritten: a pull request, a review, a plan, a statement, a Decision, a filed issue and every other comment that records an event. It carries a marker with its key.
 
@@ -305,7 +326,7 @@ A marker is read only in an object the App authored, compared by account ID, so 
 - A comment or review: the list of the App's comments or reviews on the one issue or pull request the step writes to.
 - A filed issue: the App's issues in any state updated since the intent's time, less a fixed allowance of five minutes for the difference between the control plane's clock and GitHub's. The list endpoint's `creator`, `state=all` and `since` parameters give this in one request or a few; `since` filters by the last update, so it returns every issue created in the window and some more.
 - A pull request: the App's pull requests, in any state, whose head is the WorkItem's branch.
-- A check run: the head's check runs of the App with the gate's name.
+- A check run: the head's check runs of the App with the check's name, a gate's or the review check's.
 
 **A lost response.** A write whose outcome is unknown, from a timeout, a reset connection or a server error, is not retried in place. The step requeues with the controller's backoff, starting at 10 seconds so that GitHub's replicas have shown the object, and the next pass begins with the lookup, since its intent has no checkpoint. Only a definite refusal, a 4xx other than a rate limit, counts as not written.
 
@@ -326,8 +347,8 @@ The last column names where the lookup reads when an intent has no checkpoint; a
 | Pull request title, body, draft state | WorkItem controller | Set | Rendered and compared with GitHub's before writing |
 | Creating the WorkItem's branch, moving it to an attempt's commit | WorkItem controller ([runner.md](runner.md#pushes-and-fencing)) | Set | The ref is read first, and a ref at the commit is left. Which commit may move it is the lease fence's ([Attempts and leases](#attempts-and-leases)) and [#17](https://github.com/katl-dev/orchestrator/issues/17)'s |
 | Pushing or deleting an attempt ref | Runner | Set | Pushing the commit the ref holds changes nothing, and deleting an absent ref is taken as done |
-| Review, with its verdict and inline findings | Review controller | Keyed create; key: the pull request and the reviewer attempt, with the head and plan in the record | The App's reviews of the pull request. The review, its event and its inline comments are one call, so no partial review exists to find |
-| Dismissing a review of an older head | Review controller | Set | The review's state is read first |
+| Review, with its verdict and findings | Review controller | Keyed create; key: the pull request and the reviewer attempt, with the head and plan in the record | The App's reviews of the pull request. The review, its body and its inline comments are one call, so no partial review exists to find |
+| Review check on a head | Review controller | Check run; key: the head and the check's name, in `external_id` | The head's check runs of the App with that name; one found is updated |
 | Gate result on a head | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; one found is updated |
 | Evidence of a head | WorkItem controller | Keyed record; key: the pull request and the head | The pull request's comments |
 | Plan | WorkItem controller | Keyed create; key: the issue and the Planner attempt | The issue's comments |
