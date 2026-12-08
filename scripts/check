@@ -25,6 +25,17 @@ go vet ./...
 golangci-lint run ./...
 go test -race ./...
 
+# Keep Helm's writable state in temporary storage for the closed check.
+export HELM_CACHE_HOME="$generated/helm/cache"
+export HELM_CONFIG_HOME="$generated/helm/config"
+export HELM_DATA_HOME="$generated/helm/data"
+chart=charts/seter-control-plane
+helm lint --strict "$chart"
+helm lint --strict "$chart" --values "$chart/ci/example-values.yaml"
+helm template seter-control-plane "$chart" >/dev/null
+helm template seter-control-plane "$chart" --values "$chart/ci/example-values.yaml" >/dev/null
+helm unittest "$chart"
+
 # The closed check uses the prepared Go module cache and the release assembler.
 binary="$generated/seter-control-plane"
 layout="$generated/control-plane"

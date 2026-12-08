@@ -1,0 +1,128 @@
+suite: Control plane Deployment
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: runs a single writer without overlapping replacements
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+
+  - it: runs unprivileged with write access to the data volume
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: data
+            mountPath: /data
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            persistentVolumeClaim:
+              claimName: RELEASE-NAME
+
+  - it: defaults to the image tag declared by the chart's appVersion
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/katl-dev/seter-control-plane:0.0.0
+
+  - it: uses the published appVersion as the default image tag
+    chart:
+      appVersion: "abcdef0123456789abcdef0123456789abcdef01"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/katl-dev/seter-control-plane:abcdef0123456789abcdef0123456789abcdef01
+
+  - it: passes the target repository, listener addresses and existing Secret to the command
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].envFrom[0].secretRef.name
+          value: seter-control-plane
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SETER_REPOSITORY
+            value: katl-dev/katl
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SETER_API_ADDR
+            value: ":50051"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SETER_METRICS_ADDR
+            value: ":9090"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SETER_WEBHOOK_ADDR
+            value: ":8080"
+
+  - it: keeps a pod waiting for store initialisation alive and unready
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /readyz
+            port: metrics
+      - notExists:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.tcpSocket.port
+          value: metrics
+
+  - it: changes the API listen address and container port together
+    set:
+      ports.api: 6000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SETER_API_ADDR
+            value: ":6000"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: api
+            containerPort: 6000
+
+  - it: rejects an empty target repository
+    set:
+      repository: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: repository must be a GitHub repository in owner/name form

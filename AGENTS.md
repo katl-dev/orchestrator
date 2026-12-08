@@ -16,6 +16,8 @@ CI runs the same command. `path:.` is required because the repository uses Git's
 
 Build the control plane OCI layout with `nix build path:.#seter-control-plane-image`. The closed check, `nix develop path:. -c scripts/check`, builds the static binary and runs the same image assembler before inspecting the layout. Run the image with a read-only root filesystem and a writable mount at `/data` that grants UID and GID 65532 access to the database and SQLite sidecar files.
 
+`scripts/check` lints and renders the control plane chart with its default and example values, then runs its unit tests. Run the chart's unit tests alone with `nix develop path:. -c helm unittest charts/seter-control-plane`.
+
 The designs are held to the Documentation rules by `internal/designcheck`, a Go test that `scripts/check` runs with the other tests; `nix develop path:. -c go test ./internal/designcheck` runs it alone.
 
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.
@@ -41,7 +43,7 @@ Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./k
 - `kindling/action-needed` is the one label that is state: the only one whose presence code reads to decide what happens next. Only the maintainer removes it, and no code path may.
 - While its configuration sets `self.maintainer_merges`, the default, kindling never merges a pull request whose diff touches `kindling/`, role instructions and configuration included. The maintainer merges those, and the check reads the pull request's changed paths. `kindling/maintainer-merge` on such a pull request is a display that kindling writes and no code reads, so removing it makes nothing mergeable; the pull request is otherwise checked, reviewed, fixed and rebased like any other. With `self.maintainer_merges = false`, kindling merges such a pull request like any other.
 - One maintainer and one target repository. Do not add multi-tenant structure.
-- The control plane's Kubernetes manifests live in the maintainer's cluster repository. This repository publishes an image.
+- This repository publishes the control plane image and the Helm chart from `charts/seter-control-plane/` at `oci://ghcr.io/katl-dev/charts/seter-control-plane`. The maintainer's cluster repository holds the HelmRelease that installs it along with the ExternalSecret, network policies, volsync claim and backup, and GrafanaDashboard. Those resources use the cluster's secret store, Cilium baselines, backup convention and Grafana instance.
 
 ## Engineering
 

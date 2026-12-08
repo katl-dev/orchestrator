@@ -1,0 +1,76 @@
+# Control plane container image.
+image:
+  # Image repository published by CI.
+  repository: ghcr.io/katl-dev/seter-control-plane
+  # Image tag. An empty value uses the chart's appVersion.
+  tag: ""
+  # When Kubernetes pulls the image.
+  pullPolicy: IfNotPresent
+
+# Target GitHub repository in owner/name form, passed as SETER_REPOSITORY.
+repository: katl-dev/katl
+
+# Secret in the release namespace. Each key must be an environment variable
+# the command reads. SETER_MAINTAINER_TOKEN holds the maintainer token and
+# SETER_RUNNER_TOKENS holds a JSON object mapping runner names to tokens.
+# Add the App private keys and webhook secret under the environment variable
+# names established by the control plane when it reads those credentials.
+existingSecret: seter-control-plane
+
+# Listener and Service ports.
+ports:
+  # GitHub webhook port.
+  webhook: 8080
+  # gRPC API port.
+  api: 50051
+  # Metrics and readiness port.
+  metrics: 9090
+
+# Claim mounted at /data for the SQLite store.
+persistence:
+  # Name of a claim to mount in place of the chart's ReadWriteOnce PVC.
+  # home-ops supplies a claim with a volsync ReplicationDestination as its data source.
+  existingClaim: ""
+  # Storage class for the chart's PVC. An empty value uses the cluster default.
+  storageClassName: ""
+  # Storage request for the chart's PVC.
+  size: 1Gi
+
+# Optional Gateway API routes.
+routes:
+  # HTTPRoute for GitHub webhook deliveries.
+  webhook:
+    # Render the webhook route.
+    enabled: false
+    # Gateway listeners to attach the webhook route to.
+    parentRefs: []
+    # Hostnames that accept webhook deliveries.
+    hostnames: []
+    # Exact path. It must be the path the webhook listener serves.
+    path: /webhook
+  # GRPCRoute for the control plane API.
+  api:
+    # Render the API route.
+    enabled: false
+    # Internal gateway listeners to attach the API route to.
+    parentRefs: []
+    # Hostnames that serve the internal API.
+    hostnames: []
+
+# Metrics scrape configuration.
+serviceMonitor:
+  # Render the ServiceMonitor.
+  enabled: true
+  # Scrape interval. An empty value uses the scraper's default.
+  interval: ""
+
+# Container resource requests and limits.
+resources: {}
+# Node labels required for scheduling.
+nodeSelector: {}
+# Node taints tolerated by the pod.
+tolerations: []
+# Pod scheduling affinity.
+affinity: {}
+# Additional annotations on the pod.
+podAnnotations: {}

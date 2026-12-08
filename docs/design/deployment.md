@@ -2,7 +2,9 @@
 
 Status: proposal · Part of [seter](../north-star.md)
 
-The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes a container image; the manifests live in `home-ops` and follow its conventions.
+The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes the container image and the Helm chart from `charts/seter-control-plane/` at `oci://ghcr.io/katl-dev/charts/seter-control-plane`. On pushes to main, CI publishes the chart as `0.0.0-<full commit SHA>` after publishing the image for the same commit. The chart defaults to that image tag through its `appVersion`.
+
+`home-ops` holds the HelmRelease that pins and installs the chart, the ExternalSecret, the network policies, the volsync claim and backup, and the GrafanaDashboard. Those resources use the cluster's secret store, Cilium baselines, backup convention and Grafana instance.
 
 ## What the cluster provides
 
@@ -25,15 +27,15 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). It runs the image `ghcr.io/katl-dev/seter-control-plane`, whose only command is `seter-control-plane` ([human-interface.md](human-interface.md#commands)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
 
-**Store.** The SQLite file sits on a `ceph-block` volume. volsync backs it up hourly and restores it when the volume is recreated, and an empty store is initialised only by the operator ([Store and backup](#store-and-backup)).
+**Store.** The chart mounts a claim at `/data` for the SQLite file. `home-ops` creates the `ceph-block` claim, ReplicationSource and ReplicationDestination through its volsync convention, and sets `persistence.existingClaim` to the claim's name. volsync backs the volume up hourly and restores it when the volume is recreated. Only the operator initialises an empty store ([Store and backup](#store-and-backup)).
 
-**Secrets.** One ExternalSecret supplies the orchestrator App's private key and webhook secret, the runner App's private key, from which the control plane mints runners' push tokens ([runner.md](runner.md#pushes-and-fencing)), the maintainer token and one token per runner.
+**Secrets.** The chart loads an existing Secret by name. Each key in the Secret is an environment variable the control plane reads. An ExternalSecret in `home-ops` produces that Secret with the orchestrator App's private key and webhook secret, the runner App's private key used to mint runners' push tokens, the maintainer token and one token per runner. [Runner pushes and fencing](runner.md#pushes-and-fencing).
 
-**Network policy.** Ingress from the external gateway to the webhook port only, and from the internal gateway to the API port ([Transport and routes](#transport-and-routes)). Egress to the GitHub API and nothing else: the control plane never calls a model, so a policy without a model endpoint enforces that rule of the design at the network.
+**Network policy.** The policy in `home-ops` selects pods by `app.kubernetes.io/name: seter-control-plane` and `app.kubernetes.io/instance`, whose value is the release name. It allows ingress from the external gateway to the webhook port only and from the internal gateway to the API port. Egress is limited to the GitHub API, which enforces the rule that the control plane never calls a model. [Transport and routes](#transport-and-routes).
 
-**Routes.** An HTTPRoute on the external listener for `POST` on the webhook path, to the webhook port. A GRPCRoute on the internal gateway for the API, to the API port.
+**Routes.** The chart can render an HTTPRoute on the external listener for `POST` on the exact webhook path and a GRPCRoute on the internal gateway for the API. Each route targets its own port on the chart's Service.
 
-**Observability.** A metrics endpoint scraped by a ServiceMonitor, structured logs to stdout, and a Grafana dashboard for the measures in [budget.md](budget.md). The handler that serves the gauges and the dashboard of [budget.md](budget.md#exposure) serves them: the metrics are served on a third listener, which no gateway routes to and which the network policy opens to the cluster's scraper and its Grafana operator alone. The dashboard's definition lives in this repository, is carried by the image and is served on that listener, so it always matches the gauges of the running build. `home-ops` holds only the scrape and the `GrafanaDashboard` resource that points at it.
+**Observability.** The chart renders the ServiceMonitor for the metrics listener. No gateway routes to that listener, and the network policy opens it only to the cluster's scraper and Grafana operator. The control plane writes structured logs to stdout. It serves the dashboard definition on the metrics listener from the image, so the dashboard matches the gauges of the running build. `home-ops` holds the `GrafanaDashboard` resource that points at that definition. [Budget metrics and dashboard](budget.md#exposure).
 
 ## Runners
 
