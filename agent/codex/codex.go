@@ -52,6 +52,10 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	}
 
 	schema := filepath.Join(spec.LaunchDir, "result-schema.json")
+	search := "disabled"
+	if spec.Web {
+		search = "live"
+	}
 	argv := []string{
 		h.executable, "exec",
 		"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
@@ -63,7 +67,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "allow_login_shell=false",
 		"-c", "cli_auth_credentials_store=file",
 		"-c", "forced_login_method=chatgpt",
-		"-c", `web_search="disabled"`,
+		"-c", `web_search="` + search + `"`,
 		"-c", "features.multi_agent=false",
 		"-c", "features.multi_agent_v2=false",
 		"-c", "features.goals=false",

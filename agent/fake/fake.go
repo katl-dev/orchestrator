@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/katl-dev/orchestrator/agent"
 )
@@ -35,9 +36,12 @@ func (*Harness) Capabilities() agent.Capabilities {
 	}
 }
 
-func (h *Harness) Prepare(agent.Spec) (agent.Launch, error) {
+func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	// Playback takes its input on stdin, so repeated preparation needs no files.
-	return agent.Launch{Argv: []string{h.executable}, Stdin: bytes.Clone(h.script)}, nil
+	return agent.Launch{
+		Argv:  []string{h.executable, "-web=" + strconv.FormatBool(spec.Web)},
+		Stdin: bytes.Clone(h.script),
+	}, nil
 }
 
 type scriptEvent struct {

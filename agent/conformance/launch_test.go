@@ -17,7 +17,7 @@ func TestWebToolsDisabled(t *testing.T) {
 		name    string
 		harness agent.Harness
 		resume  agent.Session
-		check   func(*testing.T, []string)
+		check   func(*testing.T, []string, bool)
 	}{
 		{
 			name:    "claude",
@@ -44,19 +44,8 @@ func TestWebToolsDisabled(t *testing.T) {
 					{name: "resume", resume: &test.resume},
 				} {
 					t.Run(string(access)+"/"+attempt.name, func(t *testing.T) {
-						launch, err := test.harness.Prepare(agent.Spec{
-							Profile:      agent.Profile{Harness: test.name, Effort: "medium"},
-							ModelID:      "resolved-model",
-							LaunchDir:    t.TempDir(),
-							Access:       access,
-							Resume:       attempt.resume,
-							ResultSchema: json.RawMessage(`{"type":"object"}`),
-						})
-						if err != nil {
-							t.Fatal(err)
-						}
-
-						test.check(t, launch.Argv)
+						argv := prepareWebLaunch(t, test.name, test.harness, access, false, attempt.resume)
+						test.check(t, argv, false)
 					})
 				}
 			}
@@ -64,37 +53,81 @@ func TestWebToolsDisabled(t *testing.T) {
 	}
 }
 
-func checkClaudeTools(t *testing.T, argv []string) {
+func TestWebSetting(t *testing.T) {
+	// Neither the default setting nor the access mode decides web access.
+	for _, adapter := range []struct {
+		name    string
+		harness agent.Harness
+		check   func(*testing.T, []string, bool)
+	}{
+		{"claude", claude.New("/tools/claude", "/state/claude"), checkClaudeTools},
+		{"codex", codex.New("/tools/codex", "/state/codex"), checkCodexWebSearch},
+	} {
+		for _, access := range []agent.Access{agent.ReadOnly, agent.Write} {
+			for _, setting := range []struct {
+				name string
+				web  bool
+			}{{"off", false}, {"on", true}} {
+				t.Run(adapter.name+"/"+string(access)+"/"+setting.name, func(t *testing.T) {
+					argv := prepareWebLaunch(t, adapter.name, adapter.harness, access, setting.web, nil)
+					adapter.check(t, argv, setting.web)
+				})
+			}
+		}
+	}
+}
+
+func prepareWebLaunch(t *testing.T, name string, harness agent.Harness, access agent.Access, web bool, resume *agent.Session) []string {
+	t.Helper()
+	launch, err := harness.Prepare(agent.Spec{
+		Profile:      agent.Profile{Harness: name, Effort: "medium"},
+		ModelID:      "resolved-model",
+		LaunchDir:    t.TempDir(),
+		Access:       access,
+		ResultSchema: json.RawMessage(`{"type":"object"}`),
+		Web:          web,
+		Resume:       resume,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return launch.Argv
+}
+
+func checkClaudeTools(t *testing.T, argv []string, web bool) {
 	t.Helper()
 	index := slices.Index(argv, "--tools")
-	if index < 0 || index+1 >= len(argv) || slices.Contains(argv[index+2:], "--tools") {
+	if index < 0 || index+1 >= len(argv) || slices.Contains(argv[index+1:], "--tools") {
 		t.Fatal("launch requires one explicit built-in tool list")
 	}
 	tools := strings.Split(argv[index+1], ",")
 	slices.Sort(tools)
 	want := []string{"Bash", "Edit", "Glob", "Grep", "Read", "Write"}
+	if web {
+		want = []string{"Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"}
+	}
 	if !slices.Equal(tools, want) {
 		t.Errorf("launch tools = %v, want %v", tools, want)
 	}
 }
 
-func checkCodexWebSearch(t *testing.T, argv []string) {
+func checkCodexWebSearch(t *testing.T, argv []string, web bool) {
 	t.Helper()
 	if slices.Contains(argv, "--search") {
-		t.Fatal("launch enables live web search")
+		t.Fatal("launch uses the --search override")
 	}
 
-	disabled := false
+	var settings []string
 	for i, arg := range argv {
-		if arg != "-c" || i+1 == len(argv) || !strings.HasPrefix(argv[i+1], "web_search=") {
-			continue
+		if arg == "-c" && i+1 < len(argv) && strings.HasPrefix(argv[i+1], "web_search=") {
+			settings = append(settings, argv[i+1])
 		}
-		if argv[i+1] != `web_search="disabled"` {
-			t.Fatalf("launch sets %q, want web search disabled", argv[i+1])
-		}
-		disabled = true
 	}
-	if !disabled {
-		t.Error("launch lacks an explicit disabled web search setting")
+	want := `web_search="disabled"`
+	if web {
+		want = `web_search="live"`
+	}
+	if len(settings) != 1 || settings[0] != want {
+		t.Errorf("launch web search settings = %q, want exactly [%q]", settings, want)
 	}
 }

@@ -16,6 +16,7 @@ type Spec struct {
 	Dirs         []Dir  // worktree and report folders
 	Access       Access
 	ResultSchema json.RawMessage
+	Web          bool     // the harness's own web search and fetch are on; off unless the role template asks
 	Resume       *Session // reference from the previous End event, nil starts a fresh session
 }
 
