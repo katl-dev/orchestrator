@@ -72,10 +72,6 @@ const labelActionNeeded = "kindling/action-needed"
 // never decides anything from it.
 const labelMaintainerMerge = "kindling/maintainer-merge"
 
-// labelStuck is retired. Kindling reads it only to upgrade an issue that still
-// carries it.
-const labelStuck = "kindling/stuck"
-
 func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }
 
 var markerRE = regexp.MustCompile(`<!-- kindling:([a-z]+) (key:[A-Za-z0-9_.:-]+|[A-Za-z0-9+/=]+) -->`)
@@ -197,9 +193,8 @@ type Attempt struct {
 	ClosureFor    time.Time         `json:"closure_for,omitzero"`
 	Replan        *replanCompletion `json:"replan,omitempty"`
 	// Final marks a stuck entry that triage has no further say in.
-	Final       bool       `json:"final,omitempty"`
-	RetireStuck bool       `json:"retire_stuck,omitempty"` // handoff replaces the retired label
-	Statement   *Statement `json:"statement,omitempty"`    // the statement for a raised or held issue
+	Final     bool       `json:"final,omitempty"`
+	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
 }
 
 type modelUsage struct {
@@ -233,7 +228,6 @@ const (
 	causeTriage  = "triage"
 	causeHarness = "harness"
 	causeBudget  = "budget"
-	causeUpgrade = "upgrade"
 	causeManual  = "manual"
 	// causeIndependence: no profile may judge a head under the family rule.
 	causeIndependence = "independence"
@@ -415,23 +409,6 @@ func (l Ledger) last() *Attempt {
 		return &l.Attempts[i]
 	}
 	return nil
-}
-
-// derivedReason matches the reasons the retired hold was applied with that
-// triage may now decide. A hand-applied label was recorded as "labelled
-// kindling/stuck", and repeated harness failures need the maintainer.
-var derivedReason = regexp.MustCompile(`^(the (implementer|designer|planner|architect) asks: |\d+ (implementer|designer|planner) attempts; |(the review asks for a design|\d+ reviews asked for changes|the last plan was not recorded|the plan review asked for changes|PR #\d+ [^\n]*) after \d+ (implementer|designer|planner|architect) attempts$)`)
-
-// derivedHold reports whether the ledger ends with an old hold that kindling
-// applied itself and triage may decide, followed by nothing but triage of it.
-// Anything else leaves the hold the maintainer's.
-func (l Ledger) derivedHold() bool {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Role != config.RoleTriager && a.Outcome != outcomeStopped {
-			return a.Outcome == outcomeStuck && !a.Final && derivedReason.MatchString(a.Detail)
-		}
-	}
-	return false
 }
 
 func (l Ledger) raised() bool {

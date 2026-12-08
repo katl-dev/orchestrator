@@ -505,7 +505,7 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 		labels = append(labels, labelP0)
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
-		return l == labelActionNeeded || l == labelStuck || l == labelDuplicate
+		return l == labelActionNeeded || l == labelDuplicate
 	})
 	slices.Sort(labels)
 	labels = slices.Compact(labels)

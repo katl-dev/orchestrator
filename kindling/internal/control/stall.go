@@ -91,7 +91,7 @@ func (s *Kindling) classify(b github.Issue, local, selected, inFlight bool) (unw
 	}
 	cfg := s.cfg.Issues
 	switch {
-	case b.HasLabel(labelActionNeeded), b.HasLabel(labelStuck):
+	case b.HasLabel(labelActionNeeded):
 		return unworked{kind: unworkedHeld}, true
 	case selected:
 		return unworked{}, false
@@ -164,7 +164,7 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 		blockers := blockersOf[n]
 		// In-flight work can make progress irrespective of its own blockers.
 		inProgress := withPR[n] || running[n]
-		if i.SubIssues.Total == 0 && !i.HasLabel(labelActionNeeded) && !i.HasLabel(labelStuck) &&
+		if i.SubIssues.Total == 0 && !i.HasLabel(labelActionNeeded) &&
 			(withPR[n] || len(blockers) == 0) {
 			r.ready = true
 		}

@@ -195,8 +195,6 @@ func derive(o observed, limits config.Limits) action {
 		return parent(o)
 	case isEpic(o.issue):
 		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}
-	case o.issue.HasLabel(labelStuck):
-		return upgrade(o, limits)
 	}
 
 	last := o.ledger.last()
@@ -306,25 +304,6 @@ func stopReason(o observed, limits config.Limits) string {
 		return last.Detail
 	}
 	return step(o, limits).reason
-}
-
-// upgrade moves an issue off the retired label. A hold kindling applied for a
-// reason triage may now decide is triaged, and the label goes when the decision
-// is carried out. Any other hold becomes action needed.
-func upgrade(o observed, limits config.Limits) action {
-	if o.ledger.derivedHold() {
-		switch last := o.ledger.last(); {
-		case last.Role == config.RoleTriager:
-			return triaged(o, limits)
-		case triageable(o, limits):
-			return action{kind: actTriage, reason: last.Detail}
-		}
-	}
-	reason := ""
-	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
-		reason = last.Detail
-	}
-	return escalation(causeUpgrade, "upgrading the "+labelStuck+" hold", reason)
 }
 
 // step is derive before triage: what the issue's own history calls for.

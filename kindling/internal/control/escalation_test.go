@@ -1011,68 +1011,6 @@ func TestHandAppliedHold(t *testing.T) {
 	}
 }
 
-// The ledger of issue #70 as the retired code left it.
-func issue70() []Attempt {
-	question := "Can the next attempt start with the gRPC and Protocol Buffers Go modules and their transitive dependencies preloaded, or can it have temporary access to a Go module proxy?"
-	return []Attempt{
-		{Role: config.RoleImplementer, Profile: "codex/sol/medium", Outcome: outcomeBlocked, Detail: question, Rounds: 1},
-		{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: " + question},
-	}
-}
-
-func TestUpgradeTriagesADerivedHold(t *testing.T) {
-	f := newFixture(t, labelStuck)
-	f.s.cfg.Limits.Triages = 2
-	f.record(issue70()...)
-	if got := f.next(); got.kind != actTriage {
-		t.Fatalf("next = %v (%s)", got.kind, got.reason)
-	}
-	f.edit(func(st *ghState) { st.Comments[7] = nil })
-	f.record(append(issue70(), Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry, Reason: "fetched now"}})...)
-	f.must()
-	if len(f.labels()) != 0 || len(f.statements()) != 0 || f.next().kind != actPlan {
-		t.Errorf("labels %q, ledger %q", f.labels(), f.outcomes())
-	}
-}
-
-func TestUpgradeHandsOverOtherHolds(t *testing.T) {
-	stuck := func(detail string) Attempt { return Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: detail} }
-	final := stuck("the implementer asks: A?")
-	final.Final = true
-	for name, ledger := range map[string][]Attempt{
-		"applied by hand":      {stuck("labelled kindling/stuck")},
-		"never recorded":       nil,
-		"harness failures":     {stuck("2 attempts in a row failed to run: signed out")},
-		"triage had its say":   {final},
-		"hand-applied again":   append(issue70(), impl(outcomeDone, "h1", 1)),
-		"triage for the owner": append(issue70(), Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageMaintainer, Reason: "pay"}}),
-	} {
-		// Every write of the upgrade is failed in turn; 0 fails none.
-		for at := 0; at <= 4; at++ {
-			t.Run(name+" "+strconv.Itoa(at), func(t *testing.T) {
-				f := newFixture(t, labelStuck)
-				if ledger != nil {
-					f.record(ledger...)
-				}
-				f.edit(func(st *ghState) { st.FailAt = at })
-				if err := f.reconcile(); (err != nil) != (at > 0) {
-					t.Fatalf("err = %v, writes %q", err, f.state().Writes)
-				}
-				f.must()
-				f.must()
-				if len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) || !strings.HasSuffix(f.outcomes(), "escalated") {
-					t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
-				}
-				f.removeLabel(labelActionNeeded)
-				f.must()
-				if len(f.labels()) != 0 || f.next().kind != actPlan {
-					t.Errorf("after release: labels %q, next %v", f.labels(), f.next().kind)
-				}
-			})
-		}
-	}
-}
-
 func TestRefusedDecisionIsHandedOver(t *testing.T) {
 	f := newFixture(t)
 	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: 7, Reason: "blocked on itself"}})

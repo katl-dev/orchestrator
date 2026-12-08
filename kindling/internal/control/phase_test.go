@@ -198,6 +198,11 @@ func TestDerive(t *testing.T) {
 			want: actImplement,
 		},
 		{
+			name: "an old stuck entry without a label is worked again",
+			o:    observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{stuck}}},
+			want: actPlan,
+		},
+		{
 			// Spend is monitored, not enforced.
 			name: "spend alone never makes an issue stuck",
 			o:    observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 500)}}},
@@ -728,25 +733,23 @@ func TestActionNeededIsTerminal(t *testing.T) {
 	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: A?"}
 	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
 	for name, o := range map[string]observed{
-		"mergeable":     {pr: openPR("h1", false), ci: ciSuccess, review: approve},
-		"behind":        {pr: openPR("h1", false), ci: ciSuccess, review: approve, behind: true},
-		"conflicting":   {pr: openPR("h1", false), conflict: true},
-		"own":           {pr: openPR("h1", false), ci: ciSuccess, review: approve, own: []string{"kindling/x"}},
-		"asked":         {pr: openPR("h1", false), asked: true},
-		"triaged":       {ledger: Ledger{Attempts: []Attempt{triaged}}},
-		"upgradable":    {ledger: Ledger{Attempts: []Attempt{stuck}}},
-		"finished push": {branchHead: "h1", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
+		"mergeable":       {pr: openPR("h1", false), ci: ciSuccess, review: approve},
+		"behind":          {pr: openPR("h1", false), ci: ciSuccess, review: approve, behind: true},
+		"conflicting":     {pr: openPR("h1", false), conflict: true},
+		"own":             {pr: openPR("h1", false), ci: ciSuccess, review: approve, own: []string{"kindling/x"}},
+		"asked":           {pr: openPR("h1", false), asked: true},
+		"triaged":         {ledger: Ledger{Attempts: []Attempt{triaged}}},
+		"old stuck entry": {ledger: Ledger{Attempts: []Attempt{stuck}}},
+		"finished push":   {branchHead: "h1", ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1)}}},
 	} {
-		for _, labels := range [][]string{{labelActionNeeded}, {labelActionNeeded, labelStuck}} {
-			o.issue = openIssue(labels...)
-			if got := derive(o, testLimits); got.kind != actRecordHold {
-				t.Errorf("%s, unrecorded: %v", name, got.kind)
-			}
-			recorded := o
-			recorded.ledger = Ledger{Attempts: append(append([]Attempt{}, o.ledger.Attempts...), held)}
-			if got := derive(recorded, testLimits); got.kind != actNone {
-				t.Errorf("%s, recorded: %v", name, got.kind)
-			}
+		o.issue = openIssue(labelActionNeeded)
+		if got := derive(o, testLimits); got.kind != actRecordHold {
+			t.Errorf("%s, unrecorded: %v", name, got.kind)
+		}
+		recorded := o
+		recorded.ledger = Ledger{Attempts: append(append([]Attempt{}, o.ledger.Attempts...), held)}
+		if got := derive(recorded, testLimits); got.kind != actNone {
+			t.Errorf("%s, recorded: %v", name, got.kind)
 		}
 	}
 }
