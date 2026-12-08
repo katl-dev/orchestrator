@@ -58,6 +58,7 @@ type Capabilities struct {
 	CompactionEvents       bool
 	NativeStructuredResult bool
 	StreamingUsage         bool
+	RequestUsage           bool
 	ReadOnlyAccess         bool
 	SubagentControl        bool
 }
@@ -83,6 +84,7 @@ type EventKind string
 const (
 	EventSession    EventKind = "session"
 	EventUsage      EventKind = "usage"
+	EventLoad       EventKind = "load"
 	EventCompaction EventKind = "compaction"
 	EventResult     EventKind = "result"
 	EventEnd        EventKind = "end"
@@ -94,6 +96,7 @@ type Event struct {
 	Kind       EventKind
 	Session    Session
 	Usage      Usage
+	Load       Load
 	Compaction Compaction
 	Result     json.RawMessage
 	End        EndReason
@@ -102,11 +105,25 @@ type Event struct {
 
 // Usage records cumulative token counts for one model within this attempt.
 type Usage struct {
-	ModelID    string // empty when the stream does not identify the model
-	Input      int64
-	Output     int64
-	CacheRead  int64
-	CacheWrite int64
+	ModelID string // empty when the stream does not identify the model
+	Tokens
+}
+
+// LoadKind says why a model request had to be given its context.
+type LoadKind string
+
+const (
+	LoadStart      LoadKind = "start"
+	LoadResume     LoadKind = "resume"
+	LoadCompaction LoadKind = "compaction"
+)
+
+// Load records a single request's input-side tokens. These tokens are part of
+// the attempt's Usage, not an addition to it.
+type Load struct {
+	Kind    LoadKind
+	ModelID string
+	Tokens  Tokens
 }
 
 // Compaction reports the count and any summary the harness exposes.

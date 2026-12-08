@@ -23,17 +23,17 @@ func Check(t *testing.T, harness agent.Harness, resume *agent.Session, stream []
 	decode := func(stream io.Reader, emit func(agent.Event) error) error {
 		return harness.Decode(resume, stream, emit)
 	}
-	if err := check(decode, stream, want); err != nil {
+	if err := check(decode, harness.Capabilities(), resume, stream, want); err != nil {
 		t.Error(err)
 	}
 }
 
-func check(decode func(io.Reader, func(agent.Event) error) error, stream []byte, want []agent.Event) error {
+func check(decode func(io.Reader, func(agent.Event) error) error, capabilities agent.Capabilities, resume *agent.Session, stream []byte, want []agent.Event) error {
 	first, err := collect(decode, stream)
 	if err != nil {
 		return fmt.Errorf("decode recorded stream: %w", err)
 	}
-	if err := validate(first); err != nil {
+	if err := validate(first, capabilities, resume); err != nil {
 		return err
 	}
 	if !slices.EqualFunc(first, want, equalEvent) {
@@ -50,18 +50,62 @@ func check(decode func(io.Reader, func(agent.Event) error) error, stream []byte,
 	return nil
 }
 
-func validate(events []agent.Event) error {
-	usage := make(map[string]agent.Usage)
+func validate(events []agent.Event, capabilities agent.Capabilities, resume *agent.Session) error {
+	usage := make(map[string]agent.Tokens)
+	loads := make(map[string]agent.Tokens)
+	loadSeen, compactionSinceLoad := false, false
+	firstKind := agent.LoadStart
+	if resume != nil {
+		firstKind = agent.LoadResume
+	}
+
 	for i, event := range events {
 		switch event.Kind {
 		case agent.EventUsage:
 			current := event.Usage
 			previous := usage[current.ModelID]
-			if current.Input < previous.Input || current.Output < previous.Output ||
-				current.CacheRead < previous.CacheRead || current.CacheWrite < previous.CacheWrite {
-				return fmt.Errorf("event %d: cumulative usage decreased for model %q from %+v to %+v", i+1, current.ModelID, previous, current)
+			if exceeds(previous, current.Tokens) {
+				return fmt.Errorf("event %d: cumulative usage decreased for model %q from %+v to %+v", i+1, current.ModelID, previous, current.Tokens)
 			}
-			usage[current.ModelID] = current
+			usage[current.ModelID] = current.Tokens
+		case agent.EventCompaction:
+			compactionSinceLoad = true
+		case agent.EventLoad:
+			if !capabilities.RequestUsage {
+				return fmt.Errorf("event %d: load requires request usage capability", i+1)
+			}
+			load := event.Load
+			switch load.Kind {
+			case agent.LoadStart, agent.LoadResume:
+				if loadSeen {
+					return fmt.Errorf("event %d: start or resume load must be the first load", i+1)
+				}
+				if load.Kind != firstKind {
+					return fmt.Errorf("event %d: got %s load, want %s load", i+1, load.Kind, firstKind)
+				}
+			case agent.LoadCompaction:
+				if !capabilities.CompactionEvents {
+					return fmt.Errorf("event %d: compaction load requires compaction events capability", i+1)
+				}
+				if !compactionSinceLoad {
+					return fmt.Errorf("event %d: compaction load requires a compaction since the previous load", i+1)
+				}
+			default:
+				return fmt.Errorf("event %d: invalid load kind %q", i+1, load.Kind)
+			}
+			if load.Tokens.Output != 0 {
+				return fmt.Errorf("event %d: load includes output tokens", i+1)
+			}
+			current, ok := usage[load.ModelID]
+			if !ok {
+				return fmt.Errorf("event %d: load precedes usage for model %q", i+1, load.ModelID)
+			}
+			total := loads[load.ModelID].Add(load.Tokens)
+			if exceeds(total, current) {
+				return fmt.Errorf("event %d: cumulative load exceeds usage for model %q", i+1, load.ModelID)
+			}
+			loads[load.ModelID] = total
+			loadSeen, compactionSinceLoad = true, false
 		case agent.EventEnd:
 			if i != len(events)-1 {
 				return fmt.Errorf("event %d: end must be the final event", i+1)
@@ -75,6 +119,13 @@ func validate(events []agent.Event) error {
 		}
 	}
 	return errors.New("missing end event")
+}
+
+// Unstated writes can be reclassified, so compare them through total writes.
+func exceeds(a, b agent.Tokens) bool {
+	return a.Input > b.Input || a.Output > b.Output || a.CacheRead > b.CacheRead ||
+		a.CacheWriteShort > b.CacheWriteShort || a.CacheWriteLong > b.CacheWriteLong ||
+		a.TotalWrites() > b.TotalWrites()
 }
 
 func collect(decode func(io.Reader, func(agent.Event) error) error, stream []byte) ([]agent.Event, error) {

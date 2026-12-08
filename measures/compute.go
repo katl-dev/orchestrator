@@ -107,7 +107,7 @@ type (
 	WindowRoleKind struct {
 		Window Window
 		Role   string
-		Kind   LoadKind
+		Kind   agent.LoadKind
 	}
 	WindowRoleProfile struct {
 		Window        Window
@@ -277,7 +277,7 @@ func (f *Figures) addEnded(window Window, length time.Duration, attempts []*atte
 		var read, written int64
 		for _, t := range a.primary.Usage {
 			read += t.CacheRead
-			written += t.CacheWriteShort + t.CacheWriteLong + t.CacheWriteUnstated
+			written += t.TotalWrites()
 		}
 		f.CacheReadTokens[profile] += read
 		f.CacheWriteTokens[profile] += written
@@ -293,17 +293,17 @@ func (f *Figures) addEnded(window Window, length time.Duration, attempts []*atte
 		f.StartupDollars[role] += 0
 		f.StartupCohortDollars[role] += 0
 		f.ReloadCohortDollars[role] += 0
-		f.ReloadDollars[WindowRoleKind{window, role.Role, LoadResume}] += 0
-		f.ReloadDollars[WindowRoleKind{window, role.Role, LoadCompaction}] += 0
+		f.ReloadDollars[WindowRoleKind{window, role.Role, agent.LoadResume}] += 0
+		f.ReloadDollars[WindowRoleKind{window, role.Role, agent.LoadCompaction}] += 0
 		if a.row == nil || !a.row.LoadsObserved || len(a.inexact) > 0 {
 			continue
 		}
-		f.StartupDollars[role] += loadDollars(a.row.Loads[LoadStart], prices)
+		f.StartupDollars[role] += loadDollars(a.row.Loads[agent.LoadStart], prices)
 		f.StartupCohortDollars[role] += a.spend
 		if !compactions {
 			continue
 		}
-		for _, kind := range []LoadKind{LoadResume, LoadCompaction} {
+		for _, kind := range []agent.LoadKind{agent.LoadResume, agent.LoadCompaction} {
 			f.ReloadDollars[WindowRoleKind{window, role.Role, kind}] += loadDollars(a.row.Loads[kind], prices)
 		}
 		f.ReloadCohortDollars[role] += a.spend

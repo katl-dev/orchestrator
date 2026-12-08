@@ -1,7 +1,9 @@
 {"Kind":"session","Session":"scripted-session"}
-{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":11,"Output":3,"CacheRead":7,"CacheWrite":5}}
-{"Kind":"usage","UsageDelta":{"ModelID":"model-b","Input":4,"Output":1,"CacheRead":6,"CacheWrite":2}}
+{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":11,"Output":3,"CacheRead":7,"CacheWriteShort":5}}
+{"Kind":"load","Load":{"Kind":"start","ModelID":"model-a","Tokens":{"Input":11,"CacheRead":7,"CacheWriteShort":5}}}
+{"Kind":"usage","UsageDelta":{"ModelID":"model-b","Input":4,"Output":1,"CacheRead":6,"CacheWriteShort":2}}
 {"Kind":"compaction","Compaction":{"Count":1,"Summary":"scripted summary"}}
-{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":2,"Output":8,"CacheRead":3,"CacheWrite":9}}
+{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":2,"Output":8,"CacheRead":3,"CacheWriteShort":9}}
+{"Kind":"load","Load":{"Kind":"compaction","ModelID":"model-a","Tokens":{"Input":2,"CacheRead":3,"CacheWriteShort":9}}}
 {"Kind":"result","Result":{"status":"done"}}
 {"Kind":"end","End":"done"}

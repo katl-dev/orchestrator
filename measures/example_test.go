@@ -65,27 +65,27 @@ func exampleRecords() measures.Records {
 		lines = append(lines, other)
 	}
 
-	row := func(id string, compactions int, loads map[measures.LoadKind]map[string]agent.Tokens) measures.AttemptRow {
+	row := func(id string, compactions int, loads map[agent.LoadKind]map[string]agent.Tokens) measures.AttemptRow {
 		return measures.AttemptRow{
 			AttemptID: id, Compactions: compactions, CompactionsObserved: true,
 			Loads: loads, LoadsObserved: true, Sequence: 1,
 		}
 	}
-	load := func(kind measures.LoadKind, model string, usage agent.Tokens) map[measures.LoadKind]map[string]agent.Tokens {
-		return map[measures.LoadKind]map[string]agent.Tokens{kind: {model: usage}}
+	load := func(kind agent.LoadKind, model string, usage agent.Tokens) map[agent.LoadKind]map[string]agent.Tokens {
+		return map[agent.LoadKind]map[string]agent.Tokens{kind: {model: usage}}
 	}
-	a4Loads := load(measures.LoadStart, large, tokens(500, 0, 20000, 0, 15000))
-	a4Loads[measures.LoadCompaction] = map[string]agent.Tokens{large: tokens(1000, 0, 30000, 0, 40000)}
+	a4Loads := load(agent.LoadStart, large, tokens(500, 0, 20000, 0, 15000))
+	a4Loads[agent.LoadCompaction] = map[string]agent.Tokens{large: tokens(1000, 0, 30000, 0, 40000)}
 
 	return measures.Records{
 		Lines: lines,
 		Attempts: []measures.AttemptRow{
-			row("A1", 0, load(measures.LoadStart, large, tokens(1000, 0, 0, 0, 22000))),
-			row("A2", 0, load(measures.LoadStart, small, tokens(1000, 0, 18000, 6000, 0))),
+			row("A1", 0, load(agent.LoadStart, large, tokens(1000, 0, 0, 0, 22000))),
+			row("A2", 0, load(agent.LoadStart, small, tokens(1000, 0, 18000, 6000, 0))),
 			{AttemptID: "A3", Sequence: 1},
 			row("A4", 2, a4Loads),
 			{AttemptID: "A5", Sequence: 1},
-			row("A6", 0, load(measures.LoadResume, large, tokens(200, 0, 90000, 0, 2000))),
+			row("A6", 0, load(agent.LoadResume, large, tokens(200, 0, 90000, 0, 2000))),
 		},
 		MergedPRs: []measures.MergedPR{{Number: 510, Issue: 500, Merged: at(10, 12, 0)}},
 	}
