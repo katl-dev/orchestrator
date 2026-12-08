@@ -1,0 +1,470 @@
+package controlplane
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+// ErrUnknownAttempt means the store holds no lease with that attempt ID.
+var ErrUnknownAttempt = errors.New("unknown attempt")
+
+// Grant holds the facts fixed when the control plane grants a lease.
+type Grant struct {
+	WorkItem       string                 `json:"work_item"`
+	Role           string                 `json:"role"`
+	TemplateDigest string                 `json:"template_digest"`
+	Profile        string                 `json:"profile"`
+	WritesBranch   bool                   `json:"writes_branch"`
+	Lane           string                 `json:"lane"`
+	Charged        []int                  `json:"charged"`
+	StartHead      string                 `json:"start_head"`
+	Rates          map[string]agent.Price `json:"rates"`
+}
+
+// AttemptRecord holds the lease and its result. Pushes are read separately.
+type AttemptRecord struct {
+	Grant
+	ID            string                  `json:"id"`
+	Generation    int64                   `json:"generation"`
+	State         measures.State          `json:"state"`
+	Settlement    measures.Settlement     `json:"settlement"`
+	Outcome       measures.Outcome        `json:"outcome"`
+	Need          string                  `json:"need"`
+	Verdict       string                  `json:"verdict"`
+	Stop          string                  `json:"stop"`
+	Granted       time.Time               `json:"granted"`
+	Ended         time.Time               `json:"ended"`
+	Usage         map[string]agent.Tokens `json:"usage"`
+	UsageSequence int64                   `json:"usage_sequence"`
+	Result        json.RawMessage         `json:"result,omitempty"`
+}
+
+// AttemptResult is the final report from a runner.
+type AttemptResult struct {
+	Outcome       measures.Outcome
+	Need          string
+	Verdict       string
+	Usage         map[string]agent.Tokens
+	UsageSequence int64
+	Body          json.RawMessage
+}
+
+// PushKind distinguishes a passing round from a salvage copy.
+type PushKind string
+
+const (
+	PushPassing PushKind = "passing"
+	PushSalvage PushKind = "salvage"
+)
+
+// Push is a numbered report of a commit on the attempt ref.
+type Push struct {
+	AttemptID string
+	Number    int64
+	Commit    string
+	Replaces  string
+	Kind      PushKind
+}
+
+// PushOutcome records what happened to the WorkItem branch.
+type PushOutcome string
+
+const (
+	PushPending       PushOutcome = "pending"
+	PushMoved         PushOutcome = "moved"
+	PushHeld          PushOutcome = "held"
+	PushCompareFailed PushOutcome = "compare_failed"
+)
+
+// PushRecord holds the original push report and its recorded outcome.
+type PushRecord struct {
+	Push
+	Outcome PushOutcome
+}
+
+type fenceFacts struct {
+	state            measures.State
+	stopped          bool
+	writesBranch     bool
+	generation       int64
+	latestWriter     int64
+	push             int64 // zero when judging a result
+	highestOtherPush int64
+}
+
+func fenceAdmits(f fenceFacts) bool {
+	if f.state != measures.StateOpen || f.stopped {
+		return false
+	}
+	if f.push == 0 && !f.writesBranch {
+		return true
+	}
+	return f.writesBranch && f.generation == f.latestWriter &&
+		(f.push == 0 || f.push > f.highestOtherPush)
+}
+
+func maxGeneration(ctx context.Context, tx *sql.Tx, workItem string, writersOnly bool) (int64, error) {
+	query := `SELECT COALESCE(MAX(json_extract(data, '$.generation')), 0)
+		FROM attempts WHERE json_extract(data, '$.work_item') = ?`
+	if writersOnly {
+		query += " AND json_extract(data, '$.writes_branch') = 1"
+	}
+	var generation int64
+	err := tx.QueryRowContext(ctx, query, workItem).Scan(&generation)
+	return generation, err
+}
+
+func attemptFenceFacts(ctx context.Context, tx *sql.Tx, record AttemptRecord, push int64) (fenceFacts, error) {
+	facts := fenceFacts{
+		state: record.State, stopped: record.Stop != "", writesBranch: record.WritesBranch,
+		generation: record.Generation, push: push,
+	}
+	if record.WritesBranch {
+		latest, err := maxGeneration(ctx, tx, record.WorkItem, true)
+		if err != nil {
+			return fenceFacts{}, err
+		}
+		facts.latestWriter = latest
+	}
+	if push != 0 {
+		// The report is already stored. Only other pushes can supersede it.
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(number), 0) FROM attempt_pushes
+			WHERE attempt_id = ? AND number <> ?
+		`, record.ID, push).Scan(&facts.highestOtherPush); err != nil {
+			return fenceFacts{}, err
+		}
+	}
+	return facts, nil
+}
+
+func readAttempt(ctx context.Context, q rowQuerier, id string) (AttemptRecord, error) {
+	resource, err := readResource(ctx, q, Key{Kind: Attempt, ID: id})
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if resource.Revision == 0 {
+		return AttemptRecord{}, ErrUnknownAttempt
+	}
+	var record AttemptRecord
+	if err := json.Unmarshal(resource.Data, &record); err != nil {
+		return AttemptRecord{}, fmt.Errorf("decode attempt %q: %w", id, err)
+	}
+	return record, nil
+}
+
+// Attempt returns the store's record for the attempt.
+func (s *Store) Attempt(ctx context.Context, id string) (AttemptRecord, error) {
+	return readAttempt(ctx, s.db, id)
+}
+
+func (s *Store) commitAttempt(tx *sql.Tx, record AttemptRecord) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify(Key{Kind: Attempt, ID: record.ID}, Key{Kind: WorkItem, ID: record.WorkItem})
+	return nil
+}
+
+func updateAttempt(ctx context.Context, tx *sql.Tx, record AttemptRecord) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE attempts SET revision = revision + 1, phase = ?, data = ? WHERE id = ?",
+		record.State, string(data), record.ID)
+	return err
+}
+
+func transitionAttempt(ctx context.Context, tx *sql.Tx, record *AttemptRecord, state measures.State, cause string) error {
+	previous := record.State
+	record.State = state
+	if err := updateAttempt(ctx, tx, *record); err != nil {
+		return err
+	}
+	return appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: record.ID}, string(previous), string(state), cause)
+}
+
+// GrantAttempt creates an open attempt and assigns its generation atomically.
+// The caller checks whether a previous reconcile already granted the lease.
+func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, error) {
+	if grant.WorkItem == "" || grant.Role == "" {
+		return AttemptRecord{}, errors.New("attempt grant requires a WorkItem and role")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	generation, err := maxGeneration(ctx, tx, grant.WorkItem, false)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	id, err := randomID()
+	if err != nil {
+		return AttemptRecord{}, fmt.Errorf("generate attempt ID: %w", err)
+	}
+	record := AttemptRecord{
+		Grant: grant, ID: id, Generation: generation + 1,
+		State: measures.StateOpen, Granted: time.Now().UTC(),
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO attempts (id, revision, phase, data) VALUES (?, 1, ?, ?)",
+		id, record.State, string(data)); err != nil {
+		return AttemptRecord{}, err
+	}
+	if err := appendPhaseEvent(ctx, tx, Key{Kind: Attempt, ID: id}, "", string(record.State), "granted"); err != nil {
+		return AttemptRecord{}, err
+	}
+	if err := s.commitAttempt(tx, record); err != nil {
+		return AttemptRecord{}, err
+	}
+	return record, nil
+}
+
+// ExpireAttempt closes an open lease. Any later state makes a retry a no-op.
+func (s *Store) ExpireAttempt(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, id)
+	if err != nil || record.State != measures.StateOpen {
+		return false, err
+	}
+	if err := transitionAttempt(ctx, tx, &record, measures.StateExpired, "lease expired"); err != nil {
+		return false, err
+	}
+	err = s.commitAttempt(tx, record)
+	return err == nil, err
+}
+
+// EndAttempt records the first result and says whether to apply its effects.
+// An ended attempt resumes from the stored result. A settled attempt needs
+// only acknowledgement.
+func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult) (AttemptRecord, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AttemptRecord{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, id)
+	if err != nil {
+		return AttemptRecord{}, false, err
+	}
+	switch record.State {
+	case measures.StateEnded:
+		return record, true, nil
+	case measures.StateSettled:
+		return record, false, nil
+	case measures.StateOpen, measures.StateExpired:
+	default:
+		return AttemptRecord{}, false, fmt.Errorf("cannot end attempt in state %q", record.State)
+	}
+
+	facts, err := attemptFenceFacts(ctx, tx, record, 0)
+	if err != nil {
+		return AttemptRecord{}, false, err
+	}
+	apply := fenceAdmits(facts)
+	record.Outcome = result.Outcome
+	record.Need = result.Need
+	record.Verdict = result.Verdict
+	record.Usage = result.Usage
+	record.UsageSequence = result.UsageSequence
+	record.Result = result.Body
+	record.Ended = time.Now().UTC()
+	if err := transitionAttempt(ctx, tx, &record, measures.StateEnded, "result"); err != nil {
+		return AttemptRecord{}, false, err
+	}
+	if !apply {
+		record.Settlement = measures.SettlementFenced
+		if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "fenced"); err != nil {
+			return AttemptRecord{}, false, err
+		}
+	}
+	if err := s.commitAttempt(tx, record); err != nil {
+		return AttemptRecord{}, false, err
+	}
+	return record, apply, nil
+}
+
+// SettleApplied marks an ended attempt's effects as complete.
+// A repeated settlement leaves the record unchanged.
+func (s *Store) SettleApplied(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, id)
+	if err != nil {
+		return false, err
+	}
+	switch record.State {
+	case measures.StateSettled:
+		return false, nil
+	case measures.StateEnded:
+	default:
+		return false, fmt.Errorf("cannot settle applied attempt in state %q", record.State)
+	}
+
+	record.Settlement = measures.SettlementApplied
+	if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "applied"); err != nil {
+		return false, err
+	}
+	err = s.commitAttempt(tx, record)
+	return err == nil, err
+}
+
+// RecordPush commits a report before the caller can move the branch. A repeat
+// is detected by the (attempt, number) key. A pending repeat can resume the
+// move if the lease fence still admits it.
+func (s *Store) RecordPush(ctx context.Context, push Push) (PushOutcome, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, push.AttemptID)
+	if err != nil {
+		return "", false, err
+	}
+	var commit string
+	var kind PushKind
+	var outcome PushOutcome
+	err = tx.QueryRowContext(ctx, `
+		SELECT commit_hash, kind, outcome FROM attempt_pushes WHERE attempt_id = ? AND number = ?
+	`, push.AttemptID, push.Number).Scan(&commit, &kind, &outcome)
+	newPush := errors.Is(err, sql.ErrNoRows)
+	switch {
+	case newPush:
+		kind = push.Kind
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO attempt_pushes (attempt_id, number, commit_hash, replaces, kind, outcome, recorded_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, push.AttemptID, push.Number, push.Commit, push.Replaces, kind, PushPending, time.Now().UnixNano()); err != nil {
+			return "", false, err
+		}
+	case err != nil:
+		return "", false, err
+	case commit != push.Commit:
+		const reason = "push number reused"
+		if record.Stop == reason {
+			return PushHeld, false, nil
+		}
+		record.Stop = reason
+		if err := updateAttempt(ctx, tx, record); err != nil {
+			return "", false, err
+		}
+		if err := s.commitAttempt(tx, record); err != nil {
+			return "", false, err
+		}
+		return PushHeld, false, nil
+	case outcome != PushPending:
+		return outcome, false, nil
+	}
+
+	move := false
+	if kind == PushPassing {
+		facts, err := attemptFenceFacts(ctx, tx, record, push.Number)
+		if err != nil {
+			return "", false, err
+		}
+		move = fenceAdmits(facts)
+	}
+	if move && !newPush {
+		return PushPending, true, nil
+	}
+	outcome = PushPending
+	if !move {
+		outcome = PushHeld
+		if _, err := resolvePendingPush(ctx, tx, push.AttemptID, push.Number, outcome); err != nil {
+			return "", false, err
+		}
+	}
+	if err := s.commitAttempt(tx, record); err != nil {
+		return "", false, err
+	}
+	return outcome, move, nil
+}
+
+func resolvePendingPush(ctx context.Context, tx *sql.Tx, attemptID string, number int64, outcome PushOutcome) (bool, error) {
+	result, err := tx.ExecContext(ctx, `
+		UPDATE attempt_pushes SET outcome = ? WHERE attempt_id = ? AND number = ? AND outcome = ?
+	`, outcome, attemptID, number, PushPending)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed != 0, err
+}
+
+// RecordPushOutcome records the result of the move. A retry finds the push
+// already resolved and leaves its outcome unchanged.
+func (s *Store) RecordPushOutcome(ctx context.Context, attemptID string, number int64, moved bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, attemptID)
+	if err != nil {
+		return err
+	}
+	outcome := PushMoved
+	if !moved {
+		outcome = PushCompareFailed
+	}
+	changed, err := resolvePendingPush(ctx, tx, attemptID, number, outcome)
+	if err != nil || !changed {
+		return err
+	}
+	const reason = "compare failed"
+	if !moved && record.Stop != reason {
+		record.Stop = reason
+		if err := updateAttempt(ctx, tx, record); err != nil {
+			return err
+		}
+	}
+	return s.commitAttempt(tx, record)
+}
+
+// Pushes returns all recorded pushes in ascending number order.
+func (s *Store) Pushes(ctx context.Context, attemptID string) ([]PushRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT number, commit_hash, replaces, kind, outcome
+		FROM attempt_pushes WHERE attempt_id = ? ORDER BY number
+	`, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var pushes []PushRecord
+	for rows.Next() {
+		record := PushRecord{Push: Push{AttemptID: attemptID}}
+		if err := rows.Scan(&record.Number, &record.Commit, &record.Replaces, &record.Kind, &record.Outcome); err != nil {
+			return nil, err
+		}
+		pushes = append(pushes, record)
+	}
+	return pushes, rows.Err()
+}
