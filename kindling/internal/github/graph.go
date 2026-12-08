@@ -24,7 +24,6 @@ const (
 	// be charged once per possible blocker of every listed issue, about 50
 	// points a page instead of 2, and an open blocker here is listed anyway.
 	blockerRefFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { fullDatabaseId number state repository { nameWithOwner } } }`
-	commentFields    = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
 
 type gqlPage struct {
@@ -121,34 +120,6 @@ func (c *Client) openBlockers(ctx context.Context, g gqlIssue) ([]Issue, error) 
 		}
 	}
 	return slices.DeleteFunc(all, func(b Issue) bool { return b.State != "open" }), nil
-}
-
-type gqlComments struct {
-	PageInfo gqlPage `json:"pageInfo"`
-	Nodes    []struct {
-		FullDatabaseID string    `json:"fullDatabaseId"`
-		Author         *gqlActor `json:"author"`
-		Body           string    `json:"body"`
-		URL            string    `json:"url"`
-		CreatedAt      time.Time `json:"createdAt"`
-	} `json:"nodes"`
-}
-
-// comments returns the comments on issue or pull request n, reading them over
-// REST when they do not fit the page the query read.
-func (c *Client) comments(ctx context.Context, n int, g gqlComments) ([]Comment, error) {
-	if g.PageInfo.HasNextPage {
-		return c.Comments(ctx, n)
-	}
-	all := make([]Comment, 0, len(g.Nodes))
-	for _, cm := range g.Nodes {
-		id, err := strconv.ParseInt(cm.FullDatabaseID, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("comment on %d id %q: %w", n, cm.FullDatabaseID, err)
-		}
-		all = append(all, Comment{ID: id, User: cm.Author.user(), Body: cm.Body, HTMLURL: cm.URL, CreatedAt: cm.CreatedAt})
-	}
-	return all, nil
 }
 
 func (c *Client) query(ctx context.Context, query string, vars map[string]any, response any) error {
@@ -288,115 +259,4 @@ func (c *Client) IssueGraph(ctx context.Context, n int) (Issue, []Issue, error) 
 	}
 	blockers, err := c.openBlockers(ctx, g)
 	return i, blockers, err
-}
-
-// Observation is what one request reads of an issue and of the pull requests
-// from its branch.
-type Observation struct {
-	Issue      Issue
-	Blockers   []Issue // the open ones
-	BranchHead string  // the commit the branch points at, or empty when it does not exist
-	PR         *PR     // as PRForBranch chooses it
-	PRComments []Comment
-}
-
-const observeQuery = `query($owner: String!, $name: String!, $n: Int!, $branch: String!, $ref: String!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $n) { ` + issueFields + ` body ` + blockerFields + ` }
-    ref(qualifiedName: $ref) { target { oid } }
-    pullRequests(first: 20, headRefName: $branch, orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes {
-        number id body state isDraft merged mergedAt headRefName headRefOid url mergeable mergeStateStatus
-        headRepositoryOwner { login }
-        labels(first: 50) { nodes { name } }
-        ` + commentFields + `
-      }
-    }
-  }
-}`
-
-// Observe reads issue n, its open blockers, where branch points,
-// and the pull request from branch with its comments.
-func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation, error) {
-	var resp struct {
-		Repository struct {
-			Issue gqlIssue `json:"issue"`
-			Ref   *struct {
-				Target struct {
-					OID string `json:"oid"`
-				} `json:"target"`
-			} `json:"ref"`
-			PullRequests struct {
-				Nodes []struct {
-					Number         int       `json:"number"`
-					ID             string    `json:"id"`
-					Body           string    `json:"body"`
-					State          string    `json:"state"`
-					IsDraft        bool      `json:"isDraft"`
-					Merged         bool      `json:"merged"`
-					MergedAt       *string   `json:"mergedAt"`
-					HeadRefName    string    `json:"headRefName"`
-					HeadRefOID     string    `json:"headRefOid"`
-					URL            string    `json:"url"`
-					Mergeable      string    `json:"mergeable"`
-					MergeStateStat string    `json:"mergeStateStatus"`
-					HeadOwner      *gqlActor `json:"headRepositoryOwner"`
-					Labels         struct {
-						Nodes []Label `json:"nodes"`
-					} `json:"labels"`
-					Comments gqlComments `json:"comments"`
-				} `json:"nodes"`
-			} `json:"pullRequests"`
-		} `json:"repository"`
-	}
-	vars := map[string]any{"n": n, "branch": branch, "ref": "refs/heads/" + branch}
-	if err := c.query(ctx, observeQuery, vars, &resp); err != nil {
-		return Observation{}, err
-	}
-
-	var o Observation
-	var err error
-	g := resp.Repository.Issue
-	if o.Issue, err = g.issue(c.Repo); err != nil {
-		return o, err
-	}
-	if o.Blockers, err = c.openBlockers(ctx, g); err != nil {
-		return o, err
-	}
-	if r := resp.Repository.Ref; r != nil {
-		o.BranchHead = r.Target.OID
-	}
-
-	// headRefName matches a branch of that name in any fork; only this
-	// repository's branch is the issue's.
-	owner, _, _ := strings.Cut(c.Repo, "/")
-	var prs []PR
-	comments := map[int]gqlComments{}
-	for _, p := range resp.Repository.PullRequests.Nodes {
-		if p.HeadOwner == nil || !strings.EqualFold(p.HeadOwner.Login, owner) {
-			continue
-		}
-		pr := PR{
-			Number: p.Number, Body: p.Body, NodeID: p.ID, State: "closed", Draft: p.IsDraft, Merged: p.Merged, MergedAt: p.MergedAt,
-			HTMLURL: p.URL, Labels: p.Labels.Nodes, MergeableState: strings.ToLower(p.MergeStateStat),
-		}
-		if p.State == "OPEN" {
-			pr.State = "open"
-		}
-		pr.Head.Ref, pr.Head.SHA = p.HeadRefName, p.HeadRefOID
-		switch p.Mergeable { // UNKNOWN until GitHub has computed it, as REST's null
-		case "MERGEABLE":
-			pr.Mergeable = new(true)
-		case "CONFLICTING":
-			pr.Mergeable = new(false)
-		}
-		prs = append(prs, pr)
-		comments[p.Number] = p.Comments
-	}
-	if o.PR = choosePR(prs); o.PR != nil {
-		if o.PRComments, err = c.comments(ctx, o.PR.Number, comments[o.PR.Number]); err != nil {
-			return o, err
-		}
-	}
-	return o, nil
 }

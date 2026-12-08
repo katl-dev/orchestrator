@@ -362,6 +362,67 @@ func (c *Client) closeIssue(ctx context.Context, n int, reason string) error {
 
 // PRForBranch returns the open pull request whose head is branch, or else the
 // most recent closed one, or nil.
+// Observation is what a reconcile reads of an issue and of the pull request
+// from its branch.
+type Observation struct {
+	Issue      Issue
+	Blockers   []Issue // the open ones
+	BranchHead string  // the commit the branch points at, or empty when it does not exist
+	PR         *PR     // as PRForBranch chooses it
+	PRComments []Comment
+}
+
+// Observe reads issue n, its open blockers, where branch points, and the pull
+// request from branch with its comments. It reads over REST, a request for
+// each, because a reconcile mostly finds nothing changed: each read is then
+// answered from the transport's cache, which costs no rate limit, where one
+// GraphQL query would cost a point every time.
+func (c *Client) Observe(ctx context.Context, n int, branch string) (Observation, error) {
+	var o Observation
+	var err error
+	if o.Issue, err = c.Issue(ctx, n); err != nil {
+		return o, err
+	}
+	o.Issue.Parent = c.ParentOf(o.Issue)
+	if o.Issue.Dependencies.BlockedBy > 0 {
+		all, err := c.BlockedBy(ctx, n)
+		if err != nil {
+			return o, err
+		}
+		o.Blockers = slices.DeleteFunc(all, func(b Issue) bool { return b.State != "open" })
+	}
+
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/git/ref/heads/%s", c.Repo, branch), nil)
+	switch {
+	case IsNotFound(err):
+	case err != nil:
+		return o, err
+	default:
+		var ref struct {
+			Object struct {
+				SHA string `json:"sha"`
+			} `json:"object"`
+		}
+		if err := json.Unmarshal(out, &ref); err != nil {
+			return o, err
+		}
+		o.BranchHead = ref.Object.SHA
+	}
+
+	if o.PR, err = c.PRForBranch(ctx, branch); err != nil || o.PR == nil {
+		return o, err
+	}
+	if o.PR.State == "open" {
+		// The list leaves out mergeability, which only a read of the one pull
+		// request reports.
+		if o.PR, err = c.PR(ctx, o.PR.Number); err != nil {
+			return o, err
+		}
+	}
+	o.PRComments, err = c.Comments(ctx, o.PR.Number)
+	return o, err
+}
+
 func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 	owner, _, _ := strings.Cut(c.Repo, "/")
 	prs, err := list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=all&per_page=100&head=%s:%s", c.Repo, owner, branch))
