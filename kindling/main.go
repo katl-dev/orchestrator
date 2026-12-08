@@ -80,7 +80,7 @@ func run(configPath string, verbose bool) error {
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.Repo, nil)
+	gh, err := github.New(cfg.Repo, nil, log)
 	if err != nil {
 		return err
 	}
