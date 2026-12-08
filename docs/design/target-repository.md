@@ -2,7 +2,7 @@
 
 Status: draft · Part of [katl-orchestrator](../north-star.md)
 
-The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and one requirement on the repository's own automation. Everything below is proposed.
+The orchestrator develops one target repository and calls that repository's tools: its environment, its checks, its gates and its journey tooling ([north star](../north-star.md), non-goals). This design is the contract between the two. It says what the target repository provides, in one configuration file and the commands that file names, what each command receives and returns, how the orchestrator runs it, and what it requires of the repository's own automation and settings. Everything below is proposed.
 
 ## Requirement
 
@@ -10,6 +10,7 @@ The orchestrator develops one target repository and calls that repository's tool
 - **What the orchestrator parses, it owns.** A command's output that code acts on is a JSON document against a schema in this repository. What a model reads is rendered from that document by the orchestrator, so every report an agent sees has one form.
 - **A pull request cannot change what runs outside the sandboxes agent code already reaches**, and cannot change which program fills which operation, until it merges.
 - **The repository's own automation gives no authority to text the App posts** ([Workflows and the App's text](#workflows-and-the-apps-text)).
+- **The repository's settings confine what a runner's push token can do** ([Repository settings](#repository-settings)).
 - **One target repository.** The file describes one repository; nothing here is keyed by repository.
 
 What stays the orchestrator's own and is therefore not in the contract: the issue graph, intake's scoring and decisions, and the merge queue ([issues.md](issues.md#moving-katl-queue)). The contract carries only their repository-specific data.
@@ -24,7 +25,9 @@ What stays the orchestrator's own and is therefore not in the contract: the issu
 
 ## The file
 
-The target repository keeps one TOML file, the **target configuration**, beside the Lane configuration. Its path is a setting of the control plane's deployment, with `.orchestrator/target.toml` as the default until [#5](https://github.com/katl-dev/orchestrator/issues/5) names the project.
+The target repository keeps one TOML file, the **target configuration**, at `.seter/target.toml`, beside the Lane configuration. `.seter/` at the repository root is the folder for what a target repository configures for seter, and it carries the project's name as the identities in [human-interface.md](human-interface.md#names) do.
+
+The path is fixed, not a setting. There is one target repository, so a setting would serve no second one, and it would give the file's location two owners, the deployment and the repository, which can disagree without either showing it. A folder of seter's own, rather than `.github/` or a file at the repository root, keeps what seter reads apart from what GitHub reads and lets one pattern, such as a CODEOWNERS line or a risk path, name all of it.
 
 **Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is rebuilt from GitHub like the Lane configuration ([control-plane.md](control-plane.md#resources-and-data-model)).
 
@@ -128,7 +131,7 @@ These rules hold for every operation, so the runner has one way to run a configu
 
 ### Context files
 
-Input: `{"paths": ["issues/score.go", "..."]}`, paths relative to the repository root. Output: `{"files": [{"path": "...", "reason": "dependency" | "test"}]}`, at most 50 entries, ordered by relevance as the command judges it. The runner keeps an entry only when its path is relative, clean and a file in the tree, drops the rest, and writes the context pack from the named paths and the kept entries. The command decides what a direct dependency and a nearby test are; for a Go repository that is `go list` and the `_test.go` files beside each package.
+Input: `{"paths": ["issues/score.go", "..."]}`, paths relative to the repository root. Output: `{"files": [{"path": "...", "reason": "dependency" | "test"}]}`, ordered by relevance as the command judges it. The runner keeps an entry only when its path is relative, clean and a file in the tree, keeps the first 50 such entries in the command's order ([The caps](#the-caps)), drops the rest, and writes the context pack from the named paths and the kept entries. The pack lists each path with its reason and copies no file into the brief: the agent opens the files it needs from the worktree, so an entry it does not need costs one line. The command decides what a direct dependency and a nearby test are; for a Go repository that is `go list` and the `_test.go` files beside each package.
 
 ### The check report
 
@@ -151,11 +154,17 @@ The one document a check, a gate and a rerun return, and the source of every fai
 ```
 
 - `summary` is a Line, and `message` Prose of at most 10 lines, both under the types of [What a result may cause](delivery.md#what-a-result-may-cause); a report is admitted text when a runner produced it from a head pushed under a lease ([What a model may read](delivery.md#what-a-model-may-read)).
-- `failures` holds at most 50 entries, and `omitted` counts the rest. `status` is `fail` exactly when the exit status is 1 and is checked against it.
-- `name` identifies the failure across runs: a test's full name, or a linter's rule with its path. The no-progress rule compares the sets of names of two rounds, and the flake list and a rerun name failures the same way, so a name that changes between runs of the same failure makes every round look like progress. `path` and `line` are optional, validated as a Location is, and dropped when invalid.
+- `failures` lists the failures the command found, and `omitted` counts those it found and did not list. When it lists more than 50, the runner sorts them by `name` in byte order, keeps the first 50 and adds the rest to `omitted` ([The caps](#the-caps)); a command that shortens the list itself keeps the first by name in the same order. `status` is `fail` exactly when the exit status is 1 and is checked against it.
+- `name` identifies the failure across runs: a test's full name, or a linter's rule with its path. The no-progress rule compares the sets of names of two rounds, and the flake list and a rerun name failures the same way, so a name that changes between runs of the same failure makes every round look like progress. The failing set of a report is its kept names together with `omitted`, so two rounds whose first 50 names match are the same set only when their counts match too. `path` and `line` are optional, validated as a Location is, and dropped when invalid.
 - *Reruns.* The runner reruns a failing check once with input `{"only": ["<name>", "..."]}` and consults the flake list before reporting ([delivery.md](delivery.md#delivery-loop)). A command that ignores `only` runs everything, which is correct and slower.
 
 **Rendered for a model** by one renderer in the orchestrator: the summary, then for each failure its name, its `path:line` and its message, capped at about 40 lines, then the path of the full log. A fix round gets this, never the log.
+
+### The caps
+
+The context output and the check report each keep at most 50 entries. The caps are part of the schema, fixed in this repository and not settings: a target's commands are written against them, and a cap that moved with configuration would change what the runner keeps without the command changing. Past a cap the runner shortens the list as above rather than refusing the document, because a long list is evidence about the change, not a sign that the command could not say.
+
+The caps bound documents, not what a model reads. A model reads a check report only in the rendered form, which stops at about 40 lines whatever the number of failures, and reads the context pack as a list of paths. The share of tokens from tool results ([delivery.md](delivery.md#delivery-loop)) measures whether what a model reads is compact, so what that measure can move is the rendered form's line cap, which the contract sets for both of its producers, and never the document caps. Fifty is above what one rendered report shows, so the cap never hides a failure a model would have read, and it holds a plan's files with their direct dependencies and tests: a plan that needs more names more than one change should touch.
 
 ### The focused check
 
@@ -172,7 +181,7 @@ A gate is a named check that is slower or narrower than `check`: VM tests, image
 A journey is a task kind built into the orchestrator: the sequence of [journeys.md](journeys.md) (build, boot, use, record, replay, judge, tear down) is code here, and only the steps that touch the target's VM tooling are configured. A journey is therefore not a gate with a model step, which would put the model and the replay inside a target's command.
 
 - `journeys.build` builds what the VMs boot from the head and writes it under the work item's output folder. Input `{"id": "wi-123-j1"}`; output `{"artifacts": ["relative path", "..."]}`, each validated to lie under that folder.
-- `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. The runner's one VM command ([runner.md](runner.md#the-journey-command-allowlist)) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `exec` runs the arguments appended to it verbatim, without a shell parsing them, and the way into a VM needs a key or socket kept in the journey's state directory, so a VM accepts no user session from the host's network without it. `docs` are paths in the trusted checkout given to the agent read-only.
+- `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. `tools` and `docs` are the journey's whole allowlist, which no journey spec narrows or widens ([journeys.md](journeys.md#the-allowlist)); `up` decides them from its input, so it may return another set for another setup. The runner's one VM command ([runner.md](runner.md#the-journey-command-allowlist)) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `exec` runs the arguments appended to it verbatim, without a shell parsing them, and the way into a VM needs a key or socket kept in the journey's state directory, so a VM accepts no user session from the host's network without it. `docs` are paths in the trusted checkout given to the agent read-only.
 - `journeys.clean` gets `{"live": ["id", "..."]}` and releases every VM, network, volume and image the tooling holds for an identifier not in the list. One command therefore serves both tear-down after a journey and the disk reconcile's sweep for orphans ([runner.md](runner.md#disk-lifecycle)), and repeating it is a no-op.
 
 `up` and `clean` run from the trusted checkout under the Host profile because they hold the VM tooling's privileges, which agent-written code must not reach. `build` runs from the head, because what it builds is the change, and in the Check profile, because it is agent-written code.
@@ -208,3 +217,21 @@ The App posts text a model wrote: commit messages, pull request titles and bodie
 What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
 
 **Who keeps it.** The maintainer, when connecting a repository and when adding automation to it. The orchestrator does not verify it: installed Apps are invisible to a workflow scan, and judging what a workflow does with text is the kind of edge case it does not encode. The target can check the injection form in its own CI with a workflow linter such as zizmor, whose template-injection audit flags those expansions.
+
+## Repository settings
+
+**Requirement on the target repository.** Three settings hold while the orchestrator works on it. Each confines what the runner App's push token can do: contents write, which cannot be narrowed further ([runner.md](runner.md#pushes-and-fencing)).
+
+- **The confinement ruleset.** A ruleset over every branch and every tag restricts their creation, update and deletion. Its bypass list holds the orchestrator App, the repository administrator role and the target's own automation that writes branches or tags, such as the App a release tool cuts release branches and tags with, and never the runner App. A runner token can then write only refs outside `refs/heads` and `refs/tags`, which are the attempt refs. The default and release branches carry a ruleset of their own that requires a pull request with the required checks and lets neither App bypass it ([runner.md](runner.md#pushes-and-fencing)).
+- **Immutable releases.** GitHub's immutable releases are enabled, so no token, the runner's included, can change a published release's assets or move its tag. A draft release stays editable with contents write, so a release tool that uploads to a draft checks the draft's asset digests against what it built before it publishes, as katl's release tooling does.
+- **Nothing with authority on `repository_dispatch`.** A runner token can send a repository dispatch event, so no workflow this event starts publishes anything or has authority in the sense of [Workflows and the App's text](#workflows-and-the-apps-text): a write, a release, a deployment, a label, a comment, secrets or elevated permissions. A workflow on the event that only reads and holds no secret is allowed. katl's workflows start on pushes, pull requests, schedules and `workflow_dispatch`, which a contents token cannot send.
+
+The runner token never enters a sandbox, so what these settings guard against is a compromised runner host, not an agent.
+
+**Who checks them.** The control plane reads the repository's rulesets, and whether immutable releases are enabled, at start and on every resync, with the orchestrator App's administration read permission. While the confinement ruleset is missing, not active or lists the runner App, or while immutable releases are off, it mints no runner token and notifies the maintainer ([runner.md](runner.md#pushes-and-fencing)): rounds wait and no branch or release is at risk. It does not check the dispatch rule, for the reason it does not check the App's text rule: whether a workflow acts with authority is a reading of what the workflow does, which the orchestrator does not encode. The maintainer keeps it, when connecting the repository and when adding a workflow.
+
+| Considered | Outcome |
+| --- | --- |
+| Rely on the release tool's digest check and leave immutable releases off | Rejected. The check covers a draft until it is published; a published release would stay open to any contents token, the runner's included. |
+| Refuse every workflow file on the default branch that names `repository_dispatch` | Rejected. A read-only workflow on the event is harmless, and telling it from one with authority is the judgment above, so the trigger alone would refuse what the rule allows. |
+| The control plane checks the settings GitHub reports, and the maintainer keeps the dispatch rule | Chosen. |
