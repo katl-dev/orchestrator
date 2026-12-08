@@ -69,6 +69,10 @@ func rejected(plan *Plan, ledger ...Attempt) observed {
 
 func TestDerive(t *testing.T) {
 	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck}
+	unresolvedAtLimit := Ledger{Attempts: []Attempt{
+		impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1),
+		{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
+	}}
 	tests := []struct {
 		name   string
 		o      observed
@@ -176,6 +180,14 @@ func TestDerive(t *testing.T) {
 			want: actImplement,
 		},
 		{
+			name: "CI failure on a head that is behind goes to rebase",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), ci: ciFailure, behind: true, plan: inForce,
+				review: &Review{Head: "h1", Verdict: outcomeApprove},
+			},
+			want: actRebase,
+		},
+		{
 			name: "changes requested on the head are fixed",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), ci: ciSuccess,
@@ -245,16 +257,22 @@ func TestDerive(t *testing.T) {
 			want: actRebase,
 		},
 		{
-			name: "a conflict the resolver gave up on at the attempt limit goes to the maintainer",
+			name: "a conflict at the attempt limit outranks CI failure on a head that is behind",
 			o: observed{
-				issue: openIssue(), pr: openPR("h1", true), conflict: true,
-				ledger: Ledger{Attempts: []Attempt{
-					impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1),
-					{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
-				}},
+				issue: openIssue(), pr: openPR("h1", true), conflict: true, ci: ciFailure, behind: true,
+				ledger: unresolvedAtLimit,
 			},
 			want:   actEscalate,
 			reason: "conflicts",
+		},
+		{
+			name: "CI failure on a head that is behind respects the rebase attempt limit",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), ci: ciFailure, behind: true,
+				ledger: unresolvedAtLimit,
+			},
+			want:   actEscalate,
+			reason: "the resolver could not resolve it",
 		},
 		{
 			// Reviewer failures count against no other limit.
