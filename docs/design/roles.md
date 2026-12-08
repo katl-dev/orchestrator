@@ -145,6 +145,17 @@ One package owns templates, and everything else asks it, so a field's name, type
 
 A failure at any step gets the agent layer's one repair turn, with a message that names each failure by its path in the result, such as `findings[3].at: line 900 is past the end of the file`, and a second invalid result fails the attempt. A value is never truncated.
 
+**A result granted under another template.** **Proposed.** The control plane checks every result against the template its own build holds for the role, whatever digest the lease carried. When the digests differ, because an image with a changed template was deployed while the attempt ran, a result that passes is applied like any other: a change of wording, a cap raised or an entry added as `optional` leaves an earlier result valid. A result that fails is settled `fenced` ([control-plane.md](control-plane.md#attempts-and-leases)): it is recorded for its usage and the digest it ran under, it is not applied, it counts toward no attempt limit and moves no list forward, and the item's next grant runs the role again under the current template. The runner's check and its repair turn stay against the leased template, since that is what the agent was asked and the session can still be repaired there.
+
+Two things decide it. The fifth check is Go code in the build, not text in the template, so validating against a previous release's template kept by digest would pair an old declaration with new rules and reproduce neither release's check; doing it faithfully would need the old build. And the controllers read a result through types derived from the current template ([What code derives from it](#what-code-derives-from-it)), so a result that passes only an old template is one the current code cannot act on, however it was validated. A template change is merged by the maintainer and deployed with an image, so the cost is one rerun of each attempt of that role in flight across an incompatible change.
+
+| Considered | Outcome |
+| --- | --- |
+| Validate against the previous release's template, kept by digest | Rejected. It cannot run the previous release's cross-field rules, which are code, and its result is still read by code built for the current template. |
+| The runner's validation alone | Rejected. The runner may be of an older build with looser constructors, and the control plane constructs every value again to post it, so the check costs nothing it does not already pay. |
+| Fence every result whose digest differs | Rejected. A wording change would rerun every attempt in flight, though their results are valid under the current contract. |
+| The current template, with a failing result fenced and rerun without counting | Chosen. |
+
 ### Results and files
 
 A document does not belong in a JSON string. A plan or a hand-back runs to thousands of characters; in a string every newline and quote is escaped, one wrong escape loses the whole result, the agent cannot revise the text with the tools it edits files with, and a repair turn must emit all of it again. The 15-line limit, which a plan cannot meet, is therefore withdrawn, and a result is a small document plus named files:
@@ -227,6 +238,18 @@ The evidence, from kindling's runs on this repository, does not support starting
 - katl ran Codex only when a brief asked for it.
 
 So the implementer's list starts where katl's policy and the current runs agree. Moving `codex/sol/medium` to the front of it is a one-line change that needs nothing else, since the reviewers follow by the rule below with no change to their lists. The move is made when Codex has real prices and a measured pool (the pool step-down above) and `codex/sol/medium` shows dollars per merged PR and implementer attempts per merge no worse than `claude/sonnet/medium` over comparable issues, by the per-profile measures of [budget.md](budget.md#measures).
+
+### The risky-change reviewer's strength
+
+**Proposed.** Since every authoring role starts on Claude, the risky-change reviewer runs on `codex/astra/high` in practice, and `claude/fable/medium`, which reviewed katl's risky changes, reviews one only when Codex wrote the head. Whether `codex/astra/high` is as strong is a measured question, and until the reading below says otherwise the list stays as it is.
+
+**The measure: escaped defects per risky change, by the approving profile.** A risky change is a merged pull request whose merging head the Review controller classed risky ([control-plane.md](control-plane.md#risk-class)), and its approving profile is the profile of the review whose approval merged it. An escaped defect is a `bug` issue whose triage names that pull request as the one whose change carries the defect ([issues.md](issues.md#triage)), filed within 90 days of the merge. A profile's rate is its escaped defects divided by its risky changes, over the risky changes merged at least 90 days before the reading. It is computed from the store and GitHub by the same kind of pure function as the other measures ([budget.md](budget.md#measures)), and a maintainer can check it by hand from the pull requests and the issues it lists.
+
+**The baseline** is `claude/fable/medium`'s rate on katl's risky pull requests reviewed by katl's Reviewer, counted the same way from katl's history before seter develops it, with katl's bug issues traced to the pull request that introduced each. seter's figure is on katl's risky changes; this repository's are too few and too unlike katl's boot, disk and update code to answer it.
+
+**The reading** is on 30 June 2027 and each quarter after, and it decides at the first reading at which `codex/astra/high` has at least 30 risky changes past the 90-day window. With `n` such changes and the baseline rate `b`, `codex/astra/high` is weaker when its escaped defects are at least `b × n + 2`; the margin of two keeps a single defect in a small count from deciding it. Until it decides, nothing changes.
+
+**If it is weaker,** the Codex entry of the risky-change reviewer's list moves to a higher effort of the strongest Codex model, such as `codex/astra/xhigh`, which is a one-line change to configuration that leaves authorship, the independence rule and every other list as they are; the next reading after that change counts its approvals alone. Implementing risky changes on Codex so that Fable reviews them is the other way, and it is not taken first: it would make the implementer's list depend on the risk class, which an issue without a plan gains only from its paths and label, and it would move the hardest changes to undo onto the family with the less evidence as an author ([Where Codex comes first](#where-codex-comes-first)). If the higher effort is also weaker at its reading, the choice between the two is a design issue then.
 
 ### Independence
 
