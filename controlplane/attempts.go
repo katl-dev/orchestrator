@@ -31,29 +31,39 @@ type Grant struct {
 // AttemptRecord holds the lease and its result. Pushes are read separately.
 type AttemptRecord struct {
 	Grant
-	ID            string                  `json:"id"`
-	Generation    int64                   `json:"generation"`
-	State         measures.State          `json:"state"`
-	Settlement    measures.Settlement     `json:"settlement"`
-	Outcome       measures.Outcome        `json:"outcome"`
-	Need          string                  `json:"need"`
-	Verdict       string                  `json:"verdict"`
-	Stop          string                  `json:"stop"`
-	Granted       time.Time               `json:"granted"`
-	Ended         time.Time               `json:"ended"`
-	Usage         map[string]agent.Tokens `json:"usage"`
-	UsageSequence int64                   `json:"usage_sequence"`
-	Result        json.RawMessage         `json:"result,omitempty"`
+	ID                  string                                     `json:"id"`
+	Generation          int64                                      `json:"generation"`
+	State               measures.State                             `json:"state"`
+	Settlement          measures.Settlement                        `json:"settlement"`
+	Outcome             measures.Outcome                           `json:"outcome"`
+	Need                string                                     `json:"need"`
+	Verdict             string                                     `json:"verdict"`
+	Stop                string                                     `json:"stop"`
+	Granted             time.Time                                  `json:"granted"`
+	Ended               time.Time                                  `json:"ended"`
+	Usage               map[string]agent.Tokens                    `json:"usage"`
+	UsageSequence       int64                                      `json:"usage_sequence"`
+	UsageFinal          bool                                       `json:"usage_final"`
+	Compactions         int                                        `json:"compactions"`
+	CompactionsObserved bool                                       `json:"compactions_observed"`
+	Loads               map[agent.LoadKind]map[string]agent.Tokens `json:"loads"`
+	LoadsObserved       bool                                       `json:"loads_observed"`
+	Result              json.RawMessage                            `json:"result,omitempty"`
 }
 
 // AttemptResult is the final report from a runner.
 type AttemptResult struct {
-	Outcome       measures.Outcome
-	Need          string
-	Verdict       string
-	Usage         map[string]agent.Tokens
-	UsageSequence int64
-	Body          json.RawMessage
+	Outcome             measures.Outcome
+	Need                string
+	Verdict             string
+	Usage               map[string]agent.Tokens
+	UsageSequence       int64
+	UsageFinal          bool
+	Compactions         int
+	CompactionsObserved bool
+	Loads               map[agent.LoadKind]map[string]agent.Tokens
+	LoadsObserved       bool
+	Body                json.RawMessage
 }
 
 // PushKind distinguishes a passing round from a salvage copy.
@@ -153,16 +163,55 @@ func readAttempt(ctx context.Context, q rowQuerier, id string) (AttemptRecord, e
 	if resource.Revision == 0 {
 		return AttemptRecord{}, ErrUnknownAttempt
 	}
-	var record AttemptRecord
-	if err := json.Unmarshal(resource.Data, &record); err != nil {
+	record, err := decodeAttempt(resource.Data)
+	if err != nil {
 		return AttemptRecord{}, fmt.Errorf("decode attempt %q: %w", id, err)
 	}
 	return record, nil
 }
 
+func decodeAttempt(data []byte) (AttemptRecord, error) {
+	var record AttemptRecord
+	err := json.Unmarshal(data, &record)
+	return record, err
+}
+
 // Attempt returns the store's record for the attempt.
 func (s *Store) Attempt(ctx context.Context, id string) (AttemptRecord, error) {
 	return readAttempt(ctx, s.db, id)
+}
+
+func (r AttemptRecord) measure() measures.Attempt {
+	return measures.Attempt{
+		ID: r.ID, Generation: r.Generation, Role: r.Role, Profile: r.Profile,
+		Lane: r.Lane, Issues: r.Charged, State: r.State, Settlement: r.Settlement,
+		Outcome: r.Outcome, Need: r.Need, Granted: r.Granted, Ended: r.Ended,
+		Usage: r.Usage, UsageSequence: r.UsageSequence, UsageFinal: r.UsageFinal, Rates: r.Rates,
+		Compactions: r.Compactions, CompactionsObserved: r.CompactionsObserved,
+		Loads: r.Loads, LoadsObserved: r.LoadsObserved,
+	}
+}
+
+func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT data FROM attempts")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var attempts []measures.Attempt
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		record, err := decodeAttempt(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode attempt record: %w", err)
+		}
+		attempts = append(attempts, record.measure())
+	}
+	return attempts, rows.Err()
 }
 
 func (s *Store) commitAttempt(tx *sql.Tx, record AttemptRecord) error {
@@ -245,6 +294,7 @@ func (s *Store) ExpireAttempt(ctx context.Context, id string) (bool, error) {
 	if err != nil || record.State != measures.StateOpen {
 		return false, err
 	}
+	record.Ended = time.Now().UTC()
 	if err := transitionAttempt(ctx, tx, &record, measures.StateExpired, "lease expired"); err != nil {
 		return false, err
 	}
@@ -286,8 +336,16 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 	record.Verdict = result.Verdict
 	record.Usage = result.Usage
 	record.UsageSequence = result.UsageSequence
+	record.UsageFinal = result.UsageFinal
+	record.Compactions = result.Compactions
+	record.CompactionsObserved = result.CompactionsObserved
+	record.Loads = result.Loads
+	record.LoadsObserved = result.LoadsObserved
 	record.Result = result.Body
-	record.Ended = time.Now().UTC()
+	// Expiry already sets the end time when a lease ends before its result arrives.
+	if record.Ended.IsZero() {
+		record.Ended = time.Now().UTC()
+	}
 	if err := transitionAttempt(ctx, tx, &record, measures.StateEnded, "result"); err != nil {
 		return AttemptRecord{}, false, err
 	}

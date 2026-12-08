@@ -18,6 +18,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -166,7 +167,7 @@ func TestRunStoreReadiness(t *testing.T) {
 
 			if reason != "" {
 				requireHeldLog(t, nextStartLog(t, ctx, decoder), reason)
-				waitForReadiness(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
+				waitForResource(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
 				if _, err := api.Ping(auth, &apiv1.PingRequest{}); status.Code(err) != codes.Unavailable ||
 					!strings.Contains(status.Convert(err).Message(), reason) {
 					t.Fatalf("Ping on held store = %v, want Unavailable naming %q", err, reason)
@@ -176,7 +177,7 @@ func TestRunStoreReadiness(t *testing.T) {
 			if name == "garbage" {
 				for range 3 {
 					requireHeldLog(t, nextStartLog(t, ctx, decoder), reason)
-					waitForReadiness(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
+					waitForResource(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
 				}
 				data, err := os.ReadFile(path)
 				if err != nil || !bytes.Equal(data, garbage) {
@@ -207,11 +208,71 @@ func TestRunStoreReadiness(t *testing.T) {
 				}
 				break
 			}
-			waitForReadiness(t, ctx, httpClient, readyURL, http.StatusOK, "ready")
+			waitForResource(t, ctx, httpClient, readyURL, http.StatusOK, "ready")
 			if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
 				t.Fatalf("Ping on ready store: %v", err)
 			}
 		})
+	}
+}
+
+func TestRunServesBudgetMeasures(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := config{
+		apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", storePath: filepath.Join(t.TempDir(), "seter.db"),
+		repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
+	}
+	recordSettledAttempt(t, ctx, cfg)
+
+	reader, writer := io.Pipe()
+	log := slog.New(slog.NewJSONHandler(writer, nil))
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, log) }()
+	t.Cleanup(func() {
+		_ = reader.Close()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+		_ = writer.Close()
+	})
+	decoder := json.NewDecoder(reader)
+	startup := listenerAddresses(t, ctx, decoder)
+	if entry := nextStartLog(t, ctx, decoder); entry.Message != "store in use" {
+		t.Fatalf("store startup log = %+v, want store in use", entry)
+	}
+
+	client := localHTTPClient(t)
+	baseURL := "http://" + startup.MetricsAddr
+	waitForResource(t, ctx, client, baseURL+"/metrics", http.StatusOK,
+		"katl_orchestrator_attempts{class=\"useful\",profile=\"fixture/model/high\",role=\"planner\",window=\"7d\"} 1\n")
+	requireMeasuresDashboard(t, ctx, client, baseURL)
+}
+
+func recordSettledAttempt(t *testing.T, ctx context.Context, cfg config) {
+	t.Helper()
+	if _, err := controlplane.Init(ctx, cfg.storePath, cfg.repository, false); err != nil {
+		t.Fatal(err)
+	}
+	store, err := controlplane.Open(ctx, cfg.storePath, cfg.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	record, err := store.GrantAttempt(ctx, controlplane.Grant{WorkItem: "A", Role: "planner", Profile: "fixture/model/high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, apply, err := store.EndAttempt(ctx, record.ID, controlplane.AttemptResult{Outcome: measures.OutcomeDone}); err != nil || !apply {
+		t.Fatalf("end attempt = (%t, %v), want result to apply", apply, err)
+	}
+	if changed, err := store.SettleApplied(ctx, record.ID); err != nil || !changed {
+		t.Fatalf("settle attempt = (%t, %v), want change", changed, err)
 	}
 }
 
@@ -280,7 +341,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		requests, stopRequests := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRequests()
 		httpClient := localHTTPClient(t)
-		waitForReadiness(t, requests, httpClient, "http://"+startup.MetricsAddr+"/readyz", http.StatusOK, "ready")
+		waitForResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/readyz", http.StatusOK, "ready")
 		auth := metadata.AppendToOutgoingContext(requests, "authorization", "Bearer runner-token")
 		reply, err := api.Ping(auth, &apiv1.PingRequest{})
 		if err != nil || reply.GetRunnerName() != "workstation" {
@@ -293,14 +354,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		if _, contentType := getMetricsResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/metrics"); !strings.HasPrefix(contentType, "text/plain") {
 			t.Errorf("metrics Content-Type = %q, want text/plain", contentType)
 		}
-		dashboard, _ := getMetricsResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/grafana/measures.json")
-		wantDashboard, err := os.ReadFile("../../deploy/grafana/measures.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(dashboard, wantDashboard) {
-			t.Error("served dashboard differs from the checked-in definition")
-		}
+		requireMeasuresDashboard(t, requests, httpClient, "http://"+startup.MetricsAddr)
 
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
@@ -327,7 +381,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		cmd := exec.CommandContext(ctx, binary, "--store-path", path, "--api-addr", "127.0.0.1:0", "--metrics-addr", "127.0.0.1:0")
 		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r", "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}")
 		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
-		waitForReadiness(t, ctx, localHTTPClient(t), "http://"+startup.MetricsAddr+"/readyz",
+		waitForResource(t, ctx, localHTTPClient(t), "http://"+startup.MetricsAddr+"/readyz",
 			http.StatusServiceUnavailable, controlplane.ErrStoreMissing.Error())
 		assertNoFile(t, path)
 	})
@@ -361,7 +415,19 @@ func requireInitFailure(t *testing.T, cmd *exec.Cmd, reason string) {
 	}
 }
 
-func waitForReadiness(t *testing.T, ctx context.Context, client *http.Client, url string, wantStatus int, wantBody string) {
+func requireMeasuresDashboard(t *testing.T, ctx context.Context, client *http.Client, baseURL string) {
+	t.Helper()
+	dashboard, _ := getMetricsResource(t, ctx, client, baseURL+"/grafana/measures.json")
+	wantDashboard, err := os.ReadFile("../../deploy/grafana/measures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dashboard, wantDashboard) {
+		t.Error("served dashboard differs from the checked-in definition")
+	}
+}
+
+func waitForResource(t *testing.T, ctx context.Context, client *http.Client, url string, wantStatus int, wantBody string) {
 	t.Helper()
 	for {
 		statusCode, body, _ := getResource(t, ctx, client, url)

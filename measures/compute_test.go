@@ -2,6 +2,7 @@ package measures_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 
 func compute(t *testing.T, records measures.Records) measures.Figures {
 	t.Helper()
-	figures, err := measures.Compute(records, examplePrices(), now)
+	figures, err := measures.Compute(records, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,18 +26,18 @@ func near(t *testing.T, name string, got, want float64) {
 	}
 }
 
-// line is an attempt of one million small input tokens, which costs $1.
-func line(id string, issue, generation int, granted, ended time.Time) measures.Line {
+// attempt is an attempt of one million small input tokens, which costs $1.
+func attempt(id string, issue int, generation int64, granted, ended time.Time) measures.Attempt {
 	return settled(id, issue, generation, "implementer", "fake/small/medium", small, granted, ended,
 		tokens(1e6, 0, 0, 0, 0))
 }
 
-func TestReopenedIssueChargesEachLineOnce(t *testing.T) {
+func TestReopenedIssueChargesEachAttemptOnce(t *testing.T) {
 	figures := compute(t, measures.Records{
-		Lines: []measures.Line{
-			line("first", 1, 1, at(7, 0, 0), at(7, 1, 0)),
-			line("second", 1, 2, at(9, 0, 0), at(9, 1, 0)),
-			line("third", 1, 3, at(11, 0, 0), at(11, 1, 0)),
+		Attempts: []measures.Attempt{
+			attempt("first", 1, 1, at(7, 0, 0), at(7, 1, 0)),
+			attempt("second", 1, 2, at(9, 0, 0), at(9, 1, 0)),
+			attempt("third", 1, 3, at(11, 0, 0), at(11, 1, 0)),
 		},
 		// Listed latest first: attribution goes by merge time.
 		MergedPRs: []measures.MergedPR{
@@ -55,28 +56,32 @@ func TestReopenedIssueChargesEachLineOnce(t *testing.T) {
 }
 
 func TestChargeWithoutMerge(t *testing.T) {
+	unattributed := attempt("none", 2, 1, at(7, 0, 0), at(7, 1, 0))
+	unattributed.Issues, unattributed.Lane = nil, ""
 	figures := compute(t, measures.Records{
-		Lines: []measures.Line{
-			line("closed", 1, 1, at(7, 0, 0), at(7, 1, 0)),
-			line("none", 2, 1, at(7, 0, 0), at(7, 1, 0)),
+		Attempts: []measures.Attempt{
+			attempt("closed", 1, 1, at(7, 0, 0), at(7, 1, 0)),
+			unattributed,
 		},
-		Closed:            map[int]bool{1: true, 2: true},
-		UnattributedIssue: 2,
+		Closed: map[int]bool{1: true},
 	})
-	for _, charge := range []measures.Charge{measures.ChargeAbandoned, measures.ChargeUnattributed} {
-		near(t, string(charge), figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: charge}], 1)
-	}
+	near(t, "abandoned", figures.ChargedDollars[measures.WindowLaneCharge{
+		Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeAbandoned,
+	}], 1)
+	near(t, "unattributed", figures.ChargedDollars[measures.WindowLaneCharge{
+		Window: measures.Window7Days, Lane: measures.LaneNone, Charge: measures.ChargeUnattributed,
+	}], 1)
 }
 
-func TestBatchedAttemptIsReadFromItsPrimaryLine(t *testing.T) {
-	primary := line("batch", 1, 1, at(7, 0, 0), at(7, 1, 0))
-	primary.Shares = 2
-	primary.Usage = map[string]agent.Tokens{small: tokens(1e6, 0, 7, 0, 0)}
-	secondary := primary
-	secondary.Issue, secondary.Ended, secondary.Role, secondary.Usage = 2, time.Time{}, "other", nil
+func TestBatchedAttemptCountsOnceAndSplitsSpend(t *testing.T) {
+	batch := attempt("batch", 500, 1, at(7, 0, 0), at(7, 1, 0))
+	batch.Issues = []int{498, 499, 500, 501}
+	batch.Usage[small] = tokens(1e6, 0, 7, 0, 0)
+	figures := compute(t, measures.Records{
+		Attempts:  []measures.Attempt{batch},
+		MergedPRs: []measures.MergedPR{{Number: 510, Issue: 500, Merged: at(8, 0, 0)}},
+	})
 
-	// The secondary line comes first, so the order of lines decides nothing.
-	figures := compute(t, measures.Records{Lines: []measures.Line{secondary, primary}})
 	key := measures.WindowRoleProfile{Window: measures.Window7Days, Role: "implementer", Profile: "fake/small/medium"}
 	if got := figures.CacheReadTokens[key]; got != 7 {
 		t.Errorf("cache reads = %d, want 7", got)
@@ -90,35 +95,34 @@ func TestBatchedAttemptIsReadFromItsPrimaryLine(t *testing.T) {
 	if count != 1 {
 		t.Errorf("attempts = %d, want 1", count)
 	}
-	near(t, "charged", figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen}], 1.0000007) // both halves, cache reads included
+	near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: 510, Issue: 500, Lane: "b", Role: "implementer"}], 0.250000175)
+	near(t, "open dollars", figures.ChargedDollars[measures.WindowLaneCharge{
+		Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen,
+	}], 0.750000525)
 }
 
 func TestInexactSpend(t *testing.T) {
-	unpriced := line("unpriced", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	unpriced := attempt("unpriced", 1, 1, at(7, 0, 0), at(7, 1, 0))
 	unpriced.Usage["unknown"] = tokens(1e6, 0, 5, 3, 0)
 
-	free := line("free", 5, 1, at(7, 0, 0), at(7, 1, 0))
+	free := attempt("free", 5, 1, at(7, 0, 0), at(7, 1, 0))
+	free.Rates["free"] = agent.Price{}
 	free.Usage = map[string]agent.Tokens{"free": tokens(1e6, 0, 0, 0, 0)}
 
-	missing := line("missing", 2, 1, at(7, 0, 0), at(7, 1, 0))
+	missing := attempt("missing", 2, 1, at(7, 0, 0), at(7, 1, 0))
 	missing.State, missing.Settlement, missing.Outcome = measures.StateExpired, "", ""
 	missing.Usage, missing.UsageSequence, missing.UsageFinal = nil, 0, false
 
-	partial := line("partial", 3, 1, at(7, 0, 0), at(7, 1, 0))
+	partial := attempt("partial", 3, 1, at(7, 0, 0), at(7, 1, 0))
 	partial.UsageFinal = false
+	partial.LoadsObserved, partial.CompactionsObserved = true, true
 
-	unstated := line("unstated", 4, 1, at(7, 0, 0), at(7, 1, 0))
+	unstated := attempt("unstated", 4, 1, at(7, 0, 0), at(7, 1, 0))
 	unstated.Usage = map[string]agent.Tokens{small: {CacheWriteUnstated: 1e6}}
 
-	prices := examplePrices()
-	prices["free"] = agent.Price{}
-	figures, err := measures.Compute(measures.Records{
-		Lines:    []measures.Line{unpriced, free, missing, partial, unstated},
-		Attempts: []measures.AttemptRow{{AttemptID: "partial", LoadsObserved: true, CompactionsObserved: true}},
-	}, prices, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	figures := compute(t, measures.Records{
+		Attempts: []measures.Attempt{unpriced, free, missing, partial, unstated},
+	})
 	for _, reason := range []measures.Reason{
 		measures.ReasonMissing, measures.ReasonPartial, measures.ReasonUnpriced, measures.ReasonRetention,
 	} {
@@ -144,9 +148,9 @@ func TestInexactSpend(t *testing.T) {
 }
 
 func TestFencedResultIsSuperseded(t *testing.T) {
-	fenced := line("fenced", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	fenced := attempt("fenced", 1, 1, at(7, 0, 0), at(7, 1, 0))
 	fenced.Settlement, fenced.Outcome, fenced.Need = measures.SettlementFenced, measures.OutcomeStopped, "decision"
-	figures := compute(t, measures.Records{Lines: []measures.Line{fenced}})
+	figures := compute(t, measures.Records{Attempts: []measures.Attempt{fenced}})
 	near(t, "superseded", figures.SpendDollars[measures.WindowRoleClass{
 		Window: measures.Window7Days, Role: "implementer", Class: measures.ClassSuperseded,
 	}], 1)
@@ -154,9 +158,9 @@ func TestFencedResultIsSuperseded(t *testing.T) {
 
 func TestWindowIsHalfOpen(t *testing.T) {
 	start := now.Add(-7 * 24 * time.Hour)
-	figures := compute(t, measures.Records{Lines: []measures.Line{
-		line("start", 1, 1, start.Add(-time.Hour), start),
-		line("end", 2, 1, now.Add(-time.Hour), now),
+	figures := compute(t, measures.Records{Attempts: []measures.Attempt{
+		attempt("start", 1, 1, start.Add(-time.Hour), start),
+		attempt("end", 2, 1, now.Add(-time.Hour), now),
 	}})
 	for _, window := range []measures.Window{measures.Window7Days, measures.Window28Days} {
 		near(t, string(window), figures.SpendDollars[measures.WindowRoleClass{
@@ -165,17 +169,61 @@ func TestWindowIsHalfOpen(t *testing.T) {
 	}
 }
 
-func TestSecondaryShareUsesThePrimaryGrantTime(t *testing.T) {
-	primary := line("batch", 1, 1, at(9, 0, 0), at(9, 1, 0))
-	primary.Shares = 2
-	secondary := primary
-	secondary.Issue, secondary.Granted = 2, time.Time{}
+func TestBatchedAttemptUsesGrantTimeForEachShare(t *testing.T) {
+	batch := attempt("batch", 1, 1, at(9, 0, 0), at(9, 1, 0))
+	batch.Issues = []int{1, 2}
 
 	// Issue 2 merged before the attempt was granted.
 	figures := compute(t, measures.Records{
-		Lines:     []measures.Line{primary, secondary},
+		Attempts:  []measures.Attempt{batch},
 		MergedPRs: []measures.MergedPR{{Number: 20, Issue: 2, Merged: at(8, 0, 0)}},
 	})
-	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2, Lane: "b", Role: "implementer"}], 0)
+	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2, Lane: measures.LaneNone}], 0)
 	near(t, "open", figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen}], 1)
+}
+
+func TestAttemptUsesRecordedRatesForSpendAndLoads(t *testing.T) {
+	first := attempt("first", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	second := attempt("second", 1, 2, at(7, 2, 0), at(7, 3, 0))
+	second.Rates = map[string]agent.Price{small: {Input: 4}}
+	for _, a := range []*measures.Attempt{&first, &second} {
+		a.LoadsObserved = true
+		a.Loads = map[agent.LoadKind]map[string]agent.Tokens{
+			agent.LoadStart: {small: {Input: 100_000}},
+		}
+	}
+	// Another attempt had a rate for this model, but the second one did not.
+	second.Usage[large] = agent.Tokens{Input: 1_000_000}
+	figures := compute(t, measures.Records{Attempts: []measures.Attempt{first, second}})
+	spend := measures.WindowRoleClass{Window: measures.Window7Days, Role: "implementer", Class: measures.ClassUseful}
+	near(t, "spend", figures.SpendDollars[spend], 5)
+	inexact := measures.InexactKey{Figure: measures.FigureSpendDollars, Window: measures.Window7Days, Reason: measures.ReasonUnpriced}
+	if got := figures.Inexact[inexact]; got != 1 {
+		t.Errorf("unpriced attempts = %d, want 1", got)
+	}
+
+	delete(second.Usage, large)
+	figures = compute(t, measures.Records{Attempts: []measures.Attempt{first, second}})
+	role := measures.WindowRole{Window: measures.Window7Days, Role: "implementer"}
+	near(t, "startup dollars", figures.StartupDollars[role], 0.5)
+}
+
+func TestComputeRejectsDuplicateAttribution(t *testing.T) {
+	a := attempt("first", 1, 1, at(7, 0, 0), at(7, 1, 0))
+	repeatedIssue := a
+	repeatedIssue.Issues = []int{1, 2, 1}
+	for _, tc := range []struct {
+		name     string
+		attempts []measures.Attempt
+	}{
+		{"duplicate attempt ID", []measures.Attempt{a, a}},
+		{"repeated issue", []measures.Attempt{repeatedIssue}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := measures.Compute(measures.Records{Attempts: tc.attempts}, now)
+			if err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Errorf("compute error = %v, want %q", err, tc.name)
+			}
+		})
+	}
 }

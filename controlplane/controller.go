@@ -45,14 +45,8 @@ func (c *Controller) Enqueue(key Key) {
 // Run subscribes to store writes and reconciles until ctx is canceled.
 // Each controller instance is run once.
 func (c *Controller) Run(ctx context.Context) {
-	c.store.mu.Lock()
-	c.store.controllers[c] = struct{}{}
-	c.store.mu.Unlock()
-	defer func() {
-		c.store.mu.Lock()
-		delete(c.store.controllers, c)
-		c.store.mu.Unlock()
-	}()
+	unsubscribe := c.store.subscribe(c.Enqueue)
+	defer unsubscribe()
 
 	// Subscribe before the startup scan so concurrent commits are covered by
 	// the scan, the subscription, or both. The queue coalesces pending keys.

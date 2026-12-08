@@ -95,6 +95,10 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 	if changed, err := store.ExpireAttempt(ctx, id); err != nil || !changed {
 		t.Fatalf("expire attempt = (%t, %v), want change", changed, err)
 	}
+	expired, err := store.Attempt(ctx, id)
+	if err != nil || expired.State != measures.StateExpired || expired.Ended.IsZero() {
+		t.Fatalf("expired attempt = (%+v, %v), want expired with an end time", expired, err)
+	}
 	if changed, err := store.ExpireAttempt(ctx, id); err != nil || changed {
 		t.Fatalf("expire expired attempt = (%t, %v), want no change", changed, err)
 	}
@@ -104,7 +108,12 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 	report := AttemptResult{
 		Outcome: measures.OutcomeDone, Need: "need", Verdict: "verdict",
 		Usage: map[string]agent.Tokens{"model": {Input: 12}}, UsageSequence: 3,
-		Body: []byte(`{"result":"original"}`),
+		UsageFinal: true, Compactions: 1, CompactionsObserved: true,
+		Loads: map[agent.LoadKind]map[string]agent.Tokens{
+			agent.LoadStart: {"model": {Input: 4}},
+		},
+		LoadsObserved: true,
+		Body:          []byte(`{"result":"original"}`),
 	}
 	record, apply, err := store.EndAttempt(ctx, id, report)
 	if err != nil || apply || record.State != measures.StateSettled || record.Settlement != measures.SettlementFenced {
@@ -112,9 +121,16 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 	}
 	stored, err := store.Attempt(ctx, id)
 	if err != nil || stored.Outcome != report.Outcome || stored.Need != report.Need ||
-		stored.Verdict != report.Verdict || stored.Ended.IsZero() || stored.UsageSequence != report.UsageSequence ||
+		stored.Verdict != report.Verdict || stored.UsageSequence != report.UsageSequence ||
 		!reflect.DeepEqual(stored.Usage, report.Usage) || !bytes.Equal(stored.Result, report.Body) {
 		t.Fatalf("stored result = (%+v, %v), want %+v", stored, err, report)
+	}
+	if !stored.Ended.Equal(expired.Ended) {
+		t.Errorf("late result changed the end time from %v to %v", expired.Ended, stored.Ended)
+	}
+	if !stored.UsageFinal || stored.Compactions != report.Compactions || !stored.CompactionsObserved ||
+		!reflect.DeepEqual(stored.Loads, report.Loads) || !stored.LoadsObserved {
+		t.Errorf("stored usage facts = %+v, want %+v", stored, report)
 	}
 
 	settled := attemptSnapshot(t, store, id)
