@@ -29,7 +29,6 @@ From a checkout of this repository:
 ```
 nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling
 cp kindling/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
-kindling init -config kindling/kindling.toml
 kindling run -config kindling/kindling.toml
 ```
 
@@ -37,12 +36,8 @@ The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
 change to `kindling/` takes effect only when you rebuild it.
 
-For a fresh installation, run `init` with the configuration you use for `run`.
-It creates an empty local store without GitHub credentials or requests. If
-initialization is interrupted before `store.json` is written, run `init` again
-to discard the incomplete `issues/` directory and start over. If the manifest
-exists, `init` refuses and `run` uses the existing store for the configured
-repository.
+`run` creates an empty local store if there is none, and otherwise uses the
+existing store for the configured repository.
 
 `run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
 and each configured harness installed from Nix and signed in. It logs what it does to
@@ -77,7 +72,7 @@ To move Kindling to another machine, stop Kindling on the old machine and copy
 `store/` into the configured state directory on the new one before running
 Kindling there.
 
-If you have no backup, run `kindling init` against a fresh state directory.
+If you have no backup, run Kindling against a fresh state directory.
 Every issue gets fresh attempt and triage allowances. Kindling plans open
 issues without a pull request again and repeats reviews. Holds survive
 through the `kindling/action-needed` label. An open

@@ -187,6 +187,13 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
+	created, err := s.store.create(s.cfg.Repo)
+	if err != nil {
+		return err
+	}
+	if created {
+		s.log.Info("created an empty store", "path", s.store.dir)
+	}
 	if err := s.store.open(s.cfg.Repo); err != nil {
 		return err
 	}

@@ -10,8 +10,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
 const storeVersion = 1
@@ -122,34 +120,28 @@ func newIssueStore(stateDir string) *issueStore {
 func (s *issueStore) manifestPath() string { return filepath.Join(s.dir, "store.json") }
 func (s *issueStore) issuesPath() string   { return filepath.Join(s.dir, "issues") }
 
-// Init creates an empty store. Under the lock shared with Run, the manifest
-// marks completed initialization. Without it, a retry clears any partial data.
-func Init(cfg *config.Config) error {
-	lock, err := lockState(cfg.StateDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-
-	store := newIssueStore(cfg.StateDir)
-	path := store.manifestPath()
+// create makes the store if it has no manifest, and reports whether it did. The
+// caller holds the state lock. Issue documents already there are kept, and the
+// manifest is written last, so an interrupted creation is repeated.
+func (s *issueStore) create(repo string) (bool, error) {
+	path := s.manifestPath()
 	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%s already exists", path)
+		return false, nil
 	} else if !os.IsNotExist(err) {
-		return err
+		return false, err
 	}
-	if err := os.RemoveAll(store.issuesPath()); err != nil {
-		return err
+	if err := os.MkdirAll(s.issuesPath(), 0o700); err != nil {
+		return false, err
 	}
-	if err := os.MkdirAll(store.issuesPath(), 0o700); err != nil {
-		return err
-	}
-	for _, dir := range []string{store.dir, cfg.StateDir} {
+	for _, dir := range []string{s.dir, filepath.Dir(s.dir)} {
 		if err := syncDirectory(dir); err != nil {
-			return fmt.Errorf("sync %s: %w", dir, err)
+			return false, fmt.Errorf("sync %s: %w", dir, err)
 		}
 	}
-	return writeStoreJSON(path, storeManifest{Repository: cfg.Repo, Version: storeVersion})
+	if err := writeStoreJSON(path, storeManifest{Repository: repo, Version: storeVersion}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *issueStore) open(repo string) error {

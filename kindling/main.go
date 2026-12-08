@@ -7,7 +7,6 @@
 //
 // Usage:
 //
-//	kindling init -config kindling.toml    initialize the local store
 //	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
@@ -47,8 +46,6 @@ func main() {
 
 	var err error
 	switch cmd {
-	case "init":
-		err = initStore(*configPath)
 	case "run":
 		err = run(*configPath, *verbose)
 	case "status":
@@ -65,16 +62,8 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling init|run|status|resync [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync [-v] [-config kindling.toml]")
 	os.Exit(2)
-}
-
-func initStore(configPath string) error {
-	cfg, err := config.Load(configPath, agent.Known())
-	if err != nil {
-		return err
-	}
-	return control.Init(cfg)
 }
 
 func run(configPath string, verbose bool) error {

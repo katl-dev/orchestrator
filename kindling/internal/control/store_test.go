@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -21,7 +20,7 @@ func legacyMarker(kind, payload string) string {
 
 func (f *fixture) initStore() {
 	f.t.Helper()
-	if err := Init(f.s.cfg); err != nil {
+	if _, err := newIssueStore(f.s.cfg.StateDir).create(f.s.cfg.Repo); err != nil {
 		f.t.Fatal(err)
 	}
 	f.reopenStore()
@@ -133,7 +132,9 @@ func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	})
 }
 
-func TestStoreStartupAndInterruptedInit(t *testing.T) {
+// Rejects a run that refuses a missing store, clears the documents it finds
+// while creating one, or rewrites an existing manifest.
+func TestRunCreatesMissingStore(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	path := f.s.store.manifestPath()
@@ -142,19 +143,17 @@ func TestStoreStartupAndInterruptedInit(t *testing.T) {
 	if err := os.WriteFile(issuePath, []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Run(ctx); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
-		t.Fatalf("run with an issue document and no manifest = %v", err)
+	// The fixture's GitHub has no repository, so run stops at its first request,
+	// with the store ready.
+	const stopped = "GET repos/o/r"
+	if err := f.s.Run(ctx); err == nil || !strings.Contains(err.Error(), stopped) {
+		t.Fatalf("run without a manifest = %v", err)
+	}
+	f.reopenStore()
+	if after, err := os.ReadFile(issuePath); err != nil || string(after) != document {
+		t.Fatalf("creating the store changed the document, read error = %v", err)
 	}
 
-	f.initStore()
-	entries, err := os.ReadDir(f.s.store.issuesPath())
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("issues after init = %v, err = %v, want an empty directory", entries, err)
-	}
-
-	if err := os.WriteFile(issuePath, []byte(document), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	manifest, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -164,14 +163,11 @@ func TestStoreStartupAndInterruptedInit(t *testing.T) {
 	if err := os.WriteFile(path, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Init(f.s.cfg); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("init with manifest = %v", err)
-	}
-	if after, err := os.ReadFile(issuePath); err != nil || string(after) != document {
-		t.Fatalf("refused init changed the document, read error = %v", err)
+	if err := f.s.Run(ctx); err == nil || !strings.Contains(err.Error(), stopped) {
+		t.Fatalf("run with a manifest = %v", err)
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, manifest) {
-		t.Fatalf("refused init changed the manifest, read error = %v", err)
+		t.Fatalf("run changed the manifest, read error = %v", err)
 	}
 
 	if err := os.WriteFile(path, []byte(`{"repository":"other/repo","version":1}`), 0o600); err != nil {
@@ -182,7 +178,7 @@ func TestStoreStartupAndInterruptedInit(t *testing.T) {
 	}
 }
 
-func TestInitAndRunShareStateLock(t *testing.T) {
+func TestRunHoldsStateLock(t *testing.T) {
 	f := newFixture(t)
 	lock, err := lockState(f.s.cfg.StateDir)
 	if err != nil {
@@ -190,9 +186,6 @@ func TestInitAndRunShareStateLock(t *testing.T) {
 	}
 	defer func() { _ = lock.Close() }()
 
-	if err := Init(f.s.cfg); err == nil || !strings.Contains(err.Error(), "kindling.lock") {
-		t.Fatalf("init with the lock held = %v, want lock refusal", err)
-	}
 	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "kindling.lock") {
 		t.Fatalf("run with the lock held = %v, want lock refusal", err)
 	}
