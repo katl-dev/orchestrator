@@ -35,7 +35,7 @@
 "gpt-6.2-astra"     = "openai"
 
 [roles.planner]
-profiles = ["claude/opus/high", "codex/sol/high"]
+profiles = ["claude/opus/medium", "claude/opus/high", "codex/sol/high"]
 
 [roles.implementer]
 profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"]

@@ -165,7 +165,7 @@ func TestCommittedRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"planner":                    "claude/opus/high codex/sol/high",
+		"planner":                    "claude/opus/medium claude/opus/high codex/sol/high",
 		"implementer":                "claude/sonnet/medium claude/opus/medium codex/sol/medium",
 		"mechanical-implementer":     "claude/haiku/low codex/luna/low",
 		"debugger":                   "claude/sonnet/high claude/opus/medium codex/astra/high",
