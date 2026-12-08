@@ -837,6 +837,20 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 	}
 }
 
+// With maintainer_merges off, config leaves no path as kindling's, and a change
+// to kindling merges like any other.
+func TestKindlingMergesItselfWithoutSelfPaths(t *testing.T) {
+	f := newFixture(t)
+	f.s.cfg.Self = config.Self{}
+	f.approvedPR(write(t, "kindling/main.go"))
+
+	f.must()
+
+	if st := f.state(); !merged(st) || f.prLabelled() || len(f.requests()) != 0 {
+		t.Fatalf("writes = %q", st.Writes)
+	}
+}
+
 func TestWaitingForTheMaintainersMerge(t *testing.T) {
 	waiting := func(t *testing.T) (*fixture, string) {
 		f := newFixture(t)

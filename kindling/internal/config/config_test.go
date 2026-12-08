@@ -154,35 +154,50 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 	}
 }
 
-// Kindling's own path cannot be configured away.
-func TestSelfPathsAlwaysHoldKindling(t *testing.T) {
+// While the maintainer merges kindling's changes, kindling's own path cannot be
+// configured away; when they do not, no path is kindling's.
+func TestSelfPaths(t *testing.T) {
 	example, err := os.ReadFile("../../kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	load := func(paths string) (*Config, error) {
+	load := func(self string) (*Config, error) {
 		dir := t.TempDir()
 		if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, "kindling.toml")
-		if err := os.WriteFile(path, []byte(strings.Replace(string(example), `paths = ["kindling/"]`, paths, 1)), 0o644); err != nil {
+		const configured = "maintainer_merges = true\npaths = [\"kindling/\"]\n"
+		if !strings.Contains(string(example), configured) {
+			t.Fatalf("example lacks %q", configured)
+		}
+		if err := os.WriteFile(path, []byte(strings.Replace(string(example), configured, self, 1)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return Load(path, caps)
 	}
-	for _, paths := range []string{"", "paths = []", `paths = ["issues/"]`} {
-		c, err := load(paths)
+
+	for _, self := range []string{"", "paths = []", `paths = ["issues/"]`, "maintainer_merges = true"} {
+		c, err := load(self)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(c.Self.Paths, "kindling/") {
-			t.Errorf("%q: paths = %q", paths, c.Self.Paths)
+		if !c.Self.MaintainerMerges || !slices.Contains(c.Self.Paths, "kindling/") {
+			t.Errorf("%q: self = %+v", self, c.Self)
 		}
 	}
-	for _, paths := range []string{`paths = [":(exclude)kindling"]`, `paths = [""]`} {
-		if _, err := load(paths); err == nil {
-			t.Errorf("%q accepted", paths)
+
+	c, err := load("maintainer_merges = false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Self.MaintainerMerges || len(c.Self.Paths) != 0 {
+		t.Errorf("maintainer_merges = false: self = %+v", c.Self)
+	}
+
+	for _, self := range []string{`paths = [":(exclude)kindling"]`, `paths = [""]`, "maintainer_merges = false\npaths = [\"kindling/\"]"} {
+		if _, err := load(self); err == nil {
+			t.Errorf("%q accepted", self)
 		}
 	}
 }

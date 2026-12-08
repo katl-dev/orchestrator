@@ -1216,8 +1216,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		if err := s.ws.sync(ctx); err != nil {
 			return o, err
 		}
-		if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
-			return o, err
+		// Without paths, git diff would list every changed file.
+		if len(s.cfg.Self.Paths) > 0 {
+			if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
+				return o, err
+			}
 		}
 	}
 	s.observeReady(&o, records.MergeRequests, v.PRComments)
