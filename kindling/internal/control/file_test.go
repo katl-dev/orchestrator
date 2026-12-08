@@ -598,7 +598,7 @@ func TestEdgeWithAnUncheckableBlocker(t *testing.T) {
 	f.add(github.Issue{Number: 8, Title: "Eight", Body: "Blocked from elsewhere"})
 	f.add(github.Issue{Number: 9, Title: "Nine", Body: "Local"})
 	f.edit(func(st *ghState) {
-		st.ForeignBlockers = map[int][]github.Issue{8: {{Number: 9, ID: 98765, State: "open"}}}
+		st.ForeignBlockers = map[int][]github.Issue{8: {{Number: 9, ID: 98765, State: "open", RepositoryURL: "https://api.github.com/repos/other/repo"}}}
 	})
 	d := leaseDraft()
 	d.BlockedBy = []int{8}

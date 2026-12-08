@@ -20,7 +20,11 @@ import (
 const (
 	issueFields   = `fullDatabaseId number title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
-	commentFields = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
+	// The poll reads a blocker's identity and state only. Its full fields would
+	// be charged once per possible blocker of every listed issue, about 50
+	// points a page instead of 2, and an open blocker here is listed anyway.
+	blockerRefFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { fullDatabaseId number state repository { nameWithOwner } } }`
+	commentFields    = `comments(first: 100) { pageInfo { hasNextPage } nodes { fullDatabaseId author { __typename login } body url createdAt } }`
 )
 
 type gqlPage struct {
@@ -69,6 +73,9 @@ type gqlIssue struct {
 	Dependencies struct {
 		BlockedBy int `json:"blockedBy"`
 	} `json:"issueDependenciesSummary"`
+	Repository *struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"repository"` // read only for a blocker reference
 	BlockedBy struct {
 		PageInfo gqlPage    `json:"pageInfo"`
 		Nodes    []gqlIssue `json:"nodes"`
@@ -156,17 +163,20 @@ const openIssueGraphQuery = `query($owner: String!, $name: String!, $labels: [St
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $after, states: OPEN, labels: $labels, orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { ` + issueFields + ` body ` + blockerFields + ` }
+      nodes { ` + issueFields + ` body ` + blockerRefFields + ` }
     }
   }
 }`
 
 // OpenIssueGraph lists the open issues carrying every label given, newest
 // first as OpenIssues does, with the open issues blocking each one that has
-// any.
+// any. A blocker is taken from the listing when it is there, and read over
+// REST otherwise.
 func (c *Client) OpenIssueGraph(ctx context.Context, labels []string) ([]Issue, map[int][]Issue, error) {
 	var issues []Issue
 	blockers := map[int][]Issue{}
+	refs := map[int][]gqlIssue{}
+	listed := map[int64]Issue{} // every issue the query returned, by ID
 	vars := map[string]any{}
 	if len(labels) > 0 {
 		// GraphQL selects issues with any of the labels, so carrying them all is
@@ -190,21 +200,67 @@ func (c *Client) OpenIssueGraph(ctx context.Context, labels []string) ([]Issue, 
 			if err != nil {
 				return nil, nil, err
 			}
-			if !slices.ContainsFunc(labels, func(l string) bool { return !i.HasLabel(l) }) {
-				issues = append(issues, i)
-				if i.Dependencies.BlockedBy > 0 {
-					if blockers[i.Number], err = c.openBlockers(ctx, g); err != nil {
-						return nil, nil, err
-					}
+			listed[i.ID] = i
+			if slices.ContainsFunc(labels, func(l string) bool { return !i.HasLabel(l) }) {
+				continue
+			}
+			issues = append(issues, i)
+			switch {
+			case i.Dependencies.BlockedBy == 0:
+			case g.BlockedBy.PageInfo.HasNextPage:
+				all, err := c.BlockedBy(ctx, i.Number)
+				if err != nil {
+					return nil, nil, err
 				}
+				blockers[i.Number] = slices.DeleteFunc(all, func(b Issue) bool { return b.State != "open" })
+			default:
+				refs[i.Number] = g.BlockedBy.Nodes
 			}
 		}
 		page := resp.Repository.Issues.PageInfo
 		if !page.HasNextPage {
-			return issues, blockers, nil
+			break
 		}
 		vars["after"] = page.EndCursor
 	}
+
+	for n, rs := range refs {
+		for _, r := range rs {
+			if r.State != "OPEN" {
+				continue
+			}
+			b, err := c.blockerOf(ctx, r, listed)
+			if err != nil {
+				return nil, nil, err
+			}
+			if b.State == "open" {
+				blockers[n] = append(blockers[n], b)
+			}
+		}
+	}
+	return issues, blockers, nil
+}
+
+// blockerOf resolves a blocker reference to the issue: from listed, which holds
+// the issues the poll read by ID, or over REST when it is not there, such as an
+// issue in another repository.
+func (c *Client) blockerOf(ctx context.Context, r gqlIssue, listed map[int64]Issue) (Issue, error) {
+	id, err := strconv.ParseInt(r.FullDatabaseID, 10, 64)
+	if err != nil {
+		return Issue{}, fmt.Errorf("blocker %d id %q: %w", r.Number, r.FullDatabaseID, err)
+	}
+	if i, ok := listed[id]; ok {
+		return i, nil
+	}
+	repo := c.Repo
+	if r.Repository != nil {
+		repo = r.Repository.NameWithOwner
+	}
+	i, err := c.issue(ctx, repo, r.Number)
+	if err == nil && i.ID != id {
+		err = fmt.Errorf("blocker %s#%d has id %d, want %d", repo, r.Number, i.ID, id)
+	}
+	return i, err
 }
 
 const issueGraphQuery = `query($owner: String!, $name: String!, $n: Int!) {

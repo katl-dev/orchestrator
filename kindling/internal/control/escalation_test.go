@@ -436,6 +436,17 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[2] == "comments":
 		n, _ := strconv.Atoi(parts[1])
 		out(append([]github.Comment{}, st.Comments[n]...))
+	case len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues":
+		// Another repository's issue, served from the foreign blockers.
+		for _, bs := range st.ForeignBlockers {
+			for _, b := range bs {
+				if fakeRepoOf(b) == parts[1]+"/"+parts[2] && strconv.Itoa(b.Number) == parts[4] {
+					out(b)
+					return
+				}
+			}
+		}
+		http.Error(w, "no such issue", http.StatusNotFound)
 	case strings.HasSuffix(route, "blocked_by"):
 		n, _ := strconv.Atoi(parts[1])
 		out(append(st.blockers(n), st.ForeignBlockers[n]...))
@@ -507,6 +518,15 @@ func (st *ghState) issueNode(n int) map[string]any {
 	return issueNode(i, parent, parentRepo, blockers)
 }
 
+// fakeRepoOf names the repository of an issue the fake serves: its
+// RepositoryURL's, as a foreign blocker sets it, or o/r.
+func fakeRepoOf(i github.Issue) string {
+	if _, repo, ok := strings.Cut(i.RepositoryURL, "/repos/"); ok {
+		return repo
+	}
+	return "o/r"
+}
+
 // issueNode renders an issue and its open blockers as GraphQL answers
 // issueFields and blockerFields.
 func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.Issue) map[string]any {
@@ -516,7 +536,9 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 	}
 	nodes := []any{}
 	for _, b := range blockers {
-		nodes = append(nodes, issueNode(b, 0, "", nil))
+		node := issueNode(b, 0, "", nil)
+		node["repository"] = map[string]string{"nameWithOwner": fakeRepoOf(b)}
+		nodes = append(nodes, node)
 	}
 	var typeNode any
 	if i.Type != nil {
