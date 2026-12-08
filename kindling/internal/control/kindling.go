@@ -65,6 +65,13 @@ type Kindling struct {
 	claims   []*claim // running jobs waiting for a slot
 	idle     string   // the idle summary last logged, or "" while there is work
 
+	// listed is each ready issue's fingerprint as the last resync read it, and
+	// seen its fingerprint when it was last reconciled without error. swept is
+	// when a resync last queued every ready issue.
+	listed map[int]string
+	seen   map[int]string
+	swept  time.Time
+
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
 	// is done and every one of them has been reconciled.
@@ -145,6 +152,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		status:    map[int]IssueState{},
 		waiting:   map[int]bool{},
 		holders:   map[int]*slotHolder{},
+		seen:      map[int]string{},
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
@@ -267,7 +275,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		if !ok {
 			return s.finish(ctx)
 		}
-		if err := s.reconcile(ctx, n); err != nil && ctx.Err() == nil {
+		if err := s.reconcileListed(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)
 		}
 		s.reconciled(n)
@@ -448,8 +456,17 @@ func (s *Kindling) resync(ctx context.Context) {
 		return !ready[n] || i.HasLabel(labelActionNeeded) || i.HasLabel(labelStuck) ||
 			(i.HasLabel(s.cfg.Issues.DesignLabel) && len(blockersOf[n]) > 0)
 	})
+	sweep := time.Since(s.swept) >= sweepInterval
+	if sweep {
+		s.swept = time.Now()
+	}
+	s.listed = map[int]string{}
 	for n := range ready {
-		s.queue.add(n)
+		i := lineages[n].issue
+		s.listed[n] = fingerprint(i, blockersOf[n])
+		if sweep || withPR[n] || i.SubIssues.Total > 0 || s.seen[n] != s.listed[n] {
+			s.queue.add(n)
+		}
 	}
 	s.grantLocked()
 	s.mu.Unlock()
@@ -459,6 +476,43 @@ func (s *Kindling) resync(ctx context.Context) {
 	if len(ready) == 0 && s.queue.len() == 0 {
 		s.logIfIdle()
 	}
+}
+
+// sweepInterval bounds how long a ready issue goes unreconciled when nothing
+// the resync reads of it changed. Its next step can still change without that:
+// a wait that ends with time, or a change GitHub records elsewhere.
+const sweepInterval = 15 * time.Minute
+
+// fingerprint is what the resync reads of an issue that its next step can
+// depend on: GitHub's update time, which moves on any change to the issue,
+// a comment included, and its open blockers, whose closing does not move it.
+func fingerprint(i github.Issue, blockers []github.Issue) string {
+	ids := make([]int64, 0, len(blockers))
+	for _, b := range blockers {
+		ids = append(ids, b.ID)
+	}
+	slices.Sort(ids)
+	return fmt.Sprint(i.UpdatedAt.UnixNano(), ids)
+}
+
+// reconcileListed reconciles issue n and, when that succeeds, records the
+// fingerprint the resync had listed before it began, so a later resync can
+// skip n until something changes. A pull request, sub-issues, a job and the
+// sweep reconcile it regardless. A failed reconcile records nothing, so the
+// next resync retries it.
+func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
+	s.mu.Lock()
+	fp, listed := s.listed[n]
+	s.mu.Unlock()
+	if err := s.reconcile(ctx, n); err != nil {
+		return err
+	}
+	if listed {
+		s.mu.Lock()
+		s.seen[n] = fp
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 // awaitFirstSync records the issues the first resync is about to queue, so that
@@ -884,6 +938,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	}
 	j := &job{Kind: kind, Started: time.Now()}
 	s.running[n] = j
+	// A job changes what the issue's next step depends on. It requeues the
+	// issue when it succeeds; when it fails, the next resync must retry it.
+	delete(s.seen, n)
 	s.mu.Unlock()
 	s.setStatus(o, act, j)
 
@@ -1563,6 +1620,10 @@ func (s *Kindling) serve() (*http.Server, error) {
 		_ = json.NewEncoder(w).Encode(s.snapshot())
 	})
 	mux.HandleFunc("POST /resync", func(w http.ResponseWriter, r *http.Request) {
+		// Asked for by the maintainer, so every ready issue is looked at.
+		s.mu.Lock()
+		s.swept = time.Time{}
+		s.mu.Unlock()
 		go s.resync(context.WithoutCancel(r.Context()))
 		w.WriteHeader(http.StatusAccepted)
 	})

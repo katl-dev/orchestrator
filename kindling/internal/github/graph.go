@@ -18,7 +18,7 @@ import (
 // far fewer than a page of them.
 
 const (
-	issueFields   = `fullDatabaseId number title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields   = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	// The poll reads a blocker's identity and state only. Its full fields would
 	// be charged once per possible blocker of every listed issue, about 50
@@ -50,12 +50,13 @@ func (a *gqlActor) user() User {
 }
 
 type gqlIssue struct {
-	FullDatabaseID string `json:"fullDatabaseId"`
-	Number         int    `json:"number"`
-	Title          string `json:"title"`
-	Body           string `json:"body"`
-	State          string `json:"state"`
-	StateReason    string `json:"stateReason"`
+	FullDatabaseID string    `json:"fullDatabaseId"`
+	Number         int       `json:"number"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body"`
+	State          string    `json:"state"`
+	StateReason    string    `json:"stateReason"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 	SubIssues      struct {
 		Total int `json:"total"`
 	} `json:"subIssuesSummary"`
@@ -89,7 +90,7 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 	}
 	i := Issue{
 		ID: id, Number: g.Number, Title: g.Title, Body: g.Body,
-		State: strings.ToLower(g.State), StateReason: strings.ToLower(g.StateReason),
+		State: strings.ToLower(g.State), StateReason: strings.ToLower(g.StateReason), UpdatedAt: g.UpdatedAt,
 		User: g.Author.user(), Labels: g.Labels.Nodes,
 		Dependencies: Dependencies{BlockedBy: g.Dependencies.BlockedBy},
 		SubIssues:    SubIssuesSummary{Total: g.SubIssues.Total},

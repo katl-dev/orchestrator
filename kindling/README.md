@@ -56,6 +56,8 @@ kindling status -v -config kindling/kindling.toml   # every issue and what it is
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
 
+Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or sub-issues, or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
+
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
 Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
