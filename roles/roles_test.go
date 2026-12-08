@@ -1,6 +1,10 @@
 package roles
 
 import (
+	"errors"
+	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -46,11 +50,112 @@ func TestReviewerGrounds(t *testing.T) {
 		len(ground.When) != 1 || !slices.Equal(ground.When["severity"], []string{"blocking"}) {
 		t.Errorf("unexpected ground declaration: %+v", ground)
 	}
+
 	body := strings.Join(strings.Fields(reviewer.Body), " ")
+	const grounds = "the change does not meet the issue's Done-when; it breaks behaviour that worked before it; or it breaks a rule of the repository's guidance or its north star in ordinary operation."
+	const repeat = "A side effect that is unsafe to repeat is the third ground."
+	for _, sentence := range []string{grounds, repeat} {
+		if !strings.Contains(body, sentence) {
+			t.Errorf("reviewer body omits %q", sentence)
+		}
+	}
+
 	const exclusion = "A failure that needs two independent faults, or a race with the maintainer, is not a finding of any severity"
 	if !strings.Contains(body, exclusion) {
 		t.Error("reviewer body omits the two-faults or maintainer-race exclusion")
 	}
+}
+
+func TestDesignTableNamesTemplates(t *testing.T) {
+	const path = "../docs/design/roles.md"
+	doc, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tableTemplates(string(doc))
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+
+	names := Names()
+	for _, name := range names {
+		if !slices.Contains(rows[name], name) {
+			t.Errorf("%s: role %q needs a row linking ../../roles/%s.md", path, name, name)
+		}
+	}
+	for role, links := range rows {
+		for _, name := range links {
+			if !slices.Contains(names, name) {
+				t.Errorf("%s: role %q links missing template %q", path, role, name)
+			}
+			if name != role {
+				t.Errorf("%s: role %q links another role's template %q", path, role, name)
+			}
+		}
+	}
+}
+
+func TestTableTemplates(t *testing.T) {
+	const header = "| Role | Started by | Returns |\n| --- | --- | --- |\n"
+	t.Run("ignores prose links", func(t *testing.T) {
+		doc := header + "| Reviewer | Review | Verdict |\n\nSee the [template](../../roles/reviewer.md).\n"
+		rows, err := tableTemplates(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]string{"reviewer": nil}
+		if !maps.EqualFunc(rows, want, slices.Equal[[]string, string]) {
+			t.Errorf("rows = %v, want %v", rows, want)
+		}
+	})
+	t.Run("attributes links to their row", func(t *testing.T) {
+		doc := header + "| Implementer | WorkItem | [template](../../roles/reviewer.md) |\n"
+		rows, err := tableTemplates(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]string{"implementer": {"reviewer"}}
+		if !maps.EqualFunc(rows, want, slices.Equal[[]string, string]) {
+			t.Errorf("rows = %v, want %v", rows, want)
+		}
+	})
+	t.Run("requires a roles table", func(t *testing.T) {
+		doc := "| Name | Returns |\n| --- | --- |\n| Reviewer | Verdict |\n"
+		if _, err := tableTemplates(doc); err == nil {
+			t.Error("accepted a document without a roles table")
+		}
+	})
+}
+
+func tableTemplates(doc string) (map[string][]string, error) {
+	lines := strings.Split(doc, "\n")
+	header := slices.IndexFunc(lines, func(line string) bool {
+		cells := strings.SplitN(line, "|", 3)
+		return len(cells) == 3 && cells[0] == "" && strings.TrimSpace(cells[1]) == "Role"
+	})
+	if header < 0 {
+		return nil, errors.New("roles table is missing")
+	}
+
+	templateLink := regexp.MustCompile(`\]\(\.\./\.\./roles/([a-z0-9-]+)\.md\)`)
+	rows := make(map[string][]string)
+	for i := header + 2; i < len(lines); i++ {
+		line := lines[i]
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		cell := strings.SplitN(line, "|", 3)[1]
+		role := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(cell)), " ", "-")
+		var links []string
+		for _, match := range templateLink.FindAllStringSubmatch(line, -1) {
+			links = append(links, match[1])
+		}
+		rows[role] = append(rows[role], links...)
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("roles table has no rows")
+	}
+	return rows, nil
 }
 
 func loadRole(t *testing.T, name string) *Template {
