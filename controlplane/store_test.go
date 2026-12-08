@@ -1,19 +1,263 @@
 package controlplane
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func openStore(t *testing.T, path string) *Store {
 	t.Helper()
-	store, err := Open(t.Context(), path)
+	initStore(t, path, "o/r", false)
+	return reopenStore(t, path, "o/r")
+}
+
+func initStore(t *testing.T, path, repository string, replace bool) InitResult {
+	t.Helper()
+	result, err := Init(t.Context(), path, repository, replace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func reopenStore(t *testing.T, path, repository string) *Store {
+	t.Helper()
+	store, err := Open(t.Context(), path, repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return store
+}
+
+func readStoreFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func writeStoreFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireMissing(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat %q = %v, want missing", path, err)
+	}
+}
+
+func createSQLiteFile(t *testing.T, path, statement string) {
+	t.Helper()
+	db, err := openDatabase(path, "rwc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, execErr := db.ExecContext(t.Context(), statement)
+	if err := errors.Join(execErr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Rejected stores must keep their bytes and must never be created or moved by Open.
+func TestOpenRejectsUnusableStore(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, string)
+		want  error
+	}{
+		{"missing", nil, ErrStoreMissing},
+		{"zero length", func(t *testing.T, path string) { writeStoreFile(t, path, nil) }, ErrStoreEmpty},
+		{"no tables", func(t *testing.T, path string) { createSQLiteFile(t, path, "VACUUM") }, ErrStoreEmpty},
+		{"garbage", func(t *testing.T, path string) {
+			writeStoreFile(t, path, bytes.Repeat([]byte("x"), 4096))
+		}, ErrStoreUnreadable},
+		{"legacy", func(t *testing.T, path string) {
+			createSQLiteFile(t, path, "CREATE TABLE legacy (id INTEGER)")
+		}, ErrStoreUninitialised},
+		{"no record", func(t *testing.T, path string) {
+			createSQLiteFile(t, path, "CREATE TABLE store_init (id INTEGER, store_id TEXT, repository TEXT, created_at INTEGER)")
+		}, ErrStoreUninitialised},
+		{"foreign", func(t *testing.T, path string) { initStore(t, path, "a/b", false) }, ErrStoreForeign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "seter.db")
+			var before []byte
+			if tc.setup != nil {
+				tc.setup(t, path)
+				before = readStoreFile(t, path)
+			}
+
+			store, err := Open(t.Context(), path, "o/r")
+			if store != nil {
+				_ = store.Close()
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Open = %v, want %v", err, tc.want)
+			}
+			if tc.setup == nil {
+				requireMissing(t, path)
+			} else if data := readStoreFile(t, path); !bytes.Equal(data, before) {
+				t.Fatal("Open changed the file")
+			}
+			requireMissing(t, path+".replaced")
+		})
+	}
+}
+
+// Reading the initialisation record alone misses damage to later pages.
+func TestOpenChecksDatabaseBeyondRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seter.db")
+	store := openStore(t, path)
+	payload := []byte(`"` + strings.Repeat("x", 1024) + `"`)
+	for i := range 300 {
+		writeChange(t, store, Key{Kind: WorkItem, ID: fmt.Sprint(i)}, Change{
+			Phase: "ready", Cause: "admitted", Data: payload,
+		})
+	}
+	var pageSize int
+	if err := store.db.QueryRowContext(t.Context(), "PRAGMA page_size").Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireMissing(t, path+"-wal")
+
+	full := readStoreFile(t, path)
+	pages := len(full) / pageSize / 2
+	damaged := full[:pages*pageSize]
+	// Keep the header page count plausible so a shallow open can still read
+	// the early record while the removed pages leave dangling references.
+	binary.BigEndian.PutUint32(damaged[28:32], uint32(pages))
+	writeStoreFile(t, path, damaged)
+	db, err := openDatabase(path, "ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repository string
+	err = db.QueryRowContext(t.Context(), "SELECT repository FROM store_init WHERE id = 1").Scan(&repository)
+	if err := errors.Join(err, db.Close()); err != nil || repository != "o/r" {
+		t.Fatalf("shallow read = %q, %v, want o/r", repository, err)
+	}
+
+	opened, err := Open(t.Context(), path, "o/r")
+	if opened != nil {
+		_ = opened.Close()
+	}
+	if !errors.Is(err, ErrStoreUnreadable) {
+		t.Fatalf("Open = %v, want unreadable store", err)
+	}
+	if !bytes.Equal(readStoreFile(t, path), damaged) {
+		t.Fatal("Open changed the damaged database")
+	}
+}
+
+func TestOpenReportsPersistedStoreIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seter.db")
+	writeStoreFile(t, path, nil)
+	result := initStore(t, path, "o/r", false)
+	store := reopenStore(t, path, "O/R")
+	identity := store.Identity()
+	if identity.StoreID == "" || identity.StoreID != result.Identity.StoreID ||
+		identity.Repository != "o/r" || identity.CreatedAt.IsZero() ||
+		!identity.LatestRecordedAt.Equal(identity.CreatedAt) || result.SetAside != "" {
+		t.Fatalf("new store identity = %+v, init result = %+v", identity, result)
+	}
+
+	key := Key{Kind: WorkItem, ID: "42"}
+	beforeWrite := time.Now()
+	writeChange(t, store, key, Change{Phase: "ready", Cause: "admitted"})
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = reopenStore(t, path, "o/r")
+	resource, err := store.Get(t.Context(), key)
+	if err != nil || resource.Revision != 1 || resource.Phase != "ready" {
+		t.Fatalf("reopened resource = %+v, %v", resource, err)
+	}
+	identity = store.Identity()
+	if identity.StoreID != result.Identity.StoreID || identity.LatestRecordedAt.Before(beforeWrite) {
+		t.Fatalf("reopened store identity = %+v, want latest transaction at or after %v", identity, beforeWrite)
+	}
+}
+
+// Replace is for a held store and must leave its sidecars with the preserved copy.
+func TestInitKeepsWorkingStoreAndReplacesHeldStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seter.db")
+	aside := path + ".replaced"
+	old := initStore(t, path, "a/b", false)
+	for _, replace := range []bool{false, true} {
+		if _, err := Init(t.Context(), path, "a/b", replace); !errors.Is(err, ErrStoreInUse) {
+			t.Fatalf("Init working store (replace=%t) = %v, want store in use", replace, err)
+		}
+	}
+	requireMissing(t, aside)
+	original := readStoreFile(t, path)
+	if _, err := Init(t.Context(), path, "c/d", false); !errors.Is(err, ErrStoreHeld) {
+		t.Fatalf("Init foreign store = %v, want held store", err)
+	}
+	if !bytes.Equal(readStoreFile(t, path), original) {
+		t.Fatal("refused Init changed the original store")
+	}
+	requireMissing(t, aside)
+
+	wal := []byte("stale WAL")
+	writeStoreFile(t, path+"-wal", wal)
+	fresh := initStore(t, path, "c/d", true)
+	if fresh.SetAside != aside || !bytes.Equal(readStoreFile(t, aside+"-wal"), wal) {
+		t.Fatal("Init did not move the stale WAL alongside the set-aside store")
+	}
+	if data, err := os.ReadFile(path + "-wal"); bytes.Equal(data, wal) || err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("WAL at active path after replacement = %q, %v", data, err)
+	}
+	for _, store := range []struct {
+		path       string
+		repository string
+		wantID     string
+	}{
+		{aside, "a/b", old.Identity.StoreID},
+		{path, "c/d", fresh.Identity.StoreID},
+	} {
+		opened, err := Open(t.Context(), store.path, store.repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id := opened.Identity().StoreID; id != store.wantID {
+			t.Errorf("store ID for %s = %q, want %q", store.repository, id, store.wantID)
+		}
+		if err := opened.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	shm := []byte("stale shared memory")
+	writeStoreFile(t, aside+"-wal", wal)
+	writeStoreFile(t, aside+"-shm", shm)
+	initStore(t, path, "e/f", true)
+	for suffix, previous := range map[string][]byte{"-wal": wal, "-shm": shm} {
+		data, err := os.ReadFile(aside + suffix)
+		if bytes.Equal(data, previous) || err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("set-aside %s after second replacement = %q, %v", suffix, data, err)
+		}
+	}
+	if got := reopenStore(t, aside, "c/d").Identity().StoreID; got != fresh.Identity.StoreID {
+		t.Fatalf("second replacement preserved %q, want %q", got, fresh.Identity.StoreID)
+	}
 }
 
 func writeChange(t *testing.T, store *Store, key Key, change Change) {

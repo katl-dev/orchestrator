@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -27,6 +29,7 @@ func TestDefaultStorePath(t *testing.T) {
 	t.Setenv("SETER_API_ADDR", "127.0.0.1:0")
 	t.Setenv("SETER_METRICS_ADDR", "127.0.0.1:0")
 	t.Setenv("SETER_RUNNER_TOKENS", "{}")
+	t.Setenv("SETER_REPOSITORY", "o/r")
 	t.Setenv("SETER_STORE_PATH", "")
 	if err := os.Unsetenv("SETER_STORE_PATH"); err != nil {
 		t.Fatal(err)
@@ -38,6 +41,211 @@ func TestDefaultStorePath(t *testing.T) {
 	if cfg.storePath != "/data/seter.db" {
 		t.Errorf("default store path = %q, want /data/seter.db", cfg.storePath)
 	}
+}
+
+func TestRepositoryRequired(t *testing.T) {
+	for _, repository := range []string{"", "repo", "/repo", "owner/", "owner/repo/extra", "owner/re po"} {
+		t.Setenv("SETER_REPOSITORY", repository)
+		if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "owner/name") {
+			t.Errorf("readConfig with repository %q = %v, want repository error", repository, err)
+		}
+	}
+}
+
+type startLog struct {
+	APIAddr          string `json:"api_addr"`
+	MetricsAddr      string `json:"metrics_addr"`
+	Message          string `json:"msg"`
+	Reason           string `json:"reason"`
+	StoreID          string `json:"store_id"`
+	Repository       string `json:"repository"`
+	LatestRecordedAt string `json:"latest_recorded_at"`
+}
+
+func nextStartLog(t *testing.T, ctx context.Context, decoder *json.Decoder) startLog {
+	t.Helper()
+	type result struct {
+		entry startLog
+		err   error
+	}
+	decoded := make(chan result, 1)
+	go func() {
+		var next result
+		next.err = decoder.Decode(&next.entry)
+		decoded <- next
+	}()
+	select {
+	case next := <-decoded:
+		if next.err != nil {
+			t.Fatalf("read startup log: %v", next.err)
+		}
+		return next.entry
+	case <-ctx.Done():
+		t.Fatalf("waiting for startup log: %v", ctx.Err())
+		return startLog{}
+	}
+}
+
+func listenerAddresses(t *testing.T, ctx context.Context, decoder *json.Decoder) startLog {
+	t.Helper()
+	startup := nextStartLog(t, ctx, decoder)
+	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" {
+		t.Fatalf("missing listener addresses in startup log: %+v", startup)
+	}
+	return startup
+}
+
+func pingClient(t *testing.T, addr string) apiv1.APIClient {
+	t.Helper()
+	conn, err := grpc.NewClient("passthrough:///"+addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return apiv1.NewAPIClient(conn)
+}
+
+func localHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+// The listeners must stay up on a held store, and operator initialisation
+// must open both gates without a restart.
+func TestRunStoreReadiness(t *testing.T) {
+	for _, name := range []string{"missing", "garbage", "valid"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "seter.db")
+			cfg := config{
+				apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", storePath: path,
+				repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
+			}
+			garbage := bytes.Repeat([]byte("x"), 4096)
+			var initialized controlplane.InitResult
+			var reason string
+			switch name {
+			case "missing":
+				reason = controlplane.ErrStoreMissing.Error()
+			case "garbage":
+				if err := os.WriteFile(path, garbage, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				reason = controlplane.ErrStoreUnreadable.Error()
+			case "valid":
+				var err error
+				initialized, err = controlplane.Init(ctx, path, cfg.repository, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			reader, writer := io.Pipe()
+			log := slog.New(slog.NewJSONHandler(writer, nil))
+			done := make(chan error, 1)
+			go func() { done <- run(ctx, cfg, log) }()
+			t.Cleanup(func() {
+				_ = reader.Close()
+				if err := <-done; err != nil {
+					t.Errorf("run: %v", err)
+				}
+				_ = writer.Close()
+			})
+
+			decoder := json.NewDecoder(reader)
+			startup := listenerAddresses(t, ctx, decoder)
+			readyURL := "http://" + startup.MetricsAddr + "/readyz"
+			httpClient := localHTTPClient(t)
+			api := pingClient(t, startup.APIAddr)
+			auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer maintainer-token")
+
+			if reason != "" {
+				requireHeldLog(t, nextStartLog(t, ctx, decoder), reason)
+				waitForReadiness(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
+				if _, err := api.Ping(auth, &apiv1.PingRequest{}); status.Code(err) != codes.Unavailable ||
+					!strings.Contains(status.Convert(err).Message(), reason) {
+					t.Fatalf("Ping on held store = %v, want Unavailable naming %q", err, reason)
+				}
+			}
+
+			if name == "garbage" {
+				for range 3 {
+					requireHeldLog(t, nextStartLog(t, ctx, decoder), reason)
+					waitForReadiness(t, ctx, httpClient, readyURL, http.StatusServiceUnavailable, reason)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(data, garbage) {
+					t.Fatalf("garbage store changed after rechecks: %v", err)
+				}
+				assertNoFile(t, path+".replaced")
+				return
+			}
+
+			if name == "missing" {
+				assertNoFile(t, path)
+				var err error
+				initialized, err = controlplane.Init(ctx, path, cfg.repository, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for {
+				entry := nextStartLog(t, ctx, decoder)
+				if name == "missing" && entry.Message == "store not in use" {
+					continue
+				}
+				recordedAt, err := time.Parse(time.RFC3339Nano, entry.LatestRecordedAt)
+				if entry.Message != "store in use" || entry.StoreID != initialized.Identity.StoreID ||
+					entry.Repository != cfg.repository || err != nil || !recordedAt.Equal(initialized.Identity.CreatedAt) {
+					t.Fatalf("store in-use log = %+v, want identity %+v", entry, initialized.Identity)
+				}
+				break
+			}
+			waitForReadiness(t, ctx, httpClient, readyURL, http.StatusOK, "ready")
+			if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
+				t.Fatalf("Ping on ready store: %v", err)
+			}
+		})
+	}
+}
+
+func requireHeldLog(t *testing.T, entry startLog, reason string) {
+	t.Helper()
+	if entry.Message != "store not in use" || !strings.Contains(entry.Reason, reason) {
+		t.Fatalf("held store log = %+v, want reason %q", entry, reason)
+	}
+}
+
+func assertNoFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat %q = %v, want not found", path, err)
+	}
+}
+
+func startCommand(t *testing.T, cmd *exec.Cmd, cancel context.CancelFunc) *json.Decoder {
+	t.Helper()
+	cmd.Stderr = os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	})
+	return json.NewDecoder(stdout)
 }
 
 func TestControlPlaneCommand(t *testing.T) {
@@ -54,58 +262,25 @@ func TestControlPlaneCommand(t *testing.T) {
 		envPath := filepath.Join(dir, "env.db")
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
+		init := exec.CommandContext(ctx, binary, "store", "init", "--store-path", flagPath, "--repository", "o/r")
+		if output, err := init.CombinedOutput(); err != nil {
+			t.Fatalf("init selected store: %v\n%s", err, output)
+		}
 		cmd := exec.CommandContext(ctx, binary, "--store-path", flagPath)
 		cmd.Env = append(os.Environ(),
 			"SETER_API_ADDR=127.0.0.1:0",
 			"SETER_METRICS_ADDR=127.0.0.1:0",
 			"SETER_STORE_PATH="+envPath,
+			"SETER_REPOSITORY=o/r",
 			"SETER_MAINTAINER_TOKEN=maintainer-token",
 			`SETER_RUNNER_TOKENS={"workstation":"runner-token"}`,
 		)
-		cmd.Stderr = os.Stderr
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if cmd.ProcessState == nil {
-				cancel()
-				_ = cmd.Wait()
-			}
-		}()
-
-		var startup struct {
-			APIAddr     string `json:"api_addr"`
-			MetricsAddr string `json:"metrics_addr"`
-			Message     string `json:"msg"`
-		}
-		decoded := make(chan error, 1)
-		go func() { decoded <- json.NewDecoder(stdout).Decode(&startup) }()
-		select {
-		case err := <-decoded:
-			if err != nil {
-				t.Fatalf("read startup log: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for the startup log")
-		}
-		if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" {
-			t.Fatalf("missing listener addresses in startup log: %+v", startup)
-		}
-
-		conn, err := grpc.NewClient("passthrough:///"+startup.APIAddr,
-			grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = conn.Close() }()
-		api := apiv1.NewAPIClient(conn)
+		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
+		api := pingClient(t, startup.APIAddr)
 		requests, stopRequests := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRequests()
+		httpClient := localHTTPClient(t)
+		waitForReadiness(t, requests, httpClient, "http://"+startup.MetricsAddr+"/readyz", http.StatusOK, "ready")
 		auth := metadata.AppendToOutgoingContext(requests, "authorization", "Bearer runner-token")
 		reply, err := api.Ping(auth, &apiv1.PingRequest{})
 		if err != nil || reply.GetRunnerName() != "workstation" {
@@ -115,8 +290,6 @@ func TestControlPlaneCommand(t *testing.T) {
 			t.Fatalf("tokenless Ping error = %v, want Unauthenticated", err)
 		}
 
-		httpClient := &http.Client{Transport: &http.Transport{}}
-		defer httpClient.CloseIdleConnections()
 		if _, contentType := getMetricsResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/metrics"); !strings.HasPrefix(contentType, "text/plain") {
 			t.Errorf("metrics Content-Type = %q, want text/plain", contentType)
 		}
@@ -144,29 +317,75 @@ func TestControlPlaneCommand(t *testing.T) {
 		if !bytes.HasPrefix(database, []byte("SQLite format 3\x00")) {
 			t.Errorf("database at %s has no SQLite header", flagPath)
 		}
-		if _, err := os.Stat(envPath); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("stat of environment-selected store = %v, want not found", err)
-		}
+		assertNoFile(t, envPath)
 	})
 
-	t.Run("store-open failure prevents startup", func(t *testing.T) {
+	t.Run("missing store keeps serving while not ready", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		path := filepath.Join(t.TempDir(), "missing", "seter.db")
 		cmd := exec.CommandContext(ctx, binary, "--store-path", path, "--api-addr", "127.0.0.1:0", "--metrics-addr", "127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}")
-		output, err := cmd.CombinedOutput()
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() <= 0 {
-			t.Fatalf("exit with an unavailable store = %v, want nonzero status\n%s", err, output)
+		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r", "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}")
+		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
+		waitForReadiness(t, ctx, localHTTPClient(t), "http://"+startup.MetricsAddr+"/readyz",
+			http.StatusServiceUnavailable, controlplane.ErrStoreMissing.Error())
+		assertNoFile(t, path)
+	})
+
+	t.Run("store init refuses a working store and requires a repository", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		path := filepath.Join(t.TempDir(), "seter.db")
+		cmd := exec.CommandContext(ctx, binary, "store", "init", "--store-path", path, "--repository", "o/r")
+		if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "o/r at "+path) {
+			t.Fatalf("store init = %v\n%s", err, output)
 		}
-		if !bytes.Contains(output, []byte("open store")) || bytes.Contains(output, []byte("control plane listening")) {
-			t.Fatalf("expected a store-open error without readiness, got:\n%s", output)
-		}
+		cmd = exec.CommandContext(ctx, binary, "store", "init", "--store-path", path)
+		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r")
+		requireInitFailure(t, cmd, controlplane.ErrStoreInUse.Error())
+
+		missingRepository := filepath.Join(t.TempDir(), "seter.db")
+		cmd = exec.CommandContext(ctx, binary, "store", "init", "--store-path", missingRepository)
+		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=")
+		requireInitFailure(t, cmd, "owner/name")
+		assertNoFile(t, missingRepository)
 	})
 }
 
+func requireInitFailure(t *testing.T, cmd *exec.Cmd, reason string) {
+	t.Helper()
+	output, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() <= 0 || !strings.Contains(string(output), reason) {
+		t.Fatalf("store init = %v, want nonzero status naming %q\n%s", err, reason, output)
+	}
+}
+
+func waitForReadiness(t *testing.T, ctx context.Context, client *http.Client, url string, wantStatus int, wantBody string) {
+	t.Helper()
+	for {
+		statusCode, body, _ := getResource(t, ctx, client, url)
+		if statusCode == wantStatus && strings.Contains(string(body), wantBody) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("GET %s = %d %q, want %d with %q", url, statusCode, body, wantStatus, wantBody)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func getMetricsResource(t *testing.T, ctx context.Context, client *http.Client, url string) ([]byte, string) {
+	t.Helper()
+	statusCode, body, contentType := getResource(t, ctx, client, url)
+	if statusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200 OK", url, statusCode)
+	}
+	return body, contentType
+}
+
+func getResource(t *testing.T, ctx context.Context, client *http.Client, url string) (int, []byte, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -177,12 +396,9 @@ func getMetricsResource(t *testing.T, ctx context.Context, client *http.Client, 
 		t.Fatal(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s = %s, want 200 OK", url, response.Status)
-	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return body, response.Header.Get("Content-Type")
+	return response.StatusCode, body, response.Header.Get("Content-Type")
 }

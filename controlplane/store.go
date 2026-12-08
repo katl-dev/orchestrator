@@ -4,12 +4,16 @@ package controlplane
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,39 +75,223 @@ type Change struct {
 // ErrConflict means the caller must read the current snapshot and decide again.
 var ErrConflict = errors.New("resource revision changed")
 
+// Store errors distinguish file inspection failures from initialisation refusals.
+var (
+	ErrStoreMissing       = errors.New("store is missing")
+	ErrStoreEmpty         = errors.New("store is empty")
+	ErrStoreUnreadable    = errors.New("store is unreadable")
+	ErrStoreUninitialised = errors.New("store is uninitialised")
+	ErrStoreForeign       = errors.New("store names another repository")
+	ErrStoreInUse         = errors.New("store is in use")
+	ErrStoreHeld          = errors.New("store is held")
+)
+
+const replacedSuffix = ".replaced"
+
+// Identity describes the store and its latest recorded activity at open.
+type Identity struct {
+	StoreID          string
+	Repository       string
+	CreatedAt        time.Time
+	LatestRecordedAt time.Time
+}
+
+// InitResult reports the new store and the path of any store set aside.
+type InitResult struct {
+	Identity Identity
+	SetAside string
+}
+
 // Store holds resource snapshots, step checkpoints and phase history.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	identity Identity
 
 	mu          sync.Mutex
 	controllers map[*Controller]struct{}
 }
 
-// Open opens or creates a file-backed store. The control plane owns one Store
-// per database.
-func Open(ctx context.Context, path string) (*Store, error) {
-	if path == "" {
-		return nil, errors.New("missing store path")
+// Open opens an initialised store for the configured repository.
+func Open(ctx context.Context, path, repository string) (*Store, error) {
+	identity, err := inspect(ctx, path, repository)
+	if err != nil {
+		return nil, err
 	}
+	db, err := openDatabase(path, "rw")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q: %w", ErrStoreUnreadable, path, err)
+	}
+	if err := initialize(ctx, db, nil); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: initialise schema in %q: %w", ErrStoreUnreadable, path, err)
+	}
+	var latest sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT MAX(recorded_at) FROM events").Scan(&latest); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: read latest transaction in %q: %w", ErrStoreUnreadable, path, err)
+	}
+	identity.LatestRecordedAt = identity.CreatedAt
+	if latest.Valid {
+		identity.LatestRecordedAt = time.Unix(0, max(latest.Int64, identity.CreatedAt.UnixNano())).UTC()
+	}
+	return &Store{db: db, identity: identity, controllers: make(map[*Controller]struct{})}, nil
+}
+
+// Identity returns the store identity observed when the store was opened.
+func (s *Store) Identity() Identity { return s.identity }
+
+// Init creates a store, optionally setting a held store aside first.
+func Init(ctx context.Context, path, repository string, replace bool) (InitResult, error) {
+	var result InitResult
+	identity, err := inspect(ctx, path, repository)
+	switch {
+	case err == nil:
+		return result, fmt.Errorf("%w: %q serves %s (store %s)", ErrStoreInUse, path, identity.Repository, identity.StoreID)
+	case ctx.Err() != nil:
+		return result, ctx.Err()
+	case errors.Is(err, ErrStoreMissing), errors.Is(err, ErrStoreEmpty):
+	case !replace:
+		return result, fmt.Errorf("%w: %w (use --replace to set it aside)", ErrStoreHeld, err)
+	default:
+		result.SetAside = path + replacedSuffix
+		if err := setAside(path, result.SetAside); err != nil {
+			return InitResult{}, err
+		}
+	}
+
+	// A retry after the record commits refuses the usable store above. If a
+	// crash interrupts creation, the same missing, empty and held rules apply.
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return result, fmt.Errorf("generate store ID: %w", err)
+	}
+	now := time.Now().UTC()
+	result.Identity = Identity{
+		StoreID: hex.EncodeToString(id[:]), Repository: repository,
+		CreatedAt: now, LatestRecordedAt: now,
+	}
+	db, err := openDatabase(path, "rwc")
+	if err != nil {
+		return result, err
+	}
+	err = errors.Join(initialize(ctx, db, &result.Identity), db.Close())
+	if err != nil {
+		return result, fmt.Errorf("initialise store %q: %w", path, err)
+	}
+	return result, nil
+}
+
+func setAside(path, aside string) error {
+	suffixes := [...]string{"", "-wal", "-shm"}
+	for _, suffix := range suffixes {
+		if err := os.Remove(aside + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove earlier set-aside store: %w", err)
+		}
+	}
+	// Move the sidecars with the database so the old store retains its WAL
+	// and the new store cannot replay it.
+	for _, suffix := range suffixes {
+		if err := os.Rename(path+suffix, aside+suffix); err != nil {
+			if suffix != "" && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("set aside store: %w", err)
+		}
+	}
+	return nil
+}
+
+func inspect(ctx context.Context, path, repository string) (Identity, error) {
+	var identity Identity
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return identity, fmt.Errorf("%w: %q", ErrStoreMissing, path)
+	case err != nil:
+		return identity, fmt.Errorf("%w: %w", ErrStoreUnreadable, err)
+	case !info.Mode().IsRegular():
+		return identity, fmt.Errorf("%w: %q is not a regular file", ErrStoreUnreadable, path)
+	case info.Size() == 0:
+		return identity, fmt.Errorf("%w: %q is zero-length", ErrStoreEmpty, path)
+	}
+
+	// SQLite must be able to see the WAL of a restored store during inspection.
+	db, err := openDatabase(path, "ro")
+	if err != nil {
+		return identity, fmt.Errorf("%w: %q: %w", ErrStoreUnreadable, path, err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := quickCheck(ctx, db); err != nil {
+		return identity, fmt.Errorf("%w: %q: %w", ErrStoreUnreadable, path, err)
+	}
+
+	var tables int
+	var hasRecordTable bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*), EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_init')
+		FROM sqlite_schema WHERE type = 'table'
+	`).Scan(&tables, &hasRecordTable); err != nil {
+		return identity, fmt.Errorf("%w: inspect tables in %q: %w", ErrStoreUnreadable, path, err)
+	}
+	if tables == 0 {
+		return identity, fmt.Errorf("%w: %q has no tables", ErrStoreEmpty, path)
+	}
+	if !hasRecordTable {
+		return identity, fmt.Errorf("%w: %q has no initialisation record", ErrStoreUninitialised, path)
+	}
+
+	var createdAt int64
+	err = db.QueryRowContext(ctx, "SELECT store_id, repository, created_at FROM store_init WHERE id = 1").
+		Scan(&identity.StoreID, &identity.Repository, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Identity{}, fmt.Errorf("%w: %q has no initialisation record", ErrStoreUninitialised, path)
+	}
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: read initialisation record in %q: %w", ErrStoreUnreadable, path, err)
+	}
+	if !strings.EqualFold(identity.Repository, repository) {
+		return Identity{}, fmt.Errorf("%w: %q serves %q, expected %q", ErrStoreForeign, path, identity.Repository, repository)
+	}
+	identity.CreatedAt = time.Unix(0, createdAt).UTC()
+	return identity, nil
+}
+
+func quickCheck(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA quick_check")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		return errors.Join(errors.New("quick check returned no result"), rows.Err())
+	}
+	var result string
+	if err := rows.Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" || rows.Next() {
+		return fmt.Errorf("quick check expected a single row with ok, first row was %q", result)
+	}
+	return rows.Err()
+}
+
+func openDatabase(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: path}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}
 	// Serialize local transactions so their read-to-write upgrades cannot race.
 	db.SetMaxOpenConns(1)
-	if err := initialize(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("initialize control plane store: %w", err)
-	}
-	return &Store{db: db, controllers: make(map[*Controller]struct{})}, nil
+	return db, nil
 }
 
-func initialize(ctx context.Context, db *sql.DB) error {
+func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 	var mode string
 	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode); err != nil {
 		return err
@@ -117,6 +305,17 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS store_init (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			store_id TEXT NOT NULL,
+			repository TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)
+	`); err != nil {
+		return err
+	}
 
 	// Opening an existing store keeps its rows and only creates missing tables.
 	for _, table := range tables {
@@ -148,6 +347,12 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
 	`); err != nil {
 		return err
+	}
+	if identity != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO store_init (id, store_id, repository, created_at) VALUES (1, ?, ?, ?)",
+			identity.StoreID, identity.Repository, identity.CreatedAt.UnixNano()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

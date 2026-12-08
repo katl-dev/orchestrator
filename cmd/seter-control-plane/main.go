@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +26,8 @@ type config struct {
 	apiAddr         string
 	metricsAddr     string
 	storePath       string
+	repository      string
+	storeRecheck    time.Duration
 	maintainerToken string
 	runnerTokens    map[string]string
 }
@@ -35,22 +39,46 @@ func envDefault(name, fallback string) string {
 	return fallback
 }
 
+func (cfg *config) addStoreFlags(flags *flag.FlagSet) {
+	flags.StringVar(&cfg.storePath, "store-path", envDefault("SETER_STORE_PATH", "/data/seter.db"), "SQLite database file")
+	flags.StringVar(&cfg.repository, "repository", envDefault("SETER_REPOSITORY", ""), "target GitHub repository (owner/name)")
+}
+
+func (cfg config) validateStore() error {
+	if cfg.storePath == "" {
+		return errors.New("--store-path must not be empty")
+	}
+	owner, name, _ := strings.Cut(cfg.repository, "/")
+	invalidChar := func(c rune) bool {
+		return (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-'
+	}
+	if owner == "" || name == "" || name == "." || name == ".." ||
+		strings.ContainsFunc(owner, invalidChar) ||
+		strings.ContainsFunc(name, func(c rune) bool { return c != '.' && c != '_' && invalidChar(c) }) {
+		return errors.New("--repository (or SETER_REPOSITORY) must be a GitHub repository in owner/name form")
+	}
+	return nil
+}
+
 func readConfig(args []string) (config, error) {
-	var cfg config
+	cfg := config{storeRecheck: time.Minute}
 	flags := flag.NewFlagSet("seter-control-plane", flag.ContinueOnError)
 	flags.StringVar(&cfg.apiAddr, "api-addr", envDefault("SETER_API_ADDR", ":50051"), "gRPC API listen address")
 	flags.StringVar(&cfg.metricsAddr, "metrics-addr", envDefault("SETER_METRICS_ADDR", ":9090"), "HTTP metrics listen address")
-	flags.StringVar(&cfg.storePath, "store-path", envDefault("SETER_STORE_PATH", "/data/seter.db"), "SQLite database file")
+	cfg.addStoreFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return config{}, err
 	}
 	if flags.NArg() != 0 {
 		return config{}, errors.New("positional arguments are not allowed")
 	}
-	for _, name := range []string{"api-addr", "metrics-addr", "store-path"} {
+	for _, name := range []string{"api-addr", "metrics-addr"} {
 		if flags.Lookup(name).Value.String() == "" {
 			return config{}, fmt.Errorf("--%s must not be empty", name)
 		}
+	}
+	if err := cfg.validateStore(); err != nil {
+		return config{}, err
 	}
 
 	cfg.maintainerToken = os.Getenv("SETER_MAINTAINER_TOKEN")
@@ -73,32 +101,107 @@ func readConfig(args []string) (config, error) {
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	cfg, err := readConfig(os.Args[1:])
-	if errors.Is(err, flag.ErrHelp) {
-		return
-	}
-	if err == nil {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = run(ctx, cfg, log)
-		stop()
-	}
-	if err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := dispatch(ctx, os.Args[1:], log)
+	stop()
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		log.Error("control plane failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
-	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens)
+func dispatch(ctx context.Context, args []string, log *slog.Logger) error {
+	if len(args) > 0 && args[0] == "store" {
+		if len(args) < 2 || args[1] != "init" {
+			return errors.New("expected store init")
+		}
+		return initStore(ctx, args[2:])
+	}
+	cfg, err := readConfig(args)
 	if err != nil {
 		return err
 	}
-	store, err := controlplane.Open(ctx, cfg.storePath)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	return run(ctx, cfg, log)
+}
 
+func initStore(ctx context.Context, args []string) error {
+	var cfg config
+	flags := flag.NewFlagSet("seter-control-plane store init", flag.ContinueOnError)
+	cfg.addStoreFlags(flags)
+	replace := flags.Bool("replace", false, "set a held store aside before creating a new one")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("positional arguments are not allowed")
+	}
+	if err := cfg.validateStore(); err != nil {
+		return err
+	}
+
+	result, err := controlplane.Init(ctx, cfg.storePath, cfg.repository, *replace)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Initialised store %s for %s at %s\n", result.Identity.StoreID, result.Identity.Repository, cfg.storePath)
+	if result.SetAside != "" {
+		fmt.Printf("Previous store set aside at %s\n", result.SetAside)
+	}
+	return nil
+}
+
+type readiness struct {
+	mu     sync.Mutex
+	reason error
+}
+
+func (r *readiness) set(reason error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reason = reason
+}
+
+func (r *readiness) check() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reason
+}
+
+func (r *readiness) serveHTTP(w http.ResponseWriter, _ *http.Request) {
+	if err := r.check(); err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = fmt.Fprintln(w, "ready")
+}
+
+func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.Logger) *controlplane.Store {
+	for ctx.Err() == nil {
+		store, err := controlplane.Open(ctx, cfg.storePath, cfg.repository)
+		if err == nil {
+			identity := store.Identity()
+			log.Info("store in use", "store_id", identity.StoreID, "repository", identity.Repository,
+				"latest_recorded_at", identity.LatestRecordedAt.Format(time.RFC3339Nano))
+			ready.set(nil)
+			return store
+		}
+		ready.set(err)
+		log.Error("store not in use", "reason", err)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(cfg.storeRecheck):
+		}
+	}
+	return nil
+}
+
+func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
+	ready := readiness{reason: errors.New("store not checked yet")}
+	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.check)
+	if err != nil {
+		return err
+	}
 	apiListener, err := net.Listen("tcp", cfg.apiAddr)
 	if err != nil {
 		return fmt.Errorf("bind API: %w", err)
@@ -110,12 +213,24 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	defer func() { _ = metricsListener.Close() }()
 
-	metrics := &http.Server{Handler: measures.NewExporter().Handler(), ReadHeaderTimeout: 5 * time.Second}
-	log.Info("control plane listening", "api_addr", apiListener.Addr().String(), "metrics_addr", metricsListener.Addr().String())
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /readyz", ready.serveHTTP)
+	mux.Handle("/", measures.NewExporter().Handler())
+	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiDone := make(chan error, 1)
 	metricsDone := make(chan error, 1)
 	go func() { apiDone <- api.Serve(apiListener) }()
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
+	log.Info("control plane listening", "api_addr", apiListener.Addr().String(), "metrics_addr", metricsListener.Addr().String())
+
+	checkCtx, stopChecking := context.WithCancel(ctx)
+	storeDone := make(chan *controlplane.Store, 1)
+	go func() { storeDone <- waitForStore(checkCtx, cfg, &ready, log) }()
+	defer func() {
+		if store := <-storeDone; store != nil {
+			err = errors.Join(err, store.Close())
+		}
+	}()
 
 	var apiErr, metricsErr error
 	select {
@@ -125,6 +240,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	case metricsErr = <-metricsDone:
 		metricsDone = nil
 	}
+	stopChecking()
 
 	// Both servers drain within the same grace period. Stop also unblocks
 	// Serve if an API connection is still open at the deadline.
