@@ -103,7 +103,7 @@ Each release has two records on GitHub, both written by the App: a milestone `v<
 
 ## Planning
 
-**When.** The Release controller opens a release when the release in work is cut, or when no release is open. It takes the version from the target's next-version operation, creates the milestone with a due date one `release.cadence` ahead (four weeks to start), opens the release issue and starts the Release planner. A release with nothing to plan is opened anyway, and its cut waits for merged work.
+**When.** The Release controller opens a release when the release in work is cut, or when no release is open. It takes the version from the target's next-version operation, creates the milestone with a due date one `release.cadence` ahead (seven days to start, [Starting values](#starting-values)), opens the release issue and starts the Release planner. A release with nothing to plan is opened anyway, and its cut waits for merged work.
 
 **The Release planner** is a role ([roles.md](roles.md)) that chooses and orders a release's issues. It runs on `claude/opus/medium`, then `codex/sol/medium`, on a read-only checkout of the default branch, with the tracker tools and, as an authoring role under principle 10, the network and its harness's web tools: a release of katl may follow an upstream release whose date is on the web. It judges no code change, so the reason the reviewers have no web tools does not apply.
 
@@ -181,7 +181,7 @@ A cut release takes only fixes for defects in itself. A finding against the cut 
 
 **An admitted finding is a release blocker.** It joins the cut release's milestone, is scheduled as the top priority and skips the batch window ([delivery.md](delivery.md#agent-boundary)). Its fix merges to the default branch like any change, and the Release controller then carries the fix's commits to the release branch as a backport pull request: the runner applies them, a conflict goes to the resolver and a failed check to the fixer ([delivery.md](delivery.md#rebases)), and the backport is re-checked and merged like a rebased head. The finding is resolved for the release when its backport has merged.
 
-**The cap.** When admissions after the cut, not counting the maintainer's, would exceed `release.post_cut_admitted` (five to start), the release is abandoned ([Abandoning a version](#abandoning-a-version)) instead. A release that keeps finding defects in itself is not converging, and its fixes reach operators sooner in the next release cut from the default branch than in a long line of backports.
+**The cap.** When admissions after the cut, not counting the maintainer's, would exceed `release.post_cut_admitted` (three to start), the release is abandoned ([Abandoning a version](#abandoning-a-version)) instead. A release that keeps finding defects in itself is not converging, and its fixes reach operators sooner in the next release cut from the default branch than in a long line of backports.
 
 ## Candidates and the final
 
@@ -197,7 +197,7 @@ The target's release tooling decides the steps within a candidate or a final, re
 | Release qualification's own journeys passed on the candidate at the head | | Yes | Journey runner and judge ([journeys.md](journeys.md)) |
 | The Release-notes check found no correction for this version and head | Yes | Yes | Release-notes check |
 | Every admitted finding's backport has merged | Yes | Yes | GitHub |
-| A candidate at the head has been published for `release.soak` (48 hours to start) and nothing was admitted since | | Yes | GitHub's release times and the milestone |
+| A candidate at the head has been published for `release.soak` (24 hours to start) and nothing was admitted since | | Yes | GitHub's release times and the milestone |
 | The target's confirmation of the final | | Yes | The target's operation |
 | The release issue is not held | Yes | Yes | GitHub |
 
@@ -209,7 +209,7 @@ The target's release tooling decides the steps within a candidate or a final, re
 
 | Failure | What follows |
 | --- | --- |
-| A build, qualification or Release run fails | The Journey judge reads the run's evidence, cut by the Log reader. `flake` or `environment` retries the step once per candidate, with the judge's reason as the tooling's retry reason. `real`, or a failed retry, is filed as a release blocker admitted by rule |
+| A build, qualification or Release run fails | The Journey judge classifies it ([Judging a failed run](#judging-a-failed-run)). `flake` or `environment` retries the step once per candidate, with the judge's reason as the tooling's retry reason. `real`, or a failed retry, is filed as a release blocker admitted by rule |
 | The journeys gate reports outstanding work | The candidate waits; the WorkItem controller runs the missing journeys, and a failing one is a fix round on its WorkItem ([journeys.md](journeys.md)) |
 | A qualification journey reproduces a surprise on the candidate | The admission Decision |
 | The Release-notes check returns corrections | One release blocker, admitted by rule, whose body lists them |
@@ -217,6 +217,23 @@ The target's release tooling decides the steps within a candidate or a final, re
 | The tooling refuses otherwise | The next pass reads its status again. A refusal that persists for a day is filed as a release blocker that quotes it, admitted by rule and worked like any other |
 
 None of these opens an Approval, and a failed step publishes nothing.
+
+### Judging a failed run
+
+**Decided: the Journey judge classifies a failed build, qualification or Release run, and the classification is not a Decision of its own.**
+
+The question is the one katl's tooling leaves to whoever dispatches the retry: is the source at fault? katl's release state machine retries a failed build only when given a reason, rebuilds the same candidate on a retry and tags the next one otherwise, and "never decides whether a failure was external" ([its state machine](https://github.com/katl-dev/katl/blob/main/docs/internal/release-state-machine.md), read 8 December 2026). That is the Journey judge's question and answer set, `real`, `flake` or `environment`, and the one the WorkItem controller already asks it of a required check that failed on a pull request's head ([control-plane.md](control-plane.md#phase)). A CI log instead of a recorded journey changes the evidence in the brief, not the question or what each answer causes.
+
+- **Its brief** for a run holds the failed jobs and steps as the target's CI reports them, each failed job's log cut by the Log reader, the evidence record the target's tooling keeps for the run (for katl, the small VM evidence of a failed qualification lane, with its kernel flavour), the release branch head and its diff from the previous candidate, and whether the same job passed on the same commit elsewhere, as katl's merge-queue VM regression run records. It gets no replay, which only a journey has, and the step's own evidence stands in for it.
+- **It judges no change into the release.** `flake` or `environment` buys one retry per candidate, and a retry must qualify its own bytes, so a wrong `flake` costs one run of CI and then files the blocker anyway. A wrong `real` costs one admission against the post-cut cap and a fix attempt whose triage finds nothing to fix. Neither ships a defect, so the role needs no family independence ([roles.md](roles.md#independence)) and no web tools, as a judging role.
+- **Its default is `real`.** When the judge stops or its result stays invalid after the repair turn, the failure is filed as a release blocker. A retry always carries a stated reason, as katl's rule against masking flakes with retries asks, and a reason no model gave is not one.
+
+| Considered | Outcome |
+| --- | --- |
+| A Decision of its own, with a default and a deadline | Rejected. A Decision chooses what happens next where judgment weighs options; this is a verdict on evidence with the Journey judge's answer set and consequences, and a second role would duplicate its template, brief rules and measures. |
+| Code classifies by known patterns, such as a lost runner | Rejected. It would retry what it recognises and file everything else, which is the judge's default without its reading, and its patterns would be one more thing to keep per target. |
+| Always retry once, then file | Rejected: a retry without a reason is what katl's flake rule forbids, and a real defect costs a run of the VM suite before it is filed. |
+| The Journey judge, with the run's evidence in its brief | Chosen. |
 
 ### The Release-notes check
 
@@ -245,14 +262,33 @@ The orchestrator never works a fix under embargo. It works only in the public re
 | Chains of raised work | Filed issues are not triaged; a filed spike raises no spike ([issues.md](issues.md#bounds)) | |
 | Found work filed during one release, from its planning to its final or abandonment | `release.found_filed`, thirty to start | The draft is not filed. The release issue's status comment lists it by title and by a link to where it came from, and the next Release planner reads that list and may draft from it within its own three |
 | Found work that joins the release in work before its cut | `release.found_admitted`, ten to start | It waits for the next plan |
-| Admissions after a cut, not counting the maintainer's | `release.post_cut_admitted`, five to start | The version is abandoned |
+| Admissions after a cut, not counting the maintainer's | `release.post_cut_admitted`, three to start | The version is abandoned |
 | Releases abandoned in a row | Two | The escalation above |
 | Re-plans of one release | `release.replans`, three to start | The maintainer's further comments reach the next plan |
 | A release's scope and length | `release.size` and `release.cadence` | The plan is cut to capacity; the due date cuts what has merged |
 
 A list the status comment holds is bounded too: it is rewritten in place, and a release's list holds at most what its drafting results could return before the release ends, which the budget bounds.
 
-The starting values are guesses that the measures tune. Each is configuration, which is how the maintainer sets the limits that bound the loop.
+Each value is configuration, which is how the maintainer sets the limits that bound the loop.
+
+### Starting values
+
+The first evidence is katl's own pace under its agent team, from its tags, releases and milestones read on 8 December 2026. From 24 to 28 November it published five finals, `v2026.11.4` to `v2026.11.8`, about one a day. Their milestones closed 30, 3, 22, 26 and 45 issues, a median of 26, counting the work that joined after planning. Four finals needed one candidate and one needed two, and each final followed its first candidate by between 37 minutes and five hours, with the maintainer approving each. `v2026.11.9` published its first candidate on 29 November, and nine days later its milestone holds 120 issues, 14 of them open, with no final: the case the post-cut cap exists for.
+
+| Value | Start | Why, from that evidence | The measure that retunes it |
+| --- | --- | --- | --- |
+| `release.cadence` | Seven days | At katl's pace the cut rule's "every issue closed" cuts a release in a day or two, so the due date is only the backstop for a release whose last issues drag. A week keeps one slow issue from holding a release's merged work from operators for long, and is several times the observed length | The share of releases cut by their due date rather than by completion, with the issues moved on at those cuts. Many due-date cuts that move most of the plan mean the cadence is short for the plan's size |
+| `release.size` | Twenty issues | A milestone also holds the found work that joins before the cut and the fixes admitted after it, so twenty planned plus up to ten found spans the 22 to 45 that katl's milestones closed | The share of planned issues closed by the cut. Below about three quarters, the size comes down; nearly all closed well before the due date, it goes up |
+| `release.replans` | Three | No evidence: katl's maintainer re-scoped by approval. Three lets a correction be corrected | Releases whose re-plans reach the limit |
+| `release.admit_priority` | The second priority | Only urgent found work should displace planned work in a release of a day or two | The share of each plan that was found work, against `release.found_admitted` |
+| `release.found_admitted` | Ten | Half the plan, so a release still ships mostly what was planned | Releases that reach it, and the share of each plan that was found work |
+| `release.found_filed` | Thirty | One and a half plans' worth per release, so filing never outruns what the next plans can take | Found work not filed per release. Drafts dropped release after release mean the loop raises more than it works, which a lower value would hide and a higher one would grow |
+| `release.post_cut_admitted` | Three | katl's finals needed at most one candidate beyond the first, so three admissions is three times that before the release is judged not converging. A release abandoned is followed within days by the next, so the cap is cheap to reach | Releases abandoned at the cap, against defects found in a final after it shipped that a further admission would have fixed |
+| `release.soak` | 24 hours | It replaces an approval that katl's maintainer gave within hours. A day lets a maintainer who looks once a day see each candidate before its final, and the qualification journeys run on the candidate before it in any case | Defects found in a final within a day or two of shipping that a longer soak would have caught, and holds the maintainer places during a soak. Either one lengthens it |
+| Releases abandoned in a row before the hold | Two | One abandonment is the cap doing its job; two in a row mean something the next release will repeat | Holds of this kind that the maintainer releases without changing anything |
+| A non-terminal refusal before it is filed | A day | A refusal that is not terminal, such as katl's for a read that kept failing transiently, clears within the passes of a day | Refusals filed that cleared without their fix |
+
+The measures are listed in [Measures](#measures). The maintainer changes a value in configuration, which is read when it changes. katl's pace is the pace of a team with the maintainer approving every candidate and final, so the first ten releases under the orchestrator are the evidence that replaces it.
 
 ## Steering
 
@@ -333,4 +369,4 @@ The contract of [target-repository.md](target-repository.md#the-file) gains rele
 
 ## Measures
 
-Releases finished and abandoned, days from plan to final, candidates per release, admissions after the cut by source and by the Decision's answer, defects found in a final after it shipped by the stage that could have caught them, found work filed, joined and not filed per release, the share of each plan that was found work, the share of planned issues closed by the cut, and outside issues waiting and their age. Defects found after a final, against the soak and the post-cut cap, are what tune those two values.
+Releases finished and abandoned, and abandoned at the post-cut cap; days from plan to final; candidates per release; releases cut by their due date and the issues moved on at those cuts; re-plans per release; admissions after the cut by source and by the Decision's answer; defects found in a final after it shipped by the stage that could have caught them, and how long after it shipped; holds placed during a soak; found work filed, joined and not filed per release; the share of each plan that was found work; the share of planned issues closed by the cut; failed runs by the judge's answer, and retries after `flake` or `environment` that failed again; refusals filed that cleared without their fix; and outside issues waiting and their age. [Starting values](#starting-values) names the measure that retunes each value.
