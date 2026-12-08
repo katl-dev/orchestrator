@@ -21,11 +21,15 @@ func TestFakeHarness(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name string
-		want []agent.Event
+		name   string
+		web    bool
+		webArg string
+		want   []agent.Event
 	}{
 		{
-			name: "done",
+			name:   "done",
+			web:    true,
+			webArg: "-web=true",
 			want: []agent.Event{
 				{Kind: agent.EventSession, Session: "scripted-session"},
 				{Kind: agent.EventUsage, Usage: agent.Usage{ModelID: "model-a", Tokens: agent.Tokens{Input: 11, Output: 3, CacheRead: 7, CacheWriteShort: 5}}},
@@ -39,7 +43,8 @@ func TestFakeHarness(t *testing.T) {
 			},
 		},
 		{
-			name: "failed",
+			name:   "failed",
+			webArg: "-web=false",
 			want: []agent.Event{
 				{Kind: agent.EventSession, Session: "failed-session"},
 				{Kind: agent.EventEnd, End: agent.EndFailed},
@@ -52,9 +57,12 @@ func TestFakeHarness(t *testing.T) {
 				t.Fatal(err)
 			}
 			harness := fake.New(executable, script)
-			launch, err := harness.Prepare(agent.Spec{LaunchDir: t.TempDir()})
+			launch, err := harness.Prepare(agent.Spec{LaunchDir: t.TempDir(), Web: test.web})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(launch.Argv) < 2 || launch.Argv[len(launch.Argv)-1] != test.webArg {
+				t.Fatalf("launch arguments = %q, want final argument %q", launch.Argv, test.webArg)
 			}
 
 			cmd := exec.CommandContext(t.Context(), launch.Argv[0], launch.Argv[1:]...)

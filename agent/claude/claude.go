@@ -57,8 +57,12 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	}
 
 	// Both modes need Bash to invoke repository commands. The runner's
-	// mounts enforce filesystem access. The tool list excludes delegation
-	// and provider-side web search and fetch.
+	// mounts enforce filesystem access. Delegation is excluded, and web
+	// search and fetch are available only when Spec.Web is set.
+	tools := "Glob,Grep,Read,Bash,Edit,Write"
+	if spec.Web {
+		tools += ",WebSearch,WebFetch"
+	}
 	argv := []string{
 		h.executable, "--print", "--output-format", "stream-json", "--verbose",
 		"--model", spec.ModelID, "--effort", spec.Profile.Effort,
@@ -66,7 +70,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"--append-system-prompt", spec.Instructions,
 		"--exclude-dynamic-system-prompt-sections",
 		"--permission-mode", "bypassPermissions",
-		"--tools", "Glob,Grep,Read,Bash,Edit,Write",
+		"--tools", tools,
 		"--setting-sources", "", "--strict-mcp-config", "--no-chrome",
 	}
 	if spec.Resume != nil {
