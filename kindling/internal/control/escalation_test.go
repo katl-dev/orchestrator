@@ -115,17 +115,10 @@ func (st *ghState) all() []github.Issue {
 // open blockers.
 func (st *ghState) view(n int) github.Issue {
 	i, _ := st.find(n)
-	parent := st.Parents[n]
-	switch {
-	case parent == 0 && n == st.Issue.Number:
-		parent = st.Parent
-	case parent == 0:
-		parent = st.Others[n].Parent
+	if parent := st.parentOf(n); parent != 0 && i.ParentURL == "" {
+		i.ParentURL = "https://api.github.com/repos/" + st.parentRepo(n) + "/issues/" + strconv.Itoa(parent)
 	}
-	if parent != 0 && i.ParentURL == "" {
-		i.ParentURL = "https://api.github.com/repos/o/r/issues/" + strconv.Itoa(parent)
-	}
-	for _, b := range st.blockers(n) {
+	for _, b := range st.allBlockers(n) {
 		if b.State == "open" {
 			i.Dependencies.BlockedBy++
 		}
@@ -241,11 +234,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "graphql" && strings.HasPrefix(body["query"].(string), "query") {
 		vars := body["variables"].(map[string]any)
-		_, observing := vars["ref"]
 		n, reading := vars["n"]
 		switch {
-		case observing:
-			out(map[string]any{"data": g.observe(st, vars)})
 		case vars["timeline"] != nil:
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": st.RenderedWork}}})
 		case reading: // IssueGraph
@@ -449,7 +439,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such issue", http.StatusNotFound)
 	case strings.HasSuffix(route, "blocked_by"):
 		n, _ := strconv.Atoi(parts[1])
-		out(append(st.blockers(n), st.ForeignBlockers[n]...))
+		out(st.allBlockers(n))
 	case strings.HasSuffix(route, "/dependencies/blocking"):
 		n, _ := strconv.Atoi(parts[1])
 		dependants := []github.Issue{}
@@ -470,6 +460,12 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if head := r.URL.Query().Get("head"); head != "" {
 			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return "o:"+pr.Head.Ref != head })
 		}
+		// GitHub's list says a pull request merged only by its merged_at.
+		for i := range prs {
+			if prs[i].Merged && prs[i].MergedAt == nil {
+				prs[i].MergedAt = new("2026-12-01T00:00:00Z")
+			}
+		}
 		out(prs)
 	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 		out(g.pull(st))
@@ -489,6 +485,14 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			conclusion = "success"
 		}
 		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
+	case len(parts) > 3 && parts[0] == "git" && parts[1] == "ref":
+		ref := "refs/" + strings.Join(parts[2:], "/")
+		sha, err := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", ref).Output()
+		if err != nil {
+			http.Error(w, "no such ref", http.StatusNotFound)
+			return
+		}
+		out(map[string]any{"object": map[string]string{"sha": strings.TrimSpace(string(sha))}})
 	case parts[0] == "commits":
 		out(map[string]any{"sha": st.MainSHA, "commit": map[string]string{"message": st.Message}})
 	default:
@@ -498,24 +502,34 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (st *ghState) issueNode(n int) map[string]any {
 	i, _ := st.find(n)
-	other := st.Others[n]
-	parent, blockers := other.Parent, other.Blockers
+	blockers := slices.DeleteFunc(st.allBlockers(n), func(b github.Issue) bool { return b.State != "open" })
+	return issueNode(i, st.parentOf(n), st.parentRepo(n), blockers)
+}
+
+// allBlockers is every issue GitHub records as blocking n, open or closed.
+func (st *ghState) allBlockers(n int) []github.Issue {
+	blockers := st.Others[n].Blockers
 	if n == st.Issue.Number {
-		parent, blockers = st.Parent, st.Blockers
+		blockers = st.Blockers
 	}
+	return slices.Concat(blockers, st.blockers(n), st.ForeignBlockers[n])
+}
+
+func (st *ghState) parentOf(n int) int {
 	if st.Parents[n] != 0 {
-		parent = st.Parents[n]
+		return st.Parents[n]
 	}
-	blockers = slices.Concat(blockers, st.blockers(n))
-	if st.ListGraph {
-		blockers = slices.Concat(blockers, st.ForeignBlockers[n])
+	if n == st.Issue.Number {
+		return st.Parent
 	}
-	blockers = slices.DeleteFunc(blockers, func(b github.Issue) bool { return b.State != "open" })
-	parentRepo := st.ParentRepos[n]
-	if parentRepo == "" {
-		parentRepo = "o/r"
+	return st.Others[n].Parent
+}
+
+func (st *ghState) parentRepo(n int) string {
+	if repo := st.ParentRepos[n]; repo != "" {
+		return repo
 	}
-	return issueNode(i, parent, parentRepo, blockers)
+	return "o/r"
 }
 
 // fakeRepoOf names the repository of an issue the fake serves: its
@@ -569,51 +583,6 @@ func (g fakeGitHub) pull(st *ghState) *github.PR {
 	p.Body = st.PRBody
 	p.Head.SHA = g.branchHead(p.Head.Ref)
 	return &p
-}
-
-// observe answers github.Client.Observe's query in GraphQL's terms.
-func (g fakeGitHub) observe(st *ghState, vars map[string]any) map[string]any {
-	actor := func(login string) map[string]any { return map[string]any{"__typename": "User", "login": login} }
-	comments := func(n int) map[string]any {
-		nodes := []map[string]any{}
-		for _, c := range st.Comments[n] {
-			nodes = append(nodes, map[string]any{
-				"fullDatabaseId": strconv.FormatInt(c.ID, 10), "author": actor(c.User.Login),
-				"body": c.Body, "url": c.HTMLURL, "createdAt": c.CreatedAt,
-			})
-		}
-		return map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
-	}
-	labels := func(ls []github.Label) map[string]any { return map[string]any{"nodes": ls} }
-
-	n := int(vars["n"].(float64))
-	i, _ := st.find(n)
-	issue := st.issueNode(n)
-	issue["body"], issue["comments"] = i.Body, comments(n)
-	repo := map[string]any{"issue": issue, "ref": nil}
-	cmd := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", vars["ref"].(string))
-	if out, err := cmd.Output(); err == nil {
-		repo["ref"] = map[string]any{"target": map[string]any{"oid": strings.TrimSpace(string(out))}}
-	}
-	prs := []map[string]any{}
-	if p := g.pull(st); p != nil && p.Head.Ref == vars["branch"] {
-		state := strings.ToUpper(p.State)
-		if p.Merged {
-			state = "MERGED"
-		}
-		mergeable := "UNKNOWN"
-		if p.Mergeable != nil {
-			mergeable = map[bool]string{true: "MERGEABLE", false: "CONFLICTING"}[*p.Mergeable]
-		}
-		prs = append(prs, map[string]any{
-			"number": p.Number, "id": "PR_70", "body": p.Body, "state": state, "isDraft": p.Draft, "merged": p.Merged,
-			"mergedAt": p.MergedAt, "headRefName": p.Head.Ref, "headRefOid": p.Head.SHA, "url": p.HTMLURL,
-			"mergeable": mergeable, "mergeStateStatus": strings.ToUpper(p.MergeableState),
-			"headRepositoryOwner": map[string]any{"login": "o"}, "labels": labels(p.Labels), "comments": comments(p.Number),
-		})
-	}
-	repo["pullRequests"] = map[string]any{"nodes": prs}
-	return map[string]any{"repository": repo}
 }
 
 type fixture struct {
