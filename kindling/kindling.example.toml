@@ -141,7 +141,7 @@ profiles = ["claude/fable/medium", "codex/astra/high"]
 instructions = "roles/planner.md"
 # Plans an issue before the implementer's first attempt: one step above it, so
 # its decisions hold. Escalated through along the list when an attempt fails.
-profiles = ["claude/opus/high", "codex/sol/high"]
+profiles = ["claude/opus/medium", "claude/opus/high", "codex/sol/high"]
 
 [roles.resolver]
 instructions = "roles/resolver.md"

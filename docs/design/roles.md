@@ -188,7 +188,7 @@ A template change takes effect when an image of the control plane that holds it 
 
 | Role | Profiles, in order | Must differ in family from | katl ran |
 | --- | --- | --- | --- |
-| Planner | `claude/opus/high`, `codex/sol/high` | — | Architect, `opus/medium` |
+| Planner | `claude/opus/medium`, `claude/opus/high`, `codex/sol/high` | — | Architect, `opus/medium` |
 | Implementer | `claude/sonnet/medium`, `claude/opus/medium`, `codex/sol/medium` | — | Engineer, `sonnet/medium` planned and `sonnet/high` unplanned; `codex/sol/medium` on request |
 | Mechanical implementer | `claude/haiku/low`, `codex/luna/low` | — | Engineer, `haiku` for mechanical steps |
 | Debugger | `claude/sonnet/high`, `claude/opus/medium`, `codex/astra/high` | — | Debugger, `sonnet/low`; `codex/astra/high` on request |
@@ -226,6 +226,8 @@ For a role that must differ in family, both readings consider only the entries w
 
 Entries past the first are not all stronger. The designer's second and third entries are for its pool alone: Fable has a weekly limit of its own ([budget.md](budget.md)), and a design waits for no failure to need them.
 
+The planner starts on `claude/opus/medium`, as katl's Architect did, and escalates to `claude/opus/high`. Its cost follows the turns it takes times the context it carries, and on `claude/opus/high` kindling's 40 planner runs on this repository to 8 December averaged $0.90 a run, with thinking more than half of the dearest run's output. `claude/opus/medium` is still a step above the implementer's first entry, so the plan's decisions hold.
+
 ### Where Codex comes first
 
 No list starts on Codex. Every authoring role starts on Claude, so every role that must differ in family runs on its Codex entry in practice, and Codex reviews each change that Claude wrote.
@@ -233,7 +235,7 @@ No list starts on Codex. Every authoring role starts on Claude, so every role th
 The evidence, from kindling's runs on this repository, does not support starting an authoring role on Codex, and it does not rule it out.
 
 - `codex/sol/medium` ran as the implementer, reviewed by `claude/opus/medium`, from 3 to 5 December. Issues [#7](https://github.com/katl-dev/orchestrator/issues/7), [#8](https://github.com/katl-dev/orchestrator/issues/8), [#10](https://github.com/katl-dev/orchestrator/issues/10) and [#26](https://github.com/katl-dev/orchestrator/issues/26) merged after one or two implementer attempts. [#9](https://github.com/katl-dev/orchestrator/issues/9) took five, which [delivery.md](delivery.md#review-convergence) traces to the reviewer and not to the implementer. On [#70](https://github.com/katl-dev/orchestrator/issues/70) and [#34](https://github.com/katl-dev/orchestrator/issues/34) it stopped on a step the control loop lacked and on a missing design.
-- Since [PR #88](https://github.com/katl-dev/orchestrator/pull/88), the planner runs on `claude/opus/high` and the implementer on `claude/sonnet/medium`, reviewed by `codex/astra/medium`. #34 merged after two implementer attempts this way.
+- After [PR #88](https://github.com/katl-dev/orchestrator/pull/88), with the planner on `claude/opus/high` and the implementer on `claude/sonnet/medium`, reviewed by `codex/astra/medium`. #34 merged after two implementer attempts.
 - Those runs price Codex models with placeholders, and [budget.md](budget.md) measures the Claude pool only. Neither family's dollars per merged PR can be compared from kindling's ledgers of these runs.
 - katl ran Codex only when a brief asked for it.
 

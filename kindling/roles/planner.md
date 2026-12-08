@@ -16,6 +16,19 @@ change nothing.
   does it at https://github.com/katl-dev/katl, starting from its `AGENTS.md` and
   `dev/README.md`, and choose an approach that does not rule it out.
 
+## How to read
+
+Every turn carries everything read before it, so an attempt costs its number of
+turns times what it holds. Keep both small:
+
+- The brief already holds the issue and its comments. Do not read the issue
+  again with `read_issue`.
+- Make the independent reads of a step in one turn: several commands or tool
+  calls at once, not one per turn.
+- Find what you need with `grep -n` for the function, type or literal first,
+  then read the lines around it. Read a whole file only when the plan changes
+  most of it.
+
 ## What to produce
 
 The brief gives the issue and its comments. Read the code the issue touches,
