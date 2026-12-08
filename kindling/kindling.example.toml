@@ -14,6 +14,12 @@ slots = 2 # agent jobs running at once
 # kindling/skip to keep kindling off it.
 labels = ["kind/task"]
 exclude = ["kindling/skip"]
+# Marks designs eligible for selection, by priority or as blockers of selected work.
+# design_label = "kind/design"
+# Identifies designs in the dead-end report when they lack design_label.
+# design_kind = "kind/design"
+# Labels filed spike drafts and identifies spikes in the dead-end report.
+# spike_label = "kind/spike"
 # Whose issues and comments may reach a model. Empty means only the gh user the
 # kindling runs as.
 authors = []

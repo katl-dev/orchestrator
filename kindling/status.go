@@ -10,8 +10,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 )
 
-// printStatus writes what kindling is doing. The default is the running jobs
-// and their latest step; verbose adds every issue kindling tracks.
+// printStatus shows running jobs, started issues and dependency stalls.
+// Verbose mode adds every issue kindling tracks.
 func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
 	_, _ = fmt.Fprintf(out, "%s: %d of %d slots in use\n", st.Repo, st.SlotsUsed, st.Slots)
 	if st.Draining {
@@ -74,51 +74,64 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			return err
 		}
 	}
-	if !verbose {
-		return nil
-	}
+	if verbose {
+		// Each open epic is a heading, even with no issue in the table, followed by
+		// its issues in the snapshot's order; issues under no epic come last.
+		var total float64
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		row := func(is control.IssueState) {
+			total += is.Spend
+			_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, truncate(is.Title, 40), is.Action, is.Spend, is.Reason)
+		}
+		section := func(heading string, issues []control.IssueState) {
+			_, _ = fmt.Fprintln(w)
+			_, _ = fmt.Fprintln(w, heading)
+			if len(issues) > 0 {
+				_, _ = fmt.Fprintln(w, "  ISSUE\tTITLE\tACTION\tSPEND\tREASON")
+			}
+			for _, is := range issues {
+				row(is)
+			}
+		}
+		for _, e := range st.Epics {
+			heading := fmt.Sprintf("epic #%d %s", e.Number, e.Title)
+			if e.Empty {
+				heading += " (empty)"
+			}
+			section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool { return is.Epic != e.Number }))
+		}
+		loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool {
+			return slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic })
+		})
+		if len(loose) > 0 {
+			section("no epic", loose)
+		}
+		_, _ = fmt.Fprintf(w, "\n\t\ttotal\t$%.2f\t\n", total)
+		if err := w.Flush(); err != nil {
+			return err
+		}
 
-	// Each open epic is a heading, even with no issue in the table, followed by
-	// its issues in the snapshot's order; issues under no epic come last.
-	var total float64
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	row := func(is control.IssueState) {
-		total += is.Spend
-		_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t$%.2f\t%s\n", is.Number, truncate(is.Title, 40), is.Action, is.Spend, is.Reason)
-	}
-	section := func(heading string, issues []control.IssueState) {
-		_, _ = fmt.Fprintln(w)
-		_, _ = fmt.Fprintln(w, heading)
-		if len(issues) > 0 {
-			_, _ = fmt.Fprintln(w, "  ISSUE\tTITLE\tACTION\tSPEND\tREASON")
+		if len(st.Reports) > 0 {
+			_, _ = fmt.Fprintln(out)
 		}
-		for _, is := range issues {
-			row(is)
+		for _, r := range st.Reports {
+			_, _ = fmt.Fprintf(out, "#%d: %s\n", r.Issue, r.Problem)
 		}
 	}
-	for _, e := range st.Epics {
-		heading := fmt.Sprintf("epic #%d %s", e.Number, e.Title)
-		if e.Empty {
-			heading += " (empty)"
+	if st.Stalled {
+		_, _ = fmt.Fprintln(out, "\nStalled: no selected issue is ready and no job is running.")
+	}
+	if len(st.DeadEnds) > 0 {
+		_, _ = fmt.Fprintln(out, "\nDead ends:")
+		for _, d := range st.DeadEnds {
+			_, _ = fmt.Fprintln(out, d.Line())
 		}
-		section(heading, slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool { return is.Epic != e.Number }))
 	}
-	loose := slices.DeleteFunc(slices.Clone(st.Issues), func(is control.IssueState) bool {
-		return slices.ContainsFunc(st.Epics, func(e control.EpicState) bool { return e.Number == is.Epic })
-	})
-	if len(loose) > 0 {
-		section("no epic", loose)
-	}
-	_, _ = fmt.Fprintf(w, "\n\t\ttotal\t$%.2f\t\n", total)
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if len(st.Reports) > 0 {
-		_, _ = fmt.Fprintln(out)
-	}
-	for _, r := range st.Reports {
-		_, _ = fmt.Fprintf(out, "#%d: %s\n", r.Issue, r.Problem)
+	if len(st.Cycles) > 0 {
+		_, _ = fmt.Fprintln(out, "\nCycles:")
+		for _, c := range st.Cycles {
+			_, _ = fmt.Fprintln(out, c.Text)
+		}
 	}
 	return nil
 }

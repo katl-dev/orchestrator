@@ -2,12 +2,90 @@ package control
 
 import (
 	"context"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// Reject per-waiter reports, divergent waiting reasons, and a stall that
+// persists when a selected task gets a pull request. The fake also records
+// every GitHub mutation.
+func TestResyncReportsStalledSelection(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.add(labelled(25, labelTask))
+	f.add(labelled(30, labelTask))
+	f.add(labelled(13, labelTask, "kindling/skip"))
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}, 25: {13}, 30: {13}} })
+
+	ctx := context.Background()
+	f.s.resync(ctx)
+	st := f.s.snapshot()
+	if !st.Stalled || len(st.DeadEnds) != 1 || st.DeadEnds[0].Number != 13 ||
+		!slices.Equal(st.DeadEnds[0].Holds, []int{7, 25, 30}) {
+		t.Fatalf("stalled = %v, dead ends = %+v, want #13 holding #7, #25 and #30", st.Stalled, st.DeadEnds)
+	}
+	for _, n := range []int{7, 25, 30} {
+		k := slices.IndexFunc(st.Issues, func(i IssueState) bool { return i.Number == n })
+		if k < 0 || !strings.Contains(st.Issues[k].Reason, "not worked: carries `kindling/skip`") {
+			t.Errorf("status for #%d lacks its blocker's reason: %+v", n, st.Issues)
+		}
+	}
+
+	f.edit(func(st *ghState) {
+		pr := *openPR("h1", true)
+		pr.Head.Ref = branchName(25)
+		st.OtherPRs = []github.PR{pr}
+	})
+	f.s.resync(ctx)
+	if st := f.s.snapshot(); st.Stalled {
+		t.Error("selection is stalled with an open PR on #25")
+	}
+	if writes := f.state().Writes; len(writes) != 0 {
+		t.Errorf("resync wrote to GitHub: %v", writes)
+	}
+}
+
+// Reject replacing the last complete report with an incomplete resync.
+func TestResyncKeepsReportWhenLineageUnreadable(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.add(labelled(13, "kindling/skip"))
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}} })
+	ctx := context.Background()
+	f.s.resync(ctx)
+	before := f.s.snapshot()
+	if !before.Stalled || len(before.DeadEnds) != 1 {
+		t.Fatalf("initial report: stalled = %v, dead ends = %+v", before.Stalled, before.DeadEnds)
+	}
+
+	f.edit(func(st *ghState) {
+		st.Edges = nil
+		st.Parents = map[int]int{7: 99} // the fake has no issue 99 to read
+	})
+	f.s.resync(ctx)
+	after := f.s.snapshot()
+	if after.Stalled != before.Stalled || !reflect.DeepEqual(after.DeadEnds, before.DeadEnds) {
+		t.Errorf("incomplete resync replaced report: stalled = %v, dead ends = %+v", after.Stalled, after.DeadEnds)
+	}
+}
+
+// Reject reporting the cycle without spelling out its dependency edges.
+func TestResyncSpellsOutDependencyCycle(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.add(labelled(3, labelTask))
+	f.add(labelled(5, labelTask))
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{3: {5}, 5: {7}, 7: {3}} })
+
+	f.s.resync(context.Background())
+	st := f.s.snapshot()
+	const want = "#3 is blocked by #5; #5 is blocked by #7; #7 is blocked by #3"
+	if len(st.Cycles) != 1 || st.Cycles[0].Text != want || !slices.Equal(st.Cycles[0].Members, []int{3, 5, 7}) {
+		t.Errorf("cycles = %+v, want %q", st.Cycles, want)
+	}
+}
 
 // A resync must not reconcile a ready issue that nothing it reads has changed
 // since its last reconcile, which spends a GitHub read per issue per poll. It

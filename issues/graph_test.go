@@ -2,6 +2,7 @@ package issues
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -83,5 +84,37 @@ func TestInCyclesReturnsABlockersError(t *testing.T) {
 	})
 	if !errors.Is(err, boom) {
 		t.Errorf("InCycles error = %v, want %v", err, boom)
+	}
+}
+
+// Reject a direct-only check, reporting nodes that only lead into a cycle,
+// duplicate edges, and output whose order depends on map iteration.
+func TestFindStallsCycles(t *testing.T) {
+	edges := map[int][]int{
+		2: {3}, 3: {5, 5}, 5: {7}, 7: {3, 9}, 9: {9},
+		11: {12}, 12: {13}, 13: {14}, 14: {15}, 15: {9},
+	}
+	want := []Cycle[int]{
+		{Members: []int{3, 5, 7}, Edges: [][2]int{{3, 5}, {5, 7}, {7, 3}}},
+		{Members: []int{9}, Edges: [][2]int{{9, 9}}},
+	}
+	for range 30 {
+		if got := FindStalls(nil, edges, nil).Cycles; !reflect.DeepEqual(got, want) {
+			t.Fatalf("cycles = %+v, want %+v", got, want)
+		}
+	}
+}
+
+// Reject stopping at a worked issue, following a dead end, or returning one
+// record per waiting issue. Direct dependants differ from affected roots.
+func TestFindStallsGroupsDeadEnds(t *testing.T) {
+	edges := map[int][]int{30: {25, 13}, 25: {13, 13, 10}, 13: {9}}
+	want := []DeadEnd[int]{
+		{Issue: 10, Holds: []int{25, 30}, Direct: []int{25}},
+		{Issue: 13, Holds: []int{25, 30}, Direct: []int{25, 30}},
+	}
+	got := FindStalls([]int{30, 25, 30}, edges, map[int]bool{25: true})
+	if !reflect.DeepEqual(got.DeadEnds, want) {
+		t.Errorf("dead ends = %+v, want %+v", got.DeadEnds, want)
 	}
 }

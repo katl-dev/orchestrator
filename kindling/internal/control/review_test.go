@@ -542,7 +542,7 @@ func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fi
 	f, head := reviewFixture(t, h, earlier, "one/a/high")
 	f.s.cfg.Limits.ReviewFollowUps = 3
 	f.s.cfg.Limits.FiledDrafts = 20
-	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design"}
+	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
 	return f, head
 }
 

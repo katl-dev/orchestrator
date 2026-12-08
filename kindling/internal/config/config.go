@@ -50,6 +50,10 @@ type Issues struct {
 	// DesignLabel marks issues worked by the designer. A design is selected
 	// with an explicit scheduling priority or when selected work waits on it.
 	DesignLabel string `toml:"design_label"`
+	// DesignKind identifies designs for the dead-end report.
+	DesignKind string `toml:"design_kind"`
+	// SpikeLabel identifies spikes in the report and labels filed spike drafts.
+	SpikeLabel string `toml:"spike_label"`
 }
 
 // Self describes kindling's own code in the target repository.
@@ -154,7 +158,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
 		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
-		Issues:       Issues{DesignLabel: "kind/design"},
+		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
 		StateDir:     "~/.local/share/kindling",
 	}
