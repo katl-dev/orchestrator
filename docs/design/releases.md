@@ -158,7 +158,7 @@ The Scope controller admits the release's issues as WorkItems in plan order, the
 
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
-- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or the configured default for found work where the result has none. Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
+- **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or the configured default for found work where the result has none. An architecture review's `issue` takes its priority from its Risk ([delivery.md](delivery.md#what-code-does-with-it)). Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
 - **a lane**, copied from the issue or pull request it came from, as its `area/*` labels are.
 
 The scheduled Groomer may later change the priority or lane of an issue the App filed, never to the top priority and never a label the maintainer set.

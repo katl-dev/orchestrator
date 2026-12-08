@@ -27,6 +27,14 @@ Reviews that reach the lane's limit of rounds or return a `design` verdict stop 
 - Mechanical steps marked in the plan go to the mechanical implementer role as their own jobs.
 - Results are JSON with no narration; detail goes on the PR.
 
+**Commits: one per job on the branch, squashed at merge.** Each delivery job adds one commit to the pull request's branch, with the message from its result; a fixer's repair is folded into the last commit ([Rebases](#rebases)). The branch's commits are the pull request's working history: a reviewer can read one step's diff, and a later job adds to the branch without rewriting what was reviewed. The default branch gets one commit per pull request, because the merge squashes it. Each job's message describes its step, and the latest implementer's describes the whole change, as the pull request's title does. Squashing is what katl's merge queue already does, and what kindling does here.
+
+| Considered | Outcome |
+| --- | --- |
+| Keep each plan step's commit on the default branch | Rejected. A step passed the runner's checks but not the gates, which run once on the pull request's head, so a kept intermediate commit is a revision no gate ever passed; fix rounds would land as commits of their own; and the target's merge method would have to change from katl's squash. Bisecting finds the pull request, whose branch keeps the steps. |
+| Rewrite the branch into one commit before review | Rejected. It is a force-push of work already reviewed, and a reviewer of a later head could no longer read what changed since the last. |
+| One commit per job on the branch, squashed at merge | Chosen. |
+
 **Test efficiently**
 
 - The model never reads raw test output. While coding it runs its focused tests through the target repository's focused check ([target-repository.md](target-repository.md#the-focused-check)), which prints one line for a pass and a capped report for a failure; the runner's own runs feed it reports of the same form.
@@ -124,6 +132,25 @@ A handover is a result and no failure of the agent's, and the instructions say s
 | The same failing set from two runner checks in a row | Between turns | Every harness |
 | Attempts for the issue | The controller | Every harness |
 
+**The implementer's values.** These are starting values from the implementer's template ([roles.md](roles.md#the-format)). The measures below replace them.
+
+- *Turn runtime: 30 minutes.* It is long enough to compile, write focused tests, run them and fix a failure several times. A turn that circles for longer is unlikely to stop circling.
+- *Handover turn: 5 minutes.* The turn writes four fields from a context that already holds what they say, and does no work.
+- *Turn spend: none to start.* The runtime bounds a turn's spend to what the profile can spend in 30 minutes. The item's spend cap bounds the issue ([budget.md](budget.md)). A spend limit set before any turn is measured would either never fire or stop turns that would have finished.
+
+**The measure that sets them.** For each role and profile, the measures report:
+
+- the runtime and the priced spend of each turn that ended with a result;
+- the share of turns that a runtime or spend limit stopped;
+- the share of handover turns that their own limit stopped, so that the handover was built without a model.
+
+Over a role's last 100 turns that ended with a result, the rule gives:
+
+- the turn runtime limit: 1.5 times the 95th percentile of their runtime, rounded up to five minutes;
+- the turn spend limit: 1.5 times the 95th percentile of their spend.
+
+The rule gives no value until 100 such turns are measured. The report shows the value the rule gives beside the value in force, and the maintainer changes the configuration. A limit set this way rarely stops a turn that would have finished. It stops a circling turn once that turn has run half as long again as nearly every turn that finished. The handover limit is doubled when more than one handover turn in ten reaches it, because a handover built without a model loses what the agent concluded.
+
 Counting test runs or repeated errors inside a turn was considered and rejected: it needs a tool-call event from every harness and a way to recognise a test command and compare its output, which is harness-specific parsing for a signal the turn's runtime and spend already bound.
 
 **What the agent returns.** A stop of this kind is `stopped` with a need of kind `handover` ([issues.md](issues.md#why-an-attempt-stops)). Beside the need's Line it carries four fields, each required:
@@ -187,6 +214,13 @@ Two bounded attempts on a pull request's head, by two new roles. A **scout** on 
 
 **Trigger.** Code decides from the diff against the merge base, with no model: the scout runs when the change adds at least a configured number of lines (one by default) in paths configured as code and not as tests. A change to documentation or tests alone, a design, a spike's report, and a rebase that kept the change do not pay for it. On a later head it runs again only when the same count, taken over the diff since the head it last searched for, fires.
 
+**The floor stays at one line.** katl's duplicates were small: a default path and two partition names copied a third time (katl#1287), and an endpoint built in three places (katl#492). A higher floor would skip exactly those. The scout also runs on the cheapest profile, and most small changes end at its report. The measures decide whether to raise the floor. They report the scout's spend as a share of all spend, and its runs and instances grouped by the lines of code the change added (1 to 9, 10 to 49, 50 or more). The floor is raised to the lower bound of the next group up when both of these hold over the last 50 scouted pull requests in a group:
+
+- the group's runs produced no `consolidate` or `issue` instance;
+- the group's runs took more than 2% of all spend.
+
+A group that finds nothing costs nothing worth saving while its spend is smaller than that.
+
 ### The scout
 
 **Profile.** The first in the scout's list ([roles.md](roles.md#profiles)) is used unless a run on it failed or was found to have missed something ([below](#when-the-scout-misses)), in which case the next is.
@@ -248,9 +282,18 @@ Code holds the result to its own reasoning: `consolidate` and `issue` are invali
 | --- | --- |
 | `leave` | Requires the record (below) to be in the change. If the author already wrote it, nothing more happens |
 | `consolidate` | Sends the instances to the author as blocking findings, as a review asking for changes does. The new head is checked, and reviewed again under the trigger |
-| `issue` | Files a task through intake ([issues.md](issues.md#filing-an-issue)) from the instance, with the three answers in its body and a "Done when" that names every caller, and requires the record in the change with the issue's number. The origin marker is keyed by the pull request's issue, the review and the instance's position, and is searched for before filing. The pull request is not blocked by it |
+| `issue` | Files a task through intake ([issues.md](issues.md#filing-an-issue)) from the instance, with the three answers in its body and a "Done when" that names every caller, and a priority from its Risk (below), and requires the record in the change with the issue's number. The origin marker is keyed by the pull request's issue, the review and the instance's position, and is searched for before filing. The pull request is not blocked by it |
 
 When no instance asks for a change and every record is present, the head goes to the correctness review.
+
+**A consolidation issue is found work, ordered by its Risk.** It is not worked ahead of other tasks by a rule of its own. Code gives it a priority from the instance's Risk, without a model call:
+
+- `present`, where the two already disagree on some input, gets the second priority. That is `release.admit_priority` to start, so it joins the release in work like other found work ([releases.md](releases.md#found-work)).
+- `latent` gets the configured default for found work.
+
+Beyond that, the ordinary rank of [issues.md](issues.md#states) orders it. An issue that other work waits on rises by that count. The Groomer may change the priority, as for any issue the App filed.
+
+katl defers half of its open consolidation issues, and the Scope controller needs no rule for that. A deferral in katl was a scope cut that recorded no reason. Here an issue joins a release by the found-work rule or by the Release planner, whose plan states a reason for each issue it takes ([releases.md](releases.md#planning)). An issue left out therefore lost to work that has a stated reason, and a target with no release tooling admits it by rank alone. The age of open consolidation issues is measured ([below](#when-the-scout-misses)). If that age keeps growing, the mapping from Risk to priority is what the maintainer changes.
 
 **The record of an accepted duplication** is a comment in the code, at the added site and at each existing one, that begins with a fixed phrase (`Deliberate duplication:` by default, set in configuration), names the other sites and says what would make joining them worth it. The author writes it, in a fix round when the review found an instance the author had not marked. Code checks that each site's file holds the phrase before it lets the head proceed, and builds the list in the next review's brief by searching the head for the phrase, so the record is read from the repository every time and held nowhere else.
 
@@ -286,6 +329,13 @@ This stands in for what happens in a team, where someone meets the second copy w
 A miss is bounded by what it costs: the duplicate merges without a record, as it would with no review at all, and it is met at the next change that adds another, when the scout reports the earlier site and code shows that it carries no record. Three things reveal a miss, and each moves the next run for that pull request to the scout's next profile: a `more` from the architecture reviewer, a structural finding from the correctness reviewer, and a failed or invalid run. The escalation is per pull request, so one miss does not make every later scout expensive.
 
 What is measured decides whether the cheap profile is good enough: the share of scout runs that end with no candidate; `more` answers and structural findings per scouted pull request; and instances whose existing site carries no record, each of which is either code older than this review or an earlier miss. In the orchestrator the last is split by the age of the site's lines. If misses are common the first profile in the scout's list is changed, which is one line of configuration.
+
+**The cheapest profile stays first until the misses say otherwise.** A miss costs a duplicate that merges without a record. That outcome is no worse than having no review, and the next instance meets it. A strong scout on every pull request would pay for the reading that the split exists to make cheap. The misses counted are of two kinds:
+
+- revealed misses: a `more` or a structural finding;
+- later misses: an instance whose existing site has no record and whose lines are younger than the first scout run on this repository.
+
+Over the last 50 scouted pull requests, when these misses come to more than one in ten, the next profile in the scout's list becomes its first. The list of added terms in the next paragraph answers the same measure, where the target's language allows one. Above that rate, a miss is no longer rare enough to leave to the next instance. At or below it, the escalation for each pull request already covers what the cheap profile missed.
 
 A list of added declarations and literals, computed without a model and handed to the scout as terms it must account for, would raise recall further. It is not proposed now, because it is specific to a language; it is the first thing to add if the measures show misses.
 
