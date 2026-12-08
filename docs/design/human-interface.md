@@ -59,5 +59,6 @@ Every identity in this table is renamed before anything outside this repository 
 | Container image | None | `ghcr.io/katl-dev/seter-control-plane` | Settled |
 | The runner's state and cache folders, and its root variable | `katl-runner` and `KATL_RUNNER_ROOT`, in the design only | `seter-runner` and `SETER_RUNNER_ROOT` | Settled in [runner.md](runner.md) |
 | Attempt units | `katl-attempt-<id>`, in the design only | `seter-attempt-<id>` | Settled in [runner.md](runner.md) |
+| The target configuration's path in the target repository | `.orchestrator/target.toml`, a deployment setting, in the design only | `.seter/target.toml`, fixed | Settled in [target-repository.md](target-repository.md#the-file) |
 
 Names that belong to the target repository keep their katl names: the runner's mirror of it, `katl-check`, `scripts/katl-issue` and `scripts/katl-queue`. The dated records under [background/](../background/) are not updated.

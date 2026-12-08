@@ -81,7 +81,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Issues | [design/issues.md](design/issues.md) | Labels and states, why an attempt stops, triage, what the maintainer is shown, design issues, spikes, intake, the move of `katl-queue` |
 | Roles | [design/roles.md](design/roles.md) | Role templates, briefs, results, Decisions |
 | Journeys | [design/journeys.md](design/journeys.md) | User-journey validation in VMs |
-| Target repository | [design/target-repository.md](design/target-repository.md) | The configuration and commands a target repository provides, their inputs and outputs, how they run, and what its automation must not do with the App's text |
+| Target repository | [design/target-repository.md](design/target-repository.md) | The configuration and commands a target repository provides, their inputs and outputs, how they run, what its automation must not do with the App's text, and the repository settings that confine a runner's push token |
 | Budget | [design/budget.md](design/budget.md) | Usage, pacing, caps, caching rules, measures |
 | Human interface | [design/human-interface.md](design/human-interface.md) | API, CLI, MCP server, Approvals, notifications |
 | Releases | [design/releases.md](design/releases.md) | The escalation set and its criterion, release planning, the cut, release evidence, found work and its admission, bounds on the loop, steering |
