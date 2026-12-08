@@ -1,0 +1,26 @@
+{{- if .Values.routes.webhook.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "seter-control-plane.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.routes.webhook.parentRefs }}
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.routes.webhook.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: Exact
+            value: {{ .Values.routes.webhook.path | quote }}
+      backendRefs:
+        - name: {{ .Release.Name }}
+          port: {{ .Values.ports.webhook }}
+{{- end }}

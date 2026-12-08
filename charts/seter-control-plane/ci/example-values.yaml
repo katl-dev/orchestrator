@@ -1,0 +1,26 @@
+image:
+  tag: "abcdef0123456789abcdef0123456789abcdef01"
+
+persistence:
+  existingClaim: seter-control-plane
+
+routes:
+  webhook:
+    enabled: true
+    parentRefs:
+      - name: envoy-external
+        namespace: network
+        sectionName: https
+    hostnames:
+      - webhook.example.com
+  api:
+    enabled: true
+    parentRefs:
+      - name: envoy-internal
+        namespace: network
+        sectionName: https
+    hostnames:
+      - seter.internal.example.com
+
+serviceMonitor:
+  interval: 1m

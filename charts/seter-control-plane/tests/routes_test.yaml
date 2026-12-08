@@ -1,0 +1,98 @@
+suite: Control plane routes and Service
+templates:
+  - templates/httproute.yaml
+  - templates/grpcroute.yaml
+  - templates/service.yaml
+  - templates/servicemonitor.yaml
+tests:
+  - it: enables metrics scraping by default and leaves both routes disabled
+    asserts:
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/grpcroute.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/servicemonitor.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/servicemonitor.yaml
+        equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+
+  - it: sends only POST requests at the exact webhook path to the webhook port
+    template: templates/httproute.yaml
+    values:
+      - ../ci/example-values.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.rules
+          count: 1
+      - equal:
+          path: spec.rules[0].matches
+          value:
+            - method: POST
+              path:
+                type: Exact
+                value: /webhook
+      - lengthEqual:
+          path: spec.rules[0].backendRefs
+          count: 1
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 8080
+      - equal:
+          path: spec.rules[0].backendRefs[0].name
+          value: RELEASE-NAME
+
+  - it: routes gRPC calls to the API port
+    template: templates/grpcroute.yaml
+    values:
+      - ../ci/example-values.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.rules
+          count: 1
+      - notExists:
+          path: spec.rules[0].matches
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - name: RELEASE-NAME
+              port: 50051
+
+  - it: exposes all three listeners on one Service
+    template: templates/service.yaml
+    values:
+      - ../ci/example-values.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - lengthEqual:
+          path: spec.ports
+          count: 3
+      - contains:
+          path: spec.ports
+          content:
+            name: webhook
+            port: 8080
+            targetPort: webhook
+      - contains:
+          path: spec.ports
+          content:
+            name: api
+            port: 50051
+            targetPort: api
+            appProtocol: kubernetes.io/h2c
+      - contains:
+          path: spec.ports
+          content:
+            name: metrics
+            port: 9090
+            targetPort: metrics

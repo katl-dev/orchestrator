@@ -83,11 +83,44 @@ jobs:
             "oci:$RUNNER_TEMP/control-plane-image:control-plane" "docker://$image"
           printf 'Published %s at %s\n' "$image" "$(cat "$credentials/digest")"
 
+  chart:
+    name: Control plane chart
+    needs: [image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Package the commit-tagged Helm chart
+        shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          helm package charts/seter-control-plane --version "0.0.0-${GITHUB_SHA}" --app-version "${GITHUB_SHA}" --destination "$RUNNER_TEMP/chart"
+      - name: Push the commit-tagged OCI chart
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: nix develop path:. -c bash --noprofile --norc -e -o pipefail {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          credentials=$(mktemp -d "$RUNNER_TEMP/ghcr.XXXXXX")
+          trap 'rm -rf "$credentials"' EXIT
+          printf '%s\n' "$GITHUB_TOKEN" |
+            helm registry login ghcr.io --registry-config "$credentials/config.json" --username "$GITHUB_ACTOR" --password-stdin
+          unset GITHUB_TOKEN
+
+          # Reruns push the same version tag; overwriting it with the chart of the same commit is harmless.
+          helm push "$RUNNER_TEMP/chart/seter-control-plane-0.0.0-${GITHUB_SHA}.tgz" \
+            oci://ghcr.io/katl-dev/charts --registry-config "$credentials/config.json"
+
   # The one check a ruleset requires, so adding a job never means editing it.
   result:
     name: CI
     if: always()
-    needs: [checks, image]
+    needs: [checks, image, chart]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

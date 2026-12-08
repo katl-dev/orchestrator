@@ -1,0 +1,8 @@
+apiVersion: v2
+name: seter-control-plane
+description: The seter orchestrator control plane
+type: application
+version: 0.0.0
+appVersion: "0.0.0"
+sources:
+  - https://github.com/katl-dev/orchestrator

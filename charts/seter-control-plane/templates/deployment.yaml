@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "seter-control-plane.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "seter-control-plane.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "seter-control-plane.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        {{- /* Deliberate duplication: scripts/build-control-plane-image sets the same UID and GID.
+        Sharing them would require generating the chart from the image build, while each has a check for these IDs. */}}
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seter-control-plane
+          image: {{ include "seter-control-plane.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: SETER_REPOSITORY
+              value: {{ required "repository must be a GitHub repository in owner/name form" .Values.repository | quote }}
+            - name: SETER_API_ADDR
+              value: {{ printf ":%v" .Values.ports.api | quote }}
+            - name: SETER_METRICS_ADDR
+              value: {{ printf ":%v" .Values.ports.metrics | quote }}
+            {{- /* The webhook listener in #27 reads SETER_WEBHOOK_ADDR. */}}
+            - name: SETER_WEBHOOK_ADDR
+              value: {{ printf ":%v" .Values.ports.webhook | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ required "existingSecret must name the control plane Secret" .Values.existingSecret | quote }}
+          ports:
+            - name: webhook
+              containerPort: {{ .Values.ports.webhook }}
+            - name: api
+              containerPort: {{ .Values.ports.api }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+          {{- /* The process must stay running while /readyz fails and the operator runs store init. */}}
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default .Release.Name .Values.persistence.existingClaim | quote }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -57,6 +57,7 @@ Every identity in this table is renamed before anything outside this repository 
 | Metric prefix | `katl_orchestrator_` | `seter_`, a single word as [Prometheus's naming practice](https://prometheus.io/docs/practices/naming/) asks | Proposed, for the same change, together with the gauge table in [budget.md](budget.md#exposure) and `deploy/grafana/measures.json` |
 | The development shell's description, `repo` in `kindling.example.toml`, and kindling's role instructions and README | `katl-orchestrator`, `katl-dev/orchestrator` | `seter`, `katl-dev/seter` | Proposed, for the same change. The change touches `kindling/`, so the maintainer merges it. The maintainer also updates `repo` in their own `kindling.toml` when they rename the repository |
 | Container image | None | `ghcr.io/katl-dev/seter-control-plane` | Settled |
+| Helm chart | None | `oci://ghcr.io/katl-dev/charts/seter-control-plane`, from `charts/seter-control-plane/` | Settled |
 | The runner's state and cache folders, and its root variable | `katl-runner` and `KATL_RUNNER_ROOT`, in the design only | `seter-runner` and `SETER_RUNNER_ROOT` | Settled in [runner.md](runner.md) |
 | Attempt units | `katl-attempt-<id>`, in the design only | `seter-attempt-<id>` | Settled in [runner.md](runner.md) |
 | The target configuration's path in the target repository | `.orchestrator/target.toml`, a deployment setting, in the design only | `.seter/target.toml`, fixed | Settled in [target-repository.md](target-repository.md#the-file) |
