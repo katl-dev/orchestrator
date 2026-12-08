@@ -26,7 +26,7 @@
             version = "0";
             src = pkgs.lib.cleanSource ./.;
             subPackages = [ "cmd/seter-control-plane" ];
-            vendorHash = "sha256-W3yq3v9VeIL99kpeAzBdDGNxC5wkC/iDnz0+B5EdzoE=";
+            vendorHash = "sha256-V1OE8LgYebmT0RqqZ9hze0pP0ZKOlkLfrHIONiy3DBA=";
             env = {
               CGO_ENABLED = 0;
               GOFLAGS = "-buildvcs=false";
