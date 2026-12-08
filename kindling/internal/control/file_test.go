@@ -22,8 +22,8 @@ const note = "_Opened by a test._"
 func newFiling(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	f := newFixture(t, labels...)
-	f.s.cfg.Limits.FiledDrafts = 20
-	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
+	f.s.config().Limits.FiledDrafts = 20
+	f.s.config().Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
 	f.edit(func(st *ghState) { st.Issue.ID = 7000 })
 	return f
 }
@@ -542,7 +542,7 @@ func TestReportedOnlyAfterReadBack(t *testing.T) {
 // filing opens the drafts up to it first.
 func TestBatchOverTheBound(t *testing.T) {
 	f := newFiling(t)
-	f.s.cfg.Limits.FiledDrafts = 2
+	f.s.config().Limits.FiledDrafts = 2
 	batch := []draft{leaseDraft(), tableDraft(), budgetDraft()}
 
 	if _, err := f.fileDrafts(batch...); !isRefusal(err) || len(f.state().Writes) != 0 {
@@ -683,7 +683,7 @@ func TestTriageLabelsADefect(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
-			f.s.cfg.Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
+			f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 			f.record(f.triagedDefect(tt.action, tt.defect))
 
 			f.must()
@@ -706,7 +706,7 @@ func TestDefectPriorityComesFromConfiguration(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
-			f.s.cfg.Issues.PriorityLabels = tt.priorities
+			f.s.config().Issues.PriorityLabels = tt.priorities
 			f.record(f.triagedDefect(triageTask, defectFailsCheck))
 
 			f.must()
@@ -722,7 +722,7 @@ func TestDefectPriorityComesFromConfiguration(t *testing.T) {
 // overrule a priority the maintainer set.
 func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	f := newFiling(t)
-	f.s.cfg.Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
+	f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 	d := leaseDraft()
 	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}})
 	f.record(f.triagedDefect(triageTask, defectFailsCheck))

@@ -283,8 +283,8 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 // checkDrafts refuses a batch that cannot be filed, before any write. It returns
 // the open issues the drafts name.
 func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error) {
-	if len(drafts) > s.cfg.Limits.FiledDrafts {
-		return nil, refusal(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), s.cfg.Limits.FiledDrafts))
+	if len(drafts) > s.config().Limits.FiledDrafts {
+		return nil, refusal(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), s.config().Limits.FiledDrafts))
 	}
 	external := map[int]github.Issue{}
 	read := func(what string, n int, epic bool) error {
@@ -485,11 +485,11 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	typ := ""
 	switch d.Kind {
 	case draftTask:
-		labels = append([]string{labelTask}, s.cfg.Issues.Labels...)
+		labels = append([]string{labelTask}, s.config().Issues.Labels...)
 	case draftDesign:
-		labels = []string{s.cfg.Issues.DesignLabel}
+		labels = []string{s.config().Issues.DesignLabel}
 	case draftSpike:
-		labels = []string{s.cfg.Issues.SpikeLabel}
+		labels = []string{s.config().Issues.SpikeLabel}
 	case draftEpic:
 		labels, typ = []string{labelEpic}, typeEpic
 	}
@@ -498,8 +498,8 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	if d.Defect == defectMerged || d.Defect == defectFailsCheck {
 		labels = append(labels, labelBug)
 	}
-	if d.Defect == defectFailsCheck && len(s.cfg.Issues.PriorityLabels) > 0 {
-		labels = append(labels, s.cfg.Issues.PriorityLabels[0])
+	if d.Defect == defectFailsCheck && len(s.config().Issues.PriorityLabels) > 0 {
+		labels = append(labels, s.config().Issues.PriorityLabels[0])
 	}
 	if d.KindlingChange {
 		labels = append(labels, labelP0)

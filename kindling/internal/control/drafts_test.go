@@ -83,8 +83,8 @@ func designResult(t *testing.T, drafts ...draft) string {
 func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
 	t.Helper()
 	f := newFiling(t, "kind/design")
-	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
-	f.s.cfg.Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
 	h := &designerHarness{dir: t.TempDir(), results: results}
 	f.fakeDelivery(h)
 	return f, h
@@ -279,7 +279,7 @@ func TestUnfileableDraftsGoBackToTheDesigner(t *testing.T) {
 			bad := leaseDraft()
 			bad.BlockedBy = []int{30}
 			f, h := newDesign(t, designResult(t, bad))
-			f.s.cfg.Limits.Rounds = tt.rounds
+			f.s.config().Limits.Rounds = tt.rounds
 			f.add(github.Issue{Number: 30, Title: "Already done", State: "closed"})
 
 			if err := f.runAuthor(); err != nil {

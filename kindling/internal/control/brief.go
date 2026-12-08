@@ -195,7 +195,7 @@ the default branch is in /launch/diff.patch.
 			fmt.Fprintf(&b, "- Changed risk path %q\n", path)
 		}
 		if o.risk.label {
-			fmt.Fprintf(&b, "- The issue or pull request carries the %q label\n", s.cfg.Risk.Label)
+			fmt.Fprintf(&b, "- The issue or pull request carries the %q label\n", s.config().Risk.Label)
 		}
 		if len(o.risk.categories) > 0 {
 			for _, mark := range o.plan.Risk {

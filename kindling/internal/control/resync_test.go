@@ -93,7 +93,7 @@ func TestResyncSpellsOutDependencyCycle(t *testing.T) {
 // and reviews do not move the issue, and every issue at the sweep.
 func TestResyncReconcilesOnlyWhatChanged(t *testing.T) {
 	f := priorityFixture(t, labelTask)
-	f.s.cfg.Slots = 0 // reconcile only asks for a slot
+	f.s.config().Slots = 0 // reconcile only asks for a slot
 	base := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
 	f.edit(func(st *ghState) { st.Issue.UpdatedAt = base })
 	f.add(github.Issue{Number: 11, Labels: []github.Label{{Name: labelTask}}, UpdatedAt: base})

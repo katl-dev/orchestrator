@@ -10,6 +10,7 @@
 //	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
+//	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,6 +54,8 @@ func main() {
 		err = status(*configPath, *verbose)
 	case "resync":
 		err = resync(*configPath)
+	case "reload":
+		err = reload(*configPath)
 	default:
 		usage()
 	}
@@ -62,7 +66,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync|reload [-v] [-config kindling.toml]")
 	os.Exit(2)
 }
 
@@ -152,18 +156,29 @@ func status(configPath string, verbose bool) error {
 }
 
 func resync(configPath string) error {
+	return post(configPath, "resync", http.StatusAccepted)
+}
+
+// reload has the running kindling read the file it was started with, which
+// need not be configPath; configPath only finds its socket.
+func reload(configPath string) error {
+	return post(configPath, "reload", http.StatusNoContent)
+}
+
+// post asks the running kindling for action and reports the error it answers.
+func post(configPath, action string, want int) error {
 	c, err := client(configPath)
 	if err != nil {
 		return err
 	}
-	resp, err := c.Post("http://kindling/resync", "", nil)
+	resp, err := c.Post("http://kindling/"+action, "", nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("resync: %s", resp.Status)
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != want {
+		return fmt.Errorf("%s: %s: %s", action, resp.Status, strings.TrimSpace(string(body)))
 	}
 	return nil
 }

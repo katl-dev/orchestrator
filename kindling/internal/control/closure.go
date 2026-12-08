@@ -153,7 +153,7 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	}
 
 	role := config.RoleDesigner
-	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
+	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles)
 	attempt := Attempt{
 		Role: role, Profile: profile, Started: time.Now(), EnvID: env.ID, ClosureFor: decision.Started,
 	}

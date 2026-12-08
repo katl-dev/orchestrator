@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	shared "github.com/katl-dev/orchestrator/agent"
@@ -33,7 +34,7 @@ type Kindling struct {
 	// review and recheck are the jobs that judge a head, run with the profile
 	// reconcile chose. They are fields so that tests can observe that choice.
 	review, recheck func(ctx context.Context, o observed, profile string) error
-	cfg             *config.Config
+	cfg             *atomic.Pointer[config.Config] // replaced by Reload; read through config
 	gh              *github.Client
 	store           *issueStore
 	ws              *workspace
@@ -145,7 +146,7 @@ type IssueState struct {
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
 	s := &Kindling{
-		cfg:          cfg,
+		cfg:          holding(cfg),
 		gh:           gh,
 		store:        newIssueStore(cfg.StateDir),
 		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo},
@@ -162,6 +163,50 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
 	return s
+}
+
+func holding(cfg *config.Config) *atomic.Pointer[config.Config] {
+	p := &atomic.Pointer[config.Config]{}
+	p.Store(cfg)
+	return p
+}
+
+// config returns the configuration in force. A job that reads it more than
+// once may see a reload between the reads, so one decision can combine two
+// versions of the file; every version is valid on its own.
+func (s *Kindling) config() *config.Config {
+	return s.cfg.Load()
+}
+
+// Reload replaces the configuration with what its file now says. The next
+// decision of every loop and job reads it; a running harness attempt keeps the
+// profile, instructions and timeout it started with. The repository, the state
+// directory and the harnesses were fixed when kindling started, so a file that
+// changes them is refused and the configuration in force stays.
+func (s *Kindling) Reload() error {
+	cur := s.config()
+	next, err := config.Load(cur.Path, agent.Known())
+	if err != nil {
+		return err
+	}
+	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || !maps.Equal(next.Harnesses, cur.Harnesses) {
+		return errors.New("repo, state_dir and harnesses change only with a restart")
+	}
+	for _, h := range next.UsedHarnesses() {
+		if s.harnesses[h] == nil {
+			return fmt.Errorf("harness %s is not running; using it needs a restart", h)
+		}
+	}
+
+	s.mu.Lock()
+	s.cfg.Store(next)
+	// Labels, limits and roles may have changed what is selected and what
+	// each ready issue's next step is, so the next resync looks at all of them.
+	s.swept = time.Time{}
+	s.grantLocked() // slots may have grown
+	s.mu.Unlock()
+	s.log.Info("configuration reloaded", "file", cur.Path)
+	return nil
 }
 
 // SocketPath returns where kindling for stateDir serves its API. A Unix socket
@@ -198,11 +243,11 @@ func (s *Kindling) Drain() {
 
 // openStore holds the process lock from recovery until the caller closes it.
 func (s *Kindling) openStore() (*os.File, []int, error) {
-	lock, err := lockState(s.cfg.StateDir)
+	lock, err := lockState(s.config().StateDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	created, err := s.store.create(s.cfg.Repo)
+	created, err := s.store.create(s.config().Repo)
 	if err != nil {
 		_ = lock.Close()
 		return nil, nil, err
@@ -210,7 +255,7 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	if created {
 		s.log.Info("created an empty store", "path", s.store.dir)
 	}
-	pending, err := s.store.open(s.cfg.Repo)
+	pending, err := s.store.open(s.config().Repo)
 	if err != nil {
 		_ = lock.Close()
 		return nil, nil, err
@@ -229,7 +274,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
-	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "cache"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.config().StateDir, "cache"), 0o755); err != nil {
 		return err
 	}
 
@@ -237,7 +282,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	s.publishInterruptedLedgers(ctx, pending)
-	s.authors = s.cfg.Issues.Authors
+	s.authors = s.config().Issues.Authors
 	if len(s.authors) == 0 {
 		s.authors = []string{s.self}
 	}
@@ -247,7 +292,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	s.log.Info("kindling started", "repo", s.cfg.Repo, "as", s.self, "labels", s.cfg.Issues.Labels, "slots", s.cfg.Slots)
+	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.self, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
 
 	srv, err := s.serve()
 	if err != nil {
@@ -311,7 +356,7 @@ func (s *Kindling) finish(ctx context.Context) error {
 }
 
 func (s *Kindling) resyncLoop(ctx context.Context) {
-	t := time.NewTicker(s.cfg.PollInterval.Duration)
+	t := time.NewTicker(s.config().PollInterval.Duration)
 	defer t.Stop()
 	for {
 		// Before the resync, so that the issue it files is queued by it.
@@ -324,6 +369,7 @@ func (s *Kindling) resyncLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		t.Reset(s.config().PollInterval.Duration)
 	}
 }
 
@@ -424,7 +470,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		i := chosen[k]
 		for _, n := range blockedBy[i.Number] {
 			b := lineages[n].issue
-			if b.HasLabel(s.cfg.Issues.DesignLabel) || b.SubIssues.Total > 0 {
+			if b.HasLabel(s.config().Issues.DesignLabel) || b.SubIssues.Total > 0 {
 				pick(b)
 			}
 		}
@@ -485,7 +531,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || i.HasLabel(labelActionNeeded) ||
-			(i.HasLabel(s.cfg.Issues.DesignLabel) && len(blockersOf[n]) > 0)
+			(i.HasLabel(s.config().Issues.DesignLabel) && len(blockersOf[n]) > 0)
 	})
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
@@ -718,10 +764,10 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 
 // selectsIndependently applies the configured labels to ordinary work.
 func (s *Kindling) selectsIndependently(i github.Issue) bool {
-	if i.HasLabel(s.cfg.Issues.DesignLabel) {
+	if i.HasLabel(s.config().Issues.DesignLabel) {
 		return explicitPriority(i) != unprioritised
 	}
-	return !slices.ContainsFunc(s.cfg.Issues.Labels, func(l string) bool { return !i.HasLabel(l) })
+	return !slices.ContainsFunc(s.config().Issues.Labels, func(l string) bool { return !i.HasLabel(l) })
 }
 
 // selects applies admission to both ordinary work and selection exceptions.
@@ -807,7 +853,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	act := derive(o, s.cfg.Limits)
+	act := derive(o, s.config().Limits)
 	if o.design() && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck:
@@ -911,7 +957,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 // independentProfile picks the profile of a role that judges the pull request's
 // head and must differ in family from whoever wrote it.
 func (s *Kindling) independentProfile(o observed, role, previous string) (string, error) {
-	return shared.SelectIndependent(s.cfg.Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
+	return shared.SelectIndependent(s.config().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
 }
 
 // refuse hands over an issue whose head role may not judge. A repeat is
@@ -944,7 +990,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		return nil
 	}
 	if slot {
-		if s.held >= s.cfg.Slots || s.claimPrecedesLocked(n) {
+		if s.held >= s.config().Slots || s.claimPrecedesLocked(n) {
 			already := s.waiting[n]
 			s.waiting[n] = true
 			s.grantLocked()
@@ -1143,7 +1189,7 @@ func (s *Kindling) claimPrecedesLocked(n int) bool {
 // has actually requested a slot can interrupt a holder. The queue's rank
 // comparisons acquire rankMu, so the lock order is mu, queue, rankMu.
 func (s *Kindling) grantLocked() {
-	for s.held < s.cfg.Slots {
+	for s.held < s.config().Slots {
 		best := -1
 		for i, c := range s.claims {
 			if c.ctx.Err() == nil && (best == -1 || s.before(c.n, s.claims[best].n)) {
@@ -1165,7 +1211,7 @@ func (s *Kindling) grantLocked() {
 		close(c.granted)
 	}
 
-	needed := s.held - s.cfg.Slots
+	needed := s.held - s.config().Slots
 	if !s.draining {
 		for n := range s.waiting {
 			if s.rank(n).priority == p0 {
@@ -1223,7 +1269,7 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer}
-	if o.issue.HasLabel(s.cfg.Issues.DesignLabel) {
+	if o.issue.HasLabel(s.config().Issues.DesignLabel) {
 		o.author = config.RoleDesigner
 	}
 	var err error
@@ -1301,18 +1347,18 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		}
 		base := "origin/" + s.defaultBranch
 		// Without paths, git diff would list every changed file.
-		if len(s.cfg.Self.Paths) > 0 {
-			if o.own, err = s.ws.changes(ctx, base, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
+		if len(s.config().Self.Paths) > 0 {
+			if o.own, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
 				return o, err
 			}
 		}
 		if !o.design() {
-			if len(s.cfg.Risk.Paths) > 0 {
-				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.cfg.Risk.Paths); err != nil {
+			if len(s.config().Risk.Paths) > 0 {
+				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
 			}
-			if label := s.cfg.Risk.Label; label != "" {
+			if label := s.config().Risk.Label; label != "" {
 				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
 			}
 			if o.planInForce() {
@@ -1473,7 +1519,7 @@ To accept it, squash-merge it:
 
     gh pr merge %d --repo %s --squash
 
-%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.`, approval, strings.Join(paths, ", "), o.pr.Number, s.cfg.Repo, merge)
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.`, approval, strings.Join(paths, ", "), o.pr.Number, s.config().Repo, merge)
 	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
 	return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) {
 		d.editPR(o.pr.Number, func(p *pullRequestRecords) {
@@ -1628,7 +1674,7 @@ type Status struct {
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	st := Status{Repo: s.config().Repo, Slots: s.config().Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.stalled(len(s.running))
 	st.DeadEnds = slices.Clone(s.stalls.deadEnds)
@@ -1665,7 +1711,7 @@ func (s *Kindling) snapshot() Status {
 
 // serve answers the API on a Unix socket that only kindling's user can reach.
 func (s *Kindling) serve() (*http.Server, error) {
-	path := SocketPath(s.cfg.StateDir)
+	path := SocketPath(s.config().StateDir)
 	// The flock in Run proves no other kindling owns this socket.
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -1689,6 +1735,14 @@ func (s *Kindling) serve() (*http.Server, error) {
 		s.mu.Unlock()
 		go s.resync(context.WithoutCancel(r.Context()))
 		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Reload(); err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		go s.resync(context.WithoutCancel(r.Context()))
+		w.WriteHeader(http.StatusNoContent)
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

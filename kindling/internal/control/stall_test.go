@@ -23,10 +23,10 @@ func stallIssue(n int, labels ...string) github.Issue {
 func TestStallsClassifiesDeadEnds(t *testing.T) {
 	s := &Kindling{
 		authors: []string{"me"},
-		cfg: &config.Config{Issues: config.Issues{
+		cfg: holding(&config.Config{Issues: config.Issues{
 			Exclude: []string{"kindling/skip"}, Labels: []string{labelTask},
 			DesignKind: "kind/design", DesignLabel: "kindling/design", SpikeLabel: "kind/spike",
-		}},
+		}}),
 	}
 	root, worked := stallIssue(30, labelTask), stallIssue(25, labelTask)
 	otherRoot := stallIssue(31, labelTask)
@@ -63,7 +63,7 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	s := &Kindling{
 		authors: []string{"me"},
-		cfg:     &config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}},
+		cfg:     holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}),
 	}
 	root, prIssue, jobIssue := stallIssue(30, labelTask), stallIssue(25, labelTask), stallIssue(20, "kindling/skip")
 	b := stallIssue(13, "kindling/skip")
@@ -101,7 +101,7 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 
 // Reject scoping identity to the issue number or dropping external blockers.
 func TestStallsReportsExternalBlockerWithLocalNumber(t *testing.T) {
-	s := &Kindling{authors: []string{"me"}, cfg: &config.Config{}}
+	s := &Kindling{authors: []string{"me"}, cfg: holding(&config.Config{})}
 	local := stallIssue(25)
 	external := local
 	external.ID = 999

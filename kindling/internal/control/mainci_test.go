@@ -34,7 +34,7 @@ func (f *fixture) watch() {
 
 func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	f := newFiling(t)
-	f.s.cfg.Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
+	f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 	f.edit(func(st *ghState) { st.MainLog = "setup\nerror: GOFLAGS overlaps\n```\nclosing fence\n" })
 	f.head(redHead,
 		github.Job{Name: "Checks", Status: "completed", Conclusion: "success"},
@@ -111,7 +111,7 @@ func TestDefaultBranchThatIsNotRedFilesNothing(t *testing.T) {
 	for name, jobs := range tests {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
-			f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}}
+			f.s.config().Issues = config.Issues{Labels: []string{"kindling"}}
 			f.head(redHead, jobs...)
 			f.watch()
 			if got := f.created(); len(got) != 0 {

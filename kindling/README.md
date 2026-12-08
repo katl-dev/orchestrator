@@ -56,7 +56,10 @@ stdout, and every issue it observes too with `kindling run -v`. While it runs:
 kindling status -config kindling/kindling.toml      # running jobs, started issues and dependency stalls
 kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
 kindling resync -config kindling/kindling.toml   # look at GitHub now
+kindling reload -config kindling/kindling.toml   # read the configuration and role instructions again
 ```
+
+`reload` makes the running kindling read the file it was started with, along with the role instructions it names, without draining. The next decision uses the new settings, and a running attempt finishes with its profile, instructions and timeout. A file that does not load, or that changes `repo`, `state_dir` or `harnesses` or puts a role on a harness kindling did not start with, is refused with the reason. The settings in force stay, and those changes need a restart. A reload is followed by a resync of every ready issue.
 
 Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or sub-issues, or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
 
