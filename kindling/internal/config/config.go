@@ -162,6 +162,10 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
+	// A misspelt key would otherwise leave its setting at the default unseen.
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
+	}
 	c.StateDir = expandHome(c.StateDir)
 	if c.Self.MaintainerMerges && !slices.Contains(c.Self.Paths, selfPath) {
 		c.Self.Paths = append(c.Self.Paths, selfPath)

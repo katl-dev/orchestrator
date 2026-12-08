@@ -195,6 +195,11 @@ func TestSelfPaths(t *testing.T) {
 		t.Errorf("maintainer_merges = false: self = %+v", c.Self)
 	}
 
+	// A misspelling must not leave maintainer_merges at its default.
+	if _, err := load("maintainer_merge = false"); err == nil || !strings.Contains(err.Error(), "self.maintainer_merge") {
+		t.Errorf("a misspelt key loaded with %v, want it named as unknown", err)
+	}
+
 	for _, self := range []string{`paths = [":(exclude)kindling"]`, `paths = [""]`, "maintainer_merges = false\npaths = [\"kindling/\"]"} {
 		if _, err := load(self); err == nil {
 			t.Errorf("%q accepted", self)
