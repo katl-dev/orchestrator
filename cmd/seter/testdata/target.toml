@@ -1,0 +1,5 @@
+[intake]
+kinds = ["bug", "flaky-test", "enhancement", "documentation", "dev-experience", "question", "test-design"]
+bug_kinds = ["bug", "flaky-test"]
+required_section = "Acceptance criteria"
+area_prefix = "area: "

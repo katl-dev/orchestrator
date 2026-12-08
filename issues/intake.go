@@ -1,0 +1,308 @@
+package issues
+
+import (
+	"cmp"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type Choice string
+
+const (
+	ChoiceDuplicate  Choice = "duplicate"
+	ChoiceDistinct   Choice = "distinct"
+	ChoiceRecurrence Choice = "recurrence"
+	ChoiceUnrelated  Choice = "unrelated"
+)
+
+type Issue struct {
+	Text
+	Number int   `json:"number"`
+	Closed bool  `json:"closed"`
+	Bug    bool  `json:"bug"`    // Its kind counts as a bug.
+	For    int   `json:"for"`    // The source issue from the origin marker, or zero.
+	Parent int   `json:"parent"` // Zero for no parent.
+	Audits []int `json:"audits"` // The bugs an audit covers.
+}
+
+type Config struct {
+	Kinds           []string `toml:"kinds" json:"kinds"`
+	BugKinds        []string `toml:"bug_kinds" json:"bug_kinds"`
+	RequiredSection string   `toml:"required_section" json:"required_section"`
+	MatchFloor      float64  `toml:"match_floor" json:"match_floor"`
+	StrongFloor     float64  `toml:"strong_floor" json:"strong_floor"`
+}
+
+type Draft struct {
+	Text
+	Kind   string `json:"kind"`
+	For    int    `json:"for"`
+	Parent int    `json:"parent"`
+}
+
+type Decision struct {
+	Number int    `json:"issue"`
+	Choice Choice `json:"choice"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type Audit struct {
+	Number  int   `json:"number"`  // Zero opens a new audit.
+	Earlier []int `json:"earlier"` // At least two earlier bugs, in ascending order.
+}
+
+type Outcome struct {
+	File    bool       `json:"file"`
+	Use     int        `json:"use"`
+	Refused string     `json:"refused"`
+	Pending []Match    `json:"pending"`
+	Reasons []Decision `json:"reasons"` // Non-duplicate decisions, strongest match first.
+	Audit   *Audit     `json:"audit"`
+}
+
+// Intake evaluates drafts against a snapshot of the target's issues.
+type Intake struct {
+	cfg    Config
+	issues map[int]Issue
+	scorer *Scorer
+}
+
+// NewIntake indexes the snapshot and builds the scorer's corpus.
+// Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
+func NewIntake(cfg Config, corpus []Issue) *Intake {
+	cfg.MatchFloor = cmp.Or(cfg.MatchFloor, MatchFloor)
+	cfg.StrongFloor = cmp.Or(cfg.StrongFloor, StrongFloor)
+	cfg.Kinds = slices.Clone(cfg.Kinds)
+	cfg.BugKinds = slices.Clone(cfg.BugKinds)
+
+	index := make(map[int]Issue, len(corpus))
+	texts := make(map[int]Text, len(corpus))
+	for _, issue := range corpus {
+		issue.Audits = slices.Clone(issue.Audits)
+		index[issue.Number] = issue
+		if !issue.Closed || (issue.Bug && len(issue.Audits) == 0) || issue.For != 0 {
+			texts[issue.Number] = issue.Text
+		}
+	}
+	return &Intake{cfg: cfg, issues: index, scorer: NewScorer(texts)}
+}
+
+// Rank reports matches at the match floor or above, including identical text.
+// A nonpositive limit reports every match at that floor.
+func (in *Intake) Rank(t Text, limit int) []Match {
+	var ranked []Match
+	for _, match := range in.scorer.Rank(t, -1) {
+		if match.strongAt(in.cfg.MatchFloor) {
+			ranked = append(ranked, match)
+			if len(ranked) == limit {
+				break
+			}
+		}
+	}
+	return ranked
+}
+
+func (in *Intake) strongMatches(d Draft, ranked []Match) []Match {
+	var strong []Match
+	for _, match := range ranked {
+		if match.strongAt(in.cfg.StrongFloor) && !issueFamily(d.Parent, in.issues[match.Number]) {
+			strong = append(strong, match)
+		}
+	}
+	return strong
+}
+
+// Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
+func issueFamily(parent int, target Issue) bool {
+	return parent != 0 && (parent == target.Number || parent == target.Parent)
+}
+
+// Decide validates decisions and returns the draft's filing outcome.
+// The strong-match loop is copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
+func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
+	if !slices.Contains(in.cfg.Kinds, d.Kind) {
+		return Outcome{Refused: fmt.Sprintf("unknown issue kind %q", d.Kind)}, nil
+	}
+	if !hasSection(d.Body, in.cfg.RequiredSection) {
+		return Outcome{Refused: fmt.Sprintf("draft needs a nonempty %q section", in.cfg.RequiredSection)}, nil
+	}
+
+	ranked := in.scorer.Rank(d.Text, -1)
+	strong := in.strongMatches(d, ranked)
+	for _, match := range strong {
+		target := in.issues[match.Number]
+		if d.For != 0 && target.Closed && target.For == d.For {
+			return Outcome{Refused: fmt.Sprintf("draft strongly matches closed issue #%d already filed for #%d", target.Number, d.For)}, nil
+		}
+	}
+
+	isBug := slices.Contains(in.cfg.BugKinds, d.Kind)
+	byNumber, err := in.validateDecisions(decisions, strong, isBug)
+	if err != nil {
+		return Outcome{}, err
+	}
+
+	// Identical open text stands for the draft even within its family.
+	for _, match := range ranked {
+		if !match.Identical {
+			break
+		}
+		if !in.issues[match.Number].Closed {
+			return Outcome{Use: match.Number}, nil
+		}
+	}
+
+	var pending []Match
+	var reasons []Decision
+	var earlier []int
+	for _, match := range strong {
+		target := in.issues[match.Number]
+		decision, ok := byNumber[match.Number]
+		if !ok {
+			if !target.Closed || (isBug && target.Bug) {
+				pending = append(pending, match)
+			}
+			continue
+		}
+		if decision.Choice == ChoiceDuplicate {
+			return Outcome{Use: match.Number}, nil
+		}
+		reasons = append(reasons, decision)
+		if decision.Choice == ChoiceRecurrence {
+			earlier = append(earlier, decision.Number)
+		}
+	}
+	if len(pending) > 0 {
+		return Outcome{Pending: pending}, nil
+	}
+
+	var audit *Audit
+	if len(earlier) >= 2 {
+		number, err := in.findAudit(earlier)
+		if err != nil {
+			return Outcome{Refused: err.Error()}, nil
+		}
+		slices.Sort(earlier)
+		audit = &Audit{Number: number, Earlier: earlier}
+	}
+	return Outcome{File: true, Reasons: reasons, Audit: audit}, nil
+}
+
+func (in *Intake) validateDecisions(decisions []Decision, strong []Match, isBug bool) (map[int]Decision, error) {
+	byNumber := make(map[int]Decision, len(decisions))
+	for _, decision := range decisions {
+		number := decision.Number
+		if !slices.ContainsFunc(strong, func(match Match) bool { return match.Number == number }) {
+			return nil, fmt.Errorf("decision for issue #%d must name a strong match outside the draft's family", number)
+		}
+		if _, exists := byNumber[number]; exists {
+			return nil, fmt.Errorf("issue #%d has more than one decision", number)
+		}
+
+		target := in.issues[number]
+		switch decision.Choice {
+		case ChoiceDuplicate, ChoiceDistinct:
+			if target.Closed {
+				return nil, fmt.Errorf("decision %q for issue #%d requires an open issue", decision.Choice, number)
+			}
+			if decision.Choice == ChoiceDistinct && isBug && target.Bug {
+				return nil, fmt.Errorf("decision for bug #%d must be duplicate, recurrence or unrelated", number)
+			}
+		case ChoiceRecurrence, ChoiceUnrelated:
+			if !isBug || !target.Bug {
+				return nil, fmt.Errorf("decision %q for issue #%d requires both issues to be bugs", decision.Choice, number)
+			}
+		default:
+			return nil, fmt.Errorf("unknown decision %q for issue #%d", decision.Choice, number)
+		}
+		if (decision.Choice == ChoiceDistinct || decision.Choice == ChoiceUnrelated) && strings.TrimSpace(decision.Reason) == "" {
+			return nil, fmt.Errorf("decision %q for issue #%d requires a reason", decision.Choice, number)
+		}
+		byNumber[number] = decision
+	}
+	return byNumber, nil
+}
+
+// Default uses the strongest open match, or classifies the closed bug matches
+// as recurrences when there is no strong open match.
+//
+// Deliberate duplication: Duplicate is kindling's ask-no-model default and
+// prefers a near match at the fixed floor. Join them if kindling's measures
+// call for moving filing onto Intake.
+func (in *Intake) Default(d Draft) []Decision {
+	isBug := slices.Contains(in.cfg.BugKinds, d.Kind)
+	var recurrences []Decision
+	for _, match := range in.strongMatches(d, in.scorer.Rank(d.Text, -1)) {
+		target := in.issues[match.Number]
+		if !target.Closed {
+			return []Decision{{Number: target.Number, Choice: ChoiceDuplicate}}
+		}
+		if isBug && target.Bug {
+			recurrences = append(recurrences, Decision{Number: target.Number, Choice: ChoiceRecurrence})
+		}
+	}
+	return recurrences
+}
+
+// Copied from katl-dev/katl cmd/katl-queue/issuereport.go at bd9e9acf.
+func (in *Intake) findAudit(earlier []int) (int, error) {
+	var found []int
+	for number, audit := range in.issues {
+		// A single audited bug identifies the audit for the whole recurrence.
+		if slices.ContainsFunc(earlier, func(bug int) bool { return slices.Contains(audit.Audits, bug) }) {
+			found = append(found, number)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return 0, nil
+	case 1:
+		if in.issues[found[0]].Closed {
+			return 0, fmt.Errorf("recurrence audit #%d is closed; reopen it", found[0])
+		}
+		return found[0], nil
+	default:
+		slices.Sort(found)
+		refs := make([]string, 0, len(found))
+		for _, number := range found {
+			refs = append(refs, fmt.Sprintf("#%d", number))
+		}
+		return 0, fmt.Errorf("multiple audits already cover the failure class (%s); reconcile them", strings.Join(refs, ", "))
+	}
+}
+
+var issueHeading = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
+
+// Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
+func hasSection(body, name string) bool {
+	marker := "**" + name + ":**"
+	var fence string
+	inSection := false
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
+			continue
+		}
+		if heading := issueHeading.FindStringSubmatch(line); heading != nil {
+			inSection = strings.EqualFold(strings.Trim(heading[1], " #"), name)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, marker); ok {
+			inSection = true
+			line = rest
+		}
+		if inSection && len(strings.Trim(line, "-*+0123456789.) ")) > 0 {
+			return true
+		}
+	}
+	return false
+}

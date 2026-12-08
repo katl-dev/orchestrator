@@ -1,0 +1,6 @@
+{
+  "decisions": [
+    {"issue": 805, "choice": "distinct", "reason": "Capture the last lookup result in addition to reporting the elapsed timeout."},
+    {"issue": 862, "choice": "distinct", "reason": "Cover the guest carrier-loss case in the acceptance criteria."}
+  ]
+}
