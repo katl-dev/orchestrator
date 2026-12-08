@@ -216,12 +216,12 @@ type agentTurn struct {
 	text, resume, freshBrief string
 }
 
-// runAgent keeps an interrupted launch within the same logical round. A
-// killed stream may report usage, but its session is unsafe to resume.
-func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
+// runAgent retries a launch interrupted for a slot in the same logical round.
+// The retry keeps the recorded spend and starts a fresh session. A killed
+// stream may report usage, but its session is unsafe to resume.
+func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
-	var total Attempt
 	fresh := turn.freshBrief
 	if fresh == "" {
 		fresh = turn.text
@@ -230,10 +230,8 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 		if err := s.beginTurn(ctx, n, nil); err != nil {
 			return agentRun{}, err
 		}
-		run, err := s.runAgentTurn(ctx, n, role, profile, env, work, turn.text, turn.resume, baseline, files, readOnlySchema...)
-		total.addRun(run)
+		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn.text, turn.resume, baseline, files, readOnlySchema...)
 		if !errors.Is(err, errSlotInterrupted) {
-			run.usage, run.cost, run.other = total.Usage, total.Cost, total.OtherModels
 			return run, err
 		}
 		turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
@@ -243,9 +241,10 @@ func (s *Kindling) runAgent(ctx context.Context, n int, role, profile string, en
 
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
-func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string, env sandbox.Env, work string,
+func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	brief, resume string, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
+	role, profile := rec.Role, rec.Profile
 	p, model := s.cfg.Profile(profile)
 	h := s.harnesses[p.Harness]
 	dir := s.ws.issueDir(n)
@@ -320,11 +319,26 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string
 	cmd.Stdin = bytes.NewReader(l.Stdin)
 	cmd.Stdout = stream
 	cmd.Stderr = &stderr
+	if err := ctx.Err(); err != nil {
+		s.endTurn(n)
+		return agentRun{}, err
+	}
+	rec.EnvID = env.ID
+	// A replacement can reach disk before reporting a sync error. The job
+	// owns this identity even if that write returns an error.
+	s.noteAttempt(n, rec)
+	if err := s.store.saveRunning(n, *rec); err != nil {
+		s.endTurn(n)
+		s.noteAttempt(n, nil)
+		s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
+		return agentRun{}, err
+	}
 	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
-	s.noteAttempt(n, role, profile)
 	runErr := cmd.Run()
 	s.endTurn(n)
-	s.noteAttempt(n, "", "")
+	cause := context.Cause(runCtx)
+	cancel()
+	s.noteAttempt(n, nil)
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
 	run := agentRun{resume: resume}
@@ -363,18 +377,23 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, role, profile string
 		run.sessionUsage = append(run.sessionUsage, cumulative[model])
 	}
 
+	rec.addRun(run)
+	if err := s.store.saveRunning(n, *rec); err != nil {
+		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", err)
+		return run, err
+	}
 	completed := ended && !failed && json.Valid(run.result)
 	switch {
 	case ctx.Err() != nil:
 		return run, ctx.Err()
-	case errors.Is(context.Cause(runCtx), errSlotInterrupted):
+	case errors.Is(cause, errSlotInterrupted):
 		if !completed {
 			return run, errSlotInterrupted
 		}
+	case errors.Is(cause, context.DeadlineExceeded):
+		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.cfg.Limits.AttemptTimeout.String()
 	case decodeErr != nil:
 		return run, decodeErr
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.cfg.Limits.AttemptTimeout.String()
 	case !completed:
 		run.outcome = outcomeFailed
 		run.detail = message
@@ -460,7 +479,7 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
 	max     int
-	attempt func(agentTurn) (agentRun, error)
+	attempt func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	validate  func(implementerResult) (string, error)
@@ -481,16 +500,15 @@ type roundsResult struct {
 	report string // the last failing check report
 }
 
-func (r rounds) run(brief, resume string) (roundsResult, error) {
-	var res roundsResult
+func (r rounds) run(rec Attempt, brief, resume string) (roundsResult, error) {
+	res := roundsResult{record: rec}
 	var prevReport string
 	turn := agentTurn{text: brief, resume: resume}
 	for res.record.Rounds = 1; ; res.record.Rounds++ {
-		run, err := r.attempt(turn)
+		run, err := r.attempt(&res.record, turn)
 		if err != nil {
 			return res, err
 		}
-		res.record.addRun(run)
 		if run.outcome != "" {
 			res.record.Outcome, res.record.Detail = run.outcome, run.detail
 			return res, nil
@@ -665,7 +683,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		var rec Attempt
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, env, work, brief, files, func() (bool, string, error) {
+			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, from, env, work, brief, files, func() (bool, string, error) {
 				markers, err := conflictMarkers(work, conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
@@ -674,7 +692,6 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			})
 			return err
 		})
-		rec.From = from
 		if err == nil && rec.Outcome == outcomeDone {
 			if rec.Head, err = s.ws.commit(ctx, work, message); err == nil && rec.Head == "" {
 				rec.Outcome, rec.Detail = outcomeFailed, "resolved without changing any file"
@@ -727,7 +744,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		var rec Attempt
 		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, env, work, fixBrief, nil, func() (bool, string, error) {
+			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, fixBrief, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
 				after, err := s.ws.worktreeTree(ctx, work)
@@ -739,7 +756,6 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			})
 			return err
 		})
-		rec.From = rebased
 		if err == nil && rec.Outcome != outcomeDone {
 			err = s.ws.discard(ctx, work)
 		}
@@ -785,16 +801,16 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 // mechanical runs a cheap role once on work and then check, and returns its
 // ledger entry, with outcome done only when check passed. A question from it is
 // never for the maintainer: it means the work needs the implementer.
-func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env sandbox.Env, work, brief string,
+func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string, env sandbox.Env, work, brief string,
 	files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
 	n := o.issue.Number
 	profile := escalate(o.ledger, role, s.cfg.Roles[role].Profiles)
-	started := time.Now()
+	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now()}
 	r := rounds{
 		max: 1,
-		attempt: func(turn agentTurn) (agentRun, error) {
-			return s.runAgent(ctx, n, role, profile, env, work, turn, nil, files)
+		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+			return s.runAgent(ctx, n, rec, env, work, turn, nil, files)
 		},
 		check: check,
 	}
@@ -807,9 +823,8 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role string, env 
 			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.cfg.Limits.AuthorFollowUps, o.followUps)
 		}
 	}
-	res, err := r.run(brief, "")
-	rec := res.record
-	rec.Role, rec.Profile, rec.EnvID, rec.Started = role, profile, env.ID, started
+	res, err := r.run(rec, brief, "")
+	rec = res.record
 	if rec.Outcome == outcomeBlocked {
 		rec.Outcome = outcomeNotMechanical
 	}
@@ -960,14 +975,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
-	var fixes []Attempt
 	var fixerFailure string
 	baseline := o.ledger.sessionBaseline(d.resume)
 	p, _ := s.cfg.Profile(d.profile)
 	r := rounds{
 		max: s.cfg.Limits.Rounds,
-		attempt: func(turn agentTurn) (agentRun, error) {
-			run, err := s.runAgent(ctx, n, o.authorRole(), d.profile, env, d.work, turn, baseline, d.files)
+		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
 			return run, err
 		},
@@ -994,13 +1008,16 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if err != nil {
 				return false, "", err
 			}
-			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, env, d.work, brief, nil, func() (bool, string, error) {
+			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, brief, nil, func() (bool, string, error) {
 				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 					return false, report, err
 				}
 				return s.checkWork(ctx, n, env, d.work, d.conflicted)
 			})
-			fixes = append(fixes, rec)
+			// The embedded fixer has finished even if the designer is interrupted later.
+			if err == nil || ctx.Err() == nil {
+				err = errors.Join(err, s.appendAttempt(ctx, n, rec))
+			}
 			if err == nil && rec.Outcome != outcomeDone {
 				fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
 			}
@@ -1016,11 +1033,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	r.validate = func(res implementerResult) (string, error) {
 		return s.checkResultDrafts(ctx, n, o.authorRole(), res.Drafts, limit, nil)
 	}
-	res, err := r.run(first, d.resume)
-
+	res, err := r.run(Attempt{
+		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(),
+	}, first, d.resume)
 	rec := res.record
-	rec.Role, rec.Profile, rec.EnvID, rec.Started = o.authorRole(), d.profile, env.ID, started
-	// Preserve accounting for mechanics that ran inside the author attempt.
+	// Once a model has run, every way out records the attempt, so its spend
+	// counts and the attempt limit holds even when kindling's own step fails.
 	record := func(err error) error {
 		if ctx.Err() != nil {
 			return err
@@ -1028,10 +1046,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		if err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 		}
-		return errors.Join(err, s.editLedger(ctx, n, func(l *Ledger) {
-			l.Attempts = append(l.Attempts, fixes...)
-			l.Attempts = append(l.Attempts, rec)
-		}))
+		return errors.Join(err, s.appendAttempt(ctx, n, rec))
 	}
 	if err != nil {
 		return record(err)
@@ -1060,9 +1075,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if kept {
 		rec.KeptPRSummary = &res.result.Summary
 	}
-	rec.PlanStarted = o.planScope()
+	// The ledger records delivery before opening or updating the PR, so
+	// reconcile can finish that write without running the author again.
 	rec.Head = head
-	if err := s.pushDelivery(ctx, n, d.work, d.expected, append(fixes, rec), len(fixes), res.result.Drafts); err != nil {
+	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, res.result.Drafts); err != nil {
 		return err
 	}
 	if kept {
@@ -1079,6 +1095,10 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 	if err := s.store.edit(n, func(d *issueDocument) {
 		if a.Role == config.RoleDesigner || len(drafts) > 0 {
 			d.addAttemptDrafts(n, a, drafts)
+		}
+		// Once staged, push recovery owns these records, including on restart.
+		for _, rec := range batch {
+			d.removeRunning(rec.Started)
 		}
 		start := len(d.Ledger.Attempts)
 		d.Ledger.Attempts = append(d.Ledger.Attempts, batch...)
@@ -1151,16 +1171,15 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, agentTurn{text: brief}, nil, files)
-	if err != nil {
-		return err
-	}
-
 	rec := Attempt{
 		Role: config.RoleReviewer, Profile: profile, Head: head, EnvID: env.ID, Started: started,
 		PlanStarted: o.planScope(),
 	}
-	rec.addRun(run)
+	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
+	if err != nil {
+		return err
+	}
+
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run agentRun) ([]string, error) {
@@ -1189,7 +1208,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			text: fix, resume: run.session,
 			freshBrief: brief + "\n\n## Review to repair\n\n" + string(run.result) + "\n\n" + fix,
 		}
-		repair, err := s.runAgent(ctx, n, config.RoleReviewer, profile, env, work, turn, run.sessionUsage, files)
+		repair, err := s.runAgent(ctx, n, &rec, env, work, turn, run.sessionUsage, files)
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -1197,7 +1216,6 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 			return errors.Join(err, s.appendAttempt(ctx, n, rec))
 		}
-		rec.addRun(repair)
 		if problems, err = read(repair); err != nil {
 			return err
 		} else if len(problems) > 0 {
@@ -1244,15 +1262,13 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	run, err := s.runAgent(ctx, n, config.RolePlanner, profile, env, work, agentTurn{text: brief}, nil, nil)
+	rec := Attempt{Role: config.RolePlanner, Profile: profile, EnvID: env.ID, Started: started}
+	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
 		return err
 	}
 
-	rec := Attempt{
-		Role: config.RolePlanner, Profile: profile, Outcome: run.outcome, Detail: run.detail, EnvID: env.ID, Started: started,
-	}
-	rec.addRun(run)
+	rec.Outcome, rec.Detail = run.outcome, run.detail
 	var result plannerResult
 	if run.outcome == "" {
 		switch err := json.Unmarshal(run.result, &result); {
@@ -1306,13 +1322,12 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-	run, err := s.runAgent(ctx, n, config.RoleRechecker, profile, env, work, agentTurn{text: brief}, nil, files)
+	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
 	if err != nil {
 		return err
 	}
 
 	rec.Outcome, rec.Detail = run.outcome, run.detail
-	rec.addRun(run)
 	var result recheckerResult
 	if run.outcome == "" {
 		if err := json.Unmarshal(run.result, &result); err != nil {
@@ -1475,13 +1490,12 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, env, work, brief, nil, func() (bool, string, error) {
+	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, head, env, work, brief, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}
 		return s.checkReloaded(ctx, n, &env, work, nil)
 	})
-	rec.From = head
 	if err == nil && rec.Outcome == outcomeDone {
 		// The fix belongs to the head's commit, whose message the merge takes.
 		var fixed string

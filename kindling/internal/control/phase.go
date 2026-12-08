@@ -281,8 +281,8 @@ func triaged(o observed, limits config.Limits) action {
 
 // stopReason is why the issue stopped before it was triaged.
 func stopReason(o observed, limits config.Limits) string {
-	for n := len(o.ledger.Attempts); n > 0 && o.ledger.Attempts[n-1].Role == config.RoleTriager; n-- {
-		o.ledger.Attempts = o.ledger.Attempts[:n-1]
+	for i := o.ledger.lastIndex(); i >= 0 && o.ledger.Attempts[i].Role == config.RoleTriager; i = o.ledger.lastIndex() {
+		o.ledger.Attempts = o.ledger.Attempts[:i]
 	}
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
 		return last.Detail
@@ -523,6 +523,9 @@ func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profi
 		if last == nil {
 			last = a
 		}
+		if a.Outcome == outcomeStopped {
+			continue
+		}
 		if a.Outcome == outcomeDone {
 			break
 		}
@@ -541,10 +544,10 @@ func escalate(l Ledger, role string, profiles []string) string {
 	cur := l.current()
 	failures := 0
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role != role {
+		if cur[i].Role != role || cur[i].Outcome == outcomeStopped {
 			continue
 		}
-		if cur[i].Outcome != outcomeFailed && cur[i].Outcome != outcomeTimeout {
+		if !harnessFailure(cur[i].Outcome) {
 			break
 		}
 		failures++

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type issueStore struct {
 
 type issueDocument struct {
 	Push               *pendingPush                   `json:"push,omitempty"`
+	Running            []Attempt                      `json:"running,omitempty"`
 	Ledger             Ledger                         `json:"ledger"`
 	LedgerDisplay      *display                       `json:"ledger_display,omitempty"`
 	Plans              []displayRecord[Plan]          `json:"plans,omitempty"`
@@ -147,31 +149,106 @@ func (s *issueStore) create(repo string) (bool, error) {
 	return true, nil
 }
 
-func (s *issueStore) open(repo string) error {
+// open walks every document while kindling.lock excludes other processes.
+func (s *issueStore) open(repo string) ([]int, error) {
 	var manifest storeManifest
 	if err := readStoreJSON(s.manifestPath(), &manifest); err != nil {
-		return err
+		return nil, err
 	}
 	if manifest.Repository != repo || manifest.Version != storeVersion {
-		return fmt.Errorf("%s: repository %q and format %d, expected %q and %d", s.manifestPath(), manifest.Repository, manifest.Version, repo, storeVersion)
+		return nil, fmt.Errorf("%s: repository %q and format %d, expected %q and %d", s.manifestPath(), manifest.Repository, manifest.Version, repo, storeVersion)
 	}
 	entries, err := os.ReadDir(s.issuesPath())
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var pending []int
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
 		n, err := strconv.Atoi(name)
 		if !ok || err != nil || n <= 0 || strconv.Itoa(n) != name {
 			continue
 		}
-		d, err := s.load(n)
+		d, err := s.settleRunning(n, nil, outcomeAbandoned, "kindling exited before recording the attempt outcome")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		d.displays(s.index)
+		if d.LedgerDisplay != nil && d.LedgerDisplay.Pending && slices.ContainsFunc(d.Ledger.Attempts, func(a Attempt) bool {
+			return a.Outcome == outcomeAbandoned || a.Outcome == outcomeStopped
+		}) {
+			pending = append(pending, n)
+		}
 	}
-	return nil
+	return pending, nil
+}
+
+// saveRunning replaces the checkpoint with the same attempt identity, so
+// later harness turns update the same entry even after a reload.
+func (s *issueStore) saveRunning(n int, a Attempt) error {
+	a.Outcome, a.Detail = "", ""
+	return s.edit(n, func(d *issueDocument) {
+		i := slices.IndexFunc(d.Running, func(prior Attempt) bool { return prior.Started.Equal(a.Started) })
+		if i < 0 {
+			d.Running = append(d.Running, a)
+		} else {
+			d.Running[i] = a
+		}
+	})
+}
+
+// completeAttempt moves the running row and stages the ledger in one write.
+// A repeat finds the terminal identity or the same triage's credits.
+func (s *issueStore) completeAttempt(n int, a Attempt) (bool, error) {
+	defer s.lock(n)()
+	d, err := s.read(n)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(d.Ledger.Attempts, func(prior Attempt) bool {
+		return !a.Started.IsZero() && prior.Started.Equal(a.Started) ||
+			a.Replan != nil && prior.Replan != nil && prior.Replan.TriageStarted.Equal(a.Replan.TriageStarted)
+	}) {
+		return false, nil
+	}
+	d.removeRunning(a.Started)
+	d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+	d.showLedger(n)
+	return true, s.save(n, &d)
+}
+
+func (d *issueDocument) removeRunning(started time.Time) {
+	d.Running = slices.DeleteFunc(d.Running, func(a Attempt) bool { return a.Started.Equal(started) })
+}
+
+// Only the departing job or the process opening the store can settle these
+// rows. Startup passes nil to settle every identity. The replacement removes
+// settled entries from the running slice, so a repeat does nothing.
+func (s *issueStore) settleRunning(n int, owned []time.Time, outcome, detail string) (issueDocument, error) {
+	defer s.lock(n)()
+	d, err := s.read(n)
+	if err != nil || len(d.Running) == 0 {
+		return d, err
+	}
+	remaining := d.Running[:0]
+	for _, a := range d.Running {
+		if owned != nil && !slices.ContainsFunc(owned, a.Started.Equal) {
+			remaining = append(remaining, a)
+			continue
+		}
+		a.Outcome, a.Detail = outcome, detail
+		if outcome == outcomeAbandoned {
+			a.Cost, a.Usage, a.OtherModels = 0, nil, nil
+			a.Session, a.SessionUsage = "", nil
+		}
+		d.Ledger.Attempts = append(d.Ledger.Attempts, a)
+	}
+	if len(remaining) == len(d.Running) {
+		return d, nil
+	}
+	d.Running = remaining
+	d.showLedger(n)
+	return d, s.save(n, &d)
 }
 
 func (s *issueStore) index(d *display) {

@@ -313,6 +313,16 @@ func TestChooseImplementer(t *testing.T) {
 			profiles[0], "s1",
 		},
 		{
+			"a stop after success leaves the profile and prevents resume",
+			[]Attempt{withSession(impl(outcomeDone, "h1", 1), "s1"), impl(outcomeStopped, "", 1)},
+			profiles[0], "",
+		},
+		{
+			"a stop after abandonment leaves the escalation in force",
+			[]Attempt{impl(outcomeAbandoned, "", 0), impl(outcomeStopped, "", 1)},
+			profiles[1], "",
+		},
+		{
 			// A failed session is not worth continuing.
 			"a failed session is not resumed",
 			[]Attempt{withSession(impl(outcomeDone, "h1", 1), "s1"), withSession(impl(outcomeNoProgress, "", 1), "s2")},
@@ -673,6 +683,7 @@ func TestDeriveTriage(t *testing.T) {
 	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageTask}}
 	forMe := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageMaintainer, Reason: "buy it"}}
 	broke := Attempt{Role: config.RoleTriager, Outcome: outcomeFailed, Detail: "signed out"}
+	stopped := Attempt{Role: config.RoleTriager, Outcome: outcomeStopped}
 	deferred := Attempt{Role: "kindling", Outcome: outcomeDeferred}
 	failed := Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}
 	ledger := func(a ...Attempt) Ledger { return Ledger{Attempts: a} }
@@ -684,6 +695,7 @@ func TestDeriveTriage(t *testing.T) {
 		cause string
 	}{
 		{"a question is triaged", observed{issue: openIssue(), ledger: ledger(blocked)}, actTriage, ""},
+		{"operator stops preserve the question and both triage attempts", observed{issue: openIssue(), ledger: ledger(blocked, stopped, stopped)}, actTriage, ""},
 		{"a decision is carried out", observed{issue: openIssue(), ledger: ledger(blocked, triaged)}, actUnblock, ""},
 		{"a decision for the maintainer is handed over", observed{issue: openIssue(), ledger: ledger(blocked, forMe)}, actEscalate, causeTriage},
 		{"a triage that did not run is handed over", observed{issue: openIssue(), ledger: ledger(blocked, broke)}, actEscalate, causeTriage},

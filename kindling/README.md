@@ -54,11 +54,19 @@ kindling resync -config kindling/kindling.toml   # look at GitHub now
 Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
 stops and kindling admits no new jobs. Jobs already admitted can take slots
 to finish their attempts, pushes, pull requests and comments before kindling
-exits 0. `status` keeps answering and says it is draining. A job that ends
-while draining is not requeued. A second signal exits at once: it cancels the
-jobs' context and kills each child's process group, which abandons what a crash
-would, and the next run reads the store and GitHub to continue. Children run in
-their own process group, so a terminal's Ctrl+C reaches kindling alone.
+exits 0. Completed attempts retain their normal costs. `status` keeps answering
+and says it is draining. A job that ends while draining is not requeued.
+
+A second signal cancels the jobs and kills each child's process group. Kindling
+records each interrupted attempt as `stopped` with the spend its harness
+reported. A stopped attempt consumes no allowance. Children run in their own
+process groups, so a terminal's Ctrl+C reaches kindling alone.
+
+After a crash, startup records each attempt still running in the store as
+`abandoned`. Its spend is unknown and it counts as a harness failure. The same
+applies if a cancelled job cannot unwind within the shutdown grace period or
+its local write leaves the running record in place. If the store is lost,
+follow the backup and restore procedure below.
 
 ### Back up, restore, and move the store
 
@@ -408,8 +416,6 @@ not close:
   out of scope. Checks run with no network.
 - The model sign-in is readable inside the attempt. For Codex the whole
   `CODEX_HOME` is mounted, including its global `AGENTS.md`.
-- Attempts are child processes, so stopping kindling abandons them. The next run
-  starts them again from GitHub, which costs the abandoned attempt's tokens.
 - One build cache is shared by every issue, so an attempt or a check on one
   issue can write what another issue's check reads.
 - Prices for Codex models in the example configuration are placeholders.

@@ -24,9 +24,10 @@ import (
 // session it can resume. The session's usage is cumulative, 3 tokens after the
 // first run and 5 after the second.
 type scriptedReviewer struct {
-	results []string
-	usage   [][]agent.Usage
-	scripts []string // optional commands run in the attempt checkout
+	results    []string
+	usage      [][]agent.Usage
+	scripts    []string // optional commands run in the attempt checkout
+	unfinished []int    // runs that report usage before their script blocks
 
 	mu    sync.Mutex
 	specs []agent.Spec
@@ -43,8 +44,13 @@ func (h *scriptedReviewer) Prepare(spec agent.Spec) (agent.Launch, error) {
 		return agent.Launch{}, fmt.Errorf("run %d is not scripted", len(h.specs))
 	}
 	i := len(h.specs) - 1
+	report := fmt.Sprintf("printf '%%d\\n' %d", i)
 	if i < len(h.scripts) && h.scripts[i] != "" {
-		return agent.Launch{Argv: []string{"bash", "-ec", h.scripts[i] + "\nprintf '%d' " + fmt.Sprint(i)}}, nil
+		script := h.scripts[i] + "\n" + report
+		if slices.Contains(h.unfinished, i) {
+			script = report + "\n" + h.scripts[i]
+		}
+		return agent.Launch{Argv: []string{"bash", "-ec", script}}, nil
 	}
 	return agent.Launch{Argv: []string{"printf", "%d", fmt.Sprint(i)}}, nil
 }
@@ -69,6 +75,9 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 		if err := emit(agent.Event{Kind: agent.EventUsage, Usage: u}); err != nil {
 			return err
 		}
+	}
+	if slices.Contains(h.unfinished, run) {
+		return nil
 	}
 	for _, e := range []agent.Event{
 		{Kind: agent.EventResult, Result: []byte(h.results[run])},
@@ -353,7 +362,7 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 	if len(ledgers) != 1 ||
 		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $3.00 |") ||
 		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $6.00 |") ||
-		!strings.Contains(ledgers[0], "Total: $9.00") {
+		!strings.Contains(ledgers[0], "Total recorded spend: $9.00") {
 		t.Errorf("posted ledger comments = %q, want one with both rows and a $9.00 total", ledgers)
 	}
 }

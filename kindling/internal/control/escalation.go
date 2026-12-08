@@ -126,7 +126,7 @@ func (s *Kindling) clearRetiredHold(ctx context.Context, issue github.Issue, l L
 		return nil
 	}
 	hold := l.last()
-	before := Ledger{Attempts: l.Attempts[:len(l.Attempts)-1]}
+	before := Ledger{Attempts: l.Attempts[:l.lastIndex()]}
 	if hold.RetireStuck || hold.Statement != nil && hold.Statement.Cause == causeUpgrade || before.derivedHold() {
 		return s.gh.RemoveLabel(ctx, issue.Number, labelStuck)
 	}

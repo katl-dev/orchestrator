@@ -152,6 +152,8 @@ const (
 	outcomeBlocked       = "blocked"        // author or planner: asked the maintainer a question
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
+	outcomeStopped       = "stopped"        // the operator cancelled it
+	outcomeAbandoned     = "abandoned"      // kindling exited with the attempt still running
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
@@ -363,7 +365,7 @@ func (l Ledger) triages() int {
 		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
 			break
 		}
-		if a.Role == config.RoleTriager {
+		if a.Role == config.RoleTriager && a.Outcome != outcomeStopped {
 			n++
 		}
 	}
@@ -397,11 +399,20 @@ func (l Ledger) current() []Attempt {
 	return l.Attempts
 }
 
-func (l Ledger) last() *Attempt {
-	if len(l.Attempts) == 0 {
-		return nil
+func (l Ledger) lastIndex() int {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if l.Attempts[i].Outcome != outcomeStopped {
+			return i
+		}
 	}
-	return &l.Attempts[len(l.Attempts)-1]
+	return -1
+}
+
+func (l Ledger) last() *Attempt {
+	if i := l.lastIndex(); i >= 0 {
+		return &l.Attempts[i]
+	}
+	return nil
 }
 
 // derivedReason matches the reasons the retired hold was applied with that
@@ -414,7 +425,7 @@ var derivedReason = regexp.MustCompile(`^(the (implementer|designer|planner|arch
 // Anything else leaves the hold the maintainer's.
 func (l Ledger) derivedHold() bool {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Role != config.RoleTriager {
+		if a := l.Attempts[i]; a.Role != config.RoleTriager && a.Outcome != outcomeStopped {
 			return a.Outcome == outcomeStuck && !a.Final && derivedReason.MatchString(a.Detail)
 		}
 	}
@@ -440,12 +451,22 @@ func (l Ledger) totalSpend() float64 {
 	return s
 }
 
-// trailingHarnessFailures counts the attempts at the end of the ledger that
-// failed to run or timed out.
+func harnessFailure(outcome string) bool {
+	return outcome == outcomeFailed || outcome == outcomeTimeout || outcome == outcomeAbandoned
+}
+
+// trailingHarnessFailures counts consecutive harness failures since the last
+// reset. An operator stop leaves the streak in force.
 func (l Ledger) trailingHarnessFailures() int {
 	cur := l.current()
 	n := 0
-	for i := len(cur) - 1; i >= 0 && (cur[i].Outcome == outcomeFailed || cur[i].Outcome == outcomeTimeout); i-- {
+	for i := len(cur) - 1; i >= 0; i-- {
+		if cur[i].Outcome == outcomeStopped {
+			continue
+		}
+		if !harnessFailure(cur[i].Outcome) {
+			break
+		}
 		n++
 	}
 	return n
@@ -470,7 +491,7 @@ func authored(a Attempt, role string) bool {
 func (l Ledger) currentAttempts(role string) int {
 	n := 0
 	for _, a := range l.current() {
-		if authored(a, role) {
+		if authored(a, role) && a.Outcome != outcomeStopped {
 			n++
 		}
 	}
@@ -483,7 +504,7 @@ func (l Ledger) rejections(planStarted time.Time) []string {
 	var verdicts []string
 	for _, a := range l.current() {
 		switch {
-		case planStarted.IsZero() && authored(a, config.RolePlanner):
+		case planStarted.IsZero() && authored(a, config.RolePlanner) && a.Outcome != outcomeStopped:
 			verdicts = nil
 		case a.Role == config.RoleReviewer && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
 			verdicts = append(verdicts, a.Outcome)
@@ -496,7 +517,7 @@ func (l Ledger) rejections(planStarted time.Time) []string {
 // stuck and did not produce a head that passed the checks.
 func (l Ledger) fixerFailed(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone {
+		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone && a.Outcome != outcomeStopped {
 			return true
 		}
 	}
@@ -507,7 +528,7 @@ func (l Ledger) fixerFailed(head string) bool {
 // produce a head that passed the checks.
 func (l Ledger) resolverGaveUp(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone {
+		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone && a.Outcome != outcomeStopped {
 			return true
 		}
 	}
@@ -568,7 +589,7 @@ func (l Ledger) followUpAttempts() []Attempt {
 func (l Ledger) lastAuthor(role string) *Attempt {
 	cur := l.current()
 	for i := len(cur) - 1; i >= 0; i-- {
-		if authored(cur[i], role) {
+		if authored(cur[i], role) && cur[i].Outcome != outcomeStopped {
 			return &cur[i]
 		}
 	}
@@ -608,7 +629,7 @@ func (l Ledger) rewriteOf(head, reviewed string) bool {
 // stuck ended without finding that the review still holds.
 func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds {
+		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds && a.Outcome != outcomeStopped {
 			return true
 		}
 	}
@@ -663,7 +684,7 @@ func (l Ledger) writer(head string) *string {
 // lastProfile returns the profile of the role's latest attempt, or empty.
 func (l Ledger) lastProfile(role string) string {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Role == role {
+		if l.Attempts[i].Role == role && l.Attempts[i].Outcome != outcomeStopped {
 			return l.Attempts[i].Profile
 		}
 	}
@@ -691,9 +712,9 @@ func (l Ledger) sessionBaseline(session string) []agent.Usage {
 
 func renderLedger(l Ledger) string {
 	var b strings.Builder
-	b.WriteString("**Kindling ledger.** Recent attempts and total spend.\n\n")
+	b.WriteString("**Kindling ledger.** Recent attempts and recorded spend.\n\n")
 	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Tokens (input / cached input / cache write / output) | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
-	footer := fmt.Sprintf("\nTotal: $%.2f", l.totalSpend())
+	footer := fmt.Sprintf("\nTotal recorded spend: $%.2f", l.totalSpend())
 	const omitted = "\n\nOlder rows omitted."
 	var rows []string
 	size := b.Len() + len(footer) + len(omitted) + len(keyMarker(kindLedger, "ledger")) + len("\n\n\n")
@@ -715,8 +736,12 @@ func renderLedger(l Ledger) string {
 			}
 			tokens = fmt.Sprintf("%d / %d / %d / %d", total.Input, total.CacheRead, total.CacheWrite, total.Output)
 		}
-		row := fmt.Sprintf("| %s | %s | `%s` | %s | %s | %d | %s | $%.2f |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, tokens, a.Cost)
+		cost := fmt.Sprintf("$%.2f", a.Cost)
+		if a.Outcome == outcomeAbandoned {
+			tokens, cost = "unknown", "unknown"
+		}
+		row := fmt.Sprintf("| %s | %s | `%s` | %s | %s | %d | %s | %s |\n",
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, tokens, cost)
 		if size+len(row) > maxCommentBody {
 			break
 		}
