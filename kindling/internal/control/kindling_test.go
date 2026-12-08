@@ -141,7 +141,7 @@ func TestIdleSaysWhenEveryIssueIsBlocked(t *testing.T) {
 	}
 
 	for _, n := range []int{3, 4} {
-		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil, nil)
+		s.setBlocked(github.Issue{Number: n, Dependencies: github.Dependencies{BlockedBy: 1}}, nil, nil, nil)
 	}
 	s.logIfIdle()
 	if !strings.Contains(out.String(), "every selected issue is blocked") || !strings.Contains(out.String(), "blocked=2") {
@@ -175,7 +175,7 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
 		9: {sub(10), sub(11, "kind/task"), nested},
 	}, map[int]bool{11: true})
-	reason := blockedReason(github.Issue{Number: 7}, []github.Issue{parent}, unworked)
+	reason := blockedReason(github.Issue{Number: 7}, []github.Issue{parent}, unworked, nil)
 
 	if !strings.Contains(reason, "#9") || !strings.Contains(reason, "#10 (part 10)") {
 		t.Errorf("reason = %q, want the parent #9 and the unlabelled sub-issue #10", reason)

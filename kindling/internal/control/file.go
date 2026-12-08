@@ -36,9 +36,8 @@ const (
 	draftSpike  = "spike"
 	draftEpic   = "epic"
 
-	labelTask  = "kind/task"
-	labelSpike = "kind/spike"
-	labelEpic  = "kind/epic"
+	labelTask = "kind/task"
+	labelEpic = "kind/epic"
 
 	// typeEpic is the issue type of an epic.
 	typeEpic = "Epic"
@@ -490,7 +489,7 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	case draftDesign:
 		labels = []string{s.cfg.Issues.DesignLabel}
 	case draftSpike:
-		labels = []string{labelSpike}
+		labels = []string{s.cfg.Issues.SpikeLabel}
 	case draftEpic:
 		labels, typ = []string{labelEpic}, typeEpic
 	}

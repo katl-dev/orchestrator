@@ -23,7 +23,7 @@ func newFiling(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	f := newFixture(t, labels...)
 	f.s.cfg.Limits.FiledDrafts = 20
-	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design"}
+	f.s.cfg.Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
 	f.edit(func(st *ghState) { st.Issue.ID = 7000 })
 	return f
 }

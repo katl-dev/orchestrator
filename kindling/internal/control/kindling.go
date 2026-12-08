@@ -83,6 +83,10 @@ type Kindling struct {
 	epics   []EpicState
 	reports []Report
 
+	stalls        stallReport       // the last complete dependency report
+	loggedStalls  map[string]string // rendered warnings by issue or cycle identity
+	stalledLogged bool
+
 	resyncMu sync.Mutex // serializes graph reads through publication
 
 	// rankMu guards ranks alone, so the queue can rank while mu is held.
@@ -141,18 +145,19 @@ type IssueState struct {
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
 	s := &Kindling{
-		cfg:       cfg,
-		gh:        gh,
-		store:     newIssueStore(cfg.StateDir),
-		ws:        &workspace{root: cfg.StateDir, repo: cfg.Repo},
-		harnesses: harnesses,
-		log:       log,
-		drained:   make(chan struct{}),
-		running:   map[int]*job{},
-		status:    map[int]IssueState{},
-		waiting:   map[int]bool{},
-		holders:   map[int]*slotHolder{},
-		seen:      map[int]string{},
+		cfg:          cfg,
+		gh:           gh,
+		store:        newIssueStore(cfg.StateDir),
+		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo},
+		harnesses:    harnesses,
+		log:          log,
+		drained:      make(chan struct{}),
+		running:      map[int]*job{},
+		status:       map[int]IssueState{},
+		waiting:      map[int]bool{},
+		holders:      map[int]*slotHolder{},
+		seen:         map[int]string{},
+		loggedStalls: map[string]string{},
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
@@ -418,6 +423,18 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 	}
 
+	localByNumber := make(map[int]github.Issue, len(issues))
+	for _, i := range issues {
+		localByNumber[i.Number] = lineages[i.Number].issue
+	}
+	s.mu.Lock()
+	running := make(map[int]bool, len(s.running))
+	for n := range s.running {
+		running[n] = true
+	}
+	s.mu.Unlock()
+	report := s.stallsOf(chosen, localByNumber, blockersOf, selected, withPR, running)
+
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
 	for _, i := range chosen {
@@ -428,7 +445,7 @@ func (s *Kindling) resync(ctx context.Context) {
 				s.log.Error("read issue state", "issue", n, "err", err)
 			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
 				blockers := blockersOf[n]
-				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected))
+				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
 				continue
 			}
 		}
@@ -451,6 +468,9 @@ func (s *Kindling) resync(ctx context.Context) {
 	s.mu.Lock()
 	s.setRanksLocked(keys)
 	s.selected = selected
+	if len(unreadableLineage) == 0 {
+		s.recordStalls(report)
+	}
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || i.HasLabel(labelActionNeeded) || i.HasLabel(labelStuck) ||
@@ -630,13 +650,16 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 
 // blockedReason says what an issue waits on: its blockers, and for a blocker
 // that is a parent, the open sub-issues that kindling will never work.
-func blockedReason(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue) string {
+func blockedReason(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) string {
 	if len(blockers) == 0 {
 		return fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy)
 	}
 	names := make([]string, len(blockers))
 	for k, b := range blockers {
 		names[k] = fmt.Sprintf("#%d (%s)", b.Number, b.Title)
+		if reason := reasons[b.ID]; reason != "" {
+			names[k] += ", not worked: " + reason
+		}
 		if subs := unworked[b.Number]; len(subs) > 0 {
 			held := make([]string, len(subs))
 			for j, sub := range subs {
@@ -664,13 +687,13 @@ func (s *Kindling) finishUnselected(selected map[int]bool) {
 	}
 }
 
-func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue) {
+func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[i.Number] != nil {
 		return
 	}
-	reason := blockedReason(i, blockers, unworked)
+	reason := blockedReason(i, blockers, unworked, reasons)
 	if prev := s.status[i.Number]; prev.Reason != reason {
 		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
 	}
@@ -692,15 +715,8 @@ func (s *Kindling) selectsIndependently(i github.Issue) bool {
 
 // selects applies admission to both ordinary work and selection exceptions.
 func (s *Kindling) selects(i github.Issue) bool {
-	if !s.trusts(i.User.Login) {
-		return false
-	}
-	for _, l := range s.cfg.Issues.Exclude {
-		if i.HasLabel(l) {
-			return false
-		}
-	}
-	return true
+	_, out := s.inadmissible(i)
+	return !out
 }
 
 // reconcile takes at most one step for an issue. It never waits on a job: a
@@ -1561,14 +1577,17 @@ func (s *Kindling) logIfIdle() {
 
 // Status is the API's view of kindling.
 type Status struct {
-	Repo      string       `json:"repo"`
-	Slots     int          `json:"slots"`
-	SlotsUsed int          `json:"slots_used"`
-	Draining  bool         `json:"draining"`
-	Synced    bool         `json:"synced"` // the first resync is done and its issues are reconciled
-	Issues    []IssueState `json:"issues"`
-	Epics     []EpicState  `json:"epics"`
-	Reports   []Report     `json:"reports"`
+	Repo      string         `json:"repo"`
+	Slots     int            `json:"slots"`
+	SlotsUsed int            `json:"slots_used"`
+	Draining  bool           `json:"draining"`
+	Synced    bool           `json:"synced"` // the first resync is done and its issues are reconciled
+	Issues    []IssueState   `json:"issues"`
+	Epics     []EpicState    `json:"epics"`
+	Reports   []Report       `json:"reports"`
+	Stalled   bool           `json:"stalled"`
+	DeadEnds  []DeadEndState `json:"dead_ends"`
+	Cycles    []CycleState   `json:"cycles"`
 }
 
 func (s *Kindling) snapshot() Status {
@@ -1576,6 +1595,15 @@ func (s *Kindling) snapshot() Status {
 	defer s.mu.Unlock()
 	st := Status{Repo: s.cfg.Repo, Slots: s.cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
+	st.Stalled = s.stalls.stalled(len(s.running))
+	st.DeadEnds = slices.Clone(s.stalls.deadEnds)
+	for i := range st.DeadEnds {
+		st.DeadEnds[i].Holds = slices.Clone(st.DeadEnds[i].Holds)
+	}
+	st.Cycles = slices.Clone(s.stalls.cycles)
+	for i := range st.Cycles {
+		st.Cycles[i].Members = slices.Clone(st.Cycles[i].Members)
+	}
 	for _, is := range s.status {
 		if j := s.running[is.Number]; j != nil {
 			// A copy, because the job keeps changing after the lock is released.

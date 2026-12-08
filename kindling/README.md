@@ -51,7 +51,7 @@ and each configured harness installed from Nix and signed in. It logs what it do
 stdout, and every issue it observes too with `kindling run -v`. While it runs:
 
 ```
-kindling status -config kindling/kindling.toml      # running jobs, and every issue with a pull request or recorded attempts
+kindling status -config kindling/kindling.toml      # running jobs, started issues and dependency stalls
 kindling status -v -config kindling/kindling.toml   # every issue and what it is waiting for
 kindling resync -config kindling/kindling.toml   # look at GitHub now
 ```
@@ -110,6 +110,22 @@ selects `kind/task`. An open `issues.design_label` issue (`kind/design`) is
 selected if it carries an explicit scheduling priority or blocks selected work.
 Both routes apply author admission and `issues.exclude`. Label an issue
 `kindling/skip` to keep kindling off it.
+
+**Dead ends and cycles.** Status lists each open blocker that kindling cannot
+work as one dead end, with all the selected issues it holds up directly or
+through worked issues. A blocker with an open pull request or a job in flight
+can still progress, so the report stops there. Remove an excluding label,
+work an unadmitted author's issue or a spike by hand, resolve an Action needed
+hold, or add `issues.design_label` to a design that lacks it. For other
+unselected blockers, remove the blocked-by links from the issues they block
+directly.
+
+Status spells out dependency cycles. A selected issue is ready for this
+report when it has no hold or sub-issues and either has an open pull request
+or has no open blockers. Status marks the selection stalled when it contains
+at least one issue, none are ready, and no job is running. Kindling warns
+when a dead end or cycle appears or changes, and each time the selection
+stalls. The report uses GitHub reads only.
 
 The designer writes a design in place of the implementer: its
 attempts are limited by `limits.attempts`, escalated and resumed like the

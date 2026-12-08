@@ -1,6 +1,6 @@
-// Package issues ranks issues by similarity of text and walks what blocks them.
-// It reads and writes nothing outside memory: the caller reads GitHub and passes
-// the data in.
+// Package issues ranks issues by similarity of text, walks what blocks them,
+// and finds cycles and dead ends in dependency graphs. It reads and writes
+// nothing outside memory. The caller supplies the data.
 package issues
 
 import (

@@ -24,7 +24,7 @@ func priorityFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	f := newFixture(t, labels...)
 	f.s.cfg.Slots = 1
-	f.s.cfg.Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", Exclude: []string{"kindling/skip"}}
+	f.s.cfg.Issues = config.Issues{Labels: []string{labelTask}, DesignLabel: "kind/design", SpikeLabel: "kind/spike", Exclude: []string{"kindling/skip"}}
 	f.edit(func(st *ghState) {
 		st.ListGraph = true
 		st.Issue.ID, st.Issue.User.Login = 7000, "me"
