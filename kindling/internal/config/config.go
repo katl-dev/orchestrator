@@ -26,6 +26,7 @@ type Config struct {
 	Limits    Limits              `toml:"limits"`
 	Commands  Commands            `toml:"commands"`
 	Self      Self                `toml:"self"`
+	Risk      Risk                `toml:"risk"`
 	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
 	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
 	Roles     map[string]RoleSpec `toml:"roles"`
@@ -69,6 +70,12 @@ type Self struct {
 }
 
 const selfPath = "kindling/"
+
+// Risk configures the pathspecs and label that mark a risky change.
+type Risk struct {
+	Paths []string `toml:"paths"`
+	Label string   `toml:"label"`
+}
 
 type Limits struct {
 	Rounds   int `toml:"rounds"`   // check and fix rounds within one attempt
@@ -127,21 +134,22 @@ type RoleSpec struct {
 	Paths []string `toml:"paths"`
 }
 
-// The roles kindling runs. The reviewer and the rechecker must be able to
+// The roles kindling runs. Both reviewers and the rechecker must be able to
 // differ in model family from whoever wrote the head.
 const (
-	RoleImplementer = "implementer"
-	RoleReviewer    = "reviewer"
-	RolePlanner     = "planner"   // plans an issue before its first implementer attempt
-	RoleResolver    = "resolver"  // resolves rebase conflicts mechanically
-	RoleFixer       = "fixer"     // fixes a rebase or a design change that fails the checks, once
-	RoleRechecker   = "rechecker" // judges whether a review still holds after a mechanical rebase
-	RoleDesigner    = "designer"  // writes a design issue's change in place of the implementer
-	RoleTriager     = "triager"   // decides what unblocks an issue that cannot proceed
+	RoleImplementer   = "implementer"
+	RoleReviewer      = "reviewer"
+	RoleRiskyReviewer = "risky-change-reviewer"
+	RolePlanner       = "planner"   // plans an issue before its first implementer attempt
+	RoleResolver      = "resolver"  // resolves rebase conflicts mechanically
+	RoleFixer         = "fixer"     // fixes a rebase or a design change that fails the checks, once
+	RoleRechecker     = "rechecker" // judges whether a review still holds after a mechanical rebase
+	RoleDesigner      = "designer"  // writes a design issue's change in place of the implementer
+	RoleTriager       = "triager"   // decides what unblocks an issue that cannot proceed
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
 
 type Duration struct{ time.Duration }
 
@@ -209,11 +217,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	if !c.Self.MaintainerMerges && len(c.Self.Paths) > 0 {
 		return fmt.Errorf("self.paths has no effect when self.maintainer_merges is false")
 	}
-	for _, p := range c.Self.Paths {
-		// A leading colon is git pathspec magic, which can exclude paths.
-		if p == "" || strings.HasPrefix(p, ":") {
-			return fmt.Errorf("self.paths: %q is not a path", p)
-		}
+	if err := checkPaths("self.paths", c.Self.Paths); err != nil {
+		return err
+	}
+	if err := checkPaths("risk.paths", c.Risk.Paths); err != nil {
+		return err
 	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
@@ -300,6 +308,16 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		}
 		if err := shared.CheckIndependence(role, families); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func checkPaths(key string, paths []string) error {
+	for _, p := range paths {
+		// A leading colon is git pathspec magic, which can exclude paths.
+		if p == "" || strings.HasPrefix(p, ":") {
+			return fmt.Errorf("%s: %q is not a path", key, p)
 		}
 	}
 	return nil

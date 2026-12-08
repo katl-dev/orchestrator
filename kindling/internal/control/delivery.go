@@ -105,11 +105,23 @@ var (
 	plannerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "plan", "question"],
+  "required": ["status", "plan", "question", "risk"],
   "properties": {
     "status": {"type": "string", "enum": ["plan", "blocked"]},
     "plan": {"type": "string"},
-    "question": {"type": "string"}
+    "question": {"type": "string"},
+    "risk": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "reason"],
+        "properties": {
+          "category": {"type": "string", "enum": ["boot", "disk", "update", "security", "trust"]},
+          "reason": {"type": "string"}
+        }
+      }
+    }
   }
 }`)
 
@@ -149,9 +161,10 @@ type recheckerResult struct {
 }
 
 type plannerResult struct {
-	Status   string `json:"status"`
-	Plan     string `json:"plan"`
-	Question string `json:"question"`
+	Status   string     `json:"status"`
+	Plan     string     `json:"plan"`
+	Question string     `json:"question"`
+	Risk     []riskMark `json:"risk"`
 }
 
 type implementerResult struct {
@@ -268,14 +281,15 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 
 	schema := map[string]json.RawMessage{
-		config.RoleImplementer: draftingSchema,
-		config.RoleReviewer:    reviewerSchema,
-		config.RolePlanner:     plannerSchema,
-		config.RoleResolver:    resolverSchema,
-		config.RoleFixer:       draftingSchema,
-		config.RoleRechecker:   recheckerSchema,
-		config.RoleDesigner:    draftingSchema,
-		config.RoleTriager:     triagerSchema,
+		config.RoleImplementer:   draftingSchema,
+		config.RoleReviewer:      reviewerSchema,
+		config.RoleRiskyReviewer: reviewerSchema,
+		config.RolePlanner:       plannerSchema,
+		config.RoleResolver:      resolverSchema,
+		config.RoleFixer:         draftingSchema,
+		config.RoleRechecker:     recheckerSchema,
+		config.RoleDesigner:      draftingSchema,
+		config.RoleTriager:       triagerSchema,
 	}[role]
 	writable := writes(role)
 	if len(readOnlySchema) > 0 {
@@ -771,8 +785,11 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return record(err)
 	}
-	rebase := Attempt{Role: "kindling", Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}
 	if clean {
+		rebase := Attempt{Role: roleKindling, Outcome: outcomeRebased, Head: rebased, From: from, Started: time.Now()}
+		if writer := o.ledger.writer(from); writer != nil {
+			rebase.Profile = *writer
+		}
 		recs = append([]Attempt{rebase}, recs...)
 	}
 	final := 0
@@ -1172,7 +1189,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		return err
 	}
 	rec := Attempt{
-		Role: config.RoleReviewer, Profile: profile, Head: head, EnvID: env.ID, Started: started,
+		Role: o.reviewRole(), Profile: profile, Head: head, EnvID: env.ID, Started: started,
 		PlanStarted: o.planScope(),
 	}
 	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
@@ -1237,6 +1254,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	}
 	review := settle(result, o.review, added)
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
+	review.Risky = rec.Role == config.RoleRiskyReviewer
 	rec.Outcome = review.Verdict
 
 	// The ledger is written first: a crash before the review is recorded costs a
@@ -1288,7 +1306,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomePlanned {
 		return nil
 	}
-	plan := Plan{Started: started, Profile: profile, Text: result.Plan}
+	plan := Plan{Started: started, Profile: profile, Text: result.Plan, Risk: result.Risk}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(started)), renderPlan(plan))
 	})

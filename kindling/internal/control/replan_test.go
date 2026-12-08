@@ -62,7 +62,7 @@ func replanDecision(action, disposition string) Triage {
 
 func planResult(t *testing.T) string {
 	t.Helper()
-	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText})
+	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText, Risk: []riskMark{}})
 }
 
 const replanDelivery = `{"status":"done","summary":"The replacement scope is delivered.","commit_subject":"Extend the queue","commit_body":"","question":"","drafts":[]}`

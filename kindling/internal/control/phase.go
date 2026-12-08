@@ -41,7 +41,7 @@ type observed struct {
 	behind       bool   // the open PR's head lacks commits the default branch has
 	ledger       Ledger
 	reviews      []Review // every review of the PR, oldest first
-	review       *Review  // the latest review, of whichever head
+	review       *Review  // the latest applicable review, of whichever head
 	plan         *Plan    // the plan in force, if its comment exists
 	replan       *Attempt // the latest accepted triage decision
 	latestReview *Review  // prior review for triage and profile selection, regardless of plan
@@ -50,7 +50,8 @@ type observed struct {
 	spawned      bool         // triage opened this issue
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR the maintainer's to merge.
-	own []string
+	own  []string
+	risk riskMarks
 	// ready is set when the maintainer has been asked to merge the head's
 	// change, and asked when they have since commented on the PR.
 	ready bool
@@ -124,6 +125,23 @@ func (o observed) authorRole() string {
 // design reports whether the issue is a design issue, whose change merges
 // without a review once it is green.
 func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
+
+type riskMarks struct {
+	paths      []string
+	label      bool
+	categories []string
+}
+
+func (r riskMarks) risky() bool {
+	return len(r.paths) > 0 || r.label || len(r.categories) > 0
+}
+
+func (o observed) reviewRole() string {
+	if o.risk.risky() {
+		return config.RoleRiskyReviewer
+	}
+	return config.RoleReviewer
+}
 
 // reasonActionNeeded is the status of a held issue, which waits on the
 // maintainer although kindling does nothing with it.

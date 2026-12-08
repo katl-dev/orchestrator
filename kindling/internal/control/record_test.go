@@ -15,6 +15,39 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
+// Legacy rebases must recover the writer through their source heads. A
+// recorded profile remains authoritative even when the source differs.
+func TestWriterReadsOlderCleanRebaseRecords(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Profile: "two/c/low"},
+		{Role: roleKindling, Outcome: outcomeRebased, Head: "h2", From: "h1"},
+		{Role: roleKindling, Outcome: outcomeRebased, Head: "h3", From: "h2"},
+	}}
+	if got := l.writer("h3"); got == nil || *got != "two/c/low" {
+		t.Errorf("writer of legacy rebase = %v, want two/c/low", got)
+	}
+
+	for _, outcome := range []string{outcomeRebased, outcomePushing} {
+		l.Attempts[2].Outcome = outcome
+		l.Attempts[2].Profile = "one/b/low"
+		if got := l.writer("h3"); got == nil || *got != "one/b/low" {
+			t.Errorf("writer of %s rebase = %v, want one/b/low", outcome, got)
+		}
+	}
+}
+
+// Changing review roles must not reset the plan's shared round allowance.
+func TestRejectionsCountBothReviewers(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Role: config.RoleReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
+		{Role: config.RoleRiskyReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
+		{Role: config.RoleRiskyReviewer, Outcome: outcomeChanges},
+	}}
+	if got := l.rejections(planStarted); !slices.Equal(got, []string{outcomeChanges, outcomeChanges}) {
+		t.Errorf("rejections in this plan = %q, want two changes verdicts", got)
+	}
+}
+
 // A legacy row has a baseline and a charge, but no attempt token or rate
 // snapshot. Rewriting it must preserve that distinction.
 func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {

@@ -57,6 +57,11 @@ Do not plan mechanism to prevent a remote failure that an operator step or a ret
 
 ## Result
 
+In `risk`, return each category the change falls in: `boot`, `disk`,
+`update`, `security` and `trust`. Give each category a one-line reason and
+return an empty list when none apply. Security includes code that parses
+input from outside the trust boundary, wherever that code lives.
+
 - `status`: `plan` or `blocked`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
 - `question`: when blocked, the question and its options; otherwise empty.
