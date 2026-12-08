@@ -378,6 +378,8 @@ type Ledger struct {
 	Writers map[string]string `json:"writers,omitempty"`
 }
 
+const roleKindling = "kindling"
+
 // writes reports whether role's attempts change the worktree, and so can be
 // the writer of a head.
 func writes(role string) bool {
@@ -506,11 +508,15 @@ func (l Ledger) rejections(planStarted time.Time) []string {
 		switch {
 		case planStarted.IsZero() && authored(a, config.RolePlanner) && a.Outcome != outcomeStopped:
 			verdicts = nil
-		case a.Role == config.RoleReviewer && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
+		case reviews(a.Role) && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
 			verdicts = append(verdicts, a.Outcome)
 		}
 	}
 	return verdicts
+}
+
+func reviews(role string) bool {
+	return role == config.RoleReviewer || role == config.RoleRiskyReviewer
 }
 
 // fixerFailed reports whether the fixer was run on head since the issue was last
@@ -665,14 +671,26 @@ func (l Ledger) authorship(head, role string, requireWriter bool) (*Attempt, []A
 }
 
 // writer returns the profile whose model wrote head, or nil when none did, as
-// for the maintainer's push or a rebase without a model. Unlike author, it does
-// not follow rewrites: a resolver or fixer that produced head is its writer,
-// and the roles that judge head must differ in family from it. Separate
-// writer records still cover heads delivered before attempts were staged.
+// for the maintainer's push. A resolver or fixer that produced head is its
+// writer. A clean rebase's head is attributed to the profile it records, the
+// writer of the head it rebased. Separate writer records still cover heads
+// delivered before attempts were staged.
 func (l Ledger) writer(head string) *string {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := l.Attempts[i]; a.Head == head && (a.Outcome == outcomeDone || a.Outcome == outcomePushing) && !a.Unchanged && writes(a.Role) {
+		a := l.Attempts[i]
+		if a.Head != head {
+			continue
+		}
+		if (a.Outcome == outcomeDone || a.Outcome == outcomePushing) && !a.Unchanged && writes(a.Role) {
 			return &a.Profile
+		}
+		if a.Role == roleKindling && (a.Outcome == outcomeRebased || a.Outcome == outcomePushing) && a.From != "" && a.From != head {
+			if a.Profile != "" {
+				return &a.Profile
+			}
+			// Older rebase records lack the profile. Following From still
+			// yields nil when no attempt wrote that head.
+			return l.writer(a.From)
 		}
 	}
 	if p, ok := l.Writers[head]; ok {
@@ -767,6 +785,7 @@ type Review struct {
 	Summary     string    `json:"summary"`
 	Findings    []Finding `json:"findings"`
 	Profile     string    `json:"profile"`
+	Risky       bool      `json:"risky,omitempty"`
 }
 
 type Finding struct {
@@ -782,7 +801,11 @@ type Finding struct {
 
 func renderReview(r Review) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Kindling review** of %s by `%s`: **%s**\n\n%s\n", shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
+	title := "Kindling review"
+	if r.Risky {
+		title = "Kindling risky-change review"
+	}
+	fmt.Fprintf(&b, "**%s** of %s by `%s`: **%s**\n\n%s\n", title, shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
 	writeFindings(&b, r.Findings)
 	if n := countDemoted(r.Findings); n > 0 {
 		fmt.Fprintf(&b, "\n\nKindling recorded %d blocking finding(s) as nits, because each lies in code unchanged since the earlier review and carries no earlier finding. The verdict is derived from the findings that remain.", n)
@@ -840,11 +863,22 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 // Plan is a plan for an issue. Started identifies the planner attempt that
 // wrote it, so the ledger can match that plan even after it is superseded.
 type Plan struct {
-	Started time.Time `json:"started"`
-	Profile string    `json:"profile"`
-	Text    string    `json:"text"`
+	Started time.Time  `json:"started"`
+	Profile string     `json:"profile"`
+	Text    string     `json:"text"`
+	Risk    []riskMark `json:"risk,omitempty"`
+}
+
+type riskMark struct {
+	Category string `json:"category"`
+	Reason   string `json:"reason"`
 }
 
 func renderPlan(p Plan) string {
-	return fmt.Sprintf("**Kindling plan** by `%s`\n\n%s", p.Profile, neutralise(p.Text))
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Kindling plan** by `%s`\n\n%s", p.Profile, neutralise(p.Text))
+	for _, mark := range p.Risk {
+		fmt.Fprintf(&b, "\n\nRisk: `%s`, %s", mark.Category, neutralise(mark.Reason))
+	}
+	return b.String()
 }

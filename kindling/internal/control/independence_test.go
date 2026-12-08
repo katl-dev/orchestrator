@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,11 @@ func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) 
 		"two/c": {Family: "x"}, "two/d": {Family: "y"},
 	}
 	judges := config.RoleSpec{Profiles: []string{"one/a/low", "one/b/low"}}
-	return models, map[string]config.RoleSpec{config.RoleReviewer: judges, config.RoleRechecker: judges}
+	return models, map[string]config.RoleSpec{
+		config.RoleReviewer:      judges,
+		config.RoleRiskyReviewer: {Profiles: []string{"two/c/low", "two/d/low"}},
+		config.RoleRechecker:     judges,
+	}
 }
 
 // judged reconciles once with a free slot and returns the job reconcile
@@ -33,13 +38,14 @@ func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) 
 func judged(f *fixture) (job, profile string) {
 	f.t.Helper()
 	started := make(chan [2]string, 1)
-	record := func(job string) func(context.Context, observed, string) error {
-		return func(_ context.Context, _ observed, profile string) error {
-			started <- [2]string{job, profile}
-			return nil
-		}
+	record := func(_ context.Context, o observed, profile string) error {
+		f.s.mu.Lock()
+		kind := f.s.running[o.issue.Number].Kind
+		f.s.mu.Unlock()
+		started <- [2]string{kind, profile}
+		return nil
 	}
-	f.s.review, f.s.recheck = record("review"), record("recheck")
+	f.s.review, f.s.recheck = record, record
 	f.s.cfg.Slots = 1
 	f.must()
 	select {
@@ -48,6 +54,153 @@ func judged(f *fixture) (job, profile string) {
 	case <-time.After(10 * time.Second):
 		f.t.Fatalf("no job started; ledger %q", f.outcomes())
 		return "", ""
+	}
+}
+
+// A clean rebase must neither lose the writer's family nor invent a writer
+// for a maintainer's push.
+func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
+	for _, tc := range []struct {
+		name, writer, reviewer string
+	}{
+		{"with writer", "two/c/low", "one/b/low"},
+		{"no writer", "", "one/a/low"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+			f.fakeDelivery(deliveryHarness{})
+			from := f.approvedPR(write(t, "file.txt"))
+			f.clearReviews()
+			if tc.writer == "" {
+				f.record()
+			} else {
+				f.record(Attempt{Role: config.RoleImplementer, Profile: tc.writer, Outcome: outcomeDone, Head: from})
+			}
+			f.repo.commit("main", map[string]string{"base.txt": "main\n"}, "move base")
+
+			ctx := context.Background()
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.rebaseJob(ctx, o, action{}); err != nil {
+				t.Fatal(err)
+			}
+			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))
+			if head == from {
+				t.Fatal("rebase did not move the remote head")
+			}
+			l := f.document().Ledger
+			if last := l.last(); last == nil || last.Outcome != outcomeRebased || last.Head != head || last.From != from || last.Profile != tc.writer {
+				t.Fatalf("last attempt = %+v, want rebase from %s to %s on %q", last, from, head, tc.writer)
+			}
+			writer := l.writer(head)
+			if tc.writer == "" && writer != nil || tc.writer != "" && (writer == nil || *writer != tc.writer) {
+				t.Errorf("writer = %v, want %q", writer, tc.writer)
+			}
+			if row := fmt.Sprintf("| kindling | `%s` | rebased |  | 0 | No recorded rates | $0.00 |", tc.writer); !strings.Contains(renderLedger(l), row) {
+				t.Errorf("ledger display is missing %q", row)
+			}
+
+			f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			if job, profile := judged(f); job != "review" || profile != tc.reviewer {
+				t.Errorf("started %s on %s, want review on %s", job, profile, tc.reviewer)
+			}
+		})
+	}
+}
+
+// Each mark can trigger review on its own. A risky head must get an
+// independent profile even if it already has an ordinary approval.
+func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, approval, job, profile string
+		issueLabel, prLabel, planMark      bool
+	}{
+		{name: "path", path: "risky/x.go", job: "risky-review", profile: "two/d/low"},
+		{name: "issue label", issueLabel: true, job: "risky-review", profile: "two/d/low"},
+		{name: "PR label", prLabel: true, job: "risky-review", profile: "two/d/low"},
+		{name: "plan mark", planMark: true, job: "risky-review", profile: "two/d/low"},
+		{name: "ordinary", job: "review", profile: "one/b/low"},
+		{name: "ordinary approval", approval: "ordinary", issueLabel: true, job: "risky-review", profile: "two/d/low"},
+		{name: "risky approval", approval: "risky", issueLabel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+			f.s.cfg.Risk = config.Risk{Paths: []string{"risky/"}, Label: "risk"}
+			path := tc.path
+			if path == "" {
+				path = "file.txt"
+			}
+			head := f.approvedPR(write(t, path))
+			f.clearReviews()
+			f.record(Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeDone, Head: head})
+			if tc.approval != "" {
+				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Risky: tc.approval == "risky"})
+			}
+			f.edit(func(st *ghState) {
+				if tc.issueLabel {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "risk"})
+				}
+				if tc.prLabel {
+					st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
+				}
+			})
+			if tc.planMark {
+				f.seed(func(d *issueDocument) {
+					d.Plans = []displayRecord[Plan]{{Value: Plan{Risk: []riskMark{{Category: "security", Reason: "Parses external input."}}}}}
+				})
+			}
+
+			if tc.approval == "risky" {
+				requireNext(t, f, actMerge)
+			} else if job, profile := judged(f); job != tc.job || profile != tc.profile {
+				t.Errorf("started %s on %s, want %s on %s", job, profile, tc.job, tc.profile)
+			}
+		})
+	}
+}
+
+// An ordinary rejection must not make new blocking findings on the same head
+// become nits in the first risky review.
+func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
+	f := newFixture(t, "risk")
+	f.s.cfg.Models, f.s.cfg.Roles = independenceConfig()
+	f.s.cfg.Risk.Label = "risk"
+	finding := blockingAt("file.txt", 1, groundRegression, 0)
+	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, finding)}}
+	f.fakeDelivery(h)
+	head := f.approvedPR(write(t, "file.txt"))
+	f.clearReviews()
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges})
+
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.review != nil || o.reviewRole() != config.RoleRiskyReviewer {
+		t.Fatalf("review = %+v, role = %s, want a first risky review", o.review, o.reviewRole())
+	}
+	if err := f.s.reviewJob(ctx, o, "two/d/low"); err != nil {
+		t.Fatal(err)
+	}
+	doc := f.document()
+	review := doc.PullRequests[70].latestReview()
+	if review == nil || !review.Risky || review.Verdict != outcomeChanges {
+		t.Fatalf("review = %+v, want a risky rejection", review)
+	}
+	if last := doc.Ledger.last(); last == nil || last.Role != config.RoleRiskyReviewer {
+		t.Errorf("attempt = %+v, want a risky-change reviewer", last)
+	}
+	if got := f.commentsOn(70, "**Kindling risky-change review**"); len(got) != 1 {
+		t.Errorf("risky review displays = %q, want one", got)
+	}
+	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerSchema) ||
+		!strings.Contains(h.specs[0].Brief, "## Risk") || !strings.Contains(h.specs[0].Brief, `carries the "risk" label`) {
+		t.Error("want one review turn with the reviewer schema, risk brief and web tools disabled")
 	}
 }
 

@@ -24,6 +24,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" {
 		t.Error("role instructions not read")
 	}
+	if c.Instructions[RoleRiskyReviewer] == "" || c.Risk.Label != "risk" || len(c.Risk.Paths) != 0 {
+		t.Errorf("want risky reviewer instructions and risk label with empty paths, got risk = %+v", c.Risk)
+	}
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
@@ -89,6 +92,19 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
 		{"one reviewer family", `["claude/opus/medium", "codex/astra/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, "two model families"},
+		{
+			"missing risky reviewer",
+			"[roles.risky-change-reviewer]\ninstructions = \"roles/reviewer.md\"\n# The list must span two model families.\nprofiles = [\"claude/fable/medium\", \"codex/astra/high\"]\n",
+			"",
+			"role risky-change-reviewer needs instructions and at least one profile",
+		},
+		{
+			"one risky reviewer family",
+			`["claude/fable/medium", "codex/astra/high"]`,
+			`["claude/fable/medium", "claude/opus/medium"]`,
+			`role "risky-change-reviewer" must list profiles from at least two model families`,
+		},
+		{"risk path excludes files", "[risk]\npaths = []", "[risk]\npaths = [\":(exclude)x\"]", "risk.paths"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
 			"blank family", "id = \"gpt-6.2-astra\"\nfamily = \"openai\"", "id = \"gpt-6.2-astra\"\nfamily = \" \"",

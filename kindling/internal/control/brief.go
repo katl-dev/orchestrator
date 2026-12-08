@@ -189,6 +189,20 @@ Review pull request #%d, which implements this issue. /work holds its head
 (%s), read-only, and it has passed the repository's checks. The change against
 the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
+	if o.risk.risky() {
+		b.WriteString("\n## Risk\n\nThis change is among the hardest to undo.\n")
+		for _, path := range o.risk.paths {
+			fmt.Fprintf(&b, "- Changed risk path %q\n", path)
+		}
+		if o.risk.label {
+			fmt.Fprintf(&b, "- The issue or pull request carries the %q label\n", s.cfg.Risk.Label)
+		}
+		if len(o.risk.categories) > 0 {
+			for _, mark := range o.plan.Risk {
+				fmt.Fprintf(&b, "- The plan marks %s. %s\n", mark.Category, mark.Reason)
+			}
+		}
+	}
 	writePlan(&b, o.plan)
 	writeDrafts(&b, o.followUps, reviewDraftsNote)
 	if o.review == nil {
@@ -202,7 +216,11 @@ the default branch is in /launch/diff.patch.
 	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
 	b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
 	writeReview(&b, o.review)
-	writeEarlierRounds(&b, o.reviews)
+	rounds := o.reviews
+	if o.risk.risky() {
+		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r Review) bool { return !r.Risky })
+	}
+	writeEarlierRounds(&b, rounds)
 	return b.String(), nil
 }
 

@@ -30,7 +30,7 @@ func (s *Kindling) handOver(ctx context.Context, o observed, st Statement) error
 				renderStatement(st, raisedBy, o.pr, s.evidence(o)))
 		}
 		hold := Attempt{
-			Role: "kindling", Outcome: outcomeRaised, Statement: &st, Started: time.Now(),
+			Role: roleKindling, Outcome: outcomeRaised, Statement: &st, Started: time.Now(),
 			RetireStuck: o.issue.HasLabel(labelStuck),
 		}
 		if o.pr != nil && o.pr.Merged {
@@ -91,7 +91,7 @@ func (s *Kindling) recordHold(ctx context.Context, n int) error {
 	if st == nil {
 		st = &Statement{Cause: causeManual, Raised: raised}
 	}
-	return s.appendAttempt(ctx, n, Attempt{Role: "kindling", Outcome: outcomeEscalated, Statement: st, Started: time.Now()})
+	return s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeEscalated, Statement: st, Started: time.Now()})
 }
 
 // release records that the maintainer removed the label. A repeat finds the
@@ -107,7 +107,7 @@ func (s *Kindling) release(ctx context.Context, o observed) error {
 		return err
 	}
 	st := l.last().Statement
-	released := Attempt{Role: "kindling", Outcome: outcomeReleased, Started: time.Now()}
+	released := Attempt{Role: roleKindling, Outcome: outcomeReleased, Started: time.Now()}
 	if st != nil && st.Cause == causeUnassignedDrafts {
 		released.Head = l.last().Head
 	}

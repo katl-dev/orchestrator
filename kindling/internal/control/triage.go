@@ -259,7 +259,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		detail = fmt.Sprintf("blocked by #%d: %s", blocker.Number, t.Reason)
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
-	completed := Attempt{Role: "kindling", Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
+	completed := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
 	if t.replans() {
 		completed.Outcome = outcomeReplanned
 		completed.Replan = &replanCompletion{TriageStarted: last.Started}

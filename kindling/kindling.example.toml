@@ -59,6 +59,13 @@ fix = [["gofumpt", "-w", "."]]
 maintainer_merges = true
 paths = ["kindling/"]
 
+# A head is risky when its diff touches any of these paths, the issue or pull
+# request carries this label, or the plan marks it. The risky-change reviewer
+# takes the place of the reviewer for a risky head.
+[risk]
+paths = []
+label = "risk"
+
 # Each harness a profile names: its binary on PATH, which must resolve into
 # /nix/store, and its sign-in. For claude that is the credentials file; the
 # kindling gives attempts their own configuration directory, so the user's hooks,
@@ -124,6 +131,11 @@ instructions = "roles/reviewer.md"
 # whoever wrote the head; otherwise the first profile whose family differs
 # reviews it. The list must span two families.
 profiles = ["claude/opus/medium", "codex/astra/medium"]
+
+[roles.risky-change-reviewer]
+instructions = "roles/reviewer.md"
+# The list must span two model families.
+profiles = ["claude/fable/medium", "codex/astra/high"]
 
 [roles.planner]
 instructions = "roles/planner.md"

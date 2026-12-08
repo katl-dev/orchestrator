@@ -873,15 +873,21 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actImplement:
 		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actReview:
+		role := o.reviewRole()
+		risky := role == config.RoleRiskyReviewer
 		previous := ""
-		if o.latestReview != nil {
+		if o.latestReview != nil && o.latestReview.Risky == risky {
 			previous = o.latestReview.Profile
 		}
-		profile, err := s.independentProfile(o, config.RoleReviewer, previous)
+		profile, err := s.independentProfile(o, role, previous)
 		if err != nil {
-			return s.refuse(ctx, o, config.RoleReviewer, err)
+			return s.refuse(ctx, o, role, err)
 		}
-		return start("review", func(ctx context.Context) error { return s.review(ctx, o, profile) })
+		kind := "review"
+		if risky {
+			kind = "risky-review"
+		}
+		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile) })
 	case actFix:
 		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
@@ -1289,10 +1295,35 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		if err := s.ws.sync(ctx); err != nil {
 			return o, err
 		}
+		base := "origin/" + s.defaultBranch
 		// Without paths, git diff would list every changed file.
 		if len(s.cfg.Self.Paths) > 0 {
-			if o.own, err = s.ws.changes(ctx, "origin/"+s.defaultBranch, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
+			if o.own, err = s.ws.changes(ctx, base, pr.Head.SHA, s.cfg.Self.Paths); err != nil {
 				return o, err
+			}
+		}
+		if !o.design() {
+			if len(s.cfg.Risk.Paths) > 0 {
+				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.cfg.Risk.Paths); err != nil {
+					return o, err
+				}
+			}
+			if label := s.cfg.Risk.Label; label != "" {
+				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
+			}
+			if o.planInForce() {
+				for _, mark := range o.plan.Risk {
+					o.risk.categories = append(o.risk.categories, mark.Category)
+				}
+			}
+			if o.risk.risky() {
+				o.review = nil
+				for i := len(o.reviews) - 1; i >= 0; i-- {
+					if o.reviews[i].Risky {
+						o.review = &o.reviews[i]
+						break
+					}
+				}
 			}
 		}
 	}
