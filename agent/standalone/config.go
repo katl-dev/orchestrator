@@ -17,16 +17,18 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
+var adapters = []struct {
+	name, variable, fallback string
+	newHarness               func(string, string) agent.Harness
+}{
+	{"claude", "CLAUDE_CONFIG_DIR", ".claude", func(bin, dir string) agent.Harness { return claude.New(bin, dir) }},
+	{"codex", "CODEX_HOME", ".codex", func(bin, dir string) agent.Harness { return codex.New(bin, dir) }},
+}
+
 // Harnesses discovers local executables and their configuration directories.
 func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 	harnesses := make(map[string]agent.Harness)
-	for _, h := range []struct {
-		name, variable, fallback string
-		newHarness               func(string, string) agent.Harness
-	}{
-		{"claude", "CLAUDE_CONFIG_DIR", ".claude", func(bin, dir string) agent.Harness { return claude.New(bin, dir) }},
-		{"codex", "CODEX_HOME", ".codex", func(bin, dir string) agent.Harness { return codex.New(bin, dir) }},
-	} {
+	for _, h := range adapters {
 		bin, err := exec.LookPath(h.name)
 		if err != nil {
 			continue
@@ -49,6 +51,16 @@ func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 		harnesses[h.name] = h.newHarness(bin, dir)
 	}
 	return harnesses, nil
+}
+
+// knownCapabilities describes all adapters for config validation. Their
+// Capabilities methods are independent of the executable and configuration paths.
+func knownCapabilities() map[string]agent.Capabilities {
+	capabilities := make(map[string]agent.Capabilities, len(adapters))
+	for _, h := range adapters {
+		capabilities[h.name] = h.newHarness("", "").Capabilities()
+	}
+	return capabilities
 }
 
 // Options names the local inputs and optional overrides for one attempt.
@@ -87,10 +99,7 @@ func Load(o Options, getenv func(string) string) (Attempt, error) {
 	if harness == nil {
 		return Attempt{}, fmt.Errorf("harness %q is unavailable on PATH", profile.Harness)
 	}
-	capabilities := make(map[string]agent.Capabilities, len(harnesses))
-	for name, h := range harnesses {
-		capabilities[name] = h.Capabilities()
-	}
+	capabilities := knownCapabilities()
 	config, err := agent.LoadConfig(o.ConfigFile, capabilities)
 	if err != nil {
 		return Attempt{}, err
