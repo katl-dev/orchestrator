@@ -15,7 +15,7 @@ Yes. In Codex CLI 0.172.0, the version the flake pins, a resumed launch uses the
 
 The source shows why. `exec resume` asks the embedded app-server to resume the thread, and the app-server loads a new `Config` from the process's `-c` overrides. From the stored thread it restores only the approval policy, the permission profile, the model and the reasoning effort. Each turn then takes its web search mode from that config.
 
-There is one caveat that does not change the answer. A feature flag, `hosted_search_policy`, is off by default and was observed off. When it is on, a `disabled` mode defers to a mode supplied by the host (see Evidence 3). Neither adapter pins the flag today. Follow-up 2 covers this.
+There is one caveat that does not change the answer. A feature flag, `hosted_search_policy`, is off by default and was observed off. When it is on, a `disabled` mode defers to a mode supplied by the host (see Evidence 3). Neither adapter pins the flag today. Follow-up 1 covers this.
 
 ## Evidence
 
@@ -117,18 +117,24 @@ These experiments could not confirm the tool list in the outgoing request. With 
 
 The C-disabled trace log showed it off: `grep -o 'feature.hosted_search[a-z_]*":"[a-z]*"' C-disabled.jsonl.err` → `feature.hosted_search_policy":"false"`. Neither `agent/codex/codex.go` nor `kindling/internal/agent/codex.go` passes `features.hosted_search_policy`. If a later Codex version turns it on by default, a launch with `disabled` could get web search whenever the host's search policy allows it.
 
-### 4. What the tests check today
+### 4. What the tests check
 
 - `kindling/internal/agent/agent_test.go`, `TestWebToolsFollowSpec`, already prepares Codex launches for `Web` false and true, each fresh and resumed, and requires the matching `web_search` value.
-- `agent/conformance/launch_test.go` covers three of the four cases. `TestWebToolsDisabled` checks `Web=false` on fresh and resumed launches. `TestWebSetting` checks both settings, but only with `nil` for `resume`. No conformance case prepares a resumed launch with `Web=true`. That is the remaining part of this issue's "Done when".
+- At this report's base, `agent/conformance/launch_test.go` covered three of the four cases. `TestWebToolsDisabled` checked `Web=false` on fresh and resumed launches, but `TestWebSetting` checked both settings only with `nil` for `resume`. No case prepared a resumed launch with `Web=true`, so an adapter that always disabled web tools on resume would have passed.
+- A spike's change may hold only documentation, so triage filed that gap as #351, "Conformance suite checks the web setting on resumed launches". #351 blocks this issue and #205. Read through the tracker on 2026-12-09, #351 is closed after pull request #353 merged. #353 changes only `agent/conformance/launch_test.go`. It moves the adapter table, with each adapter's resume value, into `webAdapters()`. In `TestWebSetting` it adds a fresh/resumed dimension and passes that value on to `prepareWebLaunch`:
+
+  > `{name: "fresh"},` `{name: "resume", resume: &adapter.resume},` … `argv := prepareWebLaunch(t, adapter.name, adapter.harness, access, setting.web, attempt.resume)`
+
+  The suite now checks both settings on fresh and resumed launches for each adapter and access mode. #351 meets the conformance part of this issue's "Done when", and this report meets the rest. /work holds this pull request's head, which predates #353, so the change was read from #353's diff and not run here.
 
 ## Not established
 
 - **Behaviour in other Codex versions.** This holds for 0.172.0. A version bump in `flake.nix` should repeat runs A2 and D1, or a recorded equivalent, because `thread/resume`'s settings restore has changed between releases.
 - **The exact tool list Codex sends.** Plaintext request capture was not available (Evidence 2). The conclusion rests on what the model could do plus the source. A proxy that decrypts the websocket, or a build with request-body logging, would show whether the hosted `web_search` tool is in the request for each setting.
-- **Whether `hosted_search_policy` can be turned on remotely**, for example by the cloud config bundle the embedded app-server receives, even with `--ignore-user-config`. This investigation did not trace it. Pinning the flag off (Follow-up 2) removes the question for the adapters.
+- **Whether `hosted_search_policy` can be turned on remotely**, for example by the cloud config bundle the embedded app-server receives, even with `--ignore-user-config`. This investigation did not trace it. It also did not establish whether a CLI `-c` override takes precedence over a value from that bundle. Pinning the flag off (Follow-up 1) guards against a change to the built-in default. It covers a remote value only if CLI overrides win. To settle this, read how 0.172.0 merges the cloud bundle with `cli_overrides`, or run against a bundle that turns the flag on.
 
 ## Follow-ups
 
-1. **Make the conformance suite check both `Spec.Web` settings on resumed launches** (task, blocks #205). The issue's "Done when" requires the shared suite in `agent/conformance` to check both settings for fresh and resumed launches. Today no case prepares a resumed launch with `Web=true`, so an adapter that dropped the live setting on resume would pass. #205, the acceptance of the budget and agent layer epic, should wait for it, because it accepts the agent layer against the suite. Nothing must land first.
-2. **Pin `features.hosted_search_policy=false` in both Codex adapters** (task, blocks nothing). In 0.172.0 the flag is off by default, so `disabled` holds today. When the flag is on, though, `disabled` defers to the host's search mode (Evidence 3), which would quietly give web search to judging roles. Passing `-c features.hosted_search_policy=false` keeps `disabled` authoritative across version bumps, like the other `features.*` flags the adapters pin. The fix covers both `agent/codex/codex.go` and `kindling/internal/agent/codex.go`, so the kindling part needs the maintainer to merge it. It hardens against a future default rather than fixing current behaviour, so #205 does not wait for it. It can land in either order with Follow-up 1.
+The conformance check from this issue's "Done when" is not a follow-up. Triage filed it as #351, which blocks this spike and #205, and #353 has merged it (Evidence 4). An earlier version of this report proposed the same work as a task blocking #205. That task is dropped here so it is not filed a second time.
+
+1. **Pin `features.hosted_search_policy=false` in both Codex adapters** (task, blocks nothing). In 0.172.0 the flag is off by default, so `disabled` holds today. When the flag is on, though, `disabled` defers to the host's search mode (Evidence 3), which would quietly give web search to judging roles. Passing `-c features.hosted_search_policy=false` keeps `disabled` authoritative if a later version changes the built-in default, like the other `features.*` flags the adapters pin. Whether it also overrides a remote config value is not established (see Not established). The fix covers both `agent/codex/codex.go` and `kindling/internal/agent/codex.go`, so the kindling part needs the maintainer to merge it. It hardens against a future default rather than fixing current behaviour, so #205 does not wait for it. No earlier follow-up must land first.
