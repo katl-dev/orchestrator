@@ -11,7 +11,7 @@ will answer you during the attempt.
 - There is no git inside this sandbox and no GitHub sign-in. Do not try to commit,
   push, open pull requests or edit issues: the orchestrator does all of that from
   your result.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 - The tools the repository's development shell provides are on `PATH`. You
   have the network and your harness's web search and fetch. Add a Go module
   with `go get`. For a missing tool, add it to `flake.nix` and end the turn with

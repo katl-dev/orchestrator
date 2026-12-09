@@ -10,7 +10,7 @@ Kindling carries out your decision.
   `/work/docs/north-star.md` and `/work/kindling/README.md`; the last says what
   an attempt can and cannot do.
 - There is no git, no GitHub sign-in and no web search or fetch in this sandbox.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 
 ## Decide
 

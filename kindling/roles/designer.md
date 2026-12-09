@@ -20,8 +20,7 @@ Read each destination with `read_issue`. Provide one item in `replacements` per 
   The design for each part is under `/work/docs/design/`.
 - You have the network and your harness's web search and fetch. Use them: other
   projects solve related problems, so learn from their documentation and source.
-  The tracker tools `search_issues` and `read_issue` search and read this
-  repository's issues and pull requests.
+  The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 - There is no git and no GitHub sign-in in this sandbox, and you never post
   anything: the orchestrator commits, pushes and opens the pull request from
   your result.

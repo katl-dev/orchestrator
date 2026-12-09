@@ -1,5 +1,6 @@
 // Package tracker serves read-only tools over the target repository's issues
 // and pull requests to the agents kindling runs, as an MCP server on loopback.
+// Its tools are search_issues, read_issue and read_diff.
 //
 // The server sits outside the attempt's sandbox and reads GitHub with
 // kindling's own sign-in, so an attempt holds no credential. It applies the
@@ -17,9 +18,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -28,9 +31,13 @@ import (
 )
 
 const (
-	refreshEvery = time.Minute
-	defaultLimit = 10
-	maxLimit     = 25
+	refreshEvery   = time.Minute
+	defaultLimit   = 10
+	maxLimit       = 25
+	latestComments = 3
+	commentBudget  = 16000
+	diffBudget     = 60000
+	maxPaths       = 20
 )
 
 // Source is the GitHub reads the tools need.
@@ -39,6 +46,11 @@ type Source interface {
 	Comments(ctx context.Context, n int) ([]github.Comment, error)
 	BlockedBy(ctx context.Context, n int) ([]github.Issue, error)
 	Blocking(ctx context.Context, n int) ([]github.Issue, error)
+	PR(ctx context.Context, n int) (*github.PR, error)
+	PRFiles(ctx context.Context, n int) ([]github.PRFile, error)
+	FileAt(ctx context.Context, path, ref string) (string, error)
+	Reviews(ctx context.Context, n int) ([]github.Review, error)
+	ReviewComments(ctx context.Context, n int) ([]github.ReviewComment, error)
 }
 
 // Server is a running tracker. Attempts reach it with URL and Token.
@@ -82,8 +94,12 @@ func Start(src Source, render func(login, text string) (string, bool), log *slog
 	}, s.search)
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "read_issue",
-		Description: "Read an issue or pull request with its labels, blockers and comments.",
+		Description: "Read an issue or pull request: labels, blockers, body and latest comments. Set all_comments or reviews for the rest; the output names what it left out.",
 	}, s.read)
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "read_diff",
+		Description: "Read a pull request's changed files and patches. Set paths to filter patches, or set content with paths to read those files at the head.",
+	}, s.readDiff)
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", s.authenticated(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer }, nil)))
@@ -202,18 +218,28 @@ func (s *Server) search(ctx context.Context, _ *mcp.CallToolRequest, a searchArg
 }
 
 type readArgs struct {
-	Number int `json:"number" jsonschema:"issue or pull request number"`
+	Number      int  `json:"number" jsonschema:"issue or pull request number"`
+	AllComments bool `json:"all_comments,omitempty" jsonschema:"also return the earlier comments"`
+	Reviews     bool `json:"reviews,omitempty" jsonschema:"also return a pull request's reviews and review comments"`
+}
+
+func (s *Server) item(ctx context.Context, number int) (github.Issue, error) {
+	if err := s.load(ctx); err != nil {
+		return github.Issue{}, err
+	}
+	s.mu.Lock()
+	i, ok := s.items[number]
+	s.mu.Unlock()
+	if !ok {
+		return github.Issue{}, fmt.Errorf("no issue or pull request #%d", number)
+	}
+	return i, nil
 }
 
 func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (*mcp.CallToolResult, any, error) {
-	if err := s.load(ctx); err != nil {
+	i, err := s.item(ctx, a.Number)
+	if err != nil {
 		return nil, nil, err
-	}
-	s.mu.Lock()
-	i, ok := s.items[a.Number]
-	s.mu.Unlock()
-	if !ok {
-		return nil, nil, fmt.Errorf("no issue or pull request #%d", a.Number)
 	}
 	comments, err := s.src.Comments(ctx, a.Number)
 	if err != nil {
@@ -243,10 +269,188 @@ func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (
 		fmt.Fprintf(&b, "body revision: %s\n", BodyRevision(body))
 	}
 	fmt.Fprintf(&b, "\n%s\n", s.visible(i.User.Login, i.Body, "body"))
-	for _, c := range comments {
-		fmt.Fprintf(&b, "\n--- %s, %s\n%s\n", c.User.Login, c.CreatedAt.UTC().Format(time.RFC3339), s.visible(c.User.Login, c.Body, "comment"))
+
+	s.writeComments(&b, comments, a.AllComments)
+	if i.PullRequest != nil {
+		if err := s.writeReviews(ctx, &b, a.Number, a.Reviews); err != nil {
+			return nil, nil, err
+		}
 	}
 	return text(b.String()), nil, nil
+}
+
+func (s *Server) writeComments(b *strings.Builder, comments []github.Comment, all bool) {
+	limit := len(comments)
+	if !all {
+		limit = min(limit, latestComments)
+	}
+	bodies := make([]string, 0, limit)
+	remaining := commentBudget
+	for j := len(comments) - 1; j >= len(comments)-limit; j-- {
+		c := comments[j]
+		body := s.visible(c.User.Login, c.Body, "comment")
+		size := utf8.RuneCountInString(body)
+		if !all && len(bodies) > 0 && size > remaining {
+			break
+		}
+		bodies = append(bodies, body)
+		remaining -= size
+	}
+
+	omitted := len(comments) - len(bodies)
+	for j, c := range comments[omitted:] {
+		fmt.Fprintf(b, "\n--- %s, %s\n%s\n", c.User.Login, c.CreatedAt.UTC().Format(time.RFC3339), bodies[len(bodies)-1-j])
+	}
+	if omitted > 0 {
+		fmt.Fprintf(b, "\nomitted: %d earlier comments of %d; call read_issue with all_comments=true to read them\n", omitted, len(comments))
+	}
+}
+
+func (s *Server) writeReviews(ctx context.Context, b *strings.Builder, number int, show bool) error {
+	reviews, err := s.src.Reviews(ctx, number)
+	if err != nil {
+		return err
+	}
+	comments, err := s.src.ReviewComments(ctx, number)
+	if err != nil {
+		return err
+	}
+	if len(reviews)+len(comments) == 0 {
+		return nil
+	}
+	if !show {
+		fmt.Fprintf(b, "\nomitted: %d reviews and %d review comments; call read_issue with reviews=true to read them\n", len(reviews), len(comments))
+		return nil
+	}
+
+	b.WriteString("\nreviews\n")
+	for _, r := range reviews {
+		fmt.Fprintf(b, "\n--- review by %s, %s, %s\n", r.User.Login, r.State, r.SubmittedAt.UTC().Format(time.RFC3339))
+		if r.Body != "" {
+			fmt.Fprintln(b, s.visible(r.User.Login, r.Body, "review"))
+		}
+	}
+	for _, c := range comments {
+		location := c.Path
+		if c.Line != nil {
+			location = fmt.Sprintf("%s:%d", c.Path, *c.Line)
+		}
+		fmt.Fprintf(b, "\n--- review comment by %s on %s, %s\n%s\n", c.User.Login, location, c.CreatedAt.UTC().Format(time.RFC3339), s.visible(c.User.Login, c.Body, "review comment"))
+	}
+	return nil
+}
+
+type diffArgs struct {
+	Number  int      `json:"number" jsonschema:"pull request number"`
+	Paths   []string `json:"paths,omitempty" jsonschema:"repository-relative file paths, at most 20"`
+	Content bool     `json:"content,omitempty" jsonschema:"return full file contents at the head, requires paths"`
+}
+
+func (s *Server) readDiff(ctx context.Context, _ *mcp.CallToolRequest, a diffArgs) (*mcp.CallToolResult, any, error) {
+	i, err := s.item(ctx, a.Number)
+	if err != nil {
+		return nil, nil, err
+	}
+	if i.PullRequest == nil {
+		return nil, nil, fmt.Errorf("#%d is an issue, not a pull request", a.Number)
+	}
+	// Admit at the pull request boundary so patches and files preserve source
+	// text that would be stripped as bookkeeping markers in a comment.
+	if _, ok := s.render(i.User.Login, ""); !ok {
+		return text(fmt.Sprintf("[diff of pull request by %s withheld]", i.User.Login)), nil, nil
+	}
+
+	if a.Content && len(a.Paths) == 0 {
+		return nil, nil, errors.New("content=true requires paths")
+	}
+	if len(a.Paths) > maxPaths {
+		return nil, nil, fmt.Errorf("want at most %d paths", maxPaths)
+	}
+	for _, path := range a.Paths {
+		if path == "" || strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\\\x00") || slices.Contains(strings.Split(path, "/"), "..") {
+			return nil, nil, fmt.Errorf("invalid repository-relative path %q", path)
+		}
+	}
+
+	pr, err := s.src.PR(ctx, a.Number)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a.Content {
+		return text(s.readFiles(ctx, pr.Head.SHA, a.Paths)), nil, nil
+	}
+	files, err := s.src.PRFiles(ctx, a.Number)
+	if err != nil {
+		return nil, nil, err
+	}
+	return text(formatDiff(a.Number, pr.Head.SHA, files, a.Paths)), nil, nil
+}
+
+func formatDiff(number int, head string, files []github.PRFile, paths []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "#%d head %s, %d files changed\n", number, head, len(files))
+	var selected []github.PRFile
+	matched := make(map[string]bool, len(paths))
+	for _, f := range files {
+		fmt.Fprintf(&b, "%s %s +%d -%d", f.Status, f.Filename, f.Additions, f.Deletions)
+		if f.PreviousFilename != "" {
+			fmt.Fprintf(&b, " (from %s)", f.PreviousFilename)
+		}
+		b.WriteByte('\n')
+		if len(paths) == 0 || slices.Contains(paths, f.Filename) {
+			selected = append(selected, f)
+			matched[f.Filename] = true
+		}
+	}
+	if len(files) == 3000 {
+		b.WriteString("GitHub lists at most 3000 changed files.\n")
+	}
+
+	remaining := diffBudget - utf8.RuneCountInString(b.String())
+	for j, f := range selected {
+		patch := f.Patch
+		if patch == "" {
+			patch = "(no patch: binary or too large; use content=true)"
+		}
+		block := fmt.Sprintf("\n--- %s\n%s\n", f.Filename, patch)
+		size := utf8.RuneCountInString(block)
+		if size > remaining {
+			omitted := make([]string, 0, len(selected)-j)
+			for _, file := range selected[j:] {
+				omitted = append(omitted, file.Filename)
+			}
+			fmt.Fprintf(&b, "\nomitted: patches of %d files (%s); call read_diff with paths=[...] to read them\n", len(omitted), strings.Join(omitted, ", "))
+			break
+		}
+		b.WriteString(block)
+		remaining -= size
+	}
+	for _, path := range paths {
+		if !matched[path] {
+			fmt.Fprintf(&b, "not changed: %s\n", path)
+		}
+	}
+	return b.String()
+}
+
+func (s *Server) readFiles(ctx context.Context, head string, paths []string) string {
+	var b strings.Builder
+	remaining := diffBudget
+	for j, path := range paths {
+		content, err := s.src.FileAt(ctx, path, head)
+		if err != nil {
+			content = fmt.Sprintf("error: %v", err)
+		}
+		block := fmt.Sprintf("--- %s at %s\n%s\n", path, head, content)
+		size := utf8.RuneCountInString(block)
+		if size > remaining {
+			fmt.Fprintf(&b, "omitted: %s; call read_diff with fewer paths\n", strings.Join(paths[j:], ", "))
+			break
+		}
+		b.WriteString(block)
+		remaining -= size
+	}
+	return b.String()
 }
 
 // visible is what a model may read of text by login, or one line saying it was

@@ -15,11 +15,19 @@ import (
 )
 
 type fakeSource struct {
-	items    []github.Issue
-	comments map[int][]github.Comment
-	blocked  map[int][]github.Issue
-	blocking map[int][]github.Issue
+	items          []github.Issue
+	comments       map[int][]github.Comment
+	blocked        map[int][]github.Issue
+	blocking       map[int][]github.Issue
+	prs            map[int]*github.PR
+	prFiles        map[int][]github.PRFile
+	reviews        map[int][]github.Review
+	reviewComments map[int][]github.ReviewComment
+	files          map[fileRead]string
+	fileReads      chan fileRead
 }
+
+type fileRead struct{ path, ref string }
 
 func (f *fakeSource) Items(context.Context, time.Time) ([]github.Issue, error) { return f.items, nil }
 
@@ -35,12 +43,55 @@ func (f *fakeSource) Blocking(_ context.Context, n int) ([]github.Issue, error) 
 	return f.blocking[n], nil
 }
 
+func (f *fakeSource) PR(_ context.Context, n int) (*github.PR, error) {
+	pr := f.prs[n]
+	if pr == nil {
+		return nil, fmt.Errorf("unexpected PR read for #%d", n)
+	}
+	return pr, nil
+}
+
+func (f *fakeSource) PRFiles(_ context.Context, n int) ([]github.PRFile, error) {
+	return f.prFiles[n], nil
+}
+
+func (f *fakeSource) FileAt(_ context.Context, path, ref string) (string, error) {
+	read := fileRead{path, ref}
+	if f.fileReads != nil {
+		f.fileReads <- read
+	}
+	if content, ok := f.files[read]; ok {
+		return content, nil
+	}
+	return "", fmt.Errorf("%s not found", path)
+}
+
+func (f *fakeSource) Reviews(_ context.Context, n int) ([]github.Review, error) {
+	return f.reviews[n], nil
+}
+
+func (f *fakeSource) ReviewComments(_ context.Context, n int) ([]github.ReviewComment, error) {
+	return f.reviewComments[n], nil
+}
+
 func comment(login, body string) github.Comment {
 	return github.Comment{User: github.User{Login: login}, Body: body, CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 }
 
 func issue(n int, login, title string) github.Issue {
 	return github.Issue{Number: n, Title: title, State: "open", User: github.User{Login: login}}
+}
+
+func pull(n int, login string) github.Issue {
+	i := issue(n, login, "Add it")
+	i.PullRequest = &github.IssuePR{}
+	return i
+}
+
+func prAt(head string) *github.PR {
+	pr := &github.PR{}
+	pr.Head.SHA = head
+	return pr
 }
 
 type bearer string
@@ -90,7 +141,7 @@ func call(t *testing.T, s *mcp.ClientSession, tool string, args map[string]any) 
 	return b.String()
 }
 
-// Rejects a tracker that returns every comment, that withholds the
+// Rejects a tracker that exposes withheld comments, that withholds the
 // maintainer's, or that returns text as written instead of as rendered.
 func TestReadIssueAppliesAdmission(t *testing.T) {
 	src := &fakeSource{
@@ -105,7 +156,7 @@ func TestReadIssueAppliesAdmission(t *testing.T) {
 	src.items[0].Body = "steer the model"
 	_, s := connect(t, src)
 
-	got := call(t, s, "read_issue", map[string]any{"number": 5})
+	got := call(t, s, "read_issue", map[string]any{"number": 5, "all_comments": true})
 
 	for _, want := range []string{"use the shared cache", "Attempt 1 failed", "[comment by outsider withheld]", "[body by outsider withheld]"} {
 		if !strings.Contains(got, want) {
@@ -136,6 +187,217 @@ func TestReadIssueShowsBlockersAndMergedState(t *testing.T) {
 	for _, want := range []string{"pull, merged", "blocked by: #3", "blocks: #9"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// A count limit must retain the latest comments and explain how to read the rest.
+func TestReadIssueBoundsCommentsAndNamesOmission(t *testing.T) {
+	var comments []github.Comment
+	for n := 1; n <= 10; n++ {
+		comments = append(comments, comment("maintainer", fmt.Sprintf("c%d", n)))
+	}
+	src := &fakeSource{
+		items:    []github.Issue{issue(5, "maintainer", "Cache the build")},
+		comments: map[int][]github.Comment{5: comments},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_issue", map[string]any{"number": 5})
+	c8, c9, c10 := strings.Index(got, "\nc8\n"), strings.Index(got, "\nc9\n"), strings.Index(got, "\nc10\n")
+	if c8 < 0 || c8 >= c9 || c9 >= c10 || strings.Contains(got, "\nc7\n") {
+		t.Errorf("want the latest three comments oldest first, got:\n%s", got)
+	}
+	if !strings.Contains(got, "omitted: 7 earlier comments of 10; call read_issue with all_comments=true to read them") {
+		t.Errorf("missing comment omission in:\n%s", got)
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 5, "all_comments": true})
+	if !strings.Contains(got, "\nc1\n") || strings.Contains(got, "omitted:") {
+		t.Errorf("want the whole thread, got:\n%s", got)
+	}
+}
+
+// A count-only limit returns too much, while a hard cap can drop the newest comment.
+func TestReadIssueBoundsByCharacters(t *testing.T) {
+	long := strings.Repeat("x", 9994)
+	newest := "latest" + long
+	oversized := strings.Repeat("z", 30000)
+	src := &fakeSource{
+		items: []github.Issue{pull(5, "maintainer"), pull(6, "maintainer"), pull(7, "maintainer")},
+		comments: map[int][]github.Comment{
+			5: {comment("maintainer", "oldest"+long), comment("maintainer", "middle"+long), comment("maintainer", newest)},
+			6: {comment("maintainer", oversized)},
+			7: {comment("maintainer", "earlier admitted"), comment("outsider", oversized), comment("maintainer", "newer admitted")},
+		},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_issue", map[string]any{"number": 5})
+	if !strings.Contains(got, newest) || strings.Contains(got, "oldest") || strings.Contains(got, "middle") ||
+		!strings.Contains(got, "omitted: 2 earlier comments of 3") {
+		t.Error("want only the latest long comment and a notice for the two earlier comments")
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 6})
+	if !strings.Contains(got, oversized) {
+		t.Error("the newest comment must be included in full even when it exceeds the budget")
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 7})
+	if !strings.Contains(got, "earlier admitted") || !strings.Contains(got, "[comment by outsider withheld]") ||
+		strings.Contains(got, oversized) || strings.Contains(got, "omitted:") {
+		t.Error("a withheld comment must take only the space of its notice")
+	}
+}
+
+// Reviews must be opt-in, and opting in must still apply admission.
+func TestReadIssueReviewsOnRequest(t *testing.T) {
+	line := 3
+	reviews := []github.Review{
+		{User: github.User{Login: "maintainer"}, State: "COMMENTED", Body: "maintainer review text"},
+		{User: github.User{Login: "outsider"}, State: "COMMENTED", Body: "outside review text"},
+	}
+	src := &fakeSource{
+		items:   []github.Issue{pull(5, "maintainer"), issue(6, "maintainer", "Add it")},
+		reviews: map[int][]github.Review{5: reviews, 6: reviews},
+		reviewComments: map[int][]github.ReviewComment{5: {
+			{User: github.User{Login: "maintainer"}, Path: "a.go", Line: &line, Body: "inline review text"},
+		}},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_issue", map[string]any{"number": 5})
+	if strings.Contains(got, "review text") ||
+		!strings.Contains(got, "omitted: 2 reviews and 1 review comments; call read_issue with reviews=true to read them") {
+		t.Errorf("want a review omission without review text, got:\n%s", got)
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 5, "reviews": true})
+	for _, want := range []string{"maintainer review text", "[review by outsider withheld]", "a.go:3", "inline review text"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "outside review text") || strings.Contains(got, "omitted:") {
+		t.Errorf("want only admitted review text, got:\n%s", got)
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 6, "reviews": true})
+	if strings.Contains(got, "review") {
+		t.Errorf("issue has review output:\n%s", got)
+	}
+}
+
+// Rendering patch text would strip markers that are part of the source.
+func TestReadDiffReturnsPatchesUnaltered(t *testing.T) {
+	src := &fakeSource{
+		items: []github.Issue{pull(5, "maintainer")},
+		prs:   map[int]*github.PR{5: prAt("abc123")},
+		prFiles: map[int][]github.PRFile{5: {
+			{Filename: "a.go", Status: "renamed", PreviousFilename: "old.go", Additions: 1, Patch: "@@ -0,0 +1 @@\n+<marker>"},
+		}},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_diff", map[string]any{"number": 5})
+	for _, want := range []string{"#5 head abc123, 1 files changed", "renamed a.go +1 -0 (from old.go)", "--- a.go\n@@ -0,0 +1 @@\n+<marker>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// An outsider's diff must be withheld before the server tries to read the PR.
+func TestReadDiffWithholdsOutsiderAndRefusesIssue(t *testing.T) {
+	src := &fakeSource{
+		items: []github.Issue{pull(5, "outsider"), issue(6, "maintainer", "Fix it")},
+		prFiles: map[int][]github.PRFile{5: {
+			{Filename: "a.go", Patch: "+outsider text"},
+		}},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_diff", map[string]any{"number": 5})
+	if got != "[diff of pull request by outsider withheld]" {
+		t.Errorf("unexpected outsider result: %q", got)
+	}
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_diff", Arguments: map[string]any{"number": 6}})
+	if err != nil || res == nil || !res.IsError {
+		t.Fatalf("read_diff on an issue: want a tool error, got %v, %v", res, err)
+	}
+}
+
+// Filtering must preserve the index, and the budget must omit whole patches.
+func TestReadDiffFiltersAndBudgets(t *testing.T) {
+	first := "+first patch" + strings.Repeat("a", 35000)
+	second := "+second patch" + strings.Repeat("b", 35000)
+	src := &fakeSource{
+		items: []github.Issue{pull(5, "maintainer")},
+		prs:   map[int]*github.PR{5: prAt("abc123")},
+		prFiles: map[int][]github.PRFile{5: {
+			{Filename: "a.go", Status: "modified", Additions: 1, Patch: first},
+			{Filename: "b.go", Status: "added", Additions: 1, Patch: second},
+		}},
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_diff", map[string]any{"number": 5, "paths": []string{"b.go", "absent.go"}})
+	if !strings.Contains(got, "modified a.go +1 -0\nadded b.go +1 -0") ||
+		!strings.Contains(got, second) || strings.Contains(got, "--- a.go") ||
+		!strings.Contains(got, "not changed: absent.go") {
+		t.Error("want the complete index, just the selected patch, and a notice for the missing path")
+	}
+
+	got = call(t, s, "read_diff", map[string]any{"number": 5})
+	if !strings.Contains(got, first) || strings.Contains(got, "--- b.go") ||
+		!strings.Contains(got, "omitted: patches of 1 files (b.go); call read_diff with paths=[...] to read them") {
+		t.Error("want the whole first patch and an omission notice for the second")
+	}
+}
+
+// Content reads must use the PR head and reject invalid paths before any fetch.
+func TestReadDiffContentAndPathChecks(t *testing.T) {
+	const head = "abc123"
+	src := &fakeSource{
+		items:     []github.Issue{pull(5, "maintainer")},
+		prs:       map[int]*github.PR{5: prAt(head)},
+		files:     map[fileRead]string{{path: "a.go", ref: head}: "source <marker>"},
+		fileReads: make(chan fileRead, 64),
+	}
+	_, s := connect(t, src)
+
+	got := call(t, s, "read_diff", map[string]any{"number": 5, "content": true, "paths": []string{"absent.go", "a.go"}})
+	if !strings.Contains(got, "absent.go not found") || !strings.Contains(got, "--- a.go at abc123\nsource <marker>") {
+		t.Errorf("want an error for the first path and unchanged head content for the second, got:\n%s", got)
+	}
+	for _, path := range []string{"absent.go", "a.go"} {
+		select {
+		case read := <-src.fileReads:
+			if read != (fileRead{path, head}) {
+				t.Errorf("file read = %+v, want %s at %s", read, path, head)
+			}
+		default:
+			t.Errorf("missing file read for %s", path)
+		}
+	}
+
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf("file%d", i)
+	}
+	for _, paths := range [][]string{{}, {"a.go", "../x"}, {"/etc/passwd"}, {"a\\b"}, {"a\x00b"}, {""}, many} {
+		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "read_diff", Arguments: map[string]any{"number": 5, "content": true, "paths": paths},
+		})
+		if err != nil || res == nil || !res.IsError {
+			t.Errorf("paths %q: want a tool error, got %v, %v", paths, res, err)
+		}
+		select {
+		case read := <-src.fileReads:
+			t.Errorf("paths %q caused a file read: %+v", paths, read)
+		default:
 		}
 	}
 }

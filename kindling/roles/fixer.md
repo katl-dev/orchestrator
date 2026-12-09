@@ -8,7 +8,7 @@ structured result. Nobody will answer you during the attempt.
 
 - `/work` holds the change. Nothing is writable except `/work`
   and `/tmp`. There is no git and no GitHub sign-in. You have the network and your harness's web search and fetch.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 - The tools the repository's development shell provides are on `PATH`.
 
 ## What to do

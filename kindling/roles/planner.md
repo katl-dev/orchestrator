@@ -9,7 +9,7 @@ change nothing.
   The design for each part is under `/work/docs/design/`.
 - There is no git and no GitHub sign-in in this sandbox. You have the network and your harness's web search and fetch. Do not run
   tests or builds: kindling checks every change.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 - seter exists to develop `katl-dev/katl`, and `/work/AGENTS.md` makes a
   mechanism that rules out katl's development workflow a defect. When the
   plan chooses how seter does something that workflow also needs, read how katl
