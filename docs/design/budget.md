@@ -30,7 +30,7 @@ Each harness account is its own pool with its own allowance and reset, and the c
 
 ## Plan usage
 
-The sources below come from each vendor's published documentation and source code, read on 2026-12-05, and each is marked unstable or experimental there. Both chosen sources held on the maintainer's accounts on 2026-12-09: each gave a reading without a model request, and each moved with priced usage ([spike report](../spikes/174-observe-plan-usage.md)).
+The sources below come from each vendor's published documentation and source code, read on 2026-12-05, and each is marked unstable or experimental there. Both chosen sources gave a reading on the maintainer's accounts on 2026-12-09, and over a series of attempts each reading moved with their combined priced usage ([spike report](../spikes/174-observe-plan-usage.md)). The Claude Code probe was seen to make no model request. For Codex, the reference documents only that the method fetches rate limits, and the live probe could not see whether the backend makes a model request.
 
 ### Requirement
 
@@ -53,7 +53,7 @@ The Budget controller paces each pool, and each separately limited model inside 
 | Codex | `codex exec --json`, which the adapter runs | Nothing. The JSONL events carry token totals and no rate limits ([exec_events.rs](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/exec_events.rs)) | None available |
 | Codex | `token_count` records in the session rollout files under `$CODEX_HOME/sessions` | `rate_limits` with the same windows, refreshed from each model response | Rejected. The rollout file is an internal format, and it updates only while an attempt runs, so a pool with no work in flight has no reading |
 
-Some facts apply to both chosen sources. A window is identified by what it is, never by its slot: Codex has put a Pro account's weekly window in `primary` with `secondary` null ([openai/codex#32707](https://github.com/openai/codex/issues/32707)), so the adapter classifies a Codex window by `windowDurationMins` and a Claude row by `kind`. A missing window means the vendor gave nothing for it, never that it is at zero. Both give used as a whole percent. A reading trails the usage it counts by up to about two minutes, and the reset time of one window can differ by up to a second between two readings of it ([spike report](../spikes/174-observe-plan-usage.md)).
+Some facts apply to both chosen sources. A window is identified by what it is, never by its slot: Codex has put a Pro account's weekly window in `primary` with `secondary` null ([openai/codex#32707](https://github.com/openai/codex/issues/32707)), so the adapter classifies a Codex window by `windowDurationMins` and a Claude row by `kind`. A missing window means the vendor gave nothing for it, never that it is at zero. Both probes gave used as a whole percent. In the spike's Claude Code run, the reading lagged the usage it counts: it held still through 50 seconds of usage and settled about 40 seconds after the last attempt ended. No upper bound on the delay was established, for either harness. The Claude Code probe's `resets_at` for one window differed by up to a second between readings. The Codex probe returned the same `resetsAt` throughout its run ([spike report](../spikes/174-observe-plan-usage.md)).
 
 ### The reading
 

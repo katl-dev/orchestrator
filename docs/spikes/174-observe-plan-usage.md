@@ -10,27 +10,28 @@ The plan usage design ([budget.md](../design/budget.md#plan-usage)) chose one so
 
 ## Answer
 
-**Answered.** Both chosen sources held, and neither harness falls back.
+**Answered, except the single-attempt calibration check, which is not established.** Both chosen sources returned readings, and no check failed, so neither harness falls back. Over a series of attempts, readings moved by amounts consistent with the series' combined priced usage. Whether one attempt's own usage shows up between a reading before it and one after it was not isolated.
 
 - **Claude Code holds.** `claude -p --output-format stream-json --verbose "/usage"` on 2.1.332, with the runner's browser sign-in, returned `usage_report.rate_limits.limits` in about 1.3 seconds.
-  - **No model request.** The answering message has model `<synthetic>`. The result reports `num_turns` 0, `duration_api_ms` 0, `total_cost_usd` 0 and empty `modelUsage`.
-  - **Adds nothing.** Five readings in five seconds all gave the same percentages.
+  - **No model request.** The answering message has model `<synthetic>`. The result reports `num_turns` 0, `duration_api_ms` 0, `total_cost_usd` 0 and empty `modelUsage`. This establishes that `/usage` made no model request.
+  - **Account usage: none visible, not proven zero.** Five readings taken within five seconds all gave the same percentages. That shows only that any usage they added was under one whole point, roughly $7 at list price. It also says nothing about usage that would appear after the readings, because readings lag usage (see below). The account's own usage counter was not shown to stay unchanged.
   - **Rows.** The account reports two rows: `weekly_all`, and a `weekly_scoped` row with `scope.model.display_name` `Fable`.
   - **No session row.** No `session` row appeared, and the CLI's cached copy of the reply has `five_hour: null`.
   - **Minimum version.** `usage_report` first appears in Agent SDK 0.3.273, which bundles CLI 2.1.273. The current meaning arrived in 0.3.277 (CLI 2.1.277): the rows are only ever the server's current reply, and `null` while the fetch fails. Before 2.1.277, a failed fetch could yield one row that the CLI built from response headers. 2.1.277 is the minimum that matches the design.
 - **Codex holds, with one condition.** With 0.172.0 on the maintainer's ChatGPT sign-in, the probe answers only if it keeps stdin open until the reply to `account/rateLimits/read` arrives.
   - **Early close loses the answer.** When all three lines are piped and stdin closes at once, app-server answers `initialize` and exits 0 without answering `account/rateLimits/read`. This happened in four of four runs.
   - **Open stdin works.** Holding stdin open gave a non-empty answer in under a second, and app-server then exited 0 when stdin closed.
+  - **Model request: not observed either way.** The reference says only that the method will "fetch ChatGPT rate limits". The live probe shows that a reading comes back, but nothing visible from the sandbox shows whether the backend makes a model request to produce it.
   - **Windows.** The plan is `pro`. It reports one window, the weekly one: `windowDurationMins` 10080 in `primary`, with `secondary` null, as [openai/codex#32707](https://github.com/openai/codex/issues/32707) describes.
   - **`rateLimitsByLimitId`.** It holds one entry, `codex`. That entry repeats the main limit, so no limit is kept apart from it. An adapter that turned every entry of `rateLimitsByLimitId` into a scoped row would count the main limit twice. The adapter must skip the entry whose `limitId` equals `rateLimits.limitId`.
-- **Calibration holds on real numbers, at a coarse resolution.**
-  - **Claude.** $27.03 of Fable usage at list price moved `weekly_all` from 23 to 27 and the Fable row from 16 to 22. That is 0.15 points per dollar on `weekly_all` (between 0.11 and 0.19 allowing for whole-percent rounding) and 0.22 points per dollar on Fable (0.19 to 0.26).
-  - **Codex.** $20.60 of priced usage moved the weekly window from 31 to 34. The figure includes about $1.07 from other Codex sessions on the host, and with a call made just before the first reading it is $21.68. That is 0.14 to 0.15 points per dollar (0.09 to 0.19 allowing for rounding).
-  - **Codex history.** Six days of session logs on the host give $5 to $11 per point whenever this host's sessions were the only usage. That agrees with the live run.
-- **Facts the calibration rule has to handle.** [Pacing from a reading](../design/budget.md#pacing-from-a-reading) does not cover these yet, and design follow-up 1 takes them up.
-  - **Whole percents.** Both harnesses report used as a whole number, so one attempt rarely moves a reading. Claude took about $7 of Fable per point of `weekly_all`, and Codex about $7 per point.
-  - **Readings trail usage.** After $5.82 of Claude usage the reading moved one point. It then held still for 50 seconds while another $11.61 was spent, and it settled at its final value about 1 to 2 minutes after the last attempt.
-  - **Reset times jitter.** Claude's `resets_at` for one window differed by up to a second between readings: `…14:00:00.370476`, `…14:00:00.994198`, `…13:59:59.994336`. In the Codex session logs, `resets_at` alternates between 1796895314 and 1796895315. A rule that voids a calibration pair on any change of `resets at` would void nearly every pair.
+- **Calibration: consistent over a series of attempts, not isolated for one attempt.**
+  - **Claude, 14 attempts.** Fourteen attempts, together $27.03 of Fable usage at list price, moved `weekly_all` from 23 to 27 and the Fable row from 16 to 22. That is 0.15 points per dollar on `weekly_all` (between 0.11 and 0.19 allowing for whole-percent rounding) and 0.22 points per dollar on Fable (0.19 to 0.26). Other runners' usage of the same account in that window was not excluded.
+  - **Codex, 18 attempts.** Eighteen attempts priced at $19.53 ran alongside $1.07 of other Codex sessions on the host. Together they moved the weekly window from 31 to 34. A test attempt of $1.08 ended about 30 seconds before the first reading and may also be counted, giving $20.60 to $21.68 in all. That is 0.14 to 0.15 points per dollar (0.09 to 0.19 allowing for rounding).
+  - **Single attempt: not established.** Each attempt cost about $1–2, under the roughly $7 that moves a point. Readings also lag usage, so a one-point move next to any single attempt in either timeline could come from earlier usage. No reading pair isolates one attempt's usage.
+- **Facts the calibration rule has to handle.** [Pacing from a reading](../design/budget.md#pacing-from-a-reading) does not cover these yet, and design follow-up 1 takes them up. Each fact is tied to the surface and run that showed it.
+  - **Whole percents, from both probes.** Claude's `percent` and Codex's `usedPercent` were whole numbers in every reading. One attempt therefore rarely moves a reading. In the runs above, a point took about $7 of usage on each account.
+  - **Readings lag usage, seen in the Claude Code `/usage` run.** After $5.82 of usage the reading moved one point. It then held still for 50 seconds while another $11.61 was spent, and it settled 41 seconds after the last attempt ended. These runs establish no upper bound on the delay for either harness. The Codex run could not measure its delay, because nothing showed when each point was actually crossed.
+  - **Reset times: jitter on the Claude probe, steady on the Codex probe.** Claude's `/usage` gave `resets_at` values for one window that differed by up to a second between readings: `…14:00:00.370476`, `…14:00:00.994198`, `…13:59:59.994336`. A rule that voids a calibration pair on any change of `resets at` would void nearly every Claude pair. The Codex app-server probe returned `resetsAt` 1796895314 in every reading. The one-second alternation (1796895314 and 1796895315) appears only in the Codex session logs, a surface the design rejects as a reading source.
 
 ## Evidence
 
@@ -75,7 +76,7 @@ The assistant line, abridged:
 
 The result line: `"duration_api_ms": 0, "num_turns": 0, "total_cost_usd": 0, "modelUsage": {}, "local_command": "usage"`. The init line: `"claude_code_version": "2.1.332", "apiKeySource": "none"`.
 
-Five readings in a row, 15:04:45 to 15:04:49, each gave `weekly_all` 23 and Fable 16, with model `<synthetic>` and `total_api_duration_ms` 0. A whole percent is the finest resolution these readings offer, so "adds nothing" is shown at that resolution and by the absence of any API call.
+Five readings in a row, 15:04:45 to 15:04:49, each gave `weekly_all` 23 and Fable 16, with model `<synthetic>` and `total_api_duration_ms` 0. The synthetic model and zero API time establish that no model request was made. The unchanged percentages show only that any usage the readings added stayed under one whole point. Because readings lag usage, they cannot exclude usage that would appear after they were taken.
 
 After the runs, the CLI's cache in `/tmp/cc-home/.claude.json` (`cachedUsageUtilization`) held `"five_hour": null` and `"seven_day": {"utilization": 23, "utilization_precise": 23, …}`. The server gives no five-hour window for this account, and its precise figure is also whole.
 
@@ -185,9 +186,9 @@ Priced usage comes from `turn.completed.usage` at the `agent/roles.toml` rate fo
 
 These are selected lines. Every reading is in the run's output, and `resetsAt` from app-server never changed.
 
-Other Codex sessions on the host ran during the interval and were priced from the session logs the same way: $1.07 between 15:12:08 and 15:20:13. One test attempt costing $1.08 ended about 30 seconds before R0. The total is therefore $20.60, or $21.68 with that attempt, for 3 points (2 to 4). That gives 0.14 to 0.15 points per dollar (0.09 to 0.19). Readings followed usage within about a minute.
+Other Codex sessions on the host ran during the interval and were priced from the session logs the same way: $1.07 between 15:12:08 and 15:20:13. One test attempt costing $1.08 ended about 30 seconds before R0. The total is therefore $20.60, or $21.68 with that attempt, for 3 points (2 to 4). That gives 0.14 to 0.15 points per dollar (0.09 to 0.19). This measures the 18 attempts together with the concurrent sessions, not any one attempt. How long the Codex reading lags usage is not measured by this run.
 
-**History from the session logs.** The script is `/tmp/calib/main.go`. It walks every `token_count` event in `~/.codex/sessions/2026/12/*/*.jsonl` since the window began, 2026-12-03T09:35:14Z. For each session it prices the change in `total_token_usage` at the `agent/roles.toml` rate for the model the session's `turn_context` names. It then prints the cumulative dollars at each new high of `used_percent`:
+**History from the session logs (partial).** The script is `/tmp/calib/main.go`. It walks every `token_count` event in `~/.codex/sessions/2026/12/*/*.jsonl` since the window began, 2026-12-03T09:35:14Z. For each session it prices the change in `total_token_usage` at the `agent/roles.toml` rate for the model the session's `turn_context` names. It then prints the cumulative dollars at each new high of `used_percent`:
 
 ```
 2026-12-03T16:38:38Z  2  $0.00
@@ -215,10 +216,14 @@ Other Codex sessions on the host ran during the interval and were priced from th
 2026-12-09T15:02:08Z 31  $185.87
 ```
 
-- **Host-only stretches agree with the live run.** Where the host's sessions were the only usage, a point cost $5 to $11, which agrees with the live run's $7.
-- **Off-host usage shows up.** Between 2026-12-06T23:44Z and 2026-12-08T19:07Z the window rose 8 points while the host's sessions priced at only $4.43. That usage did not happen in this host's `~/.codex`. A reading catches usage like this, and priced usage alone cannot.
-- **Unpriced models.** Sessions on `codex-auto-review` (43 million tokens over the window) and `gpt-6.1-terra` (1.1 million) have no rate in `agent/roles.toml` and are not priced here.
-- **Jitter and dips.** In the logs, `resets_at` alternates between 1796895314 and 1796895315 from one event to the next. One event at 15:02:11 shows 30 between two that show 31, because one session's snapshot was older than another's.
+This history is partial, and it neither supports nor refutes the live runs:
+
+- **Pricing coverage is incomplete.** The host logs include sessions on `codex-auto-review` (43 million tokens across the December logs read) and `gpt-6.1-terra` (1.1 million). Neither model has a rate in `agent/roles.toml`, so both are left out of the dollar totals. When that usage happened relative to each point was not broken down.
+- **No stretch is known to be host-only.** Nothing in the logs shows usage from outside them, such as other machines, kindling's own `CODEX_HOME` or cloud tasks. No interval can therefore be called host-only.
+- **Per-point costs vary widely.** Between consecutive new highs, the priced cost per point runs from $3.34 (2026-12-09T11:23Z to 13:47Z) to $11.45 (2026-12-08T20:50Z to 21:20Z).
+- **The eight-point rise is unattributed.** Between 2026-12-06T23:44Z and 2026-12-08T19:07Z the window rose 8 points against $4.20 of priced usage in these logs. Unpriced usage in the same logs or usage outside them could account for it, and neither is established.
+- **Reset times jitter in the logs.** `resets_at` alternates between 1796895314 and 1796895315 from one event to the next. Over the same minutes, the app-server probe returned one value.
+- **One dip.** An event at 15:02:11 shows 30 between two that show 31, because one session's snapshot was older than another's.
 
 ### Who supplied what
 
@@ -229,28 +234,32 @@ The maintainer supplied no evidence in a comment. Two things came from the maint
 - **A `setup-token` credential.** Its `rate_limits` was not tried, because only the browser sign-in was available. The SDK text quoted above says the field is `null` for "a token without the profile scope". Running the same command with a `claude setup-token` token would settle it.
 - **The `session` row.** No `session` row and no five-hour window was seen, so the decoding of a `session` row has no recorded probe output on this account. A recorded `/usage` reply from an account that has a five-hour limit would supply one. Until then, conformance fixtures can be taken from the SDK's declared shape.
 - **The plan name.** This account's credential reads `subscriptionType` `max` with tier `default_claude_max_20x`. Whether that is the plan [budget.md](../design/budget.md) calls Ultra is not established. The Fable row is present either way.
-- **No model request from the Codex probe.** This rests on the probe's speed, readings that stayed put, and the reference's "fetch ChatGPT rate limits". The vendor's backend is not visible from here. The readings are also whole percents, so a request worth less than a point would not show.
+- **Whether `/usage` adds account usage.** Readings were unchanged at whole-percent resolution, and the probe made no model request. A change under one point, or one that would appear only after the readings' lag, was not ruled out. Settling this would take many probes with no other usage on the account, followed by a settled reading. Alternatively, the vendor could state it.
+- **No model request from the Codex probe.** The reference says the method will "fetch ChatGPT rate limits", and the probe returned a reading in under a second. Nothing visible from the sandbox shows what the backend does to answer. A vendor statement would settle it, and so would a settled reading after many probes on an otherwise idle account.
+- **The single-attempt calibration check.** No reading pair isolates one recorded attempt. Two things would establish it. The account must have no other usage. A single attempt must cost several points: on these accounts that is $20 or more at list price. Readings would be taken before the attempt and again once the reading has stopped moving after it ends, and the change compared with that attempt's priced usage. Once #175 lands, the orchestrator's own readings and attempt records can make the same comparison over longer spans.
+- **How long readings lag usage.** The Claude run shows a lag of at least tens of seconds, and the Codex run does not measure one. Neither gives an upper bound. Settling it would take readings polled every few seconds around an isolated attempt.
 - **Other runners.** Usage on the same accounts from other runners during the Claude window was not excluded, because only this sandbox's Claude sessions are visible. The Fable row rose with only this attempt's Fable usage and is consistent with it. Concurrent Codex usage was counted only where it happened in the host's `~/.codex`.
-- **Calibration precision.** Each check rests on one live interval of 3 to 6 points, so each estimate carries a rounding error of ±17 to ±33%. An interval of 10 or more points would bring the rounding error under ±10%. The orchestrator's readings could then be compared with its recorded attempts over several hours.
-- **The Codex jump of 2026-12-06 to 2026-12-08.** Its source is unknown: another machine, kindling's own `CODEX_HOME`, or cloud tasks.
+- **Calibration precision.** Each series rests on one live interval of 3 to 6 points, so each estimate carries a rounding error of ±17 to ±33%. An interval of 10 or more points would bring the rounding error under ±10%.
+- **The Codex history.** Neither the per-point cost range nor the source of the eight-point rise between 2026-12-06 and 2026-12-08 is established. Pricing `codex-auto-review` and `gpt-6.1-terra` and knowing every place the account is used would settle both.
 
 ## Follow-ups
 
-1. **Design: calibrate plan usage from whole-percent, delayed readings with a jittering reset time** (`calibration-whole-percent-readings`, design).
-   - **Why.** [Pacing from a reading](../design/budget.md#pacing-from-a-reading) takes a calibration from each consecutive pair of readings. A pair that straddles "a change of `resets at`" or has "too little spend between them to divide by" leaves the calibration as it was. Three facts from this spike leave that rule undecided:
-     - Readings move in whole percents. About $7 moves a point on each account, so a 30-minute pair typically differs by 0 or 1 point.
-     - Readings trail usage by up to about two minutes.
-     - The reset time of one window differs by up to a second between readings.
+1. **Design: calibrate plan usage from whole-percent, lagging readings and Claude's jittering reset time** (`calibration-whole-percent-readings`, design).
+   - **Why.** [Pacing from a reading](../design/budget.md#pacing-from-a-reading) takes a calibration from each consecutive pair of readings. A pair that straddles "a change of `resets at`" or has "too little spend between them to divide by" leaves the calibration as it was. Three facts from this spike leave that rule undecided. Each is tied to the surface and run that showed it:
+     - **Whole percents, from both probes.** In the runs, about $7 moved a point on each account, so a pair taken 30 minutes apart typically differs by 0 or 1 point.
+     - **Lag, from the Claude Code `/usage` run.** The reading held still for 50 seconds of usage and settled 41 seconds after the last attempt. No upper bound on the lag was established for either harness, and the Codex probe's lag was not measured.
+     - **Reset-time jitter, from the Claude Code `/usage` probe.** The reset time of one window differed by up to a second between readings. The Codex app-server probe returned the same `resetsAt` throughout. The one-second Codex jitter appears only in the session logs, which are not a reading source.
    - **What it decides.**
      - Whether a pair is judged by a minimum change in points, a minimum spend, or a fit over a longer span of readings.
      - How attempts that ended in the last minutes before a reading count.
      - What tolerance makes two reset times the same window.
    - **Blocks.** #175 waits for it, because that issue builds the controller's calibration from readings.
    - **After.** No earlier follow-up has to land first.
+   - **Revised.** The follow-up keeps its key and still blocks only #175. Its title and body now tie each fact to the surface and run that showed it: whole percents from both probes, lag and reset-time jitter from the Claude Code probe only.
 
 No task is filed for the experiment code. `/tmp/probe/cxprobe.sh` is the probe that #175 builds as an adapter translation, and `/tmp/calib/main.go` was a one-off analysis of session logs that the orchestrator will not read. The rest of what #175 needs is recorded in the design in this change:
 
 - the Codex probe keeps stdin open until its answer arrives;
 - `rateLimitsByLimitId` repeats the main limit;
 - the Claude adapter needs CLI 2.1.277 or later;
-- both harnesses give whole percents, readings trail usage, and reset times jitter.
+- both probes give whole percents, the Claude Code reading lags usage, and the Claude Code reset times jitter while the Codex probe's did not.
