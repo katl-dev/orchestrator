@@ -1,0 +1,252 @@
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+const (
+	actorFields    = `{ __typename ... on User { databaseId } ... on Bot { databaseId } }`
+	renameFields   = `createdAt actor ` + actorFields
+	timelineFields = `{
+	totalCount pageInfo { hasPreviousPage startCursor }
+	nodes {
+		... on RenamedTitleEvent { ` + renameFields + ` }
+		... on LabeledEvent { createdAt actor ` + actorFields + ` label { name } }
+	}
+}`
+)
+const timelineArgs = `itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT], last: 100`
+
+const issueFields = `
+	number state title body createdAt updatedAt lastEditedAt
+	issueType { name } milestone { number title }
+	author ` + actorFields + ` editor ` + actorFields + `
+	assignees(first: 100) { nodes { databaseId } }
+	labels(first: 100) { nodes { name } }
+	blockedBy(first: 100) { nodes { number repository { nameWithOwner } } }
+	subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
+	timelineItems(` + timelineArgs + `) ` + timelineFields + `
+	titleHistory: timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) {
+		nodes { ... on RenamedTitleEvent { ` + renameFields + ` } }
+	}
+`
+
+const prFields = `
+	number headRefName headRefOid state merged mergedAt updatedAt
+	labels(first: 100) { nodes { name } }
+`
+
+const issuesQuery = `query Issues($owner: String!, $repo: String!, $after: String, $states: [IssueState!]!) {
+	repository(owner: $owner, name: $repo) {
+		issues(first: 50, after: $after, states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) {
+			pageInfo { hasNextPage endCursor }
+			nodes { ` + issueFields + ` }
+		}
+	}
+}`
+
+const prsQuery = `query PRs($owner: String!, $repo: String!, $after: String, $states: [PullRequestState!]!) {
+	repository(owner: $owner, name: $repo) {
+		pullRequests(first: 50, after: $after, states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) {
+			pageInfo { hasNextPage endCursor }
+			nodes { ` + prFields + ` }
+		}
+	}
+}`
+
+const issueQuery = `query Issue($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) { issue(number: $number) { ` + issueFields + ` } }
+}`
+
+const prQuery = `query PR($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) { ` + prFields + ` } }
+}`
+
+const timelineQuery = `query History($owner: String!, $repo: String!, $number: Int!, $before: String!) {
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) { timelineItems(before: $before, ` + timelineArgs + `) ` + timelineFields + ` }
+	}
+}`
+
+type pageInfo struct {
+	HasNextPage, HasPreviousPage bool
+	StartCursor, EndCursor       string
+}
+
+type connection[T any] struct {
+	Nodes      []T
+	PageInfo   pageInfo
+	TotalCount int
+}
+
+type graphActor struct {
+	Type       string `json:"__typename"`
+	DatabaseID int64
+}
+
+func (a graphActor) actor() Actor {
+	return Actor{ID: a.DatabaseID, Bot: a.Type == "Bot"}
+}
+
+type (
+	graphLabel struct{ Name string }
+	graphEvent struct {
+		CreatedAt time.Time
+		Actor     graphActor
+		Label     *graphLabel
+	}
+)
+
+type graphIssueRef struct {
+	Number     int
+	Repository struct{ NameWithOwner string }
+}
+
+type graphIssue struct {
+	Number                             int
+	State, Title, Body                 string
+	CreatedAt, UpdatedAt, LastEditedAt time.Time
+	Author, Editor                     graphActor
+	IssueType                          struct{ Name string }
+	Milestone                          Milestone
+	Assignees                          connection[graphActor]
+	Labels                             connection[graphLabel]
+	BlockedBy, SubIssues               connection[graphIssueRef]
+	TimelineItems, TitleHistory        connection[graphEvent]
+}
+
+type graphPR struct {
+	Number                         int
+	HeadRefName, HeadRefOID, State string
+	Merged                         bool
+	MergedAt, UpdatedAt            time.Time
+	Labels                         connection[graphLabel]
+}
+
+func (p graphPR) snapshot() PR {
+	result := PR{
+		Number: p.Number, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
+		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
+	}
+	for _, label := range p.Labels.Nodes {
+		result.Labels = append(result.Labels, label.Name)
+	}
+	return result
+}
+
+func issueRefs(items []graphIssueRef) []IssueRef {
+	var refs []IssueRef
+	for _, item := range items {
+		refs = append(refs, IssueRef{Number: item.Number, Repository: item.Repository.NameWithOwner})
+	}
+	return refs
+}
+
+func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, error) {
+	issue := Issue{
+		Number: node.Number, State: node.State, Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
+		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, Author: node.Author.actor(),
+		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt},
+		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
+		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
+	}
+	for _, assignee := range node.Assignees.Nodes {
+		issue.Assignees = append(issue.Assignees, assignee.actor())
+	}
+	// A rename can precede the entire mixed window even when all current
+	// labels are found. The alias reads the latest rename in the same request.
+	for _, event := range node.TitleHistory.Nodes {
+		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt}
+	}
+	for _, label := range node.Labels.Nodes {
+		issue.Labels[label.Name] = Attribution{}
+	}
+
+	page := node.TimelineItems
+	mayOverflow := page.TotalCount > len(page.Nodes)
+	missing := len(issue.Labels)
+	for {
+		// GitHub lists timeline nodes oldest first. The newest match wins
+		// even when its actor is null or two events have the same timestamp.
+		for i := len(page.Nodes) - 1; i >= 0; i-- {
+			event := page.Nodes[i]
+			if event.Label == nil {
+				continue
+			}
+			if attribution, current := issue.Labels[event.Label.Name]; current && attribution.At.IsZero() {
+				issue.Labels[event.Label.Name] = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt}
+				missing--
+			}
+		}
+		if missing == 0 || !mayOverflow || !page.PageInfo.HasPreviousPage {
+			return issue, nil
+		}
+		cursor := page.PageInfo.StartCursor
+		if cursor == "" {
+			return Issue{}, errors.New("GitHub history page has no cursor")
+		}
+		data, err := graphQuery[struct {
+			Issue *struct{ TimelineItems connection[graphEvent] }
+		}](ctx, c, timelineQuery, map[string]any{"number": node.Number, "before": cursor})
+		if err != nil {
+			return Issue{}, err
+		}
+		if data.Issue == nil {
+			return Issue{}, ErrNotFound
+		}
+		page = data.Issue.TimelineItems
+		if page.PageInfo.HasPreviousPage && page.PageInfo.StartCursor == cursor {
+			return Issue{}, errors.New("GitHub history cursor did not advance")
+		}
+	}
+}
+
+func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any) (T, error) {
+	var zero T
+	variables["owner"], variables["repo"] = c.owner, c.repo
+	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	if err != nil {
+		return zero, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/graphql", bytes.NewReader(body))
+	if err != nil {
+		return zero, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := c.http.Do(req)
+	if err != nil {
+		return zero, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if err := c.auth.responseError(response); err != nil {
+		return zero, err
+	}
+	var result struct {
+		Data   struct{ Repository *T }
+		Errors []struct{ Type, Message string }
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return zero, err
+	}
+	for _, failure := range result.Errors {
+		if failure.Type == "RATE_LIMITED" {
+			return zero, c.auth.limit(response.Header)
+		}
+	}
+	if len(result.Errors) != 0 {
+		if result.Errors[0].Type == "NOT_FOUND" {
+			return zero, ErrNotFound
+		}
+		return zero, fmt.Errorf("GitHub GraphQL: %s", result.Errors[0].Message)
+	}
+	if result.Data.Repository == nil {
+		return zero, ErrNotFound
+	}
+	return *result.Data.Repository, nil
+}

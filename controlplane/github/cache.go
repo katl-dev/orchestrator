@@ -1,0 +1,350 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"sort"
+	"sync"
+	"time"
+)
+
+const (
+	fullInterval        = time.Hour
+	incrementalInterval = 5 * time.Minute
+)
+
+var ErrNotFound = errors.New("GitHub item not found")
+
+// Actor identifies a GitHub account. A zero ID means identity is unknown.
+type Actor struct {
+	ID  int64
+	Bot bool
+}
+
+// Attribution records a GitHub timeline event or body edit. A zero time means
+// no event was found. An event with a deleted actor still carries its time.
+type Attribution struct {
+	Actor Actor
+	At    time.Time
+}
+
+type Milestone struct {
+	Number int
+	Title  string
+}
+
+type IssueRef struct {
+	Number     int
+	Repository string
+}
+
+type Issue struct {
+	Number                   int
+	State, Title, Body, Type string
+	Milestone                Milestone
+	Assignees                []Actor
+	Labels                   map[string]Attribution
+	BlockedBy, SubIssues     []IssueRef
+	CreatedAt, UpdatedAt     time.Time
+	Author                   Actor
+	TitleEdit, BodyEdit      Attribution
+}
+
+type PR struct {
+	Number                  int
+	HeadRef, HeadOID, State string
+	Merged                  bool
+	MergedAt, UpdatedAt     time.Time
+	Labels                  []string
+}
+
+type cached[T any] struct {
+	value          T
+	present, stale bool
+	version        uint64
+}
+
+// Cache keeps snapshots for one repository. Returned snapshots are read-only.
+type Cache struct {
+	client  *Client
+	requeue func(int)
+
+	mu                  sync.RWMutex
+	version             uint64
+	issues              map[int]cached[Issue]
+	prs                 map[int]cached[PR]
+	issueWater, prWater time.Time
+
+	resyncMu sync.Mutex
+}
+
+func NewCache(client *Client, requeue func(int)) *Cache {
+	if requeue == nil {
+		requeue = func(int) {}
+	}
+	return &Cache{client: client, requeue: requeue, issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR])}
+}
+
+func (c *Cache) invalidateIssues(numbers []int) {
+	c.mu.Lock()
+	invalidate(c, c.issues, numbers)
+	c.mu.Unlock()
+	for _, n := range numbers {
+		c.requeue(n)
+	}
+}
+
+func (c *Cache) invalidatePRs(numbers []int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	invalidate(c, c.prs, numbers)
+}
+
+func (c *Cache) invalidateOpenPRs() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A merge_group webhook gives the synthetic ref and SHA, without its
+	// membership. Invalidate open snapshots without requesting that ref.
+	for n, entry := range c.prs {
+		if !entry.present || entry.value.State == "OPEN" {
+			invalidate(c, c.prs, []int{n})
+		}
+	}
+}
+
+func invalidate[T any](c *Cache, entries map[int]cached[T], numbers []int) {
+	for _, n := range numbers {
+		entry := entries[n]
+		c.version++
+		entry.version, entry.stale = c.version, true
+		entries[n] = entry
+	}
+}
+
+func (c *Cache) Issue(ctx context.Context, n int) (Issue, error) {
+	return readCached(c, c.issues, n, func() (Issue, error) {
+		data, err := graphQuery[struct{ Issue *graphIssue }](ctx, c.client, issueQuery, map[string]any{"number": n})
+		if err != nil {
+			return Issue{}, err
+		}
+		if data.Issue == nil {
+			return Issue{}, ErrNotFound
+		}
+		return c.client.issueSnapshot(ctx, *data.Issue)
+	})
+}
+
+func (c *Cache) PR(ctx context.Context, n int) (PR, error) {
+	return readCached(c, c.prs, n, func() (PR, error) {
+		data, err := graphQuery[struct{ PullRequest *graphPR }](ctx, c.client, prQuery, map[string]any{"number": n})
+		if err != nil {
+			return PR{}, err
+		}
+		if data.PullRequest == nil {
+			return PR{}, ErrNotFound
+		}
+		return data.PullRequest.snapshot(), nil
+	})
+}
+
+func readCached[T any](c *Cache, entries map[int]cached[T], n int, fetch func() (T, error)) (T, error) {
+	c.mu.RLock()
+	entry := entries[n]
+	c.mu.RUnlock()
+	if entry.present && !entry.stale {
+		return entry.value, nil
+	}
+	value, err := fetch()
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return value, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A fetch can race with a webhook or resync. Preserve their observations
+	// so that a webhook received during the request still forces a read.
+	if entries[n].version == entry.version {
+		c.version++
+		entries[n] = cached[T]{value: value, present: err == nil, version: c.version}
+	}
+	return value, err
+}
+
+func (c *Cache) OpenIssues() []Issue {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var result []Issue
+	for _, entry := range c.issues {
+		if entry.present && entry.value.State == "OPEN" {
+			result = append(result, entry.value)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
+	return result
+}
+
+func (c *Cache) OpenPRs() []PR {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var result []PR
+	for _, entry := range c.prs {
+		if entry.present && entry.value.State == "OPEN" {
+			result = append(result, entry.value)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
+	return result
+}
+
+// Run resyncs immediately, then until ctx is canceled. It waits for GitHub
+// independently of the controller and webhook workers.
+func (c *Cache) Run(ctx context.Context, log *slog.Logger) {
+	var nextFull time.Time
+	for ctx.Err() == nil {
+		start := time.Now()
+		full := !start.Before(nextFull)
+		err := c.resync(ctx, full)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && full {
+			nextFull = start.Add(fullInterval)
+		}
+		next := start.Add(incrementalInterval)
+		if nextFull.After(start) && nextFull.Before(next) {
+			next = nextFull
+		}
+		if err != nil {
+			log.Warn("resync GitHub repository", "error", err)
+			var limit *rateLimitError
+			if errors.As(err, &limit) && limit.until.After(next) {
+				next = limit.until
+			}
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *Cache) resync(ctx context.Context, full bool) error {
+	c.resyncMu.Lock()
+	defer c.resyncMu.Unlock()
+	c.mu.RLock()
+	version, issueWater, prWater := c.version, c.issueWater, c.prWater
+	c.mu.RUnlock()
+
+	issueStates, prStates := []string{"OPEN"}, []string{"OPEN"}
+	if !full {
+		issueStates = append(issueStates, "CLOSED")
+		prStates = append(prStates, "CLOSED", "MERGED")
+	}
+	issues := make(map[int]Issue)
+	issueHigh, err := scan(ctx, full, issueWater, func(after *string) (connection[graphIssue], error) {
+		data, err := graphQuery[struct{ Issues connection[graphIssue] }](ctx, c.client, issuesQuery,
+			map[string]any{"after": after, "states": issueStates})
+		return data.Issues, err
+	}, func(node graphIssue) time.Time { return node.UpdatedAt }, func(node graphIssue) error {
+		issue, err := c.client.issueSnapshot(ctx, node)
+		if err == nil {
+			issues[node.Number] = issue
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	prs := make(map[int]PR)
+	prHigh, err := scan(ctx, full, prWater, func(after *string) (connection[graphPR], error) {
+		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c.client, prsQuery,
+			map[string]any{"after": after, "states": prStates})
+		return data.PullRequests, err
+	}, func(node graphPR) time.Time { return node.UpdatedAt }, func(node graphPR) error {
+		prs[node.Number] = node.snapshot()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// Publish a pass only once both collections have finished. Failed pages
+	// never advance the watermarks or drop entries on a partial full scan.
+	c.mu.Lock()
+	c.version++
+	changed := merge(c.issues, issues, full, version, c.version)
+	merge(c.prs, prs, full, version, c.version)
+	c.issueWater, c.prWater = issueHigh, prHigh
+	c.mu.Unlock()
+	for _, n := range changed {
+		c.requeue(n)
+	}
+	return nil
+}
+
+func scan[T any](ctx context.Context, full bool, water time.Time,
+	page func(*string) (connection[T], error), updated func(T) time.Time, visit func(T) error,
+) (time.Time, error) {
+	high := water
+	var after *string
+	for {
+		if err := ctx.Err(); err != nil {
+			return water, err
+		}
+		items, err := page(after)
+		if err != nil {
+			return water, err
+		}
+		for _, node := range items.Nodes {
+			stamp := updated(node)
+			if !full && !stamp.After(water) {
+				return high, nil
+			}
+			if stamp.After(high) {
+				high = stamp
+			}
+			if err := visit(node); err != nil {
+				return water, err
+			}
+		}
+		if !items.PageInfo.HasNextPage {
+			return high, nil
+		}
+		next := items.PageInfo.EndCursor
+		if next == "" || (after != nil && *after == next) {
+			return water, errors.New("GitHub collection cursor did not advance")
+		}
+		after = &next
+	}
+}
+
+func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, start, version uint64) []int {
+	var changed []int
+	for n, value := range snapshots {
+		old := entries[n]
+		if old.version > start {
+			continue
+		}
+		if !old.present || !reflect.DeepEqual(old.value, value) {
+			changed = append(changed, n)
+		}
+		entries[n] = cached[T]{value: value, present: true, version: version}
+	}
+	if full {
+		for n, old := range entries {
+			if _, seen := snapshots[n]; !seen && old.version <= start {
+				delete(entries, n)
+				if old.present {
+					changed = append(changed, n)
+				}
+			}
+		}
+	}
+	return changed
+}

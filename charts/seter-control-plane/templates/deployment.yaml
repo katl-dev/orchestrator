@@ -48,7 +48,6 @@ spec:
               value: {{ printf ":%v" .Values.ports.api | quote }}
             - name: SETER_METRICS_ADDR
               value: {{ printf ":%v" .Values.ports.metrics | quote }}
-            {{- /* The webhook listener in #27 reads SETER_WEBHOOK_ADDR. */}}
             - name: SETER_WEBHOOK_ADDR
               value: {{ printf ":%v" .Values.ports.webhook | quote }}
           envFrom:
