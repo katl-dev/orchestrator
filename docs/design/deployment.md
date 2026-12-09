@@ -4,7 +4,7 @@ Status: proposal · Part of [seter](../north-star.md)
 
 The control plane runs in the maintainer's home cluster, which is managed from the `home-ops` repository. This repository publishes the container image and the Helm chart from `charts/seter-control-plane/` at `oci://ghcr.io/katl-dev/charts/seter-control-plane`. On pushes to main, CI publishes the chart as `0.0.0-<full commit SHA>` after publishing the image for the same commit. The chart defaults to that image tag through its `appVersion`.
 
-`home-ops` holds the HelmRelease that pins and installs the chart, the ExternalSecret, the network policies, the volsync claim and backup, and the GrafanaDashboard. Those resources use the cluster's secret store, Cilium baselines, backup convention and Grafana instance.
+`home-ops` holds the HelmRelease that pins and installs the chart, the ExternalSecret, the network policies, the persistent volume claim, and the GrafanaDashboard. Those resources use the cluster's secret store, Cilium baselines, storage and Grafana instance.
 
 ## What the cluster provides
 
@@ -27,7 +27,7 @@ The cluster already hosts one GitHub App that receives webhooks through the exte
 
 One Deployment with a single replica and the `Recreate` strategy, because the store has a single writer ([control-plane.md](control-plane.md)). It runs the image `ghcr.io/katl-dev/seter-control-plane`, whose only command is `seter-control-plane` ([human-interface.md](human-interface.md#commands)). The container runs as a non-root user with a read-only root filesystem, and writes only to its volume.
 
-**Store.** The chart mounts a claim at `/data` for the SQLite file. `home-ops` creates the `ceph-block` claim, ReplicationSource and ReplicationDestination through its volsync convention, and sets `persistence.existingClaim` to the claim's name. volsync backs the volume up hourly and restores it when the volume is recreated. Only the operator initialises an empty store ([Store and backup](#store-and-backup)).
+**Store.** The chart mounts the persistent claim named by `persistence.existingClaim` at `/data` for the SQLite database and its sidecar files. The operator owns backup and restore. When the control plane starts, it validates the store before resuming work ([Store initialisation](#store-initialisation)).
 
 **Secrets.** The chart loads an existing Secret by name. Each key in the Secret is an environment variable the control plane reads. An ExternalSecret in `home-ops` produces that Secret with the orchestrator App's private key and webhook secret, the runner App's private key used to mint runners' push tokens, the maintainer token and one token per runner. [Runner pushes and fencing](runner.md#pushes-and-fencing).
 
@@ -74,7 +74,7 @@ What does not fit in a sync goes as an upload keyed by attempt and sequence, so 
 
 These rules hold for every request:
 
-- It carries a deadline of 10 seconds, and the caller retries with backoff and jitter.
+- It carries a deadline of 10 seconds, and the caller retries transient failures with capped exponential backoff and jitter.
 - A write is safe to repeat: a sync by construction, an upload by its key, and a maintainer's write because it names the state it wants.
 - A message is at most 1 MiB.
 - The schema's package carries the API's version, and a sync carries the runner's build. The control plane answers a version it does not serve with an error that names both, which the runner reports on its machine.
@@ -84,30 +84,10 @@ These rules hold for every request:
 
 **Off the network.** A runner that cannot reach the gateway stops syncing, its leases run out after their grace period, and on its return a sync tells it which it lost, and what it pushed meanwhile stays on its attempt refs ([runner.md](runner.md#pushes-and-fencing)). The client does not work from there. The maintainer needs it for nothing: every escalation and every steering input has a GitHub form, Decisions never wait for the maintainer, and notifications reach the phone ([releases.md](releases.md#answering-off-the-network)).
 
-## Store and backup
+## Store initialisation
 
 Status: proposal
 
-This section rests on [State in the store](control-plane.md#state-in-the-store).
+On startup the control plane checks the database and its target repository. When it accepts a store, it logs the time of its latest transaction. If the store is missing, unreadable or belongs to another repository, it reports itself not ready and rechecks it as described in [Starting on a store](control-plane.md#starting-on-a-store).
 
-**Requirement.** The store holds the control plane's own state: attempts, leases and their generations, spend, each issue's history, plans, reviews' verdicts, Decisions and their answers, release evidence, step intents and checkpoints, the event log, readings and calibration. A lost store is the operator's to restore from backup, and what changed after the backup is an accepted loss: limits and spend may read low, and an effect made since may be made again ([What a restore loses](control-plane.md#what-a-restore-loses)). The backup has to settle how much a loss may cost, what it costs to keep, and how the control plane comes back, and a missing or unreadable store must never be worked on silently nor be a state with no way out.
-
-**Decision.** The store stays one SQLite file on a `ceph-block` volume. volsync backs it up every hour, using the cluster's existing convention with `copyMethod: Snapshot`, so each backup is taken from a Ceph snapshot of the whole volume. The same convention restores it: the volume claim names volsync's ReplicationDestination as its data source, so when a volume is created where none exists, volsync fills it from the latest backup before the pod starts. No copy is required to leave the Ceph cluster. The backup goes wherever the cluster's volsync convention sends every other app's backup. If that destination is outside the cluster, the store gets an off-cluster copy for free, but this design does not ask for one.
-
-**Consistency.** A Ceph snapshot captures the database and its `-wal` file at the same instant, because both are on the same volume. A restored volume is therefore what a power cut would have left. SQLite in WAL mode recovers from that state on its own when it next opens the file. At most it loses transactions that were not yet durable, and those fall within the loss window anyway. No pause, `VACUUM INTO` or backup API call is needed before the snapshot.
-
-| Considered | Outcome |
-| --- | --- |
-| volsync on the cluster's convention, hourly, from a Ceph snapshot | Chosen. The cluster already runs it for its other apps, so it adds no workload, bucket or credential, and it restores through the volume claim with no step in this repository. |
-| Litestream to a `ceph-bucket` claim, or to a bucket outside the cluster | Not for launch. It narrows the loss window from an hour to seconds. It costs a sidecar, an init container to restore, a bucket and its credential, and it controls the database's checkpoints, so the store package would have to defer to it. A copy in a `ceph-bucket` also does not survive losing Ceph. It is worth reopening if an hour's loss proves costly in practice. |
-| A copy that must leave the Ceph cluster | Not required. Losing Ceph loses the cluster's other state too, and the operator then initialises a new store, which costs the control plane's history and counts but not the work on GitHub. |
-| CloudNativePG, already running in the cluster | Rejected for launch. It would add a database cluster with its own backup to object storage, a network dependency at start, a second SQL dialect, and a new driver in place of the store package's SQLite. It is worth reopening if the store needs several writers, which one replica with the `Recreate` strategy rules out, or needs analytics that SQLite cannot serve. |
-
-**Loss window.** A restore loses what the control plane recorded after the last completed backup: up to one hour, plus the time a backup takes. Losing the Ceph cluster, or losing the backup along with the volume, loses the whole store, and the operator initialises a new one. Both losses are accepted, and nothing reconstructs what they take.
-
-**Restore procedure.** Proposed, both for the control plane and for the manifests in `home-ops`.
-
-1. When a volume is lost or deleted, Flux recreates it from the manifests and volsync fills it from the latest backup before the pod is scheduled. To restore an older backup, the operator does the same with the destination pointed at an earlier snapshot. If no backup exists, as on the first deployment, the volume starts empty.
-2. On start, the control plane opens the file, runs SQLite's quick check and reads the initialisation record ([Starting on a store](control-plane.md#starting-on-a-store)). A store that passes and names the configured target repository is worked on, whether it survived or was restored; the control plane logs the time of its latest transaction, so the age of a restore shows. Any other store is not worked on: the control plane reports itself not ready, logs why, notifies the maintainer and checks the file again every minute.
-3. From there the operator takes one of two steps. Either they restore a backup, as in step 1, or they initialise a new store by running `seter-control-plane store init` in the pod, for example with `kubectl exec`. The command writes the initialisation record to a missing or empty file. It refuses a file that holds a store, unless it is given `--replace`, which renames the file aside with a fixed suffix, replacing any earlier copy, and creates a new store; the copy kept aside is there for the operator to inspect. It refuses a store that passes the check and names the configured repository even with `--replace`, so it cannot discard a working store by mistake. The waiting control plane finds the new store at its next check and starts.
-4. The first deployment takes step 3 once, since its volume starts empty. When the app is first deployed, the operator also restores the latest backup once into a scratch claim through a second ReplicationDestination and opens it, so that the first real restore is not the first test of the convention for this app.
+The operator can explicitly initialise a new store with `seter-control-plane store init`. The command writes the initialisation record to a missing or empty file. Replacing an unusable store requires `--replace`, which renames the file aside with a fixed suffix, replacing any previous copy there. The command refuses to replace a valid store for the configured repository. The waiting control plane finds the initialised store at its next check.

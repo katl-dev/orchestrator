@@ -78,6 +78,8 @@ When the brief includes review findings or a plan, address them.
 ## Proportion
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
+Before proposing a guarantee, identify the required behaviour that would fail without it. If your approach introduces an assumption, consider a mechanism that meets the requirement while the fact remains unknown. You may revise the mechanism and explain in your change why that disposes of the assumption. File a blocking spike only if you can name the decision that needs its answer and an observation that distinguishes the alternatives.
+
 When an absolute requirement ("never", "always", "every") makes a design need
 heavy machinery, return `stopped` with a `maintainer` need. Explain what the
 requirement costs and what relaxing it would allow.

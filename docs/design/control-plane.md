@@ -6,7 +6,7 @@ The control plane is the part that runs in Kubernetes: the resources, the store,
 
 ## Resources and data model
 
-The orchestrator works with nine resource kinds. None of them is a Kubernetes object: the cluster only hosts the orchestrator and its volume, and the workload backs up its own state ([deployment.md](deployment.md#store-and-backup)).
+The orchestrator works with nine resource kinds. None of them is a Kubernetes object: the cluster only hosts the orchestrator and its volume, and the operator owns backup and restore ([deployment.md](deployment.md#store-initialisation)).
 
 | Resource | Holds | Owned by | Created by |
 | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ Every phase change is an event row with a timestamp and the cause. That log repl
 | Runners' | What is running now, sessions, worktrees, results not yet acknowledged, round reports of open work items | Each runner's `runner.db` and `reports/` | Reported in the next sync |
 | Written for people | The status comment with its attempts table, plans, reviews and the review check, statements, Decisions and their answers, evidence, drafts and closing comments | GitHub comments, reviews and check runs | Nothing to restore: no controller reads them back |
 
-**Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume. The proposal in [deployment.md](deployment.md#store-and-backup) backs it up hourly with volsync and states the operator's steps to restore a backup and to initialise a new store. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
+**Storage.** One SQLite file in WAL mode on a ReadWriteOnce volume. One replica with the `Recreate` strategy is the single writer, so no leader election is needed. Postgres is only worth it for several writing replicas or heavy usage analytics, and the cache and history tables would move easily.
 
 A lost store is the operator's to restore from backup. The control plane comes back with what the backup held, resyncs GitHub and takes the runners' syncs. What it recorded after the backup is lost: limits and spend may read low, and an effect made since may be made again. No mechanism rebuilds that state or guards against its loss ([What a restore loses](#what-a-restore-loses)).
 
@@ -149,9 +149,9 @@ Status: proposal
 
 | Considered | Outcome |
 | --- | --- |
-| A ledger on each issue, written by the App and read back as the source of attempts, leases, spend and the lease fence | Rejected by the maintainer ([#143](https://github.com/katl-dev/orchestrator/issues/143)). It made comments that any account with write access can edit or delete into state, so it needed the last editor of every comment, a writer per issue that merged lines read back from GitHub, an order-independent merge for every field, and a rebuild that listed every comment of a window, all to survive a store loss that a backup settles at the cost of an hour. |
-| The store as the source of the control plane's state, backed up hourly, with restoring a backup as an operator step | Chosen. |
-| Replicate the store live, with Litestream or CloudNativePG | Not needed for launch. It narrows the loss to seconds, which a backup's hour does not justify ([deployment.md](deployment.md#store-and-backup)). |
+| A ledger on each issue, written by the App and read back as the source of attempts, leases, spend and the lease fence | Rejected by the maintainer ([#143](https://github.com/katl-dev/orchestrator/issues/143)). It made comments that any account with write access can edit or delete into state, so it needed the last editor of every comment, a writer per issue that merged lines read back from GitHub, an order-independent merge for every field, and a rebuild that listed every comment of a window, all to reconstruct state whose loss after the last backup is accepted. |
+| The store as the source of the control plane's state, with backup and restore owned by the operator | Chosen. |
+| Replicate the store live | The accepted loss of changes since the operator’s backup allows the control plane to resume from a single store. |
 | Count from what GitHub's native constructs hold: reviews, refs, check runs | Rejected as the source. A failed attempt may leave nothing, and a lease and spend leave nothing. |
 
 ### Attempts and leases
@@ -274,7 +274,7 @@ Kindling is not the control plane and is not bound by this section: it signs in 
 
 The store holds an initialisation record, written once when the store is created: a random store ID, the ID of the target repository it serves and the time. On start the control plane opens the file and runs SQLite's quick check. It works only on a store that passes the check and whose initialisation record names the configured target repository. Otherwise, when the file is missing or empty, fails the check, cannot be opened as a database or names another repository, it grants no lease, runs no controller, writes nothing to GitHub and reports itself not ready. It serves its health and metrics listeners, and its API answers every call with an error that names the reason. It logs the reason, notifies the maintainer by push where configuration sets one ([human-interface.md](human-interface.md)), and checks the file again every minute.
 
-The way out is one of two operator steps, documented in [deployment.md](deployment.md#store-and-backup): restore a backup, or initialise a new store, which is also the step of the first deployment. The control plane takes neither on its own, so a volume that came back empty from a failed restore never becomes a fresh start that nobody chose.
+The operator can supply a valid store or explicitly initialise a new one ([Store initialisation](deployment.md#store-initialisation)). The control plane waits for that choice, so an empty volume never silently becomes a fresh start.
 
 **A new store on a repository with work in it** starts with no attempts, no history and no spend. Issues are admitted from GitHub as usual, and the phase function finds the open pull requests with no plan or review in the store, so it plans or reviews them again. Runners report attempts it never granted, and it stops them. This is the same start as a restore whose backup predates all of that work.
 
@@ -328,7 +328,7 @@ A marker is read only in an object the App authored, compared by account ID, so 
 - A pull request: the App's pull requests, in any state, whose head is the WorkItem's branch.
 - A check run: the head's check runs of the App with the check's name, a gate's or the review check's.
 
-**A lost response.** A write whose outcome is unknown, from a timeout, a reset connection or a server error, is not retried in place. The step requeues with the controller's backoff, starting at 10 seconds so that GitHub's replicas have shown the object, and the next pass begins with the lookup, since its intent has no checkpoint. Only a definite refusal, a 4xx other than a rate limit, counts as not written.
+**A lost response.** A write whose outcome is unknown, from a timeout, a reset connection or a server error, is not retried in place. The controller schedules a lookup with a timeout and uses capped exponential backoff with jitter between attempts, starting with a 10-second backoff. Each pass checks the intent’s marker while the outcome remains unknown. Finding the marker identifies the created object. An empty list after the backoff still leaves the write’s outcome unknown. A definite refusal establishes that the request failed.
 
 **One writer per key.** Each marked kind on an object has one controller that writes it, the work queue hands a key to one worker at a time, and the single replica is replaced with `Recreate` ([Storage](#resources-and-data-model)). No two passes therefore create one key at the same moment, which a lookup alone could not prevent.
 

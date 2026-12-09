@@ -97,7 +97,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Written in Go | Decided |
 | The control plane runs in the maintainer's home cluster (`home-ops`) | Decided |
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
-| No CRDs: the orchestrator keeps its own state in its own store and reads GitHub's native constructs as inputs; a lost store is restored from backup and what changed since is lost ([#143](https://github.com/katl-dev/orchestrator/issues/143)) | Decided; mechanism proposed in [design/control-plane.md](design/control-plane.md#state-in-the-store) and [design/deployment.md](design/deployment.md#store-and-backup) |
+| No CRDs: the orchestrator keeps its own state in its own store and reads GitHub's native constructs as inputs; a lost store is restored from backup and what changed since is lost ([#143](https://github.com/katl-dev/orchestrator/issues/143)) | Decided; mechanism proposed in [design/control-plane.md](design/control-plane.md#state-in-the-store) and [design/deployment.md](design/deployment.md#store-initialisation) |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |
 | What `katl-queue` does in `katl-dev/katl` (issue intake, the issue graph, the merge queue) becomes part of the orchestrator | Decided; packages and order proposed in [design/issues.md](design/issues.md#moving-katl-queue) |
 | The orchestrator runs release cycles on its own, and the maintainer steers and takes escalations | Decided; the escalation set, its criterion and the mechanism are proposed in [design/releases.md](design/releases.md) |

@@ -464,7 +464,7 @@ Each field has one producer. Everything travels in the runner's sync and its key
 
 ### After a restore
 
-A restore from backup ([deployment.md](deployment.md#store-and-backup)) loses the attempts recorded after the backup was taken, and every figure loses them with it: dollars per merged PR and the spend by charge read low for the PRs and windows they fall in, and the other figures cover fewer attempts. Nothing reconstructs them ([control-plane.md](control-plane.md#what-a-restore-loses)). The gauges the metrics store already holds keep the history up to the loss.
+A restore from backup loses the attempts recorded after the backup was taken, and every figure loses them with it: dollars per merged PR and the spend by charge read low for the PRs and windows they fall in, and the other figures cover fewer attempts. Nothing reconstructs them ([control-plane.md](control-plane.md#what-a-restore-loses)). The gauges the metrics store already holds keep the history up to the loss.
 
 The API serves the same two windows and the PRs merged in the longer one. A figure for an older interval is not offered: the metrics store keeps the history of the gauges, which is what a trend needs.
 
