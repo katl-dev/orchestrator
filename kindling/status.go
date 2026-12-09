@@ -78,6 +78,13 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			return err
 		}
 	}
+	a := st.Architecture
+	if a.ScoutRuns > 0 {
+		_, _ = fmt.Fprintf(out, "\nArchitectural review: %d/%d scout reports without candidates, %d wider searches and %d structure findings per %d scouted PRs\n",
+			a.EmptyScoutRuns, a.ScoutRuns, a.More, a.Structure, a.ScoutedPRs)
+	} else {
+		_, _ = fmt.Fprintln(out, "\nArchitectural review: no scout reports yet")
+	}
 	if verbose {
 		// Each open epic is a heading, even with no issue in the table, followed by
 		// its issues in the snapshot's order; issues under no epic come last.

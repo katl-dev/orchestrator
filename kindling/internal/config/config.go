@@ -22,17 +22,18 @@ type Config struct {
 	PollInterval Duration `toml:"poll_interval"`
 	Slots        int      `toml:"slots"`
 
-	Issues      Issues              `toml:"issues"`
-	Limits      Limits              `toml:"limits"`
-	Commands    Commands            `toml:"commands"`
-	Environment Environment         `toml:"environment"`
-	Self        Self                `toml:"self"`
-	Scratch     Scratch             `toml:"scratch"`
-	Merge       Merge               `toml:"merge"`
-	Risk        Risk                `toml:"risk"`
-	Harnesses   map[string]Harness  `toml:"harnesses"` // keyed by harness name
-	Models      map[string]Model    `toml:"models"`    // keyed by "harness/alias"
-	Roles       map[string]RoleSpec `toml:"roles"`
+	Architecture Architecture        `toml:"architecture"`
+	Issues       Issues              `toml:"issues"`
+	Limits       Limits              `toml:"limits"`
+	Commands     Commands            `toml:"commands"`
+	Environment  Environment         `toml:"environment"`
+	Self         Self                `toml:"self"`
+	Scratch      Scratch             `toml:"scratch"`
+	Merge        Merge               `toml:"merge"`
+	Risk         Risk                `toml:"risk"`
+	Harnesses    map[string]Harness  `toml:"harnesses"` // keyed by harness name
+	Models       map[string]Model    `toml:"models"`    // keyed by "harness/alias"
+	Roles        map[string]RoleSpec `toml:"roles"`
 
 	// References maps names to read-only checkouts of other repositories.
 	// Planner and designer attempts see them at /references/<name>.
@@ -109,11 +110,23 @@ type Risk struct {
 	Label string   `toml:"label"`
 }
 
+// Architecture configures the architectural review: which added code the scout
+// searches, which paths it leaves out, where designs live, and the marker that
+// records a deliberate duplication.
+type Architecture struct {
+	Code     []string `toml:"code"`
+	Tests    []string `toml:"tests"`
+	Docs     []string `toml:"docs"`
+	MinAdded int      `toml:"min_added"`
+	Marker   string   `toml:"marker"`
+}
+
 type Limits struct {
-	Reloads         int      `toml:"reloads"`
-	HandoverTimeout Duration `toml:"handover_timeout"`
-	Rounds          int      `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts        int      `toml:"attempts"` // base author or planner allowance between releases
+	ArchitectureRounds int      `toml:"architecture_rounds"`
+	Reloads            int      `toml:"reloads"`
+	HandoverTimeout    Duration `toml:"handover_timeout"`
+	Rounds             int      `toml:"rounds"`   // check and fix rounds within one attempt
+	Attempts           int      `toml:"attempts"` // base author or planner allowance between releases
 	// ReviewRounds is how many reviews may ask for changes before the issue
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
@@ -179,6 +192,8 @@ type RoleSpec struct {
 // The roles kindling runs. Both reviewers and the rechecker prefer a model
 // family other than that of whoever wrote the head.
 const (
+	RoleScout         = "scout"
+	RoleArchitecture  = "architecture"
 	RoleImplementer   = "implementer"
 	RoleReviewer      = "reviewer"
 	RoleRiskyReviewer = "risky-change-reviewer"
@@ -192,7 +207,7 @@ const (
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager}
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture}
 
 type Duration struct{ time.Duration }
 
@@ -209,7 +224,8 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
+		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, ArchitectureRounds: 2, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
+		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
 		StateDir:     "~/.local/share/kindling",
@@ -296,11 +312,26 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			return fmt.Errorf("scratch.tokens.%q: token must be a regular file", name)
 		}
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.FiledDrafts < 1 {
+	for _, name := range slices.Sorted(maps.Keys(c.Scratch.Tokens)) {
+		if !scratchAccount.MatchString(name) {
+			return fmt.Errorf("scratch.tokens.%q: invalid account name", name)
+		}
+		info, err := os.Stat(c.Scratch.Tokens[name])
+		if err != nil {
+			return fmt.Errorf("scratch.tokens.%q: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("scratch.tokens.%q: token must be a regular file", name)
+		}
+	}
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.ArchitectureRounds < 1 || c.Limits.FiledDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	if !c.Self.MaintainerMerges && len(c.Self.Paths) > 0 {
 		return fmt.Errorf("self.paths has no effect when self.maintainer_merges is false")
+	}
+	if len(c.Architecture.Code) == 0 || c.Architecture.MinAdded < 1 || strings.TrimSpace(c.Architecture.Marker) == "" {
+		return fmt.Errorf("architecture requires code patterns, a positive min_added and a marker")
 	}
 	if err := checkPaths("self.paths", c.Self.Paths); err != nil {
 		return err
@@ -329,6 +360,18 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if c.Limits.HandoverTimeout.Duration <= 0 {
 		return fmt.Errorf("limits.handover_timeout must be positive")
+	}
+	for _, group := range []struct {
+		name  string
+		paths []string
+	}{
+		{"architecture.code", c.Architecture.Code},
+		{"architecture.tests", c.Architecture.Tests},
+		{"architecture.docs", c.Architecture.Docs},
+	} {
+		if err := checkPaths(group.name, group.paths); err != nil {
+			return err
+		}
 	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
@@ -374,8 +417,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
-		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager) {
+		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture) {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
+		}
+		if name == RoleArchitecture && !spansFamilies(r.Profiles, c.Models) {
+			return fmt.Errorf("role %q: profiles must span two model families", name)
 		}
 		for _, s := range r.Profiles {
 			p, err := agent.ParseProfile(s)
@@ -408,6 +454,23 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		}
 	}
 	return nil
+}
+
+// spansFamilies reports whether the profiles name models of two families, so a
+// judge can differ in family from whoever wrote the head. Unknown models are
+// rejected by the profile checks that run after this one.
+func spansFamilies(profiles []string, models map[string]Model) bool {
+	var seen []string
+	for _, s := range profiles {
+		p, err := agent.ParseProfile(s)
+		if err != nil {
+			continue
+		}
+		if f := models[p.ModelAlias()].Family; f != "" && !slices.Contains(seen, f) {
+			seen = append(seen, f)
+		}
+	}
+	return len(seen) >= 2
 }
 
 func checkPaths(key string, paths []string) error {

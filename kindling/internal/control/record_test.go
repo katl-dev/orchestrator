@@ -125,8 +125,8 @@ func TestRejectionsCountBothReviewers(t *testing.T) {
 		{Role: config.RoleRiskyReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
 		{Role: config.RoleRiskyReviewer, Outcome: outcomeChanges},
 	}}
-	if got := l.rejections(planStarted); !slices.Equal(got, []string{outcomeChanges, outcomeChanges}) {
-		t.Errorf("rejections in this plan = %q, want two changes verdicts", got)
+	if count, latest := l.rejections(planStarted); count != 2 || latest != outcomeChanges {
+		t.Errorf("rejections in this plan = %d, latest %q, want two changes verdicts", count, latest)
 	}
 }
 

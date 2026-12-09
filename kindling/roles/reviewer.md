@@ -23,8 +23,7 @@ repository's rules. In order of weight:
 1. Correctness: a concrete input or sequence of events that produces a wrong
    result, a crash, a lost update or a side effect that is unsafe to repeat.
 2. A broken rule from AGENTS.md or the north star, such as a harness name outside
-   the agent layer, a controller that blocks, a second implementation of
-   something the repository already owns, a design left contradicting the
+   the agent layer, a controller that blocks, a design left contradicting the
    code, or work tracking added to a design (a list of what is built or
    missing, a plan, open questions, review findings, or a status line changed
    by a change that only builds part of it).
@@ -42,6 +41,11 @@ A finding is blocking only on one of three grounds, which it names in `ground`:
 - `rule`: it breaks a rule of `AGENTS.md` or the north star in ordinary
   operation. A side effect that is unsafe to repeat is this ground, such as a
   write that a repeated reconcile step duplicates.
+
+Treat the architectural decisions in the brief as settled. If you see a
+duplication the architectural review missed, give it severity `structure` with
+ground `none` and describe the responsibility and where to look. It does not
+block and carries no draft.
 
 Anything else is a `nit`, with ground `none`, or a follow-up as below. A failure that needs two
 independent faults at particular moments, or a race with the maintainer, is not
@@ -118,14 +122,14 @@ return `design` only when following the plan is itself the defect.
   implementer can fix the blocking findings, `design` as above.
 - `summary`: two to four sentences on the change and your verdict.
 - `findings`: each with the file `path` relative to the repository root, the
-  `line` in the new version, `severity` (`blocking`, `nit` or `follow-up`), `ground`,
+  `line` in the new version, `severity` (`blocking`, `nit`, `follow-up` or `structure`), `ground`,
   `carries`, `draft` and a `body` that states the defect and the failure it causes.
   `ground` is `done_when`, `regression` or `rule` for a blocking finding, and
   `none` for a nit; kindling refuses a blocking finding without one and asks
   for the result again. `carries` is the number the brief gives one of the
   earlier review's blocking findings that this finding repeats, or 0. A
   `changes` or `design` verdict needs at least one blocking finding. An
-  approval may carry nits and follow-ups. Set the draft's `kindling_change` to
+  approval may carry nits, follow-ups and structure findings. Set the draft's `kindling_change` to
   true when its follow-up is expected to touch `kindling/`, including mixed
   changes, and false otherwise.
 

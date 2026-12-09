@@ -64,6 +64,88 @@ const needSchema = `{
 
 const metProperty = `"met": {"type": "object", "additionalProperties": false, "required": ["account", "refs"], "properties": {"account": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}`
 
+const locationSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path", "line"],
+  "properties": {"path": {"type": "string"}, "line": {"type": "integer"}}
+}`
+
+const rangeSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path", "line", "lines"],
+  "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "lines": {"type": "integer"}}
+}`
+
+var scoutSchema = json.RawMessage(strings.NewReplacer("RANGE_ITEM", rangeSchema, "LOCATION_ITEM", locationSchema).Replace(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["searched", "candidates"],
+  "properties": {
+    "searched": {"type": "array", "items": {"type": "string"}},
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["added", "does", "sites", "designs"],
+        "properties": {
+          "added": RANGE_ITEM,
+          "does": {"type": "string"},
+          "sites": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["at", "does", "used", "callers", "differs"],
+              "properties": {
+                "at": RANGE_ITEM,
+                "does": {"type": "string"},
+                "used": {"type": "string"},
+                "callers": {"type": "array", "items": LOCATION_ITEM},
+                "differs": {"type": "string"}
+              }
+            }
+          },
+          "designs": {"type": "array", "items": LOCATION_ITEM}
+        }
+      }
+    }
+  }
+}`))
+
+var architectureSchema = json.RawMessage(strings.ReplaceAll(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "more", "summary", "instances"],
+  "properties": {
+    "status": {"type": "string", "enum": ["judged", "more"]},
+    "more": {"type": "string"},
+    "summary": {"type": "string"},
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what", "added", "existing", "relation", "risk", "divergence", "cost", "decision", "reason", "revisit"],
+        "properties": {
+          "what": {"type": "string"},
+          "added": LOCATION_ITEM,
+          "existing": {"type": "array", "items": LOCATION_ITEM},
+          "relation": {"type": "string", "enum": ["duplicate", "similar"]},
+          "risk": {"type": "string", "enum": ["none", "latent", "present"]},
+          "divergence": {"type": "string"},
+          "cost": {"type": "string"},
+          "decision": {"type": "string", "enum": ["leave", "consolidate", "issue"]},
+          "reason": {"type": "string"},
+          "revisit": {"type": "string"}
+        }
+      }
+    }
+  }
+}`, "LOCATION_ITEM", locationSchema))
+
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
@@ -148,7 +230,7 @@ var (
         "properties": {
           "path": {"type": "string"},
           "line": {"type": "integer"},
-          "severity": {"type": "string", "enum": ["blocking", "nit", "follow-up"]},
+          "severity": {"type": "string", "enum": ["blocking", "nit", "follow-up", "structure"]},
           "ground": {"type": "string", "enum": ["done_when", "regression", "rule", "none"]},
           "carries": {"type": "integer"},
           "body": {"type": "string"},
@@ -515,6 +597,8 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		config.RoleImplementer:   implementerSchema,
 		config.RoleReviewer:      reviewerSchema,
 		config.RoleRiskyReviewer: reviewerSchema,
+		config.RoleScout:         scoutSchema,
+		config.RoleArchitecture:  architectureSchema,
 		config.RolePlanner:       plannerSchema,
 		config.RoleResolver:      resolverSchema,
 		config.RoleFixer:         draftingSchema,
@@ -1199,7 +1283,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
 	n := o.issue.Number
-	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles)
+	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles, 0)
 	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now()}
 	r := rounds{
 		max:       1,
@@ -1779,11 +1863,6 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		Role: o.reviewRole(), Profile: profile, Head: head, EnvID: env.ID, Started: started,
 		PlanStarted: o.planScope(),
 	}
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
-	if err != nil {
-		return err
-	}
-
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run agentRun) ([]string, error) {
@@ -1799,11 +1878,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		rec.Outcome = result.Verdict
 		return s.reviewRefusals(ctx, o, result.Findings)
 	}
-	problems, err := read(run)
-	if err != nil {
-		return err
-	}
-	if err := s.repairResult(ctx, n, &rec, env, work, brief, "review", run, files, problems, read); err != nil {
+	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return err
 	}
 	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {
@@ -1863,12 +1938,25 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	return err
 }
 
+// runWithRepair gives a result refused by read one repair turn in the same session.
+func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error)) error {
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+	if err != nil {
+		return err
+	}
+	problems, err := read(run)
+	if err != nil {
+		return err
+	}
+	return s.repairResult(ctx, n, rec, env, work, brief, "review", run, files, problems, read)
+}
+
 // planJob asks the planner for an initial or replacement plan. The ledger
 // records the attempt before the plan itself. A stop between those records
 // costs a repeated plan, and a missing display is retried from its record.
 func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
-	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles)
+	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
 	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
 	if err != nil {
@@ -2198,4 +2286,219 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Fi
 		problems = append(problems, fmt.Sprintf("follow-up draft %q reuses the key of an author's follow-up in force; do not repeat it", key))
 	}
 	return problems, nil
+}
+
+func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
+	n, head := o.issue.Number, o.pr.Head.SHA
+	rec := Attempt{Role: config.RoleScout, Profile: s.scoutProfile(o), Head: head, Started: time.Now(), PlanStarted: o.planScope(), Trigger: act.scout.trigger}
+	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	rec.EnvID = env.ID
+	files := map[string]string{"diff.patch": diff}
+	if o.scout != nil {
+		// The scouted head must still be an ancestor: after a rebase the
+		// changes since it would mix in the default branch's work.
+		descends, err := s.ws.ancestor(ctx, work, o.scout.Head, "HEAD")
+		if err != nil {
+			return err
+		}
+		if descends {
+			changes, err := s.ws.changesSince(ctx, work, o.scout.Head)
+			if err != nil {
+				return err
+			}
+			files["changes.patch"] = changes
+		}
+	}
+	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
+	if err != nil {
+		return err
+	}
+	_, haveChanges := files["changes.patch"]
+	brief, err := s.scoutBrief(ctx, o, *act.scout, marks, haveChanges)
+	if err != nil {
+		return err
+	}
+	added, err := s.ws.changeAdded(ctx, work, "origin/"+s.defaultBranch)
+	if err != nil {
+		return err
+	}
+	docs, err := s.ws.matching(ctx, work, s.config().Architecture.Docs)
+	if err != nil {
+		return err
+	}
+
+	var result scoutResult
+	read := func(run agentRun) ([]string, error) {
+		result = scoutResult{}
+		if !readArchitectureResult(&rec, run, &result) {
+			return nil, nil
+		}
+		counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}}
+		for _, c := range result.Candidates {
+			counts.read(c.Added.Path)
+			for _, site := range c.Sites {
+				counts.read(site.At.Path)
+				for _, at := range site.Callers {
+					counts.read(at.Path)
+				}
+			}
+			for _, at := range c.Designs {
+				counts.read(at.Path)
+			}
+		}
+		rec.Outcome = outcomeScouted
+		return validateCandidates(counts.counts, added, docs, result.Candidates), counts.err
+	}
+	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
+		return err
+	}
+	if rec.Outcome == outcomeScouted {
+		rec.Candidates = len(result.Candidates)
+	}
+	// The ledger accounts for the spend before publishing. Observation can
+	// request a replacement report if interrupted after writing its entry.
+	if err := s.appendAttempt(ctx, n, rec); err != nil {
+		return err
+	}
+	if rec.Outcome == outcomeScouted {
+		report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
+		return s.recordScout(ctx, n, o.pr.Number, report)
+	}
+	return nil
+}
+
+func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string) error {
+	n, head := o.issue.Number, o.pr.Head.SHA
+	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
+	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
+	if err != nil {
+		return err
+	}
+	rec.EnvID = env.ID
+	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
+	if err != nil {
+		return err
+	}
+	moreAllowed := !o.scoutRan(head, scoutMore)
+	brief, err := s.archBrief(ctx, o, marks, moreAllowed)
+	if err != nil {
+		return err
+	}
+	added, err := s.ws.changeAdded(ctx, work, "origin/"+s.defaultBranch)
+	if err != nil {
+		return err
+	}
+	check := instanceCheck{added: added, moreAllowed: moreAllowed}
+	for _, c := range o.scoutReport.Candidates {
+		for _, site := range c.Sites {
+			check.sites = append(check.sites, site.At)
+		}
+	}
+	if earlier := o.latestJudged; earlier != nil {
+		if o.ledger.keptChange(head, earlier.Head) {
+			check.judgedOnHead = o.judgedOnHead
+		} else {
+			check.earlier = earlier.Instances
+			changes, err := s.ws.changesSince(ctx, work, earlier.Head)
+			if err != nil {
+				return err
+			}
+			check.since = addedLines(changes)
+		}
+	}
+
+	var result archResult
+	read := func(run agentRun) ([]string, error) {
+		result = archResult{}
+		if !readArchitectureResult(&rec, run, &result) {
+			return nil, nil
+		}
+		counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}}
+		if result.Status == "judged" {
+			for _, in := range result.Instances {
+				counts.read(in.Added.Path)
+				for _, at := range in.Existing {
+					counts.read(at.Path)
+				}
+			}
+		}
+		check.lines = counts.counts
+		return validateInstances(check, result), counts.err
+	}
+	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, map[string]string{"diff.patch": diff}, read); err != nil {
+		return err
+	}
+	if rec.Outcome != "" {
+		return s.appendAttempt(ctx, n, rec)
+	}
+
+	var missing []string
+	if result.Status == outcomeMore {
+		rec.Outcome, rec.Detail = outcomeMore, result.More
+	} else {
+		rec.Outcome, rec.Detail, rec.Instances = outcomeStructured, result.Summary, result.Instances
+		// Validation has already established that every named path exists.
+		missing = unmarkedFiles(result.Instances, marks, func(string) bool { return true })
+		if len(archFindings(result.Instances, missing, s.config().Architecture.Marker)) > 0 {
+			rec.Outcome = outcomeRestructure
+		}
+	}
+	if err := s.appendAttempt(ctx, n, rec); err != nil {
+		return err
+	}
+	return s.recordArchitecture(ctx, n, o.pr.Number, rec, missing)
+}
+
+func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
+	rec.Outcome, rec.Detail = run.outcome, run.detail
+	if rec.Outcome != "" {
+		return false
+	}
+	if err := json.Unmarshal(run.result, result); err != nil {
+		rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		return false
+	}
+	return true
+}
+
+// headLines memoizes reads during validation and retains the first git error.
+type headLines struct {
+	ws     *workspace
+	ctx    context.Context
+	rev    string
+	counts map[string]int
+	err    error
+}
+
+func (h *headLines) read(path string) {
+	if _, ok := h.counts[path]; ok || h.err != nil {
+		return
+	}
+	lines, _, err := h.ws.blobLines(h.ctx, h.rev, path)
+	h.err = err
+	h.counts[path] = len(lines)
+}
+
+func (s *Kindling) missingMarks(ctx context.Context, head string, instances []Instance) ([]string, error) {
+	if !slices.ContainsFunc(instances, func(in Instance) bool {
+		return in.Decision == decisionLeave || in.Decision == decisionIssue
+	}) {
+		return nil, nil
+	}
+	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
+	if err != nil {
+		return nil, err
+	}
+	missing := unmarkedFiles(instances, marks, func(path string) bool {
+		if err != nil {
+			return false
+		}
+		var present bool
+		_, present, err = s.ws.blobLines(ctx, head, path)
+		return present
+	})
+	return missing, err
 }

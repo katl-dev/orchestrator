@@ -202,6 +202,24 @@ func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, he
 	})
 }
 
+// The attempt's marker deduplicates each report in addRecord and on GitHub
+// when publish retries a comment whose address was not yet stored.
+func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutReport) error {
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.editPR(pr, func(p *pullRequestRecords) {
+			addRecord(&p.Scouts, report, pr, keyMarker(kindScout, timeKey(report.Started)), renderScoutReport(report))
+		})
+	})
+}
+
+func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, a Attempt, missing []string) error {
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.editPR(pr, func(p *pullRequestRecords) {
+			addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a, missing))
+		})
+	})
+}
+
 func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {
 	marker, err := encodeMarker(kindClosing, Closing{})
 	if err != nil {

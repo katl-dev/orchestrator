@@ -141,7 +141,8 @@ func (s *Kindling) noteAttempt(n int, a *Attempt) {
 
 // IssueState is what the API reports for one issue.
 type IssueState struct {
-	Number int `json:"number"`
+	architecture ArchitectureStats
+	Number       int `json:"number"`
 	// Started is true while the issue has a pull request or recorded attempts and
 	// is open and selected; PR is that pull request, 0 when none is open.
 	Started bool    `json:"started,omitempty"`
@@ -1056,6 +1057,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return s.fileMerged(ctx, o)
 	case actImplement:
 		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+	case actScout:
+		return start("scout", func(ctx context.Context) error { return s.scoutJob(ctx, o, act) })
+	case actArchReview:
+		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
+		if err != nil {
+			return err
+		}
+		return start("architecture", func(ctx context.Context) error { return s.archReviewJob(ctx, o, profile) })
 	case actReview:
 		role := o.reviewRole()
 		risky := role == config.RoleRiskyReviewer
@@ -1419,6 +1428,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	var err error
 	o.ledger = doc.Ledger
+	o.architectureStats = architectureStats(doc)
 	var planned *Attempt
 	o.replan, planned = o.ledger.replan()
 	switch {
@@ -1534,6 +1544,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			}
 		}
 	}
+	if !o.design() {
+		if err := s.observeArchitecture(ctx, &o, records); err != nil {
+			return o, err
+		}
+	}
 	s.observeReady(&o, records.MergeRequests, v.PRComments)
 	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
 	if err != nil {
@@ -1592,6 +1607,73 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 		return nil, err
 	}
 	return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
+}
+
+func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {
+	head := o.pr.Head.SHA
+	cfg := s.config().Architecture
+	o.minAdded, o.architectureMarker = cfg.MinAdded, cfg.Marker
+	scope := o.planScope()
+	pending := map[string]bool{}
+	for i := range o.ledger.Attempts {
+		a := &o.ledger.Attempts[i]
+		switch {
+		case a.Role == config.RoleScout && a.Outcome == outcomeScouted:
+			o.scout = a
+			if a.Head == head && a.PlanStarted.Equal(scope) {
+				pending[timeKey(a.Started)] = true
+			}
+		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
+			switch a.Outcome {
+			case outcomeMore:
+				o.arch = a
+			case outcomeStructured, outcomeRestructure:
+				o.arch, o.latestJudged = a, a
+				o.judged = append(o.judged, a.Instances...)
+				if o.ledger.keptChange(head, a.Head) {
+					o.judgedOnHead = append(o.judgedOnHead, a.Instances...)
+				}
+				// A judgment settles the search. A request for more keeps it open.
+				clear(pending)
+			}
+		}
+	}
+	base := "origin/" + s.defaultBranch
+	kept := false
+	if o.scout != nil {
+		report := scoutReport{Head: head, Started: o.scout.Started}
+		haveLatest := false
+		for _, record := range records.Scouts {
+			r := record.Value
+			if r.Head == head && pending[timeKey(r.Started)] {
+				report.Searched = append(report.Searched, r.Searched...)
+				report.Candidates = append(report.Candidates, r.Candidates...)
+				haveLatest = haveLatest || r.Started.Equal(o.scout.Started)
+			}
+		}
+		if haveLatest || o.scout.Candidates == 0 && len(report.Candidates) > 0 {
+			o.scoutReport = &report
+		}
+		kept = o.ledger.keptChange(head, o.scout.Head)
+		if !kept {
+			ancestor, err := s.ws.ancestor(ctx, s.ws.mirror(), o.scout.Head, head)
+			if err != nil {
+				return err
+			}
+			if ancestor {
+				base = o.scout.Head
+			}
+		}
+	}
+	var err error
+	if !kept {
+		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests)
+		if err != nil {
+			return err
+		}
+	}
+	o.unmarked, err = s.missingMarks(ctx, head, o.judged)
+	return err
 }
 
 // observeSubIssues reads a parent's sub-issues. Only when none is open does it
@@ -1828,7 +1910,7 @@ func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	s.status[o.issue.Number] = IssueState{
 		Number: o.issue.Number, Title: o.issue.Title, Action: act.kind.String(), Reason: act.reason,
 		Started: o.pr != nil || len(o.ledger.Attempts) > 0, PR: prNumber(o.pr),
-		Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(), Last: last, LastAt: lastAt,
+		architecture: o.architectureStats, Spend: o.ledger.totalSpend(), Job: j, Updated: time.Now(), Last: last, LastAt: lastAt,
 	}
 	return changed
 }
@@ -1874,19 +1956,59 @@ func (s *Kindling) logIfIdle() {
 
 // Status is the API's view of kindling.
 type Status struct {
-	Measures  Measures       `json:"measures"`
-	Repo      string         `json:"repo"`
-	Behind    string         `json:"behind,omitempty"`
-	Slots     int            `json:"slots"`
-	SlotsUsed int            `json:"slots_used"`
-	Draining  bool           `json:"draining"`
-	Synced    bool           `json:"synced"` // the first resync is done and its issues are reconciled
-	Issues    []IssueState   `json:"issues"`
-	Epics     []EpicState    `json:"epics"`
-	Reports   []Report       `json:"reports"`
-	Stalled   bool           `json:"stalled"`
-	DeadEnds  []DeadEndState `json:"dead_ends"`
-	Cycles    []CycleState   `json:"cycles"`
+	Measures     Measures          `json:"measures"`
+	Architecture ArchitectureStats `json:"architecture"`
+	Repo         string            `json:"repo"`
+	Behind       string            `json:"behind,omitempty"`
+	Slots        int               `json:"slots"`
+	SlotsUsed    int               `json:"slots_used"`
+	Draining     bool              `json:"draining"`
+	Synced       bool              `json:"synced"` // the first resync is done and its issues are reconciled
+	Issues       []IssueState      `json:"issues"`
+	Epics        []EpicState       `json:"epics"`
+	Reports      []Report          `json:"reports"`
+	Stalled      bool              `json:"stalled"`
+	DeadEnds     []DeadEndState    `json:"dead_ends"`
+	Cycles       []CycleState      `json:"cycles"`
+}
+
+type ArchitectureStats struct {
+	ScoutRuns      int `json:"scout_runs"`
+	EmptyScoutRuns int `json:"empty_scout_runs"`
+	ScoutedPRs     int `json:"scouted_prs"`
+	More           int `json:"more"`
+	Structure      int `json:"structure"`
+}
+
+func architectureStats(doc issueDocument) ArchitectureStats {
+	var stats ArchitectureStats
+	more := map[string]bool{}
+	for _, a := range doc.Ledger.Attempts {
+		if a.Role == config.RoleArchitecture && a.Outcome == outcomeMore {
+			more[timeKey(a.Started)] = true
+		}
+	}
+	for _, pr := range doc.PullRequests {
+		if len(pr.Scouts) == 0 {
+			continue
+		}
+		stats.ScoutedPRs++
+		stats.ScoutRuns += len(pr.Scouts)
+		for _, r := range pr.Scouts {
+			if len(r.Value.Candidates) == 0 {
+				stats.EmptyScoutRuns++
+			}
+		}
+		for _, r := range pr.Architectures {
+			if more[timeKey(r.Value)] {
+				stats.More++
+			}
+		}
+		for _, r := range pr.Reviews {
+			stats.Structure += countStructure([]Review{r.Value})
+		}
+	}
+	return stats
 }
 
 func (s *Kindling) snapshot() Status {
@@ -1914,6 +2036,11 @@ func (s *Kindling) snapshot() Status {
 		}
 		is.Epic = s.epicOf[is.Number]
 		st.Issues = append(st.Issues, is)
+		st.Architecture.ScoutRuns += is.architecture.ScoutRuns
+		st.Architecture.EmptyScoutRuns += is.architecture.EmptyScoutRuns
+		st.Architecture.ScoutedPRs += is.architecture.ScoutedPRs
+		st.Architecture.More += is.architecture.More
+		st.Architecture.Structure += is.architecture.Structure
 	}
 	// Issues with a step to take come first, in the order they take slots; the
 	// rest follow by number.

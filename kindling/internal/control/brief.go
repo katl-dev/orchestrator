@@ -88,6 +88,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			return "", err
 		}
 	}
+	if marker := s.config().Architecture.Marker; marker != "" && !o.design() {
+		fmt.Fprintf(&b, "\nThe configured duplication marker is %q.\n", marker)
+	}
 	if o.applyingPlan() {
 		b.WriteString("\n# Task\n\nImplement the replacement plan for this issue.")
 		if o.pr != nil {
@@ -139,6 +142,10 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		for _, job := range fix.ci {
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}
+	}
+	if fix.arch != nil {
+		b.WriteString("\n## Architectural review findings\n")
+		writeReview(b, fix.arch)
 	}
 	if fix.review != nil {
 		b.WriteString("\n## Review findings\n")
@@ -381,6 +388,15 @@ the default branch is in /launch/diff.patch.
 	} else {
 		writeDrafts(&b, o.followUps, reviewDraftsNote)
 	}
+	if len(o.judged) > 0 {
+		b.WriteString("\n## Architectural review\n\nThe architectural decisions are settled, as the plan is. Report any duplication you believe the review missed as a structure finding, which never blocks.\n")
+		instances := o.judged
+		if o.latestJudged != nil {
+			fmt.Fprintf(&b, "\n%s\n", o.latestJudged.Detail)
+			instances = o.latestJudged.Instances
+		}
+		writeInstances(&b, instances)
+	}
 	if o.review == nil {
 		b.WriteString("\nThis is a full review. Report every blocking finding.\n")
 		return b.String(), nil
@@ -399,6 +415,98 @@ the default branch is in /launch/diff.patch.
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r Review) bool { return !r.Risky })
 	}
 	writeEarlierRounds(&b, rounds)
+	return b.String(), nil
+}
+
+func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []Mark, haveChanges bool) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, "\n# Task\n\nScout pull request #%d for existing code that does what its change adds. /work is the read-only head. /launch/diff.patch shows what the change adds against the merge base.\n", o.pr.Number)
+	if haveChanges {
+		b.WriteString("The changes since the last scout report are in /launch/changes.patch.\n")
+	}
+	if input.line != "" {
+		fmt.Fprintf(&b, "\nSearch for what this finding identified as missing from the report.\n\n%s\n", input.line)
+	}
+	if len(marks) > 0 {
+		b.WriteString("\n## Recorded duplications\n\n")
+		for _, m := range marks {
+			fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, m.Text)
+		}
+	}
+	return b.String(), nil
+}
+
+func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed bool) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	head := o.pr.Head.SHA
+	fmt.Fprintf(&b, "\n# Task\n\nJudge the scout's candidates for pull request #%d. The read-only head is %s and /launch/diff.patch shows the change against the merge base.\n", o.pr.Number, head)
+	writePlan(&b, o.plan)
+	if earlier := o.latestJudged; earlier != nil {
+		fmt.Fprintf(&b, "\n## Earlier architectural judgment on %s\n\n%s\n", shortSHA(earlier.Head), earlier.Detail)
+		if o.ledger.keptChange(head, earlier.Head) {
+			b.WriteString("Judge the newly reported candidates. Earlier decisions at the locations below are settled.\n")
+			writeInstances(&b, o.judgedOnHead)
+		} else {
+			b.WriteString("Judge lines added since that head. Revisit a consolidation only to check whether it was carried out. Earlier leave and issue decisions are settled.\n")
+			writeInstances(&b, earlier.Instances)
+		}
+	}
+	if moreAllowed {
+		b.WriteString("\nA wider search is available once on this head. Return more with a specific search instruction if you need it.\n")
+	} else {
+		b.WriteString("\nThis head has already had its wider search. Return judged.\n")
+	}
+
+	writeRange := func(r Range) error {
+		code, err := s.ws.excerpt(ctx, head, r)
+		if err != nil {
+			return err
+		}
+		fence := "```"
+		for strings.Contains(code, fence) {
+			fence += "`"
+		}
+		fmt.Fprintf(&b, "\nExcerpt of %s:%d (%d lines)\n%s\n%s", r.Path, r.Line, r.Lines, fence, code)
+		if !strings.HasSuffix(code, "\n") {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintln(&b, fence)
+		return nil
+	}
+	fmt.Fprintf(&b, "\nSearch terms: %s\n", strings.Join(o.scoutReport.Searched, ", "))
+	for i, c := range o.scoutReport.Candidates {
+		fmt.Fprintf(&b, "\n## Candidate %d\n\nAdded responsibility: %s\n", i+1, c.Does)
+		if err := writeRange(c.Added); err != nil {
+			return "", err
+		}
+		for _, site := range c.Sites {
+			fmt.Fprintf(&b, "\nSite responsibility: %s\nUsed by: %s\nDifference: %s\n", site.Does, site.Used, site.Differs)
+			if err := writeRange(site.At); err != nil {
+				return "", err
+			}
+			if len(site.Callers) > 0 {
+				fmt.Fprintf(&b, "Callers: %s\n", locations(site.Callers))
+			}
+			for _, m := range marks {
+				if m.Path == site.At.Path && m.Line >= site.At.Line-3 && m.Line-site.At.Line < site.At.Lines+3 {
+					fmt.Fprintf(&b, "Duplication record at %s:%d: %s\n", m.Path, m.Line, m.Text)
+				}
+			}
+		}
+		if len(c.Designs) > 0 {
+			fmt.Fprintf(&b, "Designs: %s\n", locations(c.Designs))
+		}
+	}
 	return b.String(), nil
 }
 

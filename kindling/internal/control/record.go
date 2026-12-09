@@ -193,6 +193,19 @@ type Need struct {
 	Built    bool     `json:"built"`    // handover: kindling composed it, because the agent gave none
 }
 
+const (
+	kindScout          = "scout"
+	kindArchitecture   = "architecture"
+	outcomeScouted     = "scouted"
+	outcomeStructured  = "structured"
+	outcomeRestructure = "restructure"
+	outcomeMore        = "more"
+	scoutAdded         = "added"
+	scoutMore          = "more"
+	scoutStructure     = "structure"
+	scoutUnrecorded    = "unrecorded"
+)
+
 // Attempt is one ledger line.
 type Attempt struct {
 	Answer     string              `json:"answer,omitempty"`
@@ -202,6 +215,9 @@ type Attempt struct {
 	Filed      []int               `json:"filed,omitempty"`
 	Resumed    bool                `json:"resumed,omitempty"`
 	Need       *Need               `json:"need,omitempty"`
+	Candidates int                 `json:"candidates,omitempty"`
+	Instances  []Instance          `json:"instances,omitempty"`
+	Trigger    string              `json:"trigger,omitempty"`
 	Role       string              `json:"role"`
 	Profile    string              `json:"profile"`
 	Session    string              `json:"session,omitempty"`
@@ -658,19 +674,42 @@ func countAttempts(attempts []Attempt, role string) int {
 	return n
 }
 
-// rejections counts rejecting reviews of heads in the plan's review cycle.
-// For entries without a plan identity, a planner entry starts the cycle.
-func (l Ledger) rejections(planStarted time.Time) []string {
-	var verdicts []string
-	for _, a := range l.current() {
-		switch {
-		case planStarted.IsZero() && authored(a, config.RolePlanner) && !a.operatorStopped():
-			verdicts = nil
-		case reviews(a.Role) && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
-			verdicts = append(verdicts, a.Outcome)
+// sincePlan visits matching attempts in the current plan cycle. For entries
+// without a plan identity, the last successful planner entry starts the cycle.
+func (l Ledger) sincePlan(planStarted time.Time, match func(Attempt) bool) int {
+	current := l.current()
+	if planStarted.IsZero() {
+		for i := len(current) - 1; i >= 0; i-- {
+			if authored(current[i], config.RolePlanner) && !current[i].operatorStopped() {
+				current = current[i+1:]
+				break
+			}
 		}
 	}
-	return verdicts
+	count := 0
+	for _, a := range current {
+		if a.PlanStarted.Equal(planStarted) && match(a) {
+			count++
+		}
+	}
+	return count
+}
+
+func (l Ledger) rejections(planStarted time.Time) (count int, latest string) {
+	count = l.sincePlan(planStarted, func(a Attempt) bool {
+		if !reviews(a.Role) || a.Plan || (a.Outcome != outcomeChanges && a.Outcome != outcomeDesign) {
+			return false
+		}
+		latest = a.Outcome
+		return true
+	})
+	return count, latest
+}
+
+func (l Ledger) restructures(planStarted time.Time) int {
+	return l.sincePlan(planStarted, func(a Attempt) bool {
+		return a.Role == config.RoleArchitecture && a.Outcome == outcomeRestructure
+	})
 }
 
 func reviews(role string) bool {
@@ -787,6 +826,33 @@ func (l Ledger) rewriteOf(head, reviewed string) bool {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		if a := l.Attempts[i]; a.Head == head && a.rewrote() && a.From != head {
 			return a.From == reviewed || l.rewriteOf(a.From, reviewed)
+		}
+	}
+	return false
+}
+
+// keptChange follows rewrites known to have preserved the scouted change.
+func (l Ledger) keptChange(head, scouted string) bool {
+	if head == scouted {
+		return true
+	}
+	holds := false
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := l.Attempts[i]
+		if a.Head != head {
+			continue
+		}
+		if a.Role == config.RoleRechecker && a.Outcome == outcomeHolds {
+			holds = true
+		}
+		if a.rewrote() && a.From != head {
+			if a.Outcome != outcomeRebased && !holds {
+				return false
+			}
+			head, holds = a.From, false
+			if head == scouted {
+				return true
+			}
 		}
 	}
 	return false
@@ -964,10 +1030,55 @@ type carriedReview struct {
 	URL    string `json:"url,omitempty"` // that comment, when it was published
 }
 
+type Location struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
+type Range struct {
+	Path  string `json:"path"`
+	Line  int    `json:"line"`
+	Lines int    `json:"lines"`
+}
+
+type Site struct {
+	At      Range      `json:"at"`
+	Does    string     `json:"does"`
+	Used    string     `json:"used"`
+	Callers []Location `json:"callers"`
+	Differs string     `json:"differs"`
+}
+
+type Candidate struct {
+	Added   Range      `json:"added"`
+	Does    string     `json:"does"`
+	Sites   []Site     `json:"sites"`
+	Designs []Location `json:"designs"`
+}
+
+type Instance struct {
+	What       string     `json:"what"`
+	Added      Location   `json:"added"`
+	Existing   []Location `json:"existing"`
+	Relation   string     `json:"relation"`
+	Risk       string     `json:"risk"`
+	Divergence string     `json:"divergence"`
+	Cost       string     `json:"cost"`
+	Decision   string     `json:"decision"`
+	Reason     string     `json:"reason"`
+	Revisit    string     `json:"revisit"`
+}
+
+type scoutReport struct {
+	Started    time.Time   `json:"started"`
+	Head       string      `json:"head"`
+	Searched   []string    `json:"searched"`
+	Candidates []Candidate `json:"candidates"`
+}
+
 type Finding struct {
-	Path     string `json:"path"`
-	Line     int    `json:"line"`
-	Severity string `json:"severity"` // blocking, nit or follow-up
+	Location
+	Severity string `json:"severity"` // blocking, nit, follow-up or structure
 	Body     string `json:"body"`
 	Ground   string `json:"ground,omitempty"`  // why a blocking finding blocks
 	Carries  int    `json:"carries,omitempty"` // the earlier review's blocking finding it repeats, by number

@@ -43,6 +43,12 @@ func TestExampleLoads(t *testing.T) {
 	if len(c.Self.Sources) == 0 || len(c.Self.Rebuild) == 0 {
 		t.Errorf("example lacks rebuild settings: %+v", c.Self)
 	}
+	if c.Limits.ArchitectureRounds != 2 || c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
+		t.Errorf("architectural review defaults = %+v, rounds = %d", c.Architecture, c.Limits.ArchitectureRounds)
+	}
+	if c.Instructions[RoleScout] == "" || c.Instructions[RoleArchitecture] == "" {
+		t.Error("architectural review instructions not read")
+	}
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
@@ -197,6 +203,10 @@ func TestValidateSettings(t *testing.T) {
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
 		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
 		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},
+		{"scout web", "[roles.scout]", "[roles.scout]\nweb = true", "roles.scout.web: a role that judges a change has no web tools"},
+		{"architecture web", "[roles.architecture]", "[roles.architecture]\nweb = true", "roles.architecture.web: a role that judges a change has no web tools"},
+		{"one architecture family", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\", \"codex/sol/medium\"]", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\"]", `role "architecture"`},
+		{"no code paths", `code = ["**/*.go"]`, "code = []", "architecture requires code patterns"},
 		{"negative reloads", "reloads = 2", "reloads = -1", "limits.reloads must not be negative"},
 		{"zero handover timeout", "handover_timeout = \"5m\"", "handover_timeout = \"0s\"", "limits.handover_timeout must be positive"},
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},

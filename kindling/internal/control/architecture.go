@@ -1,0 +1,273 @@
+package control
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+type scoutResult struct {
+	Searched   []string    `json:"searched"`
+	Candidates []Candidate `json:"candidates"`
+}
+
+type archResult struct {
+	Status    string     `json:"status"`
+	More      string     `json:"more"`
+	Summary   string     `json:"summary"`
+	Instances []Instance `json:"instances"`
+}
+
+const (
+	decisionLeave       = "leave"
+	decisionConsolidate = "consolidate"
+	decisionIssue       = "issue"
+)
+
+func validRange(r Range, lines int) bool {
+	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= 40 && r.Line <= lines-r.Lines+1
+}
+
+func validLocation(at Location, lines map[string]int) bool {
+	return filepath.IsLocal(at.Path) && at.Line >= 1 && at.Line <= lines[at.Path]
+}
+
+func singleLine(text string) bool {
+	return strings.TrimSpace(text) != "" && !strings.ContainsAny(text, "\r\n")
+}
+
+func validateCandidates(lines map[string]int, added map[string]map[int]bool, docs map[string]bool, c []Candidate) []string {
+	if len(c) > 15 {
+		return []string{"candidates: report at most fifteen"}
+	}
+	var problems []string
+	checkRange := func(field string, r Range, wantAdded bool) {
+		if !validRange(r, lines[r.Path]) {
+			problems = append(problems, field+": use a range of 1 to 40 lines inside the file")
+			return
+		}
+		for i := range r.Lines {
+			if added[r.Path][r.Line+i] != wantAdded {
+				if wantAdded {
+					problems = append(problems, field+": the range must lie entirely in added lines")
+				} else {
+					problems = append(problems, field+": the site must not overlap added lines")
+				}
+				return
+			}
+		}
+	}
+	for i, c := range c {
+		field := fmt.Sprintf("candidates[%d]", i)
+		checkRange(field+".added", c.Added, true)
+		if !singleLine(c.Does) {
+			problems = append(problems, field+".does: describe the responsibility in one line")
+		}
+		if len(c.Sites) < 1 || len(c.Sites) > 5 {
+			problems = append(problems, field+".sites: report one to five sites")
+		}
+		if len(c.Designs) > 3 {
+			problems = append(problems, field+".designs: report at most three design locations")
+		}
+		for j, at := range c.Designs {
+			if !docs[at.Path] || !validLocation(at, lines) {
+				problems = append(problems, fmt.Sprintf("%s.designs[%d]: cite an existing line in configured documentation", field, j))
+			}
+		}
+		for j, site := range c.Sites {
+			field := fmt.Sprintf("%s.sites[%d]", field, j)
+			checkRange(field+".at", site.At, false)
+			if !singleLine(site.Does) || !singleLine(site.Used) || !singleLine(site.Differs) {
+				problems = append(problems, field+": does, used and differs each need one line")
+			}
+			if len(site.Callers) > 5 {
+				problems = append(problems, field+".callers: report at most five callers")
+			}
+			for k, at := range site.Callers {
+				if !validLocation(at, lines) {
+					problems = append(problems, fmt.Sprintf("%s.callers[%d]: cite an existing line", field, k))
+				}
+			}
+		}
+	}
+	return problems
+}
+
+type instanceCheck struct {
+	lines        map[string]int
+	added        map[string]map[int]bool
+	since        map[string]map[int]bool
+	earlier      []Instance
+	judgedOnHead []Instance
+	sites        []Range
+	moreAllowed  bool
+}
+
+func validateInstances(v instanceCheck, res archResult) []string {
+	switch res.Status {
+	case outcomeMore:
+		if !v.moreAllowed {
+			return []string{"status: use judged because this head already had a wider search"}
+		}
+		if !singleLine(res.More) {
+			return []string{"more: give one line naming what the scout should look for"}
+		}
+		return nil
+	case "judged":
+	default:
+		return []string{"status: use judged or more"}
+	}
+	if len(res.Instances) > 10 {
+		return []string{"instances: report at most ten"}
+	}
+
+	var problems []string
+	for i, in := range res.Instances {
+		field := fmt.Sprintf("instances[%d]", i)
+		if !validLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
+			problems = append(problems, field+".added: cite an added line in the head")
+		}
+		if len(in.Existing) < 1 || len(in.Existing) > 5 {
+			problems = append(problems, field+".existing: cite one to five existing locations")
+		}
+		for j, at := range in.Existing {
+			if !validLocation(at, v.lines) || !slices.ContainsFunc(v.sites, func(r Range) bool {
+				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
+			}) {
+				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site", field, j))
+			}
+		}
+		if !singleLine(in.What) || strings.TrimSpace(in.Divergence) == "" || strings.TrimSpace(in.Cost) == "" {
+			problems = append(problems, field+": name the responsibility, the concrete divergence and the cost")
+		}
+		if in.Relation != "duplicate" && in.Relation != "similar" {
+			problems = append(problems, field+".relation: use duplicate or similar")
+		}
+		if in.Risk != "none" && in.Risk != "latent" && in.Risk != "present" {
+			problems = append(problems, field+".risk: use none, latent or present")
+		}
+		if in.Reason != "" && !singleLine(in.Reason) {
+			problems = append(problems, field+".reason: use one line")
+		}
+		switch in.Decision {
+		case decisionLeave:
+			if !singleLine(in.Revisit) || in.Risk == "present" && !singleLine(in.Reason) {
+				problems = append(problems, field+": leave needs a revisit condition and a reason when the risk is present")
+			}
+		case decisionConsolidate, decisionIssue:
+			if in.Risk == "none" {
+				problems = append(problems, field+".decision: consolidation requires latent or present risk")
+			}
+		default:
+			problems = append(problems, field+".decision: use leave, consolidate or issue")
+		}
+		if slices.ContainsFunc(v.judgedOnHead, func(old Instance) bool {
+			return old.Added == in.Added && (old.Decision != decisionConsolidate || in.Decision != decisionConsolidate)
+		}) {
+			problems = append(problems, field+".added: this location already has an architectural decision on this head")
+		}
+		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] {
+			if in.Decision != decisionConsolidate || !slices.ContainsFunc(v.earlier, func(old Instance) bool {
+				return old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
+			}) {
+				problems = append(problems, field+".added: cite a line added since the earlier judgment or repeat its consolidation on the same path")
+			}
+		}
+	}
+	return problems
+}
+
+func unmarkedFiles(instances []Instance, marks []Mark, present func(path string) bool) []string {
+	marked := make(map[string]bool, len(marks))
+	for _, m := range marks {
+		marked[m.Path] = true
+	}
+	missing := map[string]bool{}
+	for _, in := range instances {
+		if in.Decision != decisionLeave && in.Decision != decisionIssue {
+			continue
+		}
+		for _, at := range append([]Location{in.Added}, in.Existing...) {
+			if !marked[at.Path] && !missing[at.Path] && present(at.Path) {
+				missing[at.Path] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(missing))
+}
+
+func archFindings(instances []Instance, unmarked []string, marker string) []Finding {
+	var findings []Finding
+	for _, in := range instances {
+		if in.Decision == decisionConsolidate {
+			findings = append(findings, Finding{
+				Location: in.Added, Severity: severityBlocking, Ground: groundRule,
+				Body: fmt.Sprintf("Call or extend %s for %s. %s", locations(in.Existing), in.What, in.Reason),
+			})
+		}
+	}
+	for _, path := range unmarked {
+		findings = append(findings, Finding{
+			Location: Location{Path: path}, Severity: severityBlocking, Ground: groundRule,
+			Body: fmt.Sprintf("Write a comment beginning with %q at the site in this file. Name the other sites and say what would make joining them worth it.", marker),
+		})
+	}
+	return findings
+}
+
+func located(at Location) string {
+	return fmt.Sprintf("%s:%d", at.Path, at.Line)
+}
+
+func locations(at []Location) string {
+	labels := make([]string, 0, len(at))
+	for _, place := range at {
+		labels = append(labels, located(place))
+	}
+	return strings.Join(labels, ", ")
+}
+
+func writeInstances(b *strings.Builder, instances []Instance) {
+	for _, in := range instances {
+		fmt.Fprintf(b, "\n- **%s** — %s at %s and %s (%s, %s risk). %s\n  Divergence: %s\n  Cost: %s\n",
+			in.Decision, in.What, located(in.Added), locations(in.Existing), in.Relation, in.Risk, in.Reason, in.Divergence, in.Cost)
+		if in.Revisit != "" {
+			fmt.Fprintf(b, "  Revisit: %s\n", in.Revisit)
+		}
+	}
+}
+
+func renderScoutReport(report scoutReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### Scout report on %s\n\nSearched: %s\n\n%d candidates\n", shortSHA(report.Head), strings.Join(report.Searched, ", "), len(report.Candidates))
+	for _, c := range report.Candidates {
+		fmt.Fprintf(&b, "\n- %s:%d (%d lines) — %s\n", c.Added.Path, c.Added.Line, c.Added.Lines, c.Does)
+		for _, site := range c.Sites {
+			fmt.Fprintf(&b, "  - %s:%d (%d lines) — %s. Used by %s. Difference: %s\n", site.At.Path, site.At.Line, site.At.Lines, site.Does, site.Used, site.Differs)
+			if len(site.Callers) > 0 {
+				fmt.Fprintf(&b, "    Callers: %s\n", locations(site.Callers))
+			}
+		}
+		if len(c.Designs) > 0 {
+			fmt.Fprintf(&b, "  Designs: %s\n", locations(c.Designs))
+		}
+	}
+	return neutralise(b.String())
+}
+
+func renderArchitecture(a Attempt, missing []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### Architectural review on %s\n\n", shortSHA(a.Head))
+	if a.Outcome == outcomeMore {
+		fmt.Fprintf(&b, "Wider search requested: %s\n", a.Detail)
+	} else {
+		fmt.Fprintln(&b, a.Detail)
+		writeInstances(&b, a.Instances)
+		if len(missing) > 0 {
+			fmt.Fprintf(&b, "\nFiles needing a duplication record: %s\n", strings.Join(missing, ", "))
+		}
+	}
+	return neutralise(b.String())
+}

@@ -409,3 +409,49 @@ func TestRestoreKeptWork(t *testing.T) {
 		t.Errorf("kept ref survived drop: %s", got)
 	}
 }
+
+// The trigger counts new code lines, so documentation, tests and binary
+// content cannot make a head eligible for the scout.
+func TestArchitectureAddedCode(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	base := r.run(r.origin, "rev-parse", "main")
+	docs := r.commit("feature", map[string]string{"docs/x.md": "notes\n", "a_test.go": "package example\n"}, "docs and tests")
+	code := r.commit("feature", map[string]string{"a.go": "package example\n\nfunc name() string { return \"repo\" }\n", "packed.go": "\x00\x01"}, "code")
+	r.fetch()
+
+	for _, tt := range []struct {
+		head string
+		want int
+	}{{docs, 0}, {code, 3}} {
+		got, err := r.ws.added(ctx, base, tt.head, []string{"**/*.go"}, []string{"**/*_test.go"})
+		if err != nil || got != tt.want {
+			t.Errorf("added at %s = %d, %v, want %d", tt.head, got, err, tt.want)
+		}
+	}
+}
+
+// Marks must carry their file and line. Excerpts must preserve whitespace,
+// even at the ends of a file, and result paths cannot read outside the tree.
+func TestArchitectureReadsHeadBlobs(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	const contents = "  package example\n\t// Deliberate duplication: see b.go.  \n\n"
+	head := r.commit("feature", map[string]string{"pkg/a.go": contents}, "site")
+	r.fetch()
+
+	marks, err := r.ws.marked(ctx, head, "Deliberate duplication:")
+	want := []Mark{{Path: "pkg/a.go", Line: 2, Text: "\t// Deliberate duplication: see b.go.  "}}
+	if err != nil || !reflect.DeepEqual(marks, want) {
+		t.Errorf("marks = %+v, %v, want %+v", marks, err, want)
+	}
+	got, err := r.ws.excerpt(ctx, head, Range{Path: "pkg/a.go", Line: 1, Lines: 3})
+	if err != nil || got != contents {
+		t.Errorf("excerpt = %q, %v, want %q", got, err, contents)
+	}
+	for _, path := range []string{"../x", "absent.go", "pkg"} {
+		if _, found, err := r.ws.blobLines(ctx, head, path); err != nil || found {
+			t.Errorf("blob %q = found %t, %v", path, found, err)
+		}
+	}
+}
