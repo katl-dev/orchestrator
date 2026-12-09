@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type Config struct {
 	Limits    Limits              `toml:"limits"`
 	Commands  Commands            `toml:"commands"`
 	Self      Self                `toml:"self"`
+	Scratch   Scratch             `toml:"scratch"`
 	Risk      Risk                `toml:"risk"`
 	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
 	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
@@ -43,6 +45,17 @@ type Config struct {
 	Path string `toml:"-"`
 }
 
+// Scratch describes an optional private repository for investigation experiments.
+type Scratch struct {
+	Repo   string            `toml:"repo"`   // owner/name of a private, empty repository
+	Tokens map[string]string `toml:"tokens"` // account name to token file path
+}
+
+var (
+	scratchAccount = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	scratchRepo    = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+)
+
 type Issues struct {
 	// Labels an issue must all carry to be worked on.
 	Labels []string `toml:"labels"`
@@ -60,7 +73,7 @@ type Issues struct {
 	DesignLabel string `toml:"design_label"`
 	// DesignKind identifies designs for the dead-end report.
 	DesignKind string `toml:"design_kind"`
-	// SpikeLabel identifies spikes in the report and labels filed spike drafts.
+	// SpikeLabel marks issues worked by the investigator and labels filed spike drafts.
 	SpikeLabel string `toml:"spike_label"`
 }
 
@@ -153,16 +166,17 @@ const (
 	RoleImplementer   = "implementer"
 	RoleReviewer      = "reviewer"
 	RoleRiskyReviewer = "risky-change-reviewer"
-	RolePlanner       = "planner"   // plans an issue before its first implementer attempt
-	RoleResolver      = "resolver"  // resolves rebase conflicts mechanically
-	RoleFixer         = "fixer"     // fixes a rebase or a design change that fails the checks, once
-	RoleRechecker     = "rechecker" // judges whether a review still holds after a mechanical rebase
-	RoleDesigner      = "designer"  // writes a design issue's change in place of the implementer
-	RoleTriager       = "triager"   // decides what unblocks an issue that cannot proceed
+	RolePlanner       = "planner"      // plans an issue before its first implementer attempt
+	RoleResolver      = "resolver"     // resolves rebase conflicts mechanically
+	RoleFixer         = "fixer"        // fixes a rebase or a design change that fails the checks, once
+	RoleRechecker     = "rechecker"    // judges whether a review still holds after a mechanical rebase
+	RoleDesigner      = "designer"     // writes a design issue's change in place of the implementer
+	RoleInvestigator  = "investigator" // writes a spike's report and its follow-ups
+	RoleTriager       = "triager"      // decides what unblocks an issue that cannot proceed
 )
 
 // roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager}
 
 type Duration struct{ time.Duration }
 
@@ -210,6 +224,16 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		}
 		c.References[name] = p
 	}
+	for name, p := range c.Scratch.Tokens {
+		p = expandHome(p)
+		if p != "" && !filepath.IsAbs(p) {
+			p, err = filepath.Abs(filepath.Join(filepath.Dir(path), p))
+			if err != nil {
+				return nil, fmt.Errorf("%s: scratch.tokens.%q: %w", path, name, err)
+			}
+		}
+		c.Scratch.Tokens[name] = p
+	}
 	if err := c.validate(caps, meta); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -234,6 +258,24 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
+	}
+	if c.Scratch.Repo == "" && len(c.Scratch.Tokens) > 0 {
+		return fmt.Errorf("scratch.repo is required when scratch.tokens is set")
+	}
+	if repo := c.Scratch.Repo; repo != "" && (!scratchRepo.MatchString(repo) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") || strings.EqualFold(repo, c.Repo)) {
+		return fmt.Errorf("scratch.repo must name a separate owner/name repository, got %q", repo)
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Scratch.Tokens)) {
+		if !scratchAccount.MatchString(name) {
+			return fmt.Errorf("scratch.tokens.%q: invalid account name", name)
+		}
+		info, err := os.Stat(c.Scratch.Tokens[name])
+		if err != nil {
+			return fmt.Errorf("scratch.tokens.%q: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("scratch.tokens.%q: token must be a regular file", name)
+		}
 	}
 	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.FiledDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
@@ -310,7 +352,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
-		if r.Web && (name == RoleReviewer || name == RoleRechecker || name == RoleTriager) {
+		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager) {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
 		for _, s := range r.Profiles {

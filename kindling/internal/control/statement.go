@@ -43,6 +43,7 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
 //   - parent: the sub-issues closed without being done
+//   - spike: what keeps the spike from being closed
 //   - drafts: what keeps the drafts from being filed
 //   - unassigned-drafts: the drafts that cannot be attributed to the merged head
 func fixedStatement(cause string, facts ...string) Statement {
@@ -69,6 +70,10 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Summary = "a sub-issue was closed without being done"
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
 		st.Do = "If dropping it was right, close this issue yourself or remove the sub-issue link. Otherwise reopen the sub-issue or add one that carries its requirements."
+	case causeSpike:
+		st.Summary = "the spike cannot be closed yet"
+		st.Why = "The report has merged, and kindling closes a spike only once every dependant waits on what the answer asks for. Closing it now would start them with nothing to wait on."
+		st.Do = "Add in a comment what the report says would settle the question, or correct what is described above, and remove the label: kindling then investigates again and amends the same report. Or close the spike yourself, which lets its dependants start."
 	case causeDrafts:
 		st.Summary = "the drafts of the merged pull request cannot be filed"
 		st.Why = "The pull request has merged, and kindling closes this issue only once the issues the change drafts are filed, so that nothing waiting on it starts early."

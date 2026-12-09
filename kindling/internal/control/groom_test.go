@@ -1,0 +1,92 @@
+package control
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// Reject closing on an accepted but unobserved link, filing duplicates after
+// an interrupted write, and overlooking a dependant added after the brief.
+func TestGroomVerifiesLinksAndRecoversFiling(t *testing.T) {
+	for _, failure := range []string{"hidden link", "interrupted link"} {
+		t.Run(failure, func(t *testing.T) {
+			f := newFiling(t, "kind/spike", "area/runner")
+			f.add(github.Issue{Number: 10, Title: "Write an installer"})
+			f.add(github.Issue{Number: 11, Title: "Package a CLI"})
+			f.edit(func(st *ghState) {
+				st.Edges = map[int][]int{10: {7}, 11: {7}}
+				if failure == "hidden link" {
+					st.HideEdges = 10
+				} else {
+					st.FailOn = "POST issues/10/dependencies/blocked_by"
+				}
+			})
+
+			pr := openPR("report-head", true)
+			pr.Merged, pr.State = true, "closed"
+			pr.Head.Ref = branchName(7)
+			f.edit(func(st *ghState) { st.PR = pr })
+			f.record(Attempt{
+				Role: config.RoleInvestigator, Outcome: outcomeDone, Head: pr.Head.SHA,
+				Answer: "answered", Followups: spikeFollowups(), Dependants: []int{10}, Report: "docs/spikes/7-registry.md",
+			})
+
+			if err := f.reconcile(); err == nil {
+				t.Fatal("grooming unexpectedly succeeded")
+			}
+			created := f.created()
+			last := f.document().Ledger.last()
+			if len(created) != 2 || f.state().Issue.State != "open" || last.Outcome == outcomeGroomed ||
+				len(f.commentsOn(7, markerPrefix(kindClosing))) != 0 {
+				t.Fatalf("after failure, created = %v, issue = %s, outcome = %s", created, f.state().Issue.State, last.Outcome)
+			}
+			f.edit(func(st *ghState) { st.HideEdges = 0 })
+			f.must()
+
+			a, b := created[0].Number, created[1].Number
+			st := f.state()
+			for n, want := range map[int][]int{10: {7, a}, 11: {7, a, b}} {
+				if got := slices.Sorted(slices.Values(st.Edges[n])); !slices.Equal(got, want) {
+					t.Errorf("#%d blockers = %v, want %v", n, got, want)
+				}
+			}
+			if f.writes("POST issues") != 2 || st.Issue.State != "closed" || st.Writes[len(st.Writes)-1] != "PATCH issues/7" {
+				t.Errorf("grooming should reuse both filings and close last, state = %s, writes = %v", st.Issue.State, st.Writes)
+			}
+			if last := f.document().Ledger.last(); last.Outcome != outcomeGroomed || !slices.Equal(last.Filed, []int{a, b}) {
+				t.Errorf("last attempt = %+v, want grooming of #%d and #%d", last, a, b)
+			}
+			for _, i := range f.created() {
+				if !i.HasLabel("area/runner") {
+					t.Errorf("follow-up #%d lost the spike's area", i.Number)
+				}
+			}
+		})
+	}
+}
+
+// A filing that matches the dependant itself must omit that self-link.
+func TestGroomSkipsLinkToMatchedDependant(t *testing.T) {
+	f := newFiling(t, "kind/spike")
+	followup := spikeFollowups()[0]
+	f.add(github.Issue{Number: 10, Title: followup.Title, Body: followup.Body})
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{10: {7}} })
+	pr := openPR("report-head", true)
+	pr.Merged, pr.State = true, "closed"
+	o := observed{
+		issue: f.state().Issue, author: config.RoleInvestigator, pr: pr,
+		investigation: &Attempt{Answer: "answered", Followups: []Followup{followup}, Dependants: []int{10}},
+	}
+
+	if err := f.s.groom(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	st := f.state()
+	if st.Issue.State != "closed" || len(f.created()) != 0 || !slices.Equal(st.Edges[10], []int{7}) {
+		t.Fatalf("matched dependant should gain no link, issue = %s, created = %v, blockers = %v", st.Issue.State, f.created(), st.Edges[10])
+	}
+}

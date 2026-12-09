@@ -351,7 +351,7 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 					}
 					return report, nil
 				},
-				validate: func(implementerResult) (string, error) {
+				validate: func(implementerResult, json.RawMessage) (string, error) {
 					validations++
 					if exhaust || turns != 2 {
 						t.Fatal("validated drafts after an environment stop")

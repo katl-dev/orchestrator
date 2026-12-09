@@ -80,8 +80,10 @@ func (w *workspace) sync(ctx context.Context) error {
 // checkout replaces the issue's worktree with a clean, detached one at rev.
 // Delivery restores kept work separately, after establishing this base.
 func (w *workspace) checkout(ctx context.Context, n int, rev string) (string, error) {
-	return w.checkoutAt(ctx, filepath.Join(w.issueDir(n), "src"), rev)
+	return w.checkoutAt(ctx, w.issueWorktree(n), rev)
 }
+
+func (w *workspace) issueWorktree(n int) string { return filepath.Join(w.issueDir(n), "src") }
 
 // checkoutBase is checkout into a worktree of its own, so that evaluating the
 // base's environment leaves the issue's worktree alone.
@@ -187,6 +189,25 @@ func (w *workspace) changes(ctx context.Context, base, head string, paths []stri
 	args := append([]string{"diff", "--name-only", "-z", "--no-renames", base + "..." + head, "--"}, paths...)
 	out, err := w.git(ctx, w.mirror(), nil, args...)
 	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
+}
+
+// changedFrom lists added and modified paths in the worktree since its merge base.
+func (w *workspace) changedFrom(ctx context.Context, dir, base, pathspec string) ([]string, error) {
+	common, err := w.git(ctx, dir, nil, "merge-base", "HEAD", base)
+	if err != nil {
+		return nil, err
+	}
+	tracked, err := w.git(ctx, dir, nil, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", common, "--", pathspec)
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := w.git(ctx, dir, nil, "ls-files", "-z", "--others", "--exclude-standard", "--", pathspec)
+	if err != nil {
+		return nil, err
+	}
+	paths := strings.FieldsFunc(tracked+untracked, func(r rune) bool { return r == 0 })
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
 }
 
 // diff returns the change from base to HEAD in dir.

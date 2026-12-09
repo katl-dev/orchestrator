@@ -894,3 +894,44 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 		})
 	}
 }
+
+// Reject filing through the generic delivery close, losing the author on a
+// rebase, grooming a released report, and closing an inconclusive spike.
+func TestMergedSpikeObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		released     bool
+		want         actionKind
+	}{
+		{"rebased", "answered", false, actGroom},
+		{"released", "answered", true, actImplement},
+		{"inconclusive", "inconclusive", false, actEscalate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t, "kind/spike")
+			pr := openPR("rebased-head", true)
+			pr.State, pr.Merged = "closed", true
+			pr.Head.Ref = branchName(7)
+			f.edit(func(st *ghState) { st.PR = pr })
+			attempts := []Attempt{
+				{Role: config.RoleInvestigator, Outcome: outcomeDone, Head: "author-head", Answer: tc.answer},
+				{Role: roleKindling, Outcome: outcomeRebased, From: "author-head", Head: "rebased-head"},
+			}
+			if tc.released {
+				attempts = append(attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+			}
+			f.record(attempts...)
+
+			got := f.next()
+			if tc.want == actEscalate {
+				f.must()
+				if f.state().Issue.State != "open" || !f.state().Issue.HasLabel(labelActionNeeded) {
+					t.Fatal("an inconclusive spike with no follow-ups must stay open and Action needed")
+				}
+			}
+			if got.kind != tc.want || tc.want == actEscalate && (got.statement == nil || got.statement.Cause != causeSpike) {
+				t.Fatalf("action = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}

@@ -16,7 +16,6 @@ const (
 	unworkedExcluded   unworkedKind = "excluded"
 	unworkedUnadmitted unworkedKind = "unadmitted"
 	unworkedHeld       unworkedKind = "held"
-	unworkedSpike      unworkedKind = "spike"
 	unworkedDesign     unworkedKind = "design"
 	unworkedUnselected unworkedKind = "unselected"
 )
@@ -36,8 +35,6 @@ func (u unworked) reason() string {
 		return "was opened by @" + u.login + ", who is not in `issues.authors`"
 	case unworkedHeld:
 		return "is Action needed"
-	case unworkedSpike:
-		return "is a spike, which kindling does not work"
 	case unworkedDesign:
 		return "is a design issue without `" + u.label + "`"
 	default:
@@ -57,7 +54,7 @@ func (u unworked) action(n int, direct []int) string {
 		return fmt.Sprintf("remove `%s` from #%d", u.label, n)
 	case unworkedHeld:
 		return fmt.Sprintf("resolve the hold on #%d", n)
-	case unworkedUnadmitted, unworkedSpike:
+	case unworkedUnadmitted:
 		return fmt.Sprintf("do #%d by hand", n)
 	case unworkedDesign:
 		return fmt.Sprintf("add `%s` to #%d", u.label, n)
@@ -95,8 +92,6 @@ func (s *Kindling) classify(b github.Issue, local, selected, inFlight bool) (unw
 		return unworked{kind: unworkedHeld}, true
 	case selected:
 		return unworked{}, false
-	case b.HasLabel(cfg.SpikeLabel):
-		return unworked{kind: unworkedSpike}, true
 	case b.HasLabel(cfg.DesignKind) && !b.HasLabel(cfg.DesignLabel):
 		return unworked{kind: unworkedDesign, label: cfg.DesignLabel}, true
 	default:

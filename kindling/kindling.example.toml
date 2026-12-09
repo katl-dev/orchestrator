@@ -26,7 +26,7 @@ exclude = ["kindling/skip"]
 # design_label = "kind/design"
 # Identifies designs in the dead-end report when they lack design_label.
 # design_kind = "kind/design"
-# Labels filed spike drafts and identifies spikes in the dead-end report.
+# Selects spikes for the investigator and labels filed spike drafts.
 # spike_label = "kind/spike"
 # Whose issues and comments may reach a model. Empty means only the gh user the
 # kindling runs as.
@@ -188,7 +188,19 @@ profiles = ["claude/fable/medium", "claude/opus/high", "codex/astra/high"]
 # A design changes documentation only; a change to any other path fails the round.
 paths = ["docs/**", "AGENTS.md", "**/*.md"]
 
+[roles.investigator]
+web = true
+instructions = "roles/investigator.md"
+profiles = ["claude/opus/high", "codex/sol/high"]
+paths = ["docs/**", "AGENTS.md", "**/*.md"]
+
 [roles.triager]
 instructions = "roles/triager.md"
 # Decides what unblocks an issue kindling cannot proceed with.
 profiles = ["claude/opus/medium", "codex/sol/medium"]
+
+# Optional one-time setup for investigation experiments that write to GitHub.
+# Use an empty private repository and one token per account limited to it.
+# [scratch]
+# repo = "owner/scratch"
+# tokens = { alice = "~/.config/kindling/scratch-alice.token" }

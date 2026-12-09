@@ -21,7 +21,7 @@ func TestExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" {
+	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" || c.Instructions[RoleInvestigator] == "" {
 		t.Error("role instructions not read")
 	}
 	if c.Instructions[RoleRiskyReviewer] == "" || c.Risk.Label != "risk" || len(c.Risk.Paths) != 0 {
@@ -30,7 +30,7 @@ func TestExampleLoads(t *testing.T) {
 	// The example equips authoring roles and leaves web tools off for judges.
 	for _, role := range roles {
 		switch role {
-		case RoleImplementer, RoleDesigner, RolePlanner, RoleResolver, RoleFixer:
+		case RoleImplementer, RoleDesigner, RoleInvestigator, RolePlanner, RoleResolver, RoleFixer:
 			if !c.Roles[role].Web {
 				t.Errorf("%s has no web tools", role)
 			}
@@ -300,5 +300,49 @@ func TestSelfPaths(t *testing.T) {
 		if _, err := load(self); err == nil {
 			t.Errorf("%q accepted", self)
 		}
+	}
+}
+
+// Reject scratch configuration that cannot provide the named, scoped token.
+func TestScratchConfiguration(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alice.token"), []byte("test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, settings, problem string
+	}{
+		{"no repository", "tokens = { alice = \"alice.token\" }", "scratch.repo is required"},
+		{"invalid name", "repo = \"owner/scratch\"\ntokens = { \"A b\" = \"alice.token\" }", "invalid account name"},
+		{"missing file", "repo = \"owner/scratch\"\ntokens = { alice = \"missing.token\" }", "missing.token"},
+		{"valid", "repo = \"owner/scratch\"\ntokens = { alice = \"alice.token\" }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(dir, "kindling.toml")
+			if err := os.WriteFile(file, []byte(string(example)+"\n[scratch]\n"+tc.settings+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(file, caps)
+			if tc.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.problem) {
+					t.Fatalf("Load error = %v, want %q", err, tc.problem)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Scratch.Tokens["alice"]; got != filepath.Join(dir, "alice.token") {
+				t.Errorf("token path = %q, want it resolved relative to the configuration", got)
+			}
+		})
 	}
 }
