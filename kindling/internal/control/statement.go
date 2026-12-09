@@ -42,6 +42,7 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
+//   - delivery: the details of the last missed push
 //   - rebuild: the blocker number, merge commit, build commit and rebuild steps
 //   - parent: the sub-issues closed without being done
 //   - spike: what keeps the spike from being closed
@@ -67,6 +68,11 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Category = categoryInstallation
 		st.Why = "Another attempt, triage included, would meet the same harness."
 		st.Do = "Read the attempt's stream and stderr files in the issue's reports folder under kindling's state directory, and repair the harness or its sign-in."
+	case causeDelivery:
+		st.Summary = "GitHub keeps rejecting kindling's push"
+		st.Category = "access"
+		st.Why = "Retrying meets the same refusal, and no agent can change it."
+		st.Do = "Check the branch protection, rulesets and the App's push permission for the branch named above."
 	case causeRebuild:
 		blocker, merged, built, rebuild := facts[0], facts[1], facts[2], facts[3]
 		st.Summary = "run a build at or after " + shortSHA(merged)

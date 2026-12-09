@@ -15,6 +15,8 @@ import (
 // such as a reviewer whose harness is signed out, which no other limit counts.
 const maxHarnessFailures = 2
 
+const maxPushFailures = 2
+
 type ciState int
 
 const (
@@ -249,9 +251,10 @@ func derive(o observed, limits config.Limits) action {
 	act := step(o, limits)
 	merging := act.kind == actMerge || act.kind == actQueue
 	switch {
-	// A broken harness would stop the triager too. A maintainer need
-	// already names the action only the maintainer can take.
-	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeNeed:
+	// A broken harness would stop the triager too, and triage cannot change
+	// GitHub's push refusal. A maintainer need already names the action.
+	case act.kind == actEscalate && act.statement.Cause != causeHarness &&
+		act.statement.Cause != causeDelivery && act.statement.Cause != causeNeed:
 		return action{kind: actTriage, reason: act.reason, final: !triageable(o, limits)}
 	case merging && len(o.own) > 0 && o.ready:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
@@ -418,6 +421,14 @@ func step(o observed, limits config.Limits) action {
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
 		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
 		return escalation(causeHarness, reason, reason)
+	}
+	if n := o.ledger.trailingPushFailures(); n >= maxPushFailures {
+		reason := fmt.Sprintf("%d pushes failed to deliver a checked head", n)
+		for _, a := range slices.Backward(o.ledger.current()) {
+			if a.Outcome == outcomePushFailed {
+				return escalation(causeDelivery, reason, a.Detail)
+			}
+		}
 	}
 
 	if o.replan != nil {

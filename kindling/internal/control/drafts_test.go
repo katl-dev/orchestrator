@@ -234,12 +234,12 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			posted := len(f.commentsOn(7, markerPrefix(kindDrafts)))
 			filed := f.created()
 			if tc.land {
-				if got.Outcome != outcomeDone || posted != 1 || len(filed) != 1 ||
+				if got.Outcome != outcomeDone || strings.Contains(f.outcomes(), outcomePushFailed) || posted != 1 || len(filed) != 1 ||
 					filed[0].Title != want.Title || f.state().Issue.State != "closed" {
 					t.Fatalf("landed push settled as %s with %d displays, filed %+v, issue %s",
 						got.Outcome, posted, filed, f.state().Issue.State)
 				}
-			} else if got.Outcome != outcomeFailed || got.Head != a.Head || posted != 0 ||
+			} else if got.Outcome != outcomePushFailed || got.Head != a.Head || posted != 0 ||
 				len(filed) != 0 || f.state().Issue.State != "open" {
 				t.Fatalf("missed push settled as %+v with %d displays, filed %+v, issue %s",
 					got, posted, filed, f.state().Issue.State)
