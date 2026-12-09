@@ -46,7 +46,7 @@ binary="$generated/seter-control-plane"
 layout="$generated/control-plane"
 architecture=$(go env GOARCH)
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$binary" ./cmd/seter-control-plane
-scripts/build-control-plane-image "$binary" "$architecture" "$layout"
+scripts/build-control-plane-image "$binary" "$architecture" "$SETER_IMAGE_CA_BUNDLE" "$layout"
 
 manifest=$(jq -er '.manifests[] | select(.annotations["org.opencontainers.image.ref.name"] == "control-plane") | .digest' "$layout/index.json")
 manifest="$layout/blobs/sha256/${manifest#sha256:}"
@@ -66,5 +66,6 @@ LC_ALL=C tar --list --verbose --numeric-owner --file="$layer" >"$generated/layer
 grep -Eq '^-rwxr-xr-x +0/0 +[0-9]+ +[^ ]+ +[^ ]+ +bin/seter-control-plane$' "$generated/layer-files"
 grep -Eq '^drwxr-xr-x +65532/65532 +[0-9]+ +[^ ]+ +[^ ]+ +data/$' "$generated/layer-files"
 tar --extract --to-stdout --file="$layer" bin/seter-control-plane | cmp "$binary" -
+tar --extract --to-stdout --file="$layer" etc/ssl/certs/ca-certificates.crt | cmp "$SETER_IMAGE_CA_BUNDLE" -
 
 lychee --offline --include-fragments --no-progress README.md AGENTS.md docs

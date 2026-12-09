@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,9 @@ type Key struct {
 	Kind Kind
 	ID   string
 }
+
+// IssueKey identifies the WorkItem for the given issue number.
+func IssueKey(n int) Key { return Key{Kind: WorkItem, ID: strconv.Itoa(n)} }
 
 func (k Key) valid() bool { return k.Kind.valid() && k.ID != "" }
 
@@ -530,9 +534,12 @@ func (s *Store) subscribe(enqueue func(Key)) (unsubscribe func()) {
 	}
 }
 
+// Requeue schedules reconciliation for keys affected by an external change.
+func (s *Store) Requeue(keys ...Key) { s.notify(keys...) }
+
+// Store writes notify after commit. The startup scan recovers a notification
+// lost between commit and enqueue.
 func (s *Store) notify(keys ...Key) {
-	// Call only after commit. The startup scan recovers a notification
-	// lost between commit and enqueue.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for sub := range s.subscribers {

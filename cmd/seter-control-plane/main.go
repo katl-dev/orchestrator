@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -26,6 +27,9 @@ import (
 type config struct {
 	apiAddr         string
 	metricsAddr     string
+	webhookAddr     string
+	githubClient    *github.Client
+	webhookSecret   string
 	storePath       string
 	repository      string
 	storeRecheck    time.Duration
@@ -66,6 +70,7 @@ func readConfig(args []string) (config, error) {
 	flags := flag.NewFlagSet("seter-control-plane", flag.ContinueOnError)
 	flags.StringVar(&cfg.apiAddr, "api-addr", envDefault("SETER_API_ADDR", ":50051"), "gRPC API listen address")
 	flags.StringVar(&cfg.metricsAddr, "metrics-addr", envDefault("SETER_METRICS_ADDR", ":9090"), "HTTP metrics listen address")
+	flags.StringVar(&cfg.webhookAddr, "webhook-addr", envDefault("SETER_WEBHOOK_ADDR", ":8080"), "HTTP GitHub webhook listen address")
 	cfg.addStoreFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return config{}, err
@@ -73,13 +78,26 @@ func readConfig(args []string) (config, error) {
 	if flags.NArg() != 0 {
 		return config{}, errors.New("positional arguments are not allowed")
 	}
-	for _, name := range []string{"api-addr", "metrics-addr"} {
+	for _, name := range []string{"api-addr", "metrics-addr", "webhook-addr"} {
 		if flags.Lookup(name).Value.String() == "" {
 			return config{}, fmt.Errorf("--%s must not be empty", name)
 		}
 	}
 	if err := cfg.validateStore(); err != nil {
 		return config{}, err
+	}
+
+	appID, privateKey := os.Getenv("SETER_GITHUB_APP_ID"), os.Getenv("SETER_GITHUB_APP_PRIVATE_KEY")
+	cfg.webhookSecret = os.Getenv("SETER_WEBHOOK_SECRET")
+	if appID != "" || privateKey != "" || cfg.webhookSecret != "" {
+		if appID == "" || privateKey == "" || cfg.webhookSecret == "" {
+			return config{}, errors.New("set SETER_GITHUB_APP_ID, SETER_GITHUB_APP_PRIVATE_KEY and SETER_WEBHOOK_SECRET together")
+		}
+		client, err := github.NewClient("", cfg.repository, appID, []byte(privateKey))
+		if err != nil {
+			return config{}, err
+		}
+		cfg.githubClient = client
 	}
 
 	cfg.maintainerToken = os.Getenv("SETER_MAINTAINER_TOKEN")
@@ -220,6 +238,29 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return fmt.Errorf("bind metrics: %w", err)
 	}
 	defer func() { _ = metricsListener.Close() }()
+	webhookListener, err := net.Listen("tcp", cfg.webhookAddr)
+	if err != nil {
+		return fmt.Errorf("bind webhook: %w", err)
+	}
+	defer func() { _ = webhookListener.Close() }()
+
+	var cache *github.Cache
+	var measureLoop atomic.Pointer[controlplane.MeasuresLoop]
+	if cfg.githubClient == nil {
+		log.Warn("GitHub App credentials are unset")
+	} else {
+		cache = github.NewCache(cfg.githubClient, func(n int) {
+			if store, err := ready.current(); err == nil {
+				store.Requeue(controlplane.IssueKey(n))
+			}
+		})
+	}
+	webhookHandler := github.NewWebhook(cache, cfg.webhookSecret, func() {
+		if loop := measureLoop.Load(); loop != nil {
+			loop.Changed()
+		}
+	})
+	webhook := &http.Server{Handler: webhookHandler, ReadHeaderTimeout: 5 * time.Second}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", ready.serveHTTP)
@@ -228,9 +269,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiDone := make(chan error, 1)
 	metricsDone := make(chan error, 1)
+	webhookDone := make(chan error, 1)
 	go func() { apiDone <- api.Serve(apiListener) }()
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
-	log.Info("control plane listening", "api_addr", apiListener.Addr().String(), "metrics_addr", metricsListener.Addr().String())
+	go func() { webhookDone <- webhook.Serve(webhookListener) }()
+	log.Info("control plane listening", "api_addr", apiListener.Addr().String(),
+		"metrics_addr", metricsListener.Addr().String(), "webhook_addr", webhookListener.Addr().String())
 
 	checkCtx, stopChecking := context.WithCancel(ctx)
 	storeDone := make(chan *controlplane.Store, 1)
@@ -253,16 +297,26 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			controller.Run(checkCtx)
 			controllerDone <- nil
 		}()
-		// Advertise readiness only after Sync can use the active leases.
-		ready.set(store, nil)
-
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
 		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)
 		if err != nil {
 			log.Error("start budget measures", "error", err)
-			return
+		} else {
+			measureLoop.Store(loop)
 		}
-		loop.Run(checkCtx)
+		// Advertise readiness only after Sync can use the active leases.
+		ready.set(store, nil)
+		if cache != nil {
+			resyncDone := make(chan struct{})
+			go func() {
+				defer close(resyncDone)
+				cache.Run(checkCtx, log)
+			}()
+			defer func() { <-resyncDone }()
+		}
+		if loop != nil {
+			loop.Run(checkCtx)
+		}
 	}()
 	defer func() {
 		if store := <-storeDone; store != nil {
@@ -270,17 +324,19 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 	}()
 
-	var apiErr, metricsErr error
+	var apiErr, metricsErr, webhookErr error
 	select {
 	case <-ctx.Done():
 	case apiErr = <-apiDone:
 		apiDone = nil
 	case metricsErr = <-metricsDone:
 		metricsDone = nil
+	case webhookErr = <-webhookDone:
+		webhookDone = nil
 	}
 	stopChecking()
 
-	// Both servers drain within the same grace period. Stop also unblocks
+	// The servers drain within the same grace period. Stop also unblocks
 	// Serve if an API connection is still open at the deadline.
 	grace, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -289,10 +345,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		api.GracefulStop()
 		close(apiDrained)
 	}()
-	shutdownErr := metrics.Shutdown(grace)
-	if shutdownErr != nil {
-		shutdownErr = metrics.Close()
-	}
+	webhookDrained := make(chan error, 1)
+	go func() { webhookDrained <- drainHTTP(grace, webhook) }()
+	shutdownErr := errors.Join(drainHTTP(grace, metrics), <-webhookDrained)
 	select {
 	case <-apiDrained:
 	case <-grace.Done():
@@ -305,11 +360,24 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if metricsDone != nil {
 		metricsErr = <-metricsDone
 	}
+	if webhookDone != nil {
+		webhookErr = <-webhookDone
+	}
 	if apiErr != nil && !errors.Is(apiErr, grpc.ErrServerStopped) {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve API: %w", apiErr))
 	}
 	if metricsErr != nil && !errors.Is(metricsErr, http.ErrServerClosed) {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve metrics: %w", metricsErr))
 	}
+	if webhookErr != nil && !errors.Is(webhookErr, http.ErrServerClosed) {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve webhook: %w", webhookErr))
+	}
 	return shutdownErr
+}
+
+func drainHTTP(ctx context.Context, server *http.Server) error {
+	if err := server.Shutdown(ctx); err != nil {
+		return server.Close()
+	}
+	return nil
 }

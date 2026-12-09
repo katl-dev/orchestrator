@@ -16,6 +16,7 @@
           gnutar
           umoci
         ];
+      imageCABundle = pkgs: "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     in
     {
       packages = forSystems (
@@ -59,7 +60,7 @@
             pkgs.runCommand "seter-control-plane-image" { nativeBuildInputs = imageTools pkgs; }
               ''
                 bash ${./scripts/build-control-plane-image} \
-                  ${controlPlane}/bin/seter-control-plane ${pkgs.stdenv.hostPlatform.go.GOARCH} "$out"
+                  ${controlPlane}/bin/seter-control-plane ${pkgs.stdenv.hostPlatform.go.GOARCH} ${imageCABundle pkgs} "$out"
               '';
         }
       );
@@ -89,6 +90,7 @@
           default = pkgs.mkShell {
             GOTOOLCHAIN = "local";
             GOTELEMETRY = "off";
+            SETER_IMAGE_CA_BUNDLE = imageCABundle pkgs;
             packages =
               imageTools pkgs
               ++ [ go ]

@@ -27,6 +27,9 @@ import (
 	"github.com/cli/go-gh/v2/pkg/auth"
 )
 
+// Deliberate duplication: controlplane/github/app.go also has a Client.
+// Share repository queries when both callers need the same snapshots. This
+// client uses the maintainer's gh sign-in and the control plane uses an App.
 type Client struct {
 	Repo    string // owner/name
 	rest    *api.RESTClient

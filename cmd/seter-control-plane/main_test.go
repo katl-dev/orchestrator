@@ -53,9 +53,21 @@ func TestRepositoryRequired(t *testing.T) {
 	}
 }
 
+// Reject deployments that silently disable GitHub after a partial secret update.
+func TestPartialGitHubCredentials(t *testing.T) {
+	t.Setenv("SETER_REPOSITORY", "o/r")
+	t.Setenv("SETER_GITHUB_APP_ID", "42")
+	t.Setenv("SETER_GITHUB_APP_PRIVATE_KEY", "")
+	t.Setenv("SETER_WEBHOOK_SECRET", "")
+	if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "together") {
+		t.Fatalf("readConfig with only an App ID = %v, want partial credentials error", err)
+	}
+}
+
 type startLog struct {
 	APIAddr          string `json:"api_addr"`
 	MetricsAddr      string `json:"metrics_addr"`
+	WebhookAddr      string `json:"webhook_addr"`
 	Message          string `json:"msg"`
 	Reason           string `json:"reason"`
 	StoreID          string `json:"store_id"`
@@ -90,7 +102,10 @@ func nextStartLog(t *testing.T, ctx context.Context, decoder *json.Decoder) star
 func listenerAddresses(t *testing.T, ctx context.Context, decoder *json.Decoder) startLog {
 	t.Helper()
 	startup := nextStartLog(t, ctx, decoder)
-	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" {
+	if startup.Message == "GitHub App credentials are unset" {
+		startup = nextStartLog(t, ctx, decoder)
+	}
+	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" || startup.WebhookAddr == "" {
 		t.Fatalf("missing listener addresses in startup log: %+v", startup)
 	}
 	return startup
@@ -124,7 +139,7 @@ func TestRunStoreReadiness(t *testing.T) {
 			defer cancel()
 			path := filepath.Join(t.TempDir(), "seter.db")
 			cfg := config{
-				apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", storePath: path,
+				apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", webhookAddr: "127.0.0.1:0", storePath: path,
 				repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
 			}
 			garbage := bytes.Repeat([]byte("x"), 4096)
@@ -220,7 +235,7 @@ func TestRunServesBudgetMeasures(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cfg := config{
-		apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", storePath: filepath.Join(t.TempDir(), "seter.db"),
+		apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", webhookAddr: "127.0.0.1:0", storePath: filepath.Join(t.TempDir(), "seter.db"),
 		repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
 	}
 	recordSettledAttempt(t, ctx, cfg)
@@ -331,12 +346,26 @@ func TestControlPlaneCommand(t *testing.T) {
 		cmd.Env = append(os.Environ(),
 			"SETER_API_ADDR=127.0.0.1:0",
 			"SETER_METRICS_ADDR=127.0.0.1:0",
+			"SETER_WEBHOOK_ADDR=127.0.0.1:0",
 			"SETER_STORE_PATH="+envPath,
 			"SETER_REPOSITORY=o/r",
 			"SETER_MAINTAINER_TOKEN=maintainer-token",
 			`SETER_RUNNER_TOKENS={"workstation":"runner-token"}`,
 		)
 		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
+		webhook := localHTTPClient(t)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+startup.WebhookAddr+"/webhook", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := webhook.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("webhook without credentials = %d, want 503", response.StatusCode)
+		}
 		api := pingClient(t, startup.APIAddr)
 		requests, stopRequests := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRequests()
@@ -379,7 +408,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		defer cancel()
 		path := filepath.Join(t.TempDir(), "missing", "seter.db")
 		cmd := exec.CommandContext(ctx, binary, "--store-path", path, "--api-addr", "127.0.0.1:0", "--metrics-addr", "127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r", "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}")
+		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r", "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}", "SETER_WEBHOOK_ADDR=127.0.0.1:0")
 		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
 		waitForResource(t, ctx, localHTTPClient(t), "http://"+startup.MetricsAddr+"/readyz",
 			http.StatusServiceUnavailable, controlplane.ErrStoreMissing.Error())

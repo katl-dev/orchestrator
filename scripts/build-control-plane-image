@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-  echo "Usage: $0 <static-binary> <go-architecture> <new-oci-layout>" >&2
+if [ "$#" -ne 4 ]; then
+  echo "Usage: $0 <static-binary> <go-architecture> <ca-bundle> <new-oci-layout>" >&2
   exit 2
 fi
 binary=$1
 architecture=$2
-layout=$3
+ca_bundle=$3
+layout=$4
 image="$layout:control-plane"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-install -d -m 0755 "$stage/root/bin" "$stage/root/data"
+install -d -m 0755 "$stage/root/bin" "$stage/root/data" "$stage/root/etc/ssl/certs"
 install -m 0755 "$binary" "$stage/root/bin/seter-control-plane"
+# The scratch root uses Go's standard system trust path for GitHub HTTPS.
+install -m 0644 "$ca_bundle" "$stage/root/etc/ssl/certs/ca-certificates.crt"
 
 # Set numeric owners in the archive so assembly needs no chown privileges.
 tar_options=(--format=ustar --sort=name --mtime=@0 --numeric-owner --directory="$stage/root" --file="$stage/rootfs.tar")
-tar "${tar_options[@]}" --create --owner=0 --group=0 bin
+tar "${tar_options[@]}" --create --owner=0 --group=0 bin etc
 tar "${tar_options[@]}" --append --owner=65532 --group=65532 data
 
 umoci init --layout "$layout"

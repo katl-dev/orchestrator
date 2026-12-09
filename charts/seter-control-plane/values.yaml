@@ -13,8 +13,8 @@ repository: katl-dev/katl
 # Secret in the release namespace. Each key must be an environment variable
 # the command reads. SETER_MAINTAINER_TOKEN holds the maintainer token and
 # SETER_RUNNER_TOKENS holds a JSON object mapping runner names to tokens.
-# Add the App private keys and webhook secret under the environment variable
-# names established by the control plane when it reads those credentials.
+# Set SETER_GITHUB_APP_ID, SETER_GITHUB_APP_PRIVATE_KEY (RSA PEM), and
+# SETER_WEBHOOK_SECRET together to enable GitHub resync and webhook delivery.
 existingSecret: seter-control-plane
 
 # Listener and Service ports.
