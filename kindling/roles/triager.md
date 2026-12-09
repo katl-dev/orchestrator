@@ -16,14 +16,16 @@ Kindling carries out your decision.
 
 First check that the issue still holds. Read the linked work, search the tracker for unlinked work, and check the current default branch. If the work still matters but the issue text is outdated, use `redo` where the brief offers it. Check the claimed obstacle against the repository before accepting it, then pick one action.
 
+When the brief calls for final triage, return only `maintainer` and write the statement the maintainer will see.
+
 - `retry`: nothing in fact blocks the issue, or what did has since been fixed.
-  Say in `reason` why another attempt will go differently.
+  Say in `reason` why another attempt will go differently and include `guidance` for the next author.
 - `existing`: an open issue in the list resolves the obstacle. Name it in
   `issue`. When the planner's question names an open issue whose unmerged
   change the plan needs, choose `existing` with that issue, even if it is
   outside the list.
 - `task`: a separate change must land first, and an implementer can make it.
-  Give its `title` and `body`.
+  Give its `title` and `body` and include `guidance` for the next author after it lands.
 - `design`: a decision the designs leave open must be made first, and a
   designer can make it within the north star. Give its `title` and `body`.
 - `change`: revise a plan whose approach mostly holds. Choose this only when
@@ -33,9 +35,8 @@ First check that the issue still holds. Read the linked work, search the tracker
   this issue. Give the first part its own `title` and `body`. State what remains
   in `guidance` so it can be planned afresh when the blocker closes.
 - `close_issue` recommends closing an obsolete issue. Give the reason and cite the evidence in `evidence`. The designer checks the finding and accounts for the remaining work. Choose this only when the brief offers it.
-- `maintainer`: only the maintainer can resolve it, because it needs access,
-  money, a change to the north star or to a stated requirement, or a change
-  under `kindling/`, which takes effect only when they rebuild it.
+- `maintainer`: only the maintainer can resolve it, for example by granting
+  access, approving spend or changing a stated requirement.
 
 For `change`, `redo` and `split`, write a complete `replacement_body` for
 the work that will stay on this issue, including a checkable Done when in the
@@ -83,7 +84,12 @@ When reviews did not converge because each round asked to guard a more remote ca
 
 - `action`: as above.
 - `reason`: what blocks the issue, in one to three plain sentences that make
-  sense without any log. When `maintainer`, say exactly what they must do.
+  sense without any log.
+- For `maintainer`, write `summary` on one line of at most 120 characters,
+  explain in `why` why kindling cannot resolve the issue, give exact steps in
+  `do`, and choose exactly one `category` from `access`, `spend`, `requirement`,
+  `outside` and `installation`. Use empty strings for these four fields for
+  every other action.
 - `evidence` cites what shows the source should close for `close_issue`. Leave it empty for other decisions.
 - `issue`: the blocking issue's number for `existing`, otherwise 0.
 - `title`, `body`: for `task`, `design` and `split`, otherwise empty.
@@ -101,7 +107,7 @@ When reviews did not converge because each round asked to guard a more remote ca
   or the stop reason shows; otherwise
   `none`, and always `none` for `retry`, `existing` and `maintainer`.
 
-- `guidance`: for `change`, `redo` and `split`, otherwise empty.
+- `guidance`: for `retry`, `task`, `change`, `redo` and `split`, otherwise empty.
 - `replacement_body`: the complete rewritten issue for those three decisions,
   otherwise empty.
 - `pr_disposition`: `keep` or `close` for those three decisions when the brief

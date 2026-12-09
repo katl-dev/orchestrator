@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -194,13 +193,17 @@ var (
   }
 }`)
 
-	triagerSchema = json.RawMessage(`{
+	triagerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change"],
+  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change", "summary", "why", "do", "category"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"]},
     "reason": {"type": "string"},
+    "summary": {"type": "string"},
+    "why": {"type": "string"},
+    "do": {"type": "string"},
+    "category": {"type": "string", "enum": [STATEMENT_CATEGORIES]},
     "evidence": {"type": "string"},
     "issue": {"type": "integer"},
     "title": {"type": "string"},
@@ -212,7 +215,7 @@ var (
     "pr_disposition": {"type": "string", "enum": ["", "keep", "close"]},
     "kindling_change": {"type": "boolean"}
   }
-}`)
+}`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(statementCategories, `", "`)+`"`))
 )
 
 type recheckerResult struct {
@@ -288,9 +291,7 @@ func validateNeed(role string, n Need) []string {
 			problems = append(problems, "handover must suggest retry, design or split")
 		}
 	case needMaintainer:
-		switch n.Category {
-		case "access", "spend", "requirement", "outside", categoryInstallation:
-		default:
+		if !slices.Contains(statementCategories, n.Category) {
 			problems = append(problems, "maintainer needs a valid category")
 		}
 		if strings.TrimSpace(n.Do) == "" {
@@ -721,8 +722,7 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
 		return false, "", err
 	}
-	var exit *exec.ExitError
-	if runErr != nil && !errors.As(runErr, &exit) {
+	if _, ok := gitExit(runErr); runErr != nil && !ok {
 		return false, "", fmt.Errorf("%s: %w", name, runErr)
 	}
 	if runErr == nil {
@@ -981,7 +981,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
 			return err
 		}
-		if brief, err = s.conflictBrief(ctx, o, conflicted); err != nil {
+		if brief, err = s.conflictBrief(ctx, o, conflicted, act.escalated); err != nil {
 			return err
 		}
 		files = map[string]string{"pr.patch": patch}

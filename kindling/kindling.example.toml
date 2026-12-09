@@ -39,9 +39,9 @@ authors = []
 
 [limits]
 rounds = 3               # check-and-fix rounds within one implementer attempt
-attempts = 4             # implementer or planner attempts per issue before it is stuck
+attempts = 4             # base author or planner allowance between releases
 review_rounds = 3        # reviews asking for changes before the issue goes to triage
-triages = 2              # times a blocked issue is triaged before it is stuck
+triages = 2              # ordinary triage attempts before final triage
 filed_drafts = 20        # the most drafts one filing may hold; a longer batch is refused
 author_followups = 3     # the most follow-ups one implementer or fixer result may carry
 review_followups = 3     # the most follow-up findings one review may carry
@@ -69,6 +69,11 @@ fix = [["gofumpt", "-w", "."]]
 [self]
 maintainer_merges = true
 paths = ["kindling/"]
+
+# Paths the running binary is built from.
+sources = ["kindling/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
+# Steps printed for the maintainer when a newer build is needed.
+rebuild = ["jj git fetch && jj new main", "nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling", "systemctl --user restart kindling"]
 
 [merge]
 # See "Merging through GitHub's merge queue" in the README for the switching order.

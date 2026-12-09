@@ -493,11 +493,11 @@ func TestTriageReplayFindsAnOldFiling(t *testing.T) {
 	f.must()
 
 	st := f.state()
-	if f.writes("POST issues") != 0 || len(f.statements()) != 1 || !st.Issue.HasLabel(labelActionNeeded) || len(st.Edges[7]) != 0 {
+	if f.writes("POST issues") != 0 || len(f.statements()) != 0 || st.Issue.HasLabel(labelActionNeeded) || len(st.Edges[7]) != 0 {
 		t.Errorf("writes %q, statements %q, labels %q", st.Writes, f.statements(), f.labels())
 	}
-	if !strings.Contains(f.statements()[0], "#60") || !strings.Contains(f.statements()[0], "closed") {
-		t.Errorf("statement %q", f.statements()[0])
+	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "#60") || !strings.Contains(next.reason, "closed") {
+		t.Errorf("next = %s, %q, want triage with the refusal", next.kind, next.reason)
 	}
 }
 
@@ -553,10 +553,8 @@ func TestBatchOverTheBound(t *testing.T) {
 	}
 }
 
-// A triage whose issue would close a cycle through two issues makes the source
-// Action needed and is not linked: an implementation that checks only direct
-// blockers links 7 to 40.
-func TestCycleMakesSourceActionNeeded(t *testing.T) {
+// Checking only direct blockers would link 7 to 40 and close the cycle.
+func TestTriageRefusesCycle(t *testing.T) {
 	f := newFiling(t)
 	d := leaseDraft()
 	f.add(github.Issue{Number: 40, Title: d.Title, Body: d.Body})
@@ -567,8 +565,11 @@ func TestCycleMakesSourceActionNeeded(t *testing.T) {
 	f.must()
 
 	st := f.state()
-	if len(st.Edges[7]) != 0 || !st.Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "cycle") {
+	if len(st.Edges[7]) != 0 || st.Issue.HasLabel(labelActionNeeded) || len(f.statements()) != 0 {
 		t.Errorf("edges %v, labels %q, statements %q", st.Edges, f.labels(), f.statements())
+	}
+	if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "cycle") {
+		t.Errorf("next = %s, %q, want triage with the cycle", next.kind, next.reason)
 	}
 	if f.writes("POST issues") != 0 {
 		t.Errorf("writes %q", st.Writes)

@@ -36,7 +36,7 @@ func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, re
 			}
 			switch {
 			case metCommit.MatchString(ref):
-				if _, err := s.ws.git(ctx, work, nil, "merge-base", "--is-ancestor", ref, base); err != nil {
+				if ok, err := s.ws.contains(ctx, work, base, ref); err != nil || !ok {
 					rec.Met.Unchecked = fmt.Sprintf("could not verify commit %q on the default branch", ref)
 				}
 			case !filepath.IsLocal(ref) || strings.HasPrefix(ref, "-") ||

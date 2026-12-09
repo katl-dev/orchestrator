@@ -46,6 +46,17 @@ func TestPrintStatus(t *testing.T) {
 	}
 }
 
+func TestPrintStatusStartsWithBuildWarning(t *testing.T) {
+	const behind = "default branch holds changes this build lacks\n    rebuild kindling"
+	var out bytes.Buffer
+	if err := printStatus(&out, control.Status{Repo: "o/r", Slots: 3, Behind: behind}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if want := behind + "\no/r: 0 of 3 slots in use\n"; !strings.HasPrefix(out.String(), want) {
+		t.Errorf("status = %q, want it to start with %q", out.String(), want)
+	}
+}
+
 // Work that waits on CI or review has no job but is still in progress, and an
 // issue that never started is not.
 func TestPrintStatusListsStartedWork(t *testing.T) {

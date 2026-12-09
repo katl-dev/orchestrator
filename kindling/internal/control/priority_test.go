@@ -2,6 +2,7 @@ package control
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,6 +100,9 @@ func (priorityHarness) Name() string                     { return "two" }
 func (priorityHarness) Capabilities() agent.Capabilities { return agent.Capabilities{Resume: true} }
 
 func (h priorityHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if bytes.Equal(spec.ResultSchema, triagerSchema) {
+		return agent.Launch{Argv: []string{"printf", "%s\n", `{"action":"maintainer","reason":"Resolve the author's question."}`}}, nil
+	}
 	var n int
 	if _, err := fmt.Sscanf(spec.Brief, "# Issue #%d:", &n); err != nil {
 		return agent.Launch{}, err
@@ -141,7 +145,10 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 	f := priorityFixture(t, labelTask, labelP1)
 	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
-	f.s.config().Roles = map[string]config.RoleSpec{config.RoleImplementer: {Profiles: []string{"two/c/low"}}}
+	f.s.config().Roles = map[string]config.RoleSpec{
+		config.RoleImplementer: {Profiles: []string{"two/c/low"}},
+		config.RoleTriager:     {Profiles: []string{"two/c/low"}},
+	}
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
@@ -236,15 +243,23 @@ touch %q
 	if err := os.WriteFile(path("release-first"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "first p0 to finish", func() bool {
-		f.s.mu.Lock()
-		defer f.s.mu.Unlock()
-		return f.s.running[8] == nil
-	})
+	waitForFirstP0 := func() {
+		t.Helper()
+		eventually(t, "first p0 to finish its job", func() bool {
+			f.s.mu.Lock()
+			defer f.s.mu.Unlock()
+			return f.s.running[8] == nil
+		})
+	}
+	waitForFirstP0()
 	if _, err := os.Stat(path("first-finished")); err != nil {
 		t.Fatalf("first p0 was interrupted before it finished: %v", err)
 	}
-	for step() != 9 {
+	for n := step(); n != 9; n = step() {
+		// The first p0 still needs final triage before it hands over its question.
+		if n == 8 {
+			waitForFirstP0()
+		}
 	}
 	waitForFile("second-started")
 	f.s.jobs.Wait()
@@ -271,6 +286,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	f := priorityFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleTriager] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	const design = "kind/design"
 	for n, labels := range map[int][]string{
 		10: {design, labelP2, labelP0},

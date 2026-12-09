@@ -43,6 +43,10 @@ build](#running-a-newer-build)). The configuration requires
 family in the list, every judgment comes from that family, and the review says
 when it is the writer's family.
 
+Set `self.sources` to the Git pathspecs the rebuild rule checks. Leave it empty
+to disable the rule. Set `self.rebuild` to the steps you use to fetch, build and
+restart kindling. Kindling prints the steps when it detects a newer build is needed.
+
 To run it as the user service `kindling.service` instead, which outlives the
 terminal and logs to the journal, run `kindling/systemd-run` from a shell that
 has the tools below on `PATH`. It passes its arguments to `kindling run` and
@@ -510,9 +514,11 @@ The triager reads why an issue stopped and decides what unblocks it: try again,
 wait for an open issue, open a task or a design issue, or hand it to you.
 Kindling carries the decision out: it files the issue through the filing
 operation below, which records it as blocking this one, and uses an issue the
-request repeats instead of opening another. The issue waits, and continues with a fresh attempt
-allowance when the blocker closes. One comment on the issue says what blocks
-it.
+request repeats instead of opening another. A deferral grants one author
+attempt for a retry or two when the linked blocker closes. Spent attempts
+still count while the issue waits and after it resumes. Triage guidance goes
+into the next author's brief. When kindling refuses a decision, it records
+the problem and returns to triage with the refusal in the brief.
 
 Triage first checks whether the issue still holds against current linked work, a tracker search and the default branch. A `close_issue` recommendation runs one read-only designer to account for every requirement and Done-when criterion. If the designer finds the issue still stands, triage continues within its budget with the designer’s reason. An unresolved assessment raises Action needed.
 
@@ -531,11 +537,14 @@ Each completed replan adds one planner attempt. A change or redo adds one
 author attempt and a split adds two after the blocker closes. Spent attempts
 still count and the replacement plan begins with zero rejecting reviews.
 A maintainer release renews the budgets and preserves the accepted scope and
-disposition. Failed triage runs count toward `limits.triages`.
-An issue is triaged at most `limits.triages` times between your releases,
-and an issue triage opened is not triaged itself. When triage files an
-issue for a defect in merged code, its body states the root cause or what is
-needed to find it, kindling labels it `bug`, and, when the defect fails a check
+disposition. Failed runs count toward the `limits.triages` allowance for
+ordinary decisions. When that allowance is spent, or when kindling filed
+the stopped issue, one final triage can write the maintainer's statement.
+If final triage fails or returns another action, kindling raises Action
+needed with the stop reason and evidence.
+
+When triage files an issue for a defect in merged code, its body states the
+root cause or what is needed to find it. Kindling labels it `bug` and, when the defect fails a check
 on the default branch or the checks of several pull requests, also with the first of `issues.priority_labels` when
 configured. Scheduling always uses the fixed labels above. An issue a request
 repeats keeps its labels.
@@ -597,11 +606,12 @@ matched issue gets none, since it may sit under another epic. An epic draft
 without a Done-when or an acceptance task, and `accepts` on a draft that is not a
 task or has no epic as parent, are refused with the other malformed drafts.
 
-A batch over `limits.filed_drafts` (20), a malformed draft, and a parent or link
-that is not an open issue of the right kind are refused before anything is
-filed, and the source becomes Action needed with the reason. When the issue that
-stands for an ordinary triage task or design is closed, the source becomes
-Action needed too. An explicit split skips similarity matching. Its
+Kindling refuses a batch over `limits.filed_drafts` (20), a malformed draft,
+or a parent or link that is not an open issue of the right kind before filing
+anything. A refusal goes back to triage for a triage draft. The other filing
+paths raise Action needed with the reason. A closed issue that stands for an
+ordinary triage task or design also sends the source back to triage.
+An explicit split skips similarity matching. Its
 origin key recovers the first part even after it closes, and the closed
 part settles the wait. A marker in the source body keeps it scheduled
 between filing and completion, and the ledger records the decision and

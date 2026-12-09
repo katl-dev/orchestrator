@@ -103,7 +103,7 @@ func (o observed) pendingClosure() (decision, assessment *Attempt) {
 			return nil, nil
 		}
 	}
-	if last.Triage == nil || last.Triage.Action != triageClose || last.Outcome != outcomeTriaged {
+	if last.Final || last.Triage == nil || last.Triage.Action != triageClose || last.Outcome != outcomeTriaged {
 		return nil, nil
 	}
 	return last, assessment

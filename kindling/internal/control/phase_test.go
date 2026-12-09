@@ -254,7 +254,7 @@ func TestDerive(t *testing.T) {
 		{
 			name:   "attempt limit makes the issue stuck",
 			o:      observed{issue: openIssue(), plan: inForce, ledger: Ledger{Attempts: []Attempt{impl(outcomeChecksFailed, "", 1), impl(outcomeNoProgress, "", 1), impl(outcomeChecksFailed, "", 1)}}},
-			want:   actEscalate,
+			want:   actTriage,
 			reason: "3 implementer attempts",
 		},
 		{
@@ -277,9 +277,9 @@ func TestDerive(t *testing.T) {
 			want: actImplement,
 		},
 		{
-			name:   "a prerequisite is escalated when triage is unavailable",
+			name:   "a prerequisite goes to final triage when ordinary triage is disabled",
 			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "A or B?", Need: &Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"}}}}},
-			want:   actEscalate,
+			want:   actTriage,
 			reason: "A or B?",
 		},
 		{
@@ -313,21 +313,21 @@ func TestDerive(t *testing.T) {
 			want: actRebase,
 		},
 		{
-			name: "a conflict at the attempt limit outranks CI failure on a head that is behind",
+			name: "a conflict the resolver gave up on at the attempt limit outranks CI failure on a head that is behind and goes to final triage",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", true), conflict: true, ci: ciFailure, behind: true,
 				ledger: unresolvedAtLimit,
 			},
-			want:   actEscalate,
+			want:   actTriage,
 			reason: "conflicts",
 		},
 		{
-			name: "CI failure on a head that is behind respects the rebase attempt limit",
+			name: "CI failure on a head that is behind respects the rebase attempt limit and goes to final triage",
 			o: observed{
 				issue: openIssue(), pr: openPR("h1", false), ci: ciFailure, behind: true,
 				ledger: unresolvedAtLimit,
 			},
-			want:   actEscalate,
+			want:   actTriage,
 			reason: "the resolver could not resolve it",
 		},
 		{
@@ -503,13 +503,13 @@ func TestDeriveReviewsDoNotConverge(t *testing.T) {
 			reason: "did not converge",
 		},
 		{
-			name: "triage is not available to an issue triage opened, so it goes to the maintainer",
+			name: "an issue triage opened gets final triage",
 			o: func() observed {
 				o := rejected(inForce, impl1, reviewed(outcomeDesign))
 				o.spawned = true
 				return o
 			}(),
-			want:   actEscalate,
+			want:   actTriage,
 			reason: "did not converge",
 		},
 		{
@@ -780,10 +780,9 @@ func TestDeriveTriage(t *testing.T) {
 		{"a triage that did not run is handed over", observed{issue: openIssue(), ledger: ledger(blocked, broke)}, actEscalate, causeTriage},
 		{"waits on the blocker, with a PR too", observed{issue: openIssue(), pr: openPR("h1", true), blockedBy: []int{9}, ledger: ledger(blocked, triaged, deferred)}, actWait, ""},
 		{"retries once the blocker closes", observed{issue: openIssue(), plan: inForce, ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
-		// Deferrals grant attempts afresh but must not grant triage afresh.
-		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actEscalate, causeStopped},
+		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actTriage, ""},
 		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
-		{"an issue triage opened is not triaged", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actEscalate, causeStopped},
+		{"an issue triage opened gets final triage", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actTriage, ""},
 		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
 		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
 		{"a release grants attempts afresh", observed{issue: openIssue(), plan: inForce, ledger: ledger(failed, failed, held, released)}, actImplement, ""},

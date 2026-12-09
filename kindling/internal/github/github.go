@@ -157,9 +157,10 @@ type PR struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
-	MergedAt *string `json:"merged_at"`
-	HTMLURL  string  `json:"html_url"`
-	Labels   []Label `json:"labels"`
+	MergedAt       *string `json:"merged_at"`
+	MergeCommitSHA string  `json:"merge_commit_sha"`
+	HTMLURL        string  `json:"html_url"`
+	Labels         []Label `json:"labels"`
 	// Set only by PR, which reads one pull request: GitHub computes
 	// mergeability on demand and leaves it null until it has.
 	Mergeable      *bool  `json:"mergeable"`

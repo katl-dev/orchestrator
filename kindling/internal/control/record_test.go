@@ -14,6 +14,89 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
+// A deferral that resets spending would let the author run twelve attempts
+// after two blockers close. Spending stays in force until a release.
+func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		blockers     []int
+		openBlockers []int
+		want         int
+	}{
+		{"two closed blockers", []int{9, 10}, nil, 8},
+		{"open blocker", []int{9}, []int{9}, 4},
+		{"retry", []int{0}, nil, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const base = 4
+			role := config.RoleImplementer
+			o := observed{blockedBy: tc.openBlockers}
+			failed := Attempt{Role: role, Outcome: outcomeChecksFailed}
+			// A model that reports a need spends an attempt. An operator
+			// stop below leaves the allowance intact.
+			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{
+				Role: role, Outcome: outcomeStopped, Need: &Need{Kind: needPrerequisite},
+			})
+			for range base - 2 {
+				o.ledger.Attempts = append(o.ledger.Attempts, failed)
+			}
+			for _, n := range tc.blockers {
+				o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: n})
+			}
+			for spent := base - 1; spent < tc.want-1; spent++ {
+				o.ledger.Attempts = append(o.ledger.Attempts, failed)
+			}
+			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: role, Outcome: outcomeStopped})
+			limits := config.Limits{Attempts: base}
+			if act := implement(o, limits, nil, "try again"); act.kind != actImplement {
+				t.Fatalf("after %d author attempts, got %s (%s), want another attempt", tc.want-1, act.kind, act.reason)
+			}
+			o.ledger.Attempts = append(o.ledger.Attempts, failed)
+			if act := implement(o, limits, nil, "try again"); act.kind != actEscalate || act.statement.Cause != causeBudget {
+				t.Errorf("after %d author attempts, got %s (%s), want a budget escalation", tc.want, act.kind, act.reason)
+			}
+			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+			if got := o.ledger.attemptAllowance(role, base, nil); got != base || o.ledger.spentAttempts(role) != 0 {
+				t.Errorf("release kept spent attempts or credits: allowance %d, spent %d", got, o.ledger.spentAttempts(role))
+			}
+		})
+	}
+}
+
+// Reopening after met resets profile choice, while spending and history still
+// belong to the same allowance. A release clears both spending and grants.
+func TestClosedMetPreservesAttemptsSinceRelease(t *testing.T) {
+	const base = 4
+	const role = config.RoleImplementer
+	l := Ledger{Attempts: []Attempt{
+		planned(),
+		{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 9},
+		{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 10},
+	}}
+	for range 7 {
+		l.Attempts = append(l.Attempts, Attempt{Role: role, Outcome: outcomeChecksFailed})
+	}
+	l.Attempts = append(l.Attempts, Attempt{Role: role, Outcome: outcomeMet, Met: &MetEvidence{Closed: true}})
+
+	if got := l.spentAttempts(role); got != 8 {
+		t.Errorf("spent attempts = %d, want 8", got)
+	}
+	if got := l.attemptAllowance(role, base, nil); got != 8 {
+		t.Errorf("allowance = %d, want 8", got)
+	}
+	if got := len(l.sinceRelease()); got != 11 {
+		t.Errorf("entries since release = %d, want 11", got)
+	}
+	if got := len(l.current()); got != 0 {
+		t.Errorf("current entries after met = %d, want 0", got)
+	}
+
+	l.Attempts = append(l.Attempts, Attempt{Role: roleKindling, Outcome: outcomeReleased})
+	if got, spent := l.attemptAllowance(role, base, nil), l.spentAttempts(role); got != base || spent != 0 {
+		t.Errorf("after release, allowance = %d and spent = %d, want %d and 0", got, spent, base)
+	}
+}
+
 // Legacy rebases must recover the writer through their source heads. A
 // recorded profile remains authoritative even when the source differs.
 func TestWriterReadsOlderCleanRebaseRecords(t *testing.T) {
