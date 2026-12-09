@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConflicts(t *testing.T) {
@@ -96,6 +98,104 @@ func TestFileAtRejectsUnreadableEntries(t *testing.T) {
 				t.Errorf("FileAt = %q, %v, want error %q", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// An entry from before the commit or observed for a different head cannot
+// establish a failure on this one. An add at the same second is current.
+func TestMergeQueueEntryTested(t *testing.T) {
+	committed := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name  string
+		added time.Time
+		head  string
+		want  bool
+	}{
+		{"before commit", committed.Add(-time.Second), "current", false},
+		{"different head", committed.Add(time.Second), "other", false},
+		{"no entry", time.Time{}, "current", false},
+		{"at commit", committed, "current", true},
+		{"after commit", committed.Add(time.Second), "current", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := MergeQueueState{Added: tt.added, HeadOID: "current", HeadDate: committed}
+			if got := s.EntryTested(tt.head); got != tt.want {
+				t.Errorf("EntryTested = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// Using an exact branch name or an unbounded PR prefix can select the wrong
+// group. An earlier run of the right group can also have been superseded.
+func TestMergeGroupJobsSelectsNewestRunsForEntry(t *testing.T) {
+	since := time.Date(2026, 12, 1, 12, 34, 56, 0, time.FixedZone("east", 3600))
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/o/r/actions/runs":
+			query := r.URL.Query()
+			if query.Get("event") != "merge_group" || query.Get("created") != ">=2026-12-01T11:34:56Z" ||
+				query.Get("per_page") != "100" || query.Has("branch") || query.Has("head_sha") {
+				t.Errorf("runs query = %v", query)
+			}
+			// Return even the out-of-window run so the client's date check is tested.
+			return jsonResponse(200, `{"workflow_runs":[
+  {"id":42,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:35:10Z"},
+  {"id":39,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-70-0246ace0","created_at":"2026-12-01T11:34:56Z"},
+  {"id":48,"workflow_id":5,"head_branch":"gh-readonly-queue/main/pr-700-0123abcd","created_at":"2026-12-01T11:35:20Z"},
+  {"id":41,"workflow_id":6,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:34:55Z"},
+  {"id":38,"workflow_id":7,"head_branch":"gh-readonly-queue/main/pr-7-0123abcd","created_at":"2026-12-01T11:34:56Z"},
+  {"id":43,"workflow_id":8,"head_branch":"gh-readonly-queue/main/pr-70-0123abcd","created_at":"2026-12-01T11:34:56Z"}
+]}`, nil)
+		case "/repos/o/r/actions/runs/42/jobs":
+			return jsonResponse(200, `{"jobs":[{"name":"checks","status":"completed","conclusion":"success"}]}`, nil)
+		case "/repos/o/r/actions/runs/39/jobs":
+			return jsonResponse(200, `{"jobs":[{"name":"checks","status":"completed","conclusion":"failure"}]}`, nil)
+		case "/repos/o/r/actions/runs/43/jobs":
+			return jsonResponse(200, `{"jobs":[{"name":"docs","status":"completed","conclusion":"success"}]}`, nil)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			return jsonResponse(404, `{"message":"Not Found"}`, nil)
+		}
+	})
+
+	jobs, err := c.MergeGroupJobs(context.Background(), "main", 70, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 || !slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "checks" && j.Conclusion == "success" }) ||
+		!slices.ContainsFunc(jobs, func(j Job) bool { return j.Name == "docs" && j.Conclusion == "success" }) {
+		t.Errorf("merge-group jobs = %+v, want successful checks and docs", jobs)
+	}
+}
+
+// Deduplication by workflow applies to merge groups. Ordinary CI still reads
+// all the runs that GitHub lists for the head, even from the same workflow.
+func TestJobsReadsEveryRunForHead(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/o/r/actions/runs":
+			query := r.URL.Query()
+			if query.Get("head_sha") != "head" || query.Get("per_page") != "100" || query.Has("event") {
+				t.Errorf("runs query = %v", query)
+			}
+			return jsonResponse(200, `{"workflow_runs":[{"id":5,"workflow_id":2},{"id":3,"workflow_id":2}]}`, nil)
+		case "/repos/o/r/actions/runs/5/jobs":
+			return jsonResponse(200, `{"jobs":[{"name":"checks","conclusion":"success"}]}`, nil)
+		case "/repos/o/r/actions/runs/3/jobs":
+			return jsonResponse(200, `{"jobs":[{"name":"checks","conclusion":"failure"}]}`, nil)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			return jsonResponse(404, `{"message":"Not Found"}`, nil)
+		}
+	})
+
+	jobs, err := c.Jobs(context.Background(), "head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 || jobs[0].Conclusion != "success" || jobs[1].Conclusion != "failure" {
+		t.Errorf("head jobs = %+v, want both runs in the listed order", jobs)
 	}
 }
 

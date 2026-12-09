@@ -73,6 +73,8 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 	}
 }
 
+const mergeGroupEvidence = "These jobs ran in the merge queue with this head merged onto the default branch and any pull requests queued ahead of it, so a failure may come from how the change combines with that work."
+
 func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -123,6 +125,9 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 	}
 	if len(fix.ci) > 0 {
 		b.WriteString("\n## CI failures\n")
+		if fix.group {
+			b.WriteString("\n" + mergeGroupEvidence + "\n")
+		}
 		for _, job := range fix.ci {
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}

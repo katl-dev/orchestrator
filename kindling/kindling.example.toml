@@ -70,6 +70,10 @@ fix = [["gofumpt", "-w", "."]]
 maintainer_merges = true
 paths = ["kindling/"]
 
+[merge]
+# See "Merging through GitHub's merge queue" in the README for the switching order.
+queue = false
+
 # A head is risky when its diff touches any of these paths, the issue or pull
 # request carries this label, or the plan marks it. The risky-change reviewer
 # takes the place of the reviewer for a risky head.

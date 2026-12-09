@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -41,7 +42,7 @@ jobs:
           restore-keys: go-${{ runner.os }}-
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true' }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

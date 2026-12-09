@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -681,6 +682,23 @@ func (c *Client) MarkReady(ctx context.Context, n int) error {
 	return nil
 }
 
+// Enqueue guards the observed head so a push after the decision to queue
+// makes the write fail. The caller detects a repeat by reading isInMergeQueue
+// first, and GitHub refuses a second entry for a pull request already queued.
+func (c *Client) Enqueue(ctx context.Context, n int, head string) error {
+	p, err := c.PR(ctx, n)
+	if err != nil {
+		return err
+	}
+	const mutation = `mutation($id: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { mergeQueueEntry { id } }
+}`
+	if err := c.graphQL.DoWithContext(ctx, mutation, map[string]any{"id": p.NodeID, "head": head}, nil); err != nil {
+		return fmt.Errorf("enqueue pull request %d: %w", n, err)
+	}
+	return nil
+}
+
 // AddLabel sets a label. Repeating it is a no-op.
 func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
 	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/labels", c.Repo, n), map[string]any{"labels": []string{label}})
@@ -736,21 +754,64 @@ func (c *Client) UpdateComment(ctx context.Context, id int64, body string) error
 // latest attempt. CI is read through Actions rather than the checks API
 // because a fine-grained token with Actions read access cannot read checks.
 func (c *Client) Jobs(ctx context.Context, sha string) ([]Job, error) {
-	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", c.Repo, sha), nil)
+	runs, err := c.actionRuns(ctx, url.Values{"head_sha": {sha}, "per_page": {"100"}})
 	if err != nil {
 		return nil, err
 	}
-	var runs struct {
-		WorkflowRuns []struct {
-			ID int64 `json:"id"`
-		} `json:"workflow_runs"`
+	ids := make([]int64, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
 	}
-	if err := json.Unmarshal(out, &runs); err != nil {
+	return c.runJobs(ctx, ids)
+}
+
+// MergeGroupJobs returns the jobs of the newest run per workflow that tested
+// the PR's queue entry. Only the PR prefix identifies it. The rest of the ref
+// identifies the merge group and is deliberately ignored.
+func (c *Client) MergeGroupJobs(ctx context.Context, base string, n int, since time.Time) ([]Job, error) {
+	runs, err := c.actionRuns(ctx, url.Values{
+		"event":    {"merge_group"},
+		"created":  {">=" + since.UTC().Format(time.RFC3339)},
+		"per_page": {"100"},
+	})
+	if err != nil {
 		return nil, err
 	}
+	prefix := fmt.Sprintf("gh-readonly-queue/%s/pr-%d-", base, n)
+	newest := map[int64]int64{}
+	for _, run := range runs {
+		if strings.HasPrefix(run.HeadBranch, prefix) && !run.CreatedAt.Before(since) {
+			newest[run.WorkflowID] = max(run.ID, newest[run.WorkflowID])
+		}
+	}
+	return c.runJobs(ctx, slices.Sorted(maps.Values(newest)))
+}
+
+type actionRun struct {
+	ID         int64     `json:"id"`
+	WorkflowID int64     `json:"workflow_id"`
+	HeadBranch string    `json:"head_branch"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+func (c *Client) actionRuns(ctx context.Context, query url.Values) ([]actionRun, error) {
+	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs?%s", c.Repo, query.Encode()), nil)
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		WorkflowRuns []actionRun `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(out, &page); err != nil {
+		return nil, err
+	}
+	return page.WorkflowRuns, nil
+}
+
+func (c *Client) runJobs(ctx context.Context, ids []int64) ([]Job, error) {
 	var jobs []Job
-	for _, r := range runs.WorkflowRuns {
-		out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, r.ID), nil)
+	for _, id := range ids {
+		out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=100", c.Repo, id), nil)
 		if err != nil {
 			return nil, err
 		}

@@ -2065,6 +2065,9 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		return err
 	}
 	var failures strings.Builder
+	if act.fix.group {
+		failures.WriteString(mergeGroupEvidence + "\n\n")
+	}
 	for _, job := range act.fix.ci {
 		fmt.Fprintf(&failures, "### %s: %s\n\n%s\n\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 	}

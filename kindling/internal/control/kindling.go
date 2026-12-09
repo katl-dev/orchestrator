@@ -940,6 +940,20 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
 		s.requeueAfterMerge(n)
 		return nil
+	case actQueue:
+		if o.pr.Draft {
+			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+				return err
+			}
+		}
+		// Enqueue inline like a merge so GitHub receives PRs in reconcile order.
+		// This pass read isInMergeQueue as false. After a lost response the
+		// next pass reads it as true, and GitHub refuses a duplicate entry.
+		if err := s.gh.Enqueue(ctx, o.pr.Number, o.pr.Head.SHA); err != nil {
+			return err
+		}
+		s.log.Info("queued", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
+		return nil
 	case actCloseParent:
 		return s.closeParent(ctx, o)
 	case actCloseMet:
@@ -1307,7 +1321,10 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 }
 
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
-	o := observed{issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer}
+	o := observed{
+		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
+		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
+	}
 	if o.issue.HasLabel(s.config().Issues.SpikeLabel) {
 		o.author = config.RoleInvestigator
 	} else if o.issue.HasLabel(s.config().Issues.DesignLabel) {
@@ -1431,6 +1448,22 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		return o, err
 	}
 	o.ci, o.ciFailed = summariseCI(runs)
+	if pr.State == "open" && o.ci == ciSuccess && !o.conflict && (o.queueConfigured || !o.behind) {
+		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
+		if err != nil {
+			return o, err
+		}
+		o.mergeQueue = mq
+		if o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
+			jobs, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
+			if err != nil {
+				return o, err
+			}
+			if state, failed := summariseCI(jobs); state == ciFailure {
+				o.groupFailed = failed
+			}
+		}
+	}
 	return o, nil
 }
 

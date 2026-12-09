@@ -27,6 +27,7 @@ type Config struct {
 	Commands  Commands            `toml:"commands"`
 	Self      Self                `toml:"self"`
 	Scratch   Scratch             `toml:"scratch"`
+	Merge     Merge               `toml:"merge"`
 	Risk      Risk                `toml:"risk"`
 	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
 	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
@@ -90,6 +91,11 @@ type Self struct {
 }
 
 const selfPath = "kindling/"
+
+type Merge struct {
+	// Queue is switched together with the merge-queue rule on the default branch.
+	Queue bool `toml:"queue"`
+}
 
 // Risk configures the pathspecs and label that mark a risky change.
 type Risk struct {

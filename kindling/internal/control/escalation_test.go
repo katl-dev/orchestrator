@@ -22,16 +22,23 @@ import (
 )
 
 type ghState struct {
-	Issue        github.Issue
-	PR           *github.PR
-	OtherPRs     []github.PR
-	NextComment  int
-	RenderedWork map[string]any
-	Comments     map[int][]github.Comment
-	Behind       int
-	CIConclusion string
-	ListGraph    bool // this fixture exercises resync as well as individual reconciles
-	Message      string
+	Issue           github.Issue
+	PR              *github.PR
+	OtherPRs        []github.PR
+	NextComment     int
+	RenderedWork    map[string]any
+	Comments        map[int][]github.Comment
+	Behind          int
+	CIConclusion    string
+	MergeQueueOn    bool
+	Queued          bool
+	Enqueued        int
+	QueueAdded      time.Time
+	HeadDate        time.Time
+	MergeGroupRuns  []fakeMergeGroupRun
+	MergeGroupReads int
+	ListGraph       bool // this fixture exercises resync as well as individual reconciles
+	Message         string
 	// Parent and Blockers are issue 7's parent and open blockers. SubIssues
 	// lists each parent's sub-issues, and Others the other issues by number,
 	// with the parent and blockers each has.
@@ -74,6 +81,15 @@ type ghState struct {
 	MainSHA  string
 	MainJobs []github.Job
 	MainLog  string
+}
+
+type fakeMergeGroupRun struct {
+	ID         int64        `json:"id"`
+	WorkflowID int64        `json:"workflow_id"`
+	HeadBranch string       `json:"head_branch"`
+	CreatedAt  time.Time    `json:"created_at"`
+	Conclusion string       `json:"conclusion"`
+	Jobs       []github.Job `json:"jobs"`
 }
 
 // update changes issue n, whether it is issue 7 or one of Others.
@@ -236,6 +252,27 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		vars := body["variables"].(map[string]any)
 		n, reading := vars["n"]
 		switch {
+		case vars["branch"] != nil:
+			pr := g.pull(st)
+			if pr == nil || vars["pr"] != float64(pr.Number) {
+				http.Error(w, "no such pull request", http.StatusNotFound)
+				return
+			}
+			var queue any
+			if vars["branch"] == "main" && st.MergeQueueOn {
+				queue = map[string]string{"id": "queue"}
+			}
+			events := []map[string]time.Time{}
+			if !st.QueueAdded.IsZero() {
+				events = append(events, map[string]time.Time{"createdAt": st.QueueAdded})
+			}
+			commit := map[string]any{"oid": pr.Head.SHA, "committedDate": st.HeadDate}
+			pull := map[string]any{
+				"isInMergeQueue": st.Queued,
+				"commits":        map[string]any{"nodes": []any{map[string]any{"commit": commit}}},
+				"timelineItems":  map[string]any{"nodes": events},
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": queue, "pullRequest": pull}}})
 		case vars["timeline"] != nil:
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": st.RenderedWork}}})
 		case reading: // IssueGraph
@@ -355,6 +392,20 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			})
 			answer = st.view(n)
+		case route == "graphql" && strings.Contains(body["query"].(string), "enqueuePullRequest"):
+			query := body["query"].(string)
+			vars := body["variables"].(map[string]any)
+			pr := g.pull(st)
+			if !st.MergeQueueOn || st.Queued || pr == nil || pr.Draft || pr.Conflicts() ||
+				vars["id"] != pr.NodeID || vars["head"] != pr.Head.SHA || !strings.Contains(query, "expectedHeadOid: $head") {
+				st.save(g.file)
+				http.Error(w, "invalid enqueue", http.StatusUnprocessableEntity)
+				return
+			}
+			st.Queued = true
+			st.Enqueued++
+			st.QueueAdded = time.Now().UTC().Truncate(time.Second)
+			answer = map[string]any{"data": map[string]any{"enqueuePullRequest": map[string]any{"mergeQueueEntry": map[string]string{"id": "entry"}}}}
 		case route == "graphql":
 			st.PR.Draft = false
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
@@ -471,6 +522,17 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(g.pull(st))
 	case parts[0] == "compare":
 		out(map[string]int{"behind_by": st.Behind})
+	case route == "actions/runs" && r.URL.Query().Get("event") == "merge_group":
+		st.MergeGroupReads++
+		st.save(g.file)
+		created, ok := strings.CutPrefix(r.URL.Query().Get("created"), ">=")
+		since, err := time.Parse(time.RFC3339, created)
+		if !ok || err != nil {
+			http.Error(w, "invalid merge-group creation filter", http.StatusBadRequest)
+			return
+		}
+		runs := slices.DeleteFunc(st.MergeGroupRuns, func(run fakeMergeGroupRun) bool { return run.CreatedAt.Before(since) })
+		out(map[string]any{"workflow_runs": runs})
 	case route == "actions/runs" && st.MainSHA != "" && r.URL.Query().Get("head_sha") == st.MainSHA:
 		out(map[string]any{"workflow_runs": []any{map[string]int{"id": 2}}})
 	case route == "actions/runs/2/jobs":
@@ -485,6 +547,15 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			conclusion = "success"
 		}
 		out(map[string]any{"jobs": []github.Job{{Status: "completed", Conclusion: conclusion}}})
+	case len(parts) == 4 && parts[0] == "actions" && parts[1] == "runs" && parts[3] == "jobs":
+		id, _ := strconv.ParseInt(parts[2], 10, 64)
+		for _, run := range st.MergeGroupRuns {
+			if run.ID == id {
+				out(map[string]any{"jobs": run.Jobs})
+				return
+			}
+		}
+		http.Error(w, "no such run", http.StatusNotFound)
 	case len(parts) > 3 && parts[0] == "git" && parts[1] == "ref":
 		ref := "refs/" + strings.Join(parts[2:], "/")
 		sha, err := exec.Command("git", "-C", g.origin, "rev-parse", "--verify", "-q", ref).Output()
