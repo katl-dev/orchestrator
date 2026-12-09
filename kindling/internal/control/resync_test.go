@@ -121,10 +121,9 @@ func TestResyncPublishesPendingClosingAccount(t *testing.T) {
 	}
 }
 
-// Reject recovery keyed on issue closure alone and recovery that ignores a
-// closing account recorded only in a legacy comment.
+// Reject recovery keyed on issue closure alone.
 func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
-	for _, name := range []string{"no PR", "unmerged PR", "legacy closing comment"} {
+	for _, name := range []string{"no PR", "unmerged PR"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t, "kind/design")
 			mergedDesign(f)
@@ -134,19 +133,39 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 				f.edit(func(st *ghState) { st.PR = nil })
 			case "unmerged PR":
 				f.edit(func(st *ghState) { st.PR.Merged = false })
-			case "legacy closing comment":
-				f.closingComment(7, f.s.maintainer)
-				if err := f.reconcileRecovery(); err != nil {
-					t.Fatal(err)
-				}
 			}
-			if name != "legacy closing comment" {
-				f.s.resync(context.Background())
-			}
+			f.s.resync(context.Background())
 			if f.s.queue.len() != 0 || len(f.state().Writes) != 0 || len(f.created()) != 0 {
 				t.Fatalf("unexpected recovery work: writes %q", f.state().Writes)
 			}
 		})
+	}
+}
+
+// Reject using only the maintainer's login to recognize an old filing
+// account, or requeueing it after observing completion.
+func TestResyncRemembersLegacyFilingAccount(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	f.s.self = "kindling-bot"
+	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, []string{"me"})
+	mergedDesign(f)
+	f.closeBeforeFiling()
+	f.closingComment(7, f.s.self)
+
+	if err := f.reconcileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.state().Writes) != 0 || len(f.created()) != 0 {
+		t.Fatalf("completed filing caused GitHub writes: %q", f.state().Writes)
+	}
+
+	f.reopenStore()
+	f.s.resync(context.Background())
+	if f.s.queue.any(func(n int) bool { return n == 7 }, false) {
+		t.Fatal("resync queued a legacy filing account it had already observed")
+	}
+	if writes := f.state().Writes; len(writes) != 0 {
+		t.Fatalf("resync wrote to GitHub after observing completion: %q", writes)
 	}
 }
 

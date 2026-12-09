@@ -66,12 +66,13 @@ type pendingPush struct {
 }
 
 type pullRequestRecords struct {
-	Scouts         []displayRecord[scoutReport] `json:"scouts,omitempty"`
-	Architectures  []displayRecord[time.Time]   `json:"architectures,omitempty"`
-	Reviews        []displayRecord[Review]      `json:"reviews,omitempty"`
-	MergeRequests  []displayRecord[ready]       `json:"merge_requests,omitempty"`
-	ReplanClosures []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
-	HoldPointers   []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
+	LegacyClosingRecorded bool                         `json:"legacy_closing_recorded,omitempty"`
+	Scouts                []displayRecord[scoutReport] `json:"scouts,omitempty"`
+	Architectures         []displayRecord[time.Time]   `json:"architectures,omitempty"`
+	Reviews               []displayRecord[Review]      `json:"reviews,omitempty"`
+	MergeRequests         []displayRecord[ready]       `json:"merge_requests,omitempty"`
+	ReplanClosures        []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
+	HoldPointers          []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
 }
 
 // latestPlan finds the most recent plan, or the plan written by a particular

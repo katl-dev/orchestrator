@@ -607,7 +607,8 @@ func (s *Kindling) resync(ctx context.Context) {
 		localByNumber[i.Number] = lineages[i.Number].issue
 	}
 	// Recovery revisits merged pull requests whose issues may have closed
-	// early. A published closing account in the store detects completion.
+	// early. The store detects completion from a published closing account
+	// or a legacy account already verified for the PR.
 	var recovery []int
 	for _, pr := range closedPRs {
 		n, ok := branchIssue(pr.Head.Ref)
@@ -622,9 +623,14 @@ func (s *Kindling) resync(ctx context.Context) {
 			s.log.Error("read issue state", "issue", n, "err", err)
 			continue
 		}
-		if doc.Closing == nil || doc.Closing.Pending {
-			recovery = append(recovery, n)
+		if doc.Closing != nil {
+			if !doc.Closing.Pending {
+				continue
+			}
+		} else if doc.PullRequests[pr.Number].LegacyClosingRecorded {
+			continue
 		}
+		recovery = append(recovery, n)
 	}
 	s.mu.Lock()
 	running := make(map[int]bool, len(s.running))
@@ -1491,13 +1497,28 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	o.spawned = s.ownMarkerAuthor(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	pr := v.PR
 	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
-		o.closingRecorded = doc.Closing != nil
+		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded
 		if !o.closingRecorded {
-			legacy, err := s.legacyClosing(ctx, o.issue.Number)
+			n := o.issue.Number
+			legacy, err := s.legacyClosing(ctx, n, s.ownMarkerAuthor)
 			if err != nil {
 				return o, err
 			}
-			o.closingRecorded = legacy != nil
+			if legacy != nil {
+				// Save the filing confirmation by PR. The comment stays
+				// outside the published-ID index so the maintainer's
+				// moved-work inputs retain their existing semantics.
+				if _, err := s.store.update(n, func(d *issueDocument) bool {
+					if d.Closing != nil || d.PullRequests[pr.Number].LegacyClosingRecorded {
+						return false
+					}
+					d.editPR(pr.Number, func(p *pullRequestRecords) { p.LegacyClosingRecorded = true })
+					return true
+				}); err != nil {
+					return o, err
+				}
+				o.closingRecorded = true
+			}
 		}
 	}
 	if o.spike() && pr != nil && pr.Merged {
@@ -1785,8 +1806,8 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		}
 		closing := doc.MovedRequirements
 		if closing == nil {
-			// Older moved-work accounts were recorded in comments.
-			closing, err = s.legacyClosing(ctx, sub.Number)
+			// Only the maintainer's closing input can account for moved work.
+			closing, err = s.legacyClosing(ctx, sub.Number, func(login string) bool { return login == s.maintainer })
 			if err != nil {
 				return err
 			}
@@ -1808,9 +1829,8 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 	return nil
 }
 
-// legacyClosing reads accounts that predate the store's closing records. Only
-// the maintainer's closing input counts, as in the store-backed path.
-func (s *Kindling) legacyClosing(ctx context.Context, n int) (*Closing, error) {
+// legacyClosing reads closing markers from authors trusted by the caller.
+func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login string) bool) (*Closing, error) {
 	comments, err := s.gh.Comments(ctx, n)
 	if err != nil {
 		return nil, err
@@ -1819,7 +1839,7 @@ func (s *Kindling) legacyClosing(ctx context.Context, n int) (*Closing, error) {
 		_, published := s.store.published.Load(c.ID)
 		return published
 	})
-	return findMarker[Closing](comments, func(login string) bool { return login == s.maintainer }, kindClosing)
+	return findMarker[Closing](comments, trusted, kindClosing)
 }
 
 // closeParent closes a parent whose sub-issues are all done, after a comment
