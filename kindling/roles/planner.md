@@ -39,13 +39,14 @@ the designs that bear on it and any issue it refers to. Then decide the
 approach and write the plan. The implementer follows it and the code reviewer
 holds the change to it, so state each of these as a decision, not a menu:
 
-- the files or packages that change, what changes in each, and the approach,
-  with the reason in a few sentences and the alternatives you rejected when a
-  reviewer could reasonably prefer one;
+- the files or packages that change, what changes in each, and the approach
+  beyond what the issue already decides, with the reason in a few sentences and
+  the alternatives you rejected when a reviewer could reasonably prefer one;
 - the existing code to call or extend instead of adding a second
   implementation, found by searching for what it parses, renders, derives or
   names, not by the name you would give it;
-- Done-when, as behaviour an observer can check, not as a list of edits;
+- Done-when, as behaviour an observer can check, only where the issue's own
+  Done-when is missing, vague or wrong;
 - the plausible wrong implementation that a test must reject, and the test that
   does, so the tests falsify something specific;
 - what is out of scope, so the change stays within the issue;
@@ -72,6 +73,28 @@ do not plan against it. Return `blocked` with a `question` that begins
 pull request), and say in one sentence what it needs from that change. Name
 each such issue. Kindling routes the result to triage, which links the issue
 so this one waits until that change merges.
+
+## Length
+
+The implementer, the fixer and each reviewer get the issue body and the plan
+in every brief. Each line that repeats the issue costs tokens again on every
+turn of each of those attempts.
+
+Do not restate a file's change, the approach, Done-when or scope when the issue
+already decides it. Say "as the issue says" or name the relevant bullet, then
+add only what the issue leaves open or gets wrong. When the issue settles the
+change, say its per-file changes stand and keep the plan short. Identify the
+code to reuse, the plausible wrong implementation and the test that rejects it,
+any scope limits the issue leaves unstated, and the risk.
+
+Give each decision once in the section it belongs to. Do not repeat it in a
+summary, an overview or the Done-when. Cite `AGENTS.md`, designs and code by
+path and section or as `file:line`. Write no code or test bodies. Include only
+the names and signatures the implementer cannot infer.
+
+Aim for under 4,000 characters. If the plan runs past about 8,000 characters,
+look for repetition. If it is still that long, the issue leaves enough open to
+ask about or split.
 
 ## Proportion
 
