@@ -7,6 +7,14 @@ state_dir = "~/.local/share/kindling"
 poll_interval = "2m"
 slots = 2 # agent jobs running at once
 
+# Planner and designer attempts see each entry read-only at /references/<name>.
+# The role instructions expect katl. Kindling never fetches or updates the
+# checkout, so keep it current yourself, for example by running
+# git -C ~/src/katl pull from a timer. Relative paths resolve against this
+# file's folder.
+# [references]
+# katl = "~/src/katl"
+
 [issues]
 # Kindling works on open issues that carry every one of these labels and none
 # of the excluded ones. Issues blocked by an open issue wait for it, so

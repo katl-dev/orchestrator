@@ -53,6 +53,61 @@ func TestExampleLoads(t *testing.T) {
 	}
 }
 
+func TestReferenceCheckouts(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, home := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "config")
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Chdir(root)
+
+	load := func(entries string) (*Config, error) {
+		t.Helper()
+		path := filepath.Join("config", "kindling.toml")
+		if err := os.WriteFile(path, []byte(string(example)+"\n[references]\n"+entries), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, caps)
+	}
+
+	// Both sources must be absolute for the sandbox, even when kindling
+	// starts with a relative config filename.
+	c, err := load("relative = \"roles\"\nhome = \"~/\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"relative": filepath.Join(dir, "roles"), "home": home} {
+		if got := c.References[name]; got != want {
+			t.Errorf("references.%s = %q, want %q", name, got, want)
+		}
+	}
+
+	// Reject sources that would fail only at bind time and names that do
+	// not identify a single child of /references.
+	for _, tt := range []struct {
+		name, entry, setting string
+	}{
+		{"missing directory", `katl = "missing"`, `references."katl"`},
+		{"regular file", `katl = "kindling.toml"`, `references."katl"`},
+		{"empty path", `katl = ""`, `references."katl"`},
+		{"empty name", `"" = "roles"`, `references.""`},
+		{"dot name", `"." = "roles"`, `references."."`},
+		{"parent name", `".." = "roles"`, `references.".."`},
+		{"nested name", `"a/b" = "roles"`, `references."a/b"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := load(tt.entry); err == nil || !strings.Contains(err.Error(), tt.setting) {
+				t.Errorf("Load error = %v, want an error naming %s", err, tt.setting)
+			}
+		})
+	}
+}
+
 // A deliberately free model has a configured price and must load as such.
 func TestExplicitZeroPriceLoads(t *testing.T) {
 	example, err := os.ReadFile("../../kindling.example.toml")

@@ -393,14 +393,21 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 		f.t.Fatal(err)
 	}
 	nix := fmt.Sprintf("#!/bin/sh\nif [ -e \"${3#path:}/broken-shell\" ]; then echo 'error: Cannot build the shell' >&2; exit 1; fi\ncat <<'EOF'\n{\"variables\":{\"PATH\":{\"type\":\"exported\",\"value\":%s}}}\nEOF\n", quotedPath)
-	bwrap := "#!/bin/sh\n" +
-		"while [ \"$#\" -gt 0 ]; do\n" +
-		"  case \"$1\" in\n" +
-		"    --bind|--ro-bind) if [ \"$3\" = /work ]; then work=$2; export KINDLING_TEST_WORK_MOUNT=$1; fi; shift 3;;\n" +
-		"    --) shift; cd \"$work\" && exec \"$@\"; exit 1;;\n" +
-		"    *) shift;;\n" +
-		"  esac\n" +
-		"done\nexit 1\n"
+	bwrap := `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --bind|--ro-bind)
+      case "$3" in
+        /work) work=$2; export KINDLING_TEST_WORK_MOUNT=$1;;
+        /references/*) export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }$1:$2:$3";;
+      esac
+      shift 3;;
+    --) shift; cd "$work" && exec "$@"; exit 1;;
+    *) shift;;
+  esac
+done
+exit 1
+`
 	for name, script := range map[string]string{"nix": nix, "bwrap": bwrap} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			f.t.Fatal(err)

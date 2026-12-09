@@ -31,14 +31,15 @@ Read each destination with `read_issue`. Provide one item in `replacements` per 
 seter exists to develop `katl-dev/katl` with no human in the loop, and
 `/work/AGENTS.md` makes a design that rules out katl's development workflow a
 defect. This repository's own workflow is a poor guide to it, so
-read katl before deciding. Browse it at https://github.com/katl-dev/katl and
-fetch a file from `https://raw.githubusercontent.com/katl-dev/katl/main/<path>`,
-which serves files but no directory listings. Its `AGENTS.md`; `dev/`, which
-holds the tool index, the agent roles seter replaces and issue intake;
-`docs/developing.md` and `docs/development/`; the `README.md` of each tool under
-`cmd/`, such as `katl-queue` and `katl-release`; `flake.nix`; `scripts/`; and
-`.github/workflows/` show how a change there is built, checked, validated,
-queued, merged and released.
+read katl before deciding. Katl is checked out read-only at `/references/katl`.
+Read it with `grep -n`, `sed -n` and `ls`. Start with `AGENTS.md` and `dev/`,
+which holds the tool index, the agent roles seter replaces and issue intake.
+Read `docs/developing.md`, `docs/development/`, `cmd/*/README.md` (including
+`katl-queue` and `katl-release`), `flake.nix`, `scripts/` and `.github/workflows/`
+to see how a change is built, checked, validated, queued, merged and released.
+All paths are relative to `/references/katl`. Use it only for reading. Do not
+build it, run its tests or tools, or load its development shell. If
+`/references/katl` does not exist, read katl at https://github.com/katl-dev/katl.
 
 Find each part of that workflow the design bears on, such as image builds, VM
 tests on a capable host and on both kernel flavours, hands-on user journeys in

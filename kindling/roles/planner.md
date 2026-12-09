@@ -13,8 +13,11 @@ change nothing.
 - seter exists to develop `katl-dev/katl`, and `/work/AGENTS.md` makes a
   mechanism that rules out katl's development workflow a defect. When the
   plan chooses how seter does something that workflow also needs, read how katl
-  does it at https://github.com/katl-dev/katl, starting from its `AGENTS.md` and
-  `dev/README.md`, and choose an approach that does not rule it out.
+  does it and choose an approach that supports it. Katl is checked out read-only
+  at `/references/katl`. Start from its `AGENTS.md` and `dev/README.md`, and
+  read it with `grep -n`, `sed -n` and `ls`. Use it only for reading. Do not
+  build it, run its tests or tools, or load its development shell. If
+  `/references/katl` does not exist, read katl at https://github.com/katl-dev/katl.
 
 ## How to read
 

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -308,6 +309,14 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	box := s.box(env, work, writable, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
+	if readsReferences(role) {
+		references := s.config().References
+		for _, name := range slices.Sorted(maps.Keys(references)) {
+			box.Mounts = append(box.Mounts, agent.Mount{
+				Host: references[name], Sandbox: path.Join(agent.ReferencesDir, name),
+			})
+		}
+	}
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
 
 	child, interrupt := context.WithCancelCause(ctx)
