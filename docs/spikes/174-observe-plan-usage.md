@@ -10,11 +10,25 @@ The plan usage design ([budget.md](../design/budget.md#plan-usage)) chose one so
 
 ## Answer
 
-**Answered, except the single-attempt calibration check, which is not established.** Both chosen sources returned readings, and no check failed, so neither harness falls back. Over a series of attempts, readings moved by amounts consistent with the series' combined priced usage. Whether one attempt's own usage shows up between a reading before it and one after it was not isolated.
+**Answered for most checks. Four remain unresolved.** No check failed, but not every check passed, so this report does not clear either harness to declare the capability.
+
+- **Passed, Claude Code.**
+  - `/usage` in print mode returns `usage_report.rate_limits` on the browser sign-in.
+  - It makes no model request.
+  - It shows Fable as a `weekly_scoped` row naming the model.
+  - The minimum CLI is 2.1.277.
+- **Passed, Codex.**
+  - The probe gets a non-empty answer and app-server then exits, provided stdin stays open until the answer arrives.
+  - The plan reports one weekly window.
+  - `rateLimitsByLimitId` holds no limit apart from the main one.
+- **Unresolved, Claude Code: whether `/usage` adds account usage.** No change was visible in five seconds of readings. That cannot bound usage that would appear later.
+- **Unresolved, Codex: whether `account/rateLimits/read` makes a model request on the backend.** The probe returned a reading, and the reference says only that the method will "fetch ChatGPT rate limits".
+- **Unresolved, both: the single-attempt calibration check.** Over a series of attempts, readings moved by amounts consistent with the series' combined priced usage, but no reading pair isolates one attempt.
+- **Eligibility.** The issue withholds the capability only from a harness whose check fails, and none failed. The checks that remain open bear on two of the design's requirements: that a reading is not an attempt, and that pacing calibrates from a reading. Whether #175 may declare the capability for either harness before those checks are settled is a decision the designs leave open. It is follow-up 2, and it blocks #175.
 
 - **Claude Code holds.** `claude -p --output-format stream-json --verbose "/usage"` on 2.1.332, with the runner's browser sign-in, returned `usage_report.rate_limits.limits` in about 1.3 seconds.
   - **No model request.** The answering message has model `<synthetic>`. The result reports `num_turns` 0, `duration_api_ms` 0, `total_cost_usd` 0 and empty `modelUsage`. This establishes that `/usage` made no model request.
-  - **Account usage: none visible, not proven zero.** Five readings taken within five seconds all gave the same percentages. That shows only that any usage they added was under one whole point, roughly $7 at list price. It also says nothing about usage that would appear after the readings, because readings lag usage (see below). The account's own usage counter was not shown to stay unchanged.
+  - **Account usage: no change visible, not established.** Five readings taken within five seconds all gave the same percentages. That shows only that no change was visible during those five seconds. Readings lag usage (see below), so these readings cannot bound what the probes may add to the account later. The evidence that no model request was made is separate, and it stands.
   - **Rows.** The account reports two rows: `weekly_all`, and a `weekly_scoped` row with `scope.model.display_name` `Fable`.
   - **No session row.** No `session` row appeared, and the CLI's cached copy of the reply has `five_hour: null`.
   - **Minimum version.** `usage_report` first appears in Agent SDK 0.3.273, which bundles CLI 2.1.273. The current meaning arrived in 0.3.277 (CLI 2.1.277): the rows are only ever the server's current reply, and `null` while the fetch fails. Before 2.1.277, a failed fetch could yield one row that the CLI built from response headers. 2.1.277 is the minimum that matches the design.
@@ -76,7 +90,7 @@ The assistant line, abridged:
 
 The result line: `"duration_api_ms": 0, "num_turns": 0, "total_cost_usd": 0, "modelUsage": {}, "local_command": "usage"`. The init line: `"claude_code_version": "2.1.332", "apiKeySource": "none"`.
 
-Five readings in a row, 15:04:45 to 15:04:49, each gave `weekly_all` 23 and Fable 16, with model `<synthetic>` and `total_api_duration_ms` 0. The synthetic model and zero API time establish that no model request was made. The unchanged percentages show only that any usage the readings added stayed under one whole point. Because readings lag usage, they cannot exclude usage that would appear after they were taken.
+Five readings in a row, 15:04:45 to 15:04:49, each gave `weekly_all` 23 and Fable 16, with model `<synthetic>` and `total_api_duration_ms` 0. The synthetic model and zero API time establish that no model request was made. The unchanged percentages show only that no change was visible during those five seconds. Because readings lag usage, they cannot bound any usage the probes add that appears later.
 
 After the runs, the CLI's cache in `/tmp/cc-home/.claude.json` (`cachedUsageUtilization`) held `"five_hour": null` and `"seven_day": {"utilization": 23, "utilization_precise": 23, …}`. The server gives no five-hour window for this account, and its precise figure is also whole.
 
@@ -220,7 +234,7 @@ This history is partial, and it neither supports nor refutes the live runs:
 
 - **Pricing coverage is incomplete.** The host logs include sessions on `codex-auto-review` (43 million tokens across the December logs read) and `gpt-6.1-terra` (1.1 million). Neither model has a rate in `agent/roles.toml`, so both are left out of the dollar totals. When that usage happened relative to each point was not broken down.
 - **No stretch is known to be host-only.** Nothing in the logs shows usage from outside them, such as other machines, kindling's own `CODEX_HOME` or cloud tasks. No interval can therefore be called host-only.
-- **Per-point costs vary widely.** Between consecutive new highs, the priced cost per point runs from $3.34 (2026-12-09T11:23Z to 13:47Z) to $11.45 (2026-12-08T20:50Z to 21:20Z).
+- **Per-point costs vary widely.** Among the one-point steps between consecutive new highs, the priced cost runs from $3.34 (2026-12-09T11:23Z to 13:47Z) to $11.45 (2026-12-08T20:50Z to 21:20Z). That range covers only the one-point steps. The eight-point step below came to about $0.53 per point.
 - **The eight-point rise is unattributed.** Between 2026-12-06T23:44Z and 2026-12-08T19:07Z the window rose 8 points against $4.20 of priced usage in these logs. Unpriced usage in the same logs or usage outside them could account for it, and neither is established.
 - **Reset times jitter in the logs.** `resets_at` alternates between 1796895314 and 1796895315 from one event to the next. Over the same minutes, the app-server probe returned one value.
 - **One dip.** An event at 15:02:11 shows 30 between two that show 31, because one session's snapshot was older than another's.
@@ -234,7 +248,7 @@ The maintainer supplied no evidence in a comment. Two things came from the maint
 - **A `setup-token` credential.** Its `rate_limits` was not tried, because only the browser sign-in was available. The SDK text quoted above says the field is `null` for "a token without the profile scope". Running the same command with a `claude setup-token` token would settle it.
 - **The `session` row.** No `session` row and no five-hour window was seen, so the decoding of a `session` row has no recorded probe output on this account. A recorded `/usage` reply from an account that has a five-hour limit would supply one. Until then, conformance fixtures can be taken from the SDK's declared shape.
 - **The plan name.** This account's credential reads `subscriptionType` `max` with tier `default_claude_max_20x`. Whether that is the plan [budget.md](../design/budget.md) calls Ultra is not established. The Fable row is present either way.
-- **Whether `/usage` adds account usage.** Readings were unchanged at whole-percent resolution, and the probe made no model request. A change under one point, or one that would appear only after the readings' lag, was not ruled out. Settling this would take many probes with no other usage on the account, followed by a settled reading. Alternatively, the vendor could state it.
+- **Whether `/usage` adds account usage.** The probe made no model request, and readings showed no change during five seconds. Readings lag usage, so this places no bound on what the probes may add later. Settling this would take many probes with no other usage on the account, followed by a settled reading. Alternatively, the vendor could state it.
 - **No model request from the Codex probe.** The reference says the method will "fetch ChatGPT rate limits", and the probe returned a reading in under a second. Nothing visible from the sandbox shows what the backend does to answer. A vendor statement would settle it, and so would a settled reading after many probes on an otherwise idle account.
 - **The single-attempt calibration check.** No reading pair isolates one recorded attempt. Two things would establish it. The account must have no other usage. A single attempt must cost several points: on these accounts that is $20 or more at list price. Readings would be taken before the attempt and again once the reading has stopped moving after it ends, and the change compared with that attempt's priced usage. Once #175 lands, the orchestrator's own readings and attempt records can make the same comparison over longer spans.
 - **How long readings lag usage.** The Claude run shows a lag of at least tens of seconds, and the Codex run does not measure one. Neither gives an upper bound. Settling it would take readings polled every few seconds around an isolated attempt.
@@ -256,6 +270,20 @@ The maintainer supplied no evidence in a comment. Two things came from the maint
    - **Blocks.** #175 waits for it, because that issue builds the controller's calibration from readings.
    - **After.** No earlier follow-up has to land first.
    - **Revised.** The follow-up keeps its key and still blocks only #175. Its title and body now tie each fact to the surface and run that showed it: whole percents from both probes, lag and reset-time jitter from the Claude Code probe only.
+
+2. **Design: decide whether plan usage may be declared while probe-cost and single-attempt checks are unresolved** (`plan-usage-eligibility-unresolved-checks`, design).
+   - **Why.** #175 builds the capability "for each harness that passed the spike". No check failed, but four remain unresolved:
+     - whether Claude Code's `/usage` adds account usage that shows up after the readings' lag;
+     - whether Codex's `account/rateLimits/read` makes a model request on the backend;
+     - the single-attempt calibration check, for both harnesses.
+     These bear on the requirement that a reading is not an attempt, and on calibrating from readings. The designs do not say whether a harness may declare the capability while such a check is unresolved.
+   - **What it decides.** For each harness, whether to:
+     - declare the capability now on the evidence in this report;
+     - declare it only after a named check is settled, and how that check is run;
+     - keep the fallback.
+   - **Blocks.** #175 waits for it, because #175 chooses which adapters gain the capability.
+   - **After.** No earlier follow-up has to land first.
+   - **Revised.** This follow-up is new in this revision.
 
 No task is filed for the experiment code. `/tmp/probe/cxprobe.sh` is the probe that #175 builds as an adapter translation, and `/tmp/calib/main.go` was a one-off analysis of session logs that the orchestrator will not read. The rest of what #175 needs is recorded in the design in this change:
 
