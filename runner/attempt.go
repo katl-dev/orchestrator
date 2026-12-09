@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -169,7 +167,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	if !valid {
 		return errors.New("persisted usage has negative token counts")
 	}
-	lastCost := usageCost(prices, previous)
+	lastCost := agent.Cost(prices, previous)
 	result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeFailed)}
 	var end agent.EndReason
 	var sequence int64
@@ -203,7 +201,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			a.pending = append(a.pending, &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
 		}
 		if !replay && event.Kind == agent.EventUsage {
-			cost := usageCost(prices, usage.Tokens)
+			cost := agent.Cost(prices, usage.Tokens)
 			if cost-lastCost >= r.cfg.UsageStep {
 				lastCost = cost
 				a.usageLatest = encodeUsage(usage, max(a.usageLatest.GetSequence(), a.usageHeld)+1)
@@ -279,15 +277,6 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	}
 	r.reserve(a, -1)
 	return r.startWaiting(ctx)
-}
-
-func usageCost(prices map[string]agent.Price, usage map[string]agent.Tokens) float64 {
-	var cost float64
-	// Keep the threshold calculation stable across stream replays.
-	for _, name := range slices.Sorted(maps.Keys(usage)) {
-		cost += prices[name].Cost(usage[name])
-	}
-	return cost
 }
 
 func encodeUsage(usage *agent.UsageReport, sequence int64) *apiv1.UsageSnapshot {
