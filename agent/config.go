@@ -5,11 +5,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
 
-// Config contains model aliases, prices, families and role bindings validated by LoadConfig.
+// Config contains model aliases, prices, families, role bindings and pools validated by LoadConfig.
 type Config struct {
 	Models map[string]string // model IDs by "harness/alias"
 	Prices map[string]Price  // prices by model ID
@@ -17,6 +18,49 @@ type Config struct {
 	// model, not to the harness that drives it.
 	Families map[string]string
 	Roles    map[string][]Profile // profiles by role in escalation order
+	Pools    map[string]Pool      // pools by name
+}
+
+// Pool describes the limits of one harness account.
+type Pool struct {
+	Harness string
+	Limits  []Limit
+	Off     bool
+}
+
+// Limit describes a usage window for the whole account or a set of models.
+type Limit struct {
+	Window  string
+	Scope   string
+	Models  []string
+	Length  time.Duration
+	Anchor  time.Time
+	Target  float64
+	Paced   bool
+	Dollars float64 // zero means no dollar limit is configured
+}
+
+// PoolFor returns the configured account for a harness, including when it is off.
+func (c *Config) PoolFor(harness string) (name string, pool Pool, ok bool) {
+	for name, pool := range c.Pools {
+		if pool.Harness == harness {
+			return name, pool, true
+		}
+	}
+	return "", Pool{}, false
+}
+
+// LimitTokens sums attempt usage for each limit in configuration order.
+func (p Pool) LimitTokens(usage []Usage) []Tokens {
+	totals := make([]Tokens, len(p.Limits))
+	for i, limit := range p.Limits {
+		for _, u := range usage {
+			if limit.Scope == "" || (u.ModelID != "" && slices.Contains(limit.Models, u.ModelID)) {
+				totals[i] = totals[i].Add(u.Tokens)
+			}
+		}
+	}
+	return totals
 }
 
 // Price is the cost in dollars per million tokens of each kind.
@@ -29,6 +73,62 @@ type Price struct {
 	CacheWriteLong float64 `toml:"cache_write_long"`
 }
 
+type limitFile struct {
+	Window string   `toml:"window"`
+	Scope  string   `toml:"scope"`
+	Models []string `toml:"models"`
+	Length string   `toml:"length"`
+	Anchor string   `toml:"anchor"`
+	// Pointers distinguish omission from explicit zero values in each array entry.
+	Target  *float64 `toml:"target"`
+	Paced   *bool    `toml:"paced"`
+	Dollars float64  `toml:"dollars"`
+}
+
+func (f limitFile) parse(modelIDs map[string]struct{}) (Limit, error) {
+	switch f.Window {
+	case "session", "weekly", "other":
+	default:
+		return Limit{}, fmt.Errorf("unknown window %q", f.Window)
+	}
+
+	length, err := time.ParseDuration(f.Length)
+	if err != nil || length <= 0 {
+		return Limit{}, fmt.Errorf("length %q must be a positive duration", f.Length)
+	}
+	anchor, err := time.Parse(time.RFC3339, f.Anchor)
+	if err != nil {
+		return Limit{}, fmt.Errorf("invalid anchor: %w", err)
+	}
+
+	if f.Scope == "" {
+		if len(f.Models) > 0 {
+			return Limit{}, fmt.Errorf("whole-account limit lists models")
+		}
+	} else {
+		if len(f.Models) == 0 {
+			return Limit{}, fmt.Errorf("scope %q has no models", f.Scope)
+		}
+		for _, id := range f.Models {
+			if _, ok := modelIDs[id]; !ok {
+				return Limit{}, fmt.Errorf("scope %q has unknown model ID %q", f.Scope, id)
+			}
+		}
+	}
+
+	limit := Limit{
+		Window: f.Window, Scope: f.Scope, Models: f.Models,
+		Length: length, Anchor: anchor, Target: 90, Paced: true, Dollars: f.Dollars,
+	}
+	if f.Target != nil {
+		limit.Target = *f.Target
+	}
+	if f.Paced != nil {
+		limit.Paced = *f.Paced
+	}
+	return limit, nil
+}
+
 // LoadConfig loads and validates the agent configuration at startup. The
 // capabilities map contains the capabilities of each registered harness.
 func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, error) {
@@ -39,6 +139,11 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 		Roles    map[string]struct {
 			Profiles []string `toml:"profiles"`
 		} `toml:"roles"`
+		Pools map[string]struct {
+			Harness string      `toml:"harness"`
+			Limits  []limitFile `toml:"limits"`
+			Off     bool        `toml:"off"`
+		} `toml:"pools"`
 	}
 	metadata, err := toml.DecodeFile(path, &file)
 	if err != nil {
@@ -57,8 +162,10 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 		Prices:   file.Prices,
 		Families: file.Families,
 		Roles:    make(map[string][]Profile, len(file.Roles)),
+		Pools:    make(map[string]Pool, len(file.Pools)),
 	}
-	for _, role := range slices.Sorted(maps.Keys(file.Roles)) {
+	roles := slices.Sorted(maps.Keys(file.Roles))
+	for _, role := range roles {
 		binding := file.Roles[role]
 		profiles := make([]Profile, 0, len(binding.Profiles))
 		for _, text := range binding.Profiles {
@@ -92,6 +199,40 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			profiles = append(profiles, profile)
 		}
 		config.Roles[role] = profiles
+	}
+
+	modelIDs := make(map[string]struct{}, len(file.Models))
+	for _, id := range file.Models {
+		if strings.TrimSpace(id) != "" {
+			modelIDs[id] = struct{}{}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(file.Pools)) {
+		entry := file.Pools[name]
+		if other, _, ok := config.PoolFor(entry.Harness); ok {
+			return nil, fmt.Errorf("%s: pools %q and %q both name harness %q", path, other, name, entry.Harness)
+		}
+		pool := Pool{Harness: entry.Harness, Off: entry.Off, Limits: make([]Limit, 0, len(entry.Limits))}
+		hasWholeAccount := false
+		for i, raw := range entry.Limits {
+			limit, err := raw.parse(modelIDs)
+			if err != nil {
+				return nil, fmt.Errorf("%s: pool %q limit %d: %w", path, name, i+1, err)
+			}
+			hasWholeAccount = hasWholeAccount || limit.Scope == ""
+			pool.Limits = append(pool.Limits, limit)
+		}
+		if !hasWholeAccount {
+			return nil, fmt.Errorf("%s: pool %q has no whole-account limit", path, name)
+		}
+		config.Pools[name] = pool
+	}
+	for _, role := range roles {
+		for _, profile := range config.Roles[role] {
+			if _, _, ok := config.PoolFor(profile.Harness); !ok {
+				return nil, fmt.Errorf("%s: role %q: harness %q has no pool", path, role, profile.Harness)
+			}
+		}
 	}
 	return config, nil
 }

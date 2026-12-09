@@ -116,6 +116,14 @@ output = 1
 claude-haiku-5-5 = "haiku"
 codex-model = "codex"
 
+[pools.claude]
+harness = "claude"
+limits = [{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" }]
+
+[pools.codex]
+harness = "codex"
+limits = [{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" }]
+
 [roles.reviewer]
 profiles = ["claude/review/medium", "codex/review/medium"]
 `), 0o600)

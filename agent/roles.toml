@@ -34,6 +34,22 @@
 "gpt-6.2-sol"       = "openai"
 "gpt-6.2-astra"     = "openai"
 
+# Account limits from docs/design/budget.md#what-a-pool-is.
+[pools.claude]
+harness = "claude"
+limits = [
+  { window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" },
+  { window = "weekly", scope = "Fable", models = ["claude-fable-5-2"], length = "168h", anchor = "2026-12-03T08:00:00Z" },
+  { window = "session", length = "5h", anchor = "2026-12-09T06:00:00Z", paced = false },
+]
+
+[pools.codex]
+harness = "codex"
+limits = [
+  { window = "weekly", length = "168h", anchor = "2026-12-05T00:00:00Z" },
+  { window = "session", length = "5h", anchor = "2026-12-09T04:00:00Z", paced = false },
+]
+
 [roles.planner]
 profiles = ["claude/opus/medium", "claude/opus/high", "codex/sol/high"]
 
