@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"cmp"
 	"math"
 	"time"
 
@@ -64,7 +65,7 @@ func (p poolPace) forModel(pool agent.Pool, model string) paceState {
 const readingLifetime = 4 * time.Hour
 
 func paceLimit(now time.Time, margin float64, off bool, limit agent.Limit, record limitRecord, attempts []measures.Attempt) limitPace {
-	calibration := record.Calibration
+	calibration := cmp.Or(record.Measured, record.Calibration)
 	if limit.Dollars > 0 {
 		calibration = 100 / limit.Dollars
 	}

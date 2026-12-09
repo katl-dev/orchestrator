@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
 )
 
 // UnitLimits controls resources available to one attempt.
@@ -30,10 +32,11 @@ type unitSpec struct {
 	Stdin, Stdout, Stderr string
 	Limits                UnitLimits
 	Runtime               time.Duration
+	Needs                 agent.SandboxNeeds
 }
 
 type unitState struct {
-	Active, TimedOut bool
+	Active, TimedOut, Failed bool
 }
 
 const unitPrefix = "seter-attempt-"
@@ -120,6 +123,7 @@ func parseUnitState(out string) unitState {
 			}
 		case "Result":
 			state.TimedOut = value == "timeout"
+			state.Failed = value != "" && value != "success"
 		}
 	}
 	return state

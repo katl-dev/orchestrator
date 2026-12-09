@@ -78,7 +78,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	_ = r.units.start(ctx, unitSpec{
 		Name: unitPrefix + id, Dir: dir, Argv: launch.Argv, Env: launch.Env,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
-		Limits: r.cfg.Limits, Runtime: r.runtimeLimit,
+		Limits: r.cfg.Limits, Runtime: r.runtimeLimit, Needs: launch.Needs,
 	})
 	// Even when start returns an error, the manager may have received the
 	// request. The watcher resolves the outcome from the unit and its files.

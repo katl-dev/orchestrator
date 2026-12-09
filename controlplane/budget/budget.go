@@ -21,7 +21,10 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 )
 
-const pollInterval = time.Minute
+const (
+	pollInterval    = time.Minute
+	readingInterval = 30 * time.Minute
+)
 
 type Config struct {
 	Margin float64 // percentage points, defaults to five
@@ -30,9 +33,10 @@ type Config struct {
 }
 
 type snapshot struct {
-	pools   map[string]poolPace
-	blocked map[string]bool // WorkItem IDs
-	level   Level
+	pools         map[string]poolPace
+	blocked       map[string]bool // WorkItem IDs
+	level         Level
+	newestReading map[string]time.Time
 }
 
 type Budget struct {
@@ -41,9 +45,10 @@ type Budget struct {
 	decisions *decisions.Decisions
 	cfg       Config
 
-	passMu sync.Mutex // one pass may advance a hold at a time
-	mu     sync.RWMutex
-	last   snapshot
+	passMu  sync.Mutex // one pass may advance a hold at a time
+	mu      sync.RWMutex
+	last    snapshot
+	lastAsk map[string]time.Time
 }
 
 func New(store *controlplane.Store, agents *agent.Config, gates *decisions.Decisions, cfg Config) (*Budget, error) {
@@ -57,7 +62,7 @@ func New(store *controlplane.Store, agents *agent.Config, gates *decisions.Decis
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Budget{store: store, agents: agents, decisions: gates, cfg: cfg}, nil
+	return &Budget{store: store, agents: agents, decisions: gates, cfg: cfg, lastAsk: make(map[string]time.Time)}, nil
 }
 
 // Level returns the fleet-wide step at the last pass.
@@ -126,6 +131,28 @@ func (b *Budget) Admits(grant controlplane.Grant) bool {
 	return err != nil || b.profileState(profile) != spent
 }
 
+// ReadingsDue reserves any due pools that a runner can read. The reservation
+// expires even if the runner does not return a reading.
+func (b *Budget) ReadingsDue(_ string, labels []string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	now := b.cfg.Now()
+	var due []string
+	for name, pool := range b.agents.Pools {
+		newest, asked := b.last.newestReading[name], b.lastAsk[name]
+		if !slices.Contains(labels, pool.Harness) ||
+			(!newest.IsZero() && now.Sub(newest) <= readingInterval) ||
+			(!asked.IsZero() && now.Sub(asked) < readingInterval) {
+			continue
+		}
+		due = append(due, name)
+		b.lastAsk[name] = now
+	}
+	slices.Sort(due)
+	return due
+}
+
 type itemSpend struct {
 	row    controlplane.Resource
 	record itemRecord
@@ -155,10 +182,16 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	snap := snapshot{
-		pools:   make(map[string]poolPace, len(b.agents.Pools)),
-		blocked: make(map[string]bool),
+		pools:         make(map[string]poolPace, len(b.agents.Pools)),
+		blocked:       make(map[string]bool),
+		newestReading: make(map[string]time.Time, len(readings)),
 	}
 	for name, pool := range b.agents.Pools {
+		for _, record := range readings[name] {
+			if reading := record.Reading; reading != nil && reading.ObservedAt.After(snap.newestReading[name]) {
+				snap.newestReading[name] = reading.ObservedAt
+			}
+		}
 		snap.pools[name] = pacePool(now, b.cfg.Margin, pool, readings[name], poolAttempts(pool, attempts))
 	}
 	snap.level = fleetLevel(snap.pools, b.cfg.Margin)

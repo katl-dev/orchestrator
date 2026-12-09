@@ -25,6 +25,9 @@ func TestUsageProbeCapability(t *testing.T) {
 		{"claude", claude.New("/tools/claude", "/state/claude")},
 		{"codex", codex.New("/tools/codex", "/state/codex")},
 		{"fake", fake.New("/tools/fake", nil)},
+		{"fake-with-probe", fake.New("/tools/fake", nil).WithPlanUsage(agent.PlanUsage{
+			Limits: []agent.LimitRow{{Window: agent.WindowWeekly, Used: 25}},
+		})},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			probe, implements := test.h.(agent.UsageProbe)
