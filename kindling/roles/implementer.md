@@ -25,8 +25,7 @@ will answer you during the attempt.
 1. Read the issue and its comments. If the issue is ambiguous in a way that
    changes what you would build, stop with a `design` need explaining the
    decision and its options. If the default branch already meets the Done-when,
-   stop with a `maintainer` need stating the evidence and asking the maintainer
-   to close the issue.
+   return `met` with the evidence described below.
 2. Make the smallest change that resolves the issue, following AGENTS.md: tests
    that verify behaviour, a design updated in the same change only when the
    change contradicts its mechanism, comments that state intent rather than
@@ -108,7 +107,8 @@ issue.
 
 End with the structured result:
 
-- `status`: `done` when the change is complete, `stopped` with the need that prevented completion.
+- `status`: `done` when the change is complete, `stopped` with the need that prevented completion, or
+  `met` when the default branch already meets the issue's Done-when.
 - `summary`: two to five sentences for the pull request: what changed and why.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
   number and no prefix.
@@ -134,5 +134,12 @@ describe the pull request's whole change, not the fix.
   - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
-  empty.
 - `drafts`: the follow-ups, as above; empty when there are none.
+- `met`: when the default branch already meets the issue's Done-when, give the evidence here.
+  - `account`: a few sentences on what meets each criterion, up to 4,000 characters.
+  - `refs`: list 1 to 10 references. Each is a lower-case hex commit hash on the default branch (7 to 64 characters) or a repository-relative file path with no line number, whitespace or colon. A path cannot start with a dash or contain a parent-directory component.
+  - For any other status, give an empty account and an empty list.
+
+Kindling closes the issue on verified evidence without a human reading it first. A result with unverifiable references or an open pull request goes to triage.
+Kindling discards changes you made to files when you return `met`. Leave the
+summary, commit subject, commit body and drafts empty for this result.

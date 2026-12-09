@@ -108,7 +108,7 @@ In `risk`, return each category the change falls in: `boot`, `disk`,
 return an empty list when none apply. Security includes code that parses
 input from outside the trust boundary, wherever that code lives.
 
-- `status`: `plan` or `stopped`.
+- `status`: `plan`, `stopped` or `met`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
 - `need` is required. On success, use `""`, `0` and `[]` in every field.
   On `stopped`, fill the applicable fields and leave the others empty.
@@ -121,3 +121,9 @@ input from outside the trust boundary, wherever that code lives.
   - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
+- `met`: when the default branch already meets the issue's Done-when, give the evidence here.
+  - `account`: a few sentences on what meets each criterion, up to 4,000 characters.
+  - `refs`: list 1 to 10 references. Each is a lower-case hex commit hash on the default branch (7 to 64 characters) or a repository-relative file path with no line number, whitespace or colon. A path cannot start with a dash or contain a parent-directory component.
+  - For any other status, give an empty account and an empty list.
+
+Kindling closes the issue on verified evidence without a human reading it first. A result with unverifiable references or an open pull request goes to triage.

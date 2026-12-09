@@ -183,6 +183,8 @@ Every role that can fail to finish returns `stopped` with a need in place of `bl
 | `design` | A decision the designs leave open must be made first | | Triage | Triager |
 | `maintainer` | Only the maintainer can provide it | A Choice of category and Prose for the steps | Action needed, directly | None |
 
+A Planner or implementer that finds the Done-when already met on the default branch returns `met` as a completion outcome, with an account and references to commits on that branch or paths in its tree. The control loop checks each reference and closes the issue with the account and references in a comment, without a further model call. A result the control loop cannot check, or one returned while a pull request is open, goes to triage.
+
 An exhausted attempt or review limit, including reviews that do not converge, is a further cause, raised by the control loop and not by an agent, and it goes to triage. A turn that a runtime, spend or compaction limit stops is treated as a `handover` whose text the control loop obtains or builds ([delivery.md](delivery.md#handing-over)).
 
 ### The environment need

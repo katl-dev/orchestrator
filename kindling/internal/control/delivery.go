@@ -62,6 +62,8 @@ const needSchema = `{
 	}
 }`
 
+const metProperty = `"met": {"type": "object", "additionalProperties": false, "required": ["account", "refs"], "properties": {"account": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}`
+
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
@@ -78,14 +80,14 @@ var (
     "need": ` + needSchema + `
   }
 }`)
-	// draftingSchema is the resolver's with drafts: the issues a design creates,
-	// or the follow-ups of an implementer or a fixer.
-	draftingSchema = json.RawMessage(strings.ReplaceAll(`{
+	// draftingResultSchema supplies drafts to the designer, fixer and implementer.
+	// Only the implementer can also report that the Done-when is already met.
+	draftingResultSchema = strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"],
+  "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"MET_REQUIRED],
   "properties": {
-    "status": {"type": "string", "enum": ["done", "stopped"]},
+    "status": {"type": "string", "enum": ["done", "stopped"MET_STATUS]},
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
@@ -93,9 +95,14 @@ var (
     "drafts": {
       "type": "array",
       "items": DRAFT_ITEM
-    }
+    }MET_PROPERTY
   }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
+}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`))
+	draftingSchema    = json.RawMessage(strings.NewReplacer("MET_REQUIRED", "", "MET_STATUS", "", "MET_PROPERTY", "").Replace(draftingResultSchema))
+	implementerSchema = json.RawMessage(strings.ReplaceAll(strings.NewReplacer(
+		"MET_REQUIRED", `, "met"`,
+		"MET_STATUS", `, "met"`,
+	).Replace(draftingResultSchema), "MET_PROPERTY", ",\n    "+metProperty))
 	reviewerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
@@ -123,13 +130,14 @@ var (
   }
 }`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", ""`)))
 
-	plannerSchema = json.RawMessage(`{
+	plannerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "plan", "need", "risk"],
+  "required": ["status", "plan", "need", "risk", "met"],
   "properties": {
-    "status": {"type": "string", "enum": ["plan", "stopped"]},
+    "status": {"type": "string", "enum": ["plan", "stopped", "met"]},
     "plan": {"type": "string"},
+    MET_PROPERTY,
     "risk": {
       "type": "array",
       "items": {
@@ -142,9 +150,9 @@ var (
         }
       }
     },
-    "need": ` + needSchema + `
+    "need": `+needSchema+`
   }
-}`)
+}`, "MET_PROPERTY", metProperty))
 
 	recheckerSchema = json.RawMessage(`{
   "type": "object",
@@ -187,6 +195,12 @@ type plannerResult struct {
 	Plan   string     `json:"plan"`
 	Need   Need       `json:"need"`
 	Risk   []riskMark `json:"risk"`
+	Met    metClaim   `json:"met"`
+}
+
+type metClaim struct {
+	Account string   `json:"account"`
+	Refs    []string `json:"refs"`
 }
 
 type implementerResult struct {
@@ -197,7 +211,8 @@ type implementerResult struct {
 	Need          Need   `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
-	Drafts []draft `json:"drafts,omitempty"`
+	Drafts []draft  `json:"drafts,omitempty"`
+	Met    metClaim `json:"met,omitzero"`
 }
 
 var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -364,7 +379,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 
 	schema := map[string]json.RawMessage{
-		config.RoleImplementer:   draftingSchema,
+		config.RoleImplementer:   implementerSchema,
 		config.RoleReviewer:      reviewerSchema,
 		config.RoleRiskyReviewer: reviewerSchema,
 		config.RolePlanner:       plannerSchema,
@@ -704,7 +719,16 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			turn = nextTurn(lastReload, "Development shell reload")
 			continue
 		}
-		if res.result.Status != outcomeDone {
+		switch res.result.Status {
+		case outcomeDone:
+		case outcomeMet:
+			if res.record.Role == config.RoleImplementer {
+				res.record.Outcome = outcomeMet
+			} else {
+				res.record.Outcome, res.record.Detail = outcomeFailed, "unexpected result status met"
+			}
+			return res, nil
+		default:
 			res.record.Outcome, res.record.Detail = outcomeFailed, "unexpected author result status"
 			return res, nil
 		}
@@ -1180,8 +1204,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 
 	var unpublished string
 	pushed := false
+	var res roundsResult
 	defer func() {
-		if pushed {
+		// A met result carries evidence only. Leave any prior snapshot intact.
+		if pushed || res.record.Outcome == outcomeMet {
 			return
 		}
 		keepCtx := context.WithoutCancel(ctx)
@@ -1320,7 +1346,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 				len(validateNeed(r.role, result.Need)) == 0
 		}
 	}
-	res, err := r.run(Attempt{
+	res, err = r.run(Attempt{
 		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(), Resumed: d.resume != "",
 	}, first, d.resume)
 	rec := res.record
@@ -1341,6 +1367,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	if err != nil {
 		return record(err)
+	}
+	if rec.Outcome == outcomeMet {
+		if err := s.checkMet(ctx, d.work, res.result.Met, &rec); err != nil {
+			return record(err)
+		}
+		return record(nil)
 	}
 	if rec.Outcome != outcomeDone {
 		return record(nil)
@@ -1596,6 +1628,8 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 				rec.stop(result.Need)
 			}
 			return problems, nil
+		case result.Status == outcomeMet:
+			return nil, s.checkMet(ctx, work, result.Met, &rec)
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
 		default:
