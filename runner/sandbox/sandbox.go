@@ -11,21 +11,10 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 const (
-	WorkDir    = "/work"
-	LaunchDir  = "/launch"
-	OutDir     = "/out"
-	TmpDir     = "/tmp"
-	CacheDir   = "/cache"
-	HomeDir    = "/home/" + User
-	User       = "agent"
-	UID        = 1000
-	GID        = 1000
-	Hostname   = "seter"
-	DNSForward = "169.254.0.53"
-
 	storeDir = "/nix/store"
 	caBundle = "/etc/ssl/certs/ca-certificates.crt"
 )
@@ -117,7 +106,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if profile.network {
 		args = []string{
 			b.Tools.Pasta, "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
-			"--no-map-gw", "--map-guest-addr", "none", "--dns-forward", DNSForward, "-q", "--",
+			"--no-map-gw", "--map-guest-addr", "none", "--dns-forward", sandboxlayout.DNSForward, "-q", "--",
 		}
 	}
 	args = append(args, b.Tools.Bwrap, "--unshare-all")
@@ -125,8 +114,8 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 		args = append(args, "--share-net")
 	}
 	args = append(args, "--die-with-parent", "--new-session",
-		"--uid", strconv.Itoa(UID), "--gid", strconv.Itoa(GID), "--hostname", Hostname,
-		"--tmpfs", storeDir, "--proc", "/proc", "--dev", "/dev", "--dir", HomeDir,
+		"--uid", strconv.Itoa(sandboxlayout.UID), "--gid", strconv.Itoa(sandboxlayout.GID), "--hostname", sandboxlayout.Hostname,
+		"--tmpfs", storeDir, "--proc", "/proc", "--dev", "/dev", "--dir", sandboxlayout.HomeDir,
 		"--symlink", envBin, "/usr/bin/env", "--symlink", shBin, "/bin/sh",
 		"--ro-bind", b.Tools.CABundle, caBundle)
 
@@ -162,18 +151,18 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if b.WorkWrite {
 		workBind = "--bind"
 	}
-	args = append(args, workBind, b.Work, WorkDir, "--bind", b.Scratch, TmpDir)
+	args = append(args, workBind, b.Work, sandboxlayout.WorkDir, "--bind", b.Scratch, sandboxlayout.TmpDir)
 	if b.Cache != "" {
-		args = append(args, "--bind", b.Cache, CacheDir)
+		args = append(args, "--bind", b.Cache, sandboxlayout.CacheDir)
 	}
 	if b.Mirror != "" {
 		args = append(args, "--ro-bind", b.Mirror, b.Mirror)
 	}
 	if b.Launch != "" {
-		args = append(args, "--ro-bind", b.Launch, LaunchDir)
+		args = append(args, "--ro-bind", b.Launch, sandboxlayout.LaunchDir)
 	}
 	if b.Out != "" {
-		args = append(args, "--bind", b.Out, OutDir)
+		args = append(args, "--bind", b.Out, sandboxlayout.OutDir)
 	}
 	for _, signIn := range b.SignIns {
 		args = append(args, "--bind", signIn.Host, signIn.Sandbox)
@@ -181,7 +170,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	for _, device := range b.Devices {
 		args = append(args, "--dev-bind", device, device)
 	}
-	args = append(args, "--chdir", WorkDir, "--clearenv")
+	args = append(args, "--chdir", sandboxlayout.WorkDir, "--clearenv")
 	vars, err := b.environ()
 	if err != nil {
 		return nil, err
@@ -228,17 +217,17 @@ func (b Box) validate(p permissions) error {
 		}
 	}
 	if b.Mirror != "" {
-		for _, reserved := range []string{WorkDir, LaunchDir, OutDir, CacheDir, HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
+		for _, reserved := range []string{sandboxlayout.WorkDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.CacheDir, sandboxlayout.HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
 			if b.Mirror == reserved || within(b.Mirror, reserved) || within(reserved, b.Mirror) {
 				return fmt.Errorf("mirror path %q overlaps sandbox path %q", b.Mirror, reserved)
 			}
 		}
-		if b.Mirror == TmpDir {
+		if b.Mirror == sandboxlayout.TmpDir {
 			return fmt.Errorf("mirror path %q would replace scratch", b.Mirror)
 		}
 	}
 	for _, signIn := range b.SignIns {
-		if !absolutePath(signIn.Host) || !absolutePath(signIn.Sandbox) || (signIn.Sandbox != HomeDir && !within(signIn.Sandbox, HomeDir)) {
+		if !absolutePath(signIn.Host) || !absolutePath(signIn.Sandbox) || (signIn.Sandbox != sandboxlayout.HomeDir && !within(signIn.Sandbox, sandboxlayout.HomeDir)) {
 			return fmt.Errorf("invalid sign-in bind %q to %q", signIn.Host, signIn.Sandbox)
 		}
 		fi, err := os.Lstat(signIn.Host)
@@ -276,7 +265,7 @@ func ValidateDevice(path string) error {
 	return nil
 }
 
-// CredentialBinds maps each adapter-declared credential's parent under HomeDir
+// CredentialBinds maps each adapter-declared credential's parent under sandboxlayout.HomeDir
 // to the corresponding directory under hostDir. Binding the parent lets a
 // refresh replace the credential atomically and other attempts see the new file.
 func CredentialBinds(needs agent.SandboxNeeds, hostDir string) ([]Bind, error) {
@@ -290,11 +279,11 @@ func CredentialBinds(needs agent.SandboxNeeds, hostDir string) ([]Bind, error) {
 	seen := map[string]bool{}
 	for _, path := range needs.CredentialPaths {
 		dir := filepath.Dir(path)
-		if !absolutePath(path) || !within(path, HomeDir) {
-			return nil, fmt.Errorf("credential %q must be under %s", path, HomeDir)
+		if !absolutePath(path) || !within(path, sandboxlayout.HomeDir) {
+			return nil, fmt.Errorf("credential %q must be under %s", path, sandboxlayout.HomeDir)
 		}
 		if !seen[dir] {
-			rel, _ := filepath.Rel(HomeDir, dir)
+			rel, _ := filepath.Rel(sandboxlayout.HomeDir, dir)
 			binds = append(binds, Bind{Host: filepath.Join(hostDir, rel), Sandbox: dir})
 			seen[dir] = true
 		}
@@ -318,14 +307,14 @@ func (b Box) environ() (map[string]string, error) {
 	vars := map[string]string{}
 	maps.Copy(vars, b.Env.Vars)
 	maps.Copy(vars, map[string]string{
-		"HOME": HomeDir, "USER": User, "LOGNAME": User,
-		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": TmpDir, "TERM": "dumb",
+		"HOME": sandboxlayout.HomeDir, "USER": sandboxlayout.User, "LOGNAME": sandboxlayout.User,
+		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": sandboxlayout.TmpDir, "TERM": "dumb",
 		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
 		// Nix compiler wrappers need a writable build directory.
-		"NIX_BUILD_TOP": TmpDir,
+		"NIX_BUILD_TOP": sandboxlayout.TmpDir,
 	})
 	if b.CacheVariable != "" {
-		vars[b.CacheVariable] = CacheDir
+		vars[b.CacheVariable] = sandboxlayout.CacheDir
 	}
 	for _, kv := range b.ExtraEnv {
 		key, value, found := strings.Cut(kv, "=")

@@ -41,17 +41,24 @@ func TestForbiddenImports(t *testing.T) {
 }
 
 func TestControlPlaneImportGraph(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("list control plane dependencies: %v\n%s", err, output)
-	}
-	paths := strings.Fields(string(output))
-	if forbidden := forbiddenImports(paths); len(forbidden) != 0 {
-		t.Errorf("control plane imports forbidden packages: %v", forbidden)
-	}
-	// The agent root arrives through measures, so direct imports alone miss it.
-	if !slices.Contains(paths, modulePath+"/agent") {
-		t.Error("dependency listing is missing the transitive import of agent")
+	for _, pkg := range []struct{ name, pattern string }{
+		{"control-plane", "."},
+		{"roles", modulePath + "/roles"},
+	} {
+		t.Run(pkg.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{.ImportPath}}", pkg.pattern)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("list dependencies for %s: %v\n%s", pkg.pattern, err, output)
+			}
+			paths := strings.Fields(string(output))
+			if forbidden := forbiddenImports(paths); len(forbidden) != 0 {
+				t.Errorf("imports forbidden packages: %v", forbidden)
+			}
+			// The agent root arrives through measures, so direct imports alone miss it.
+			if pkg.pattern == "." && !slices.Contains(paths, modulePath+"/agent") {
+				t.Error("dependency listing is missing the transitive import of agent")
+			}
+		})
 	}
 }

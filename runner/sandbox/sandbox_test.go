@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 func shellFixture(t *testing.T) Env {
@@ -155,15 +156,15 @@ func TestArgvRefusesExcessMounts(t *testing.T) {
 		profile Profile
 		change  func(*Box)
 	}{
-		{"check sign-in", Check, func(b *Box) { b.SignIns = []Bind{{p, HomeDir + "/.sign-in"}} }},
+		{"check sign-in", Check, func(b *Box) { b.SignIns = []Bind{{p, sandboxlayout.HomeDir + "/.sign-in"}} }},
 		{"check output", Check, func(b *Box) { b.Out = p }},
 		{"check launch", Check, func(b *Box) { b.Launch = p }},
 		{"check harness", Check, func(b *Box) { b.Harness = b.Env.Closure }},
 		{"check adapter environment", Check, func(b *Box) { b.ExtraEnv = []string{"SECRET=value"} }},
 		{"agent device", Agent, func(b *Box) { b.Devices = []string{"/dev/null"} }},
 		{"regular file device", Check, func(b *Box) { b.Devices = []string{file} }},
-		{"regular file sign-in", Agent, func(b *Box) { b.SignIns = []Bind{{file, HomeDir + "/.sign-in"}} }},
-		{"sign-in replaces work", Agent, func(b *Box) { b.SignIns = []Bind{{p, WorkDir}} }},
+		{"regular file sign-in", Agent, func(b *Box) { b.SignIns = []Bind{{file, sandboxlayout.HomeDir + "/.sign-in"}} }},
+		{"sign-in replaces work", Agent, func(b *Box) { b.SignIns = []Bind{{p, sandboxlayout.WorkDir}} }},
 		{"mirror replaces store", Check, func(b *Box) { b.Mirror = storeDir }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,13 +179,13 @@ func TestArgvRefusesExcessMounts(t *testing.T) {
 
 func TestCredentialBinds(t *testing.T) {
 	root := t.TempDir()
-	needs := agent.SandboxNeeds{CredentialPaths: []string{HomeDir + "/.config/auth.json", HomeDir + "/.config/other.json"}}
+	needs := agent.SandboxNeeds{CredentialPaths: []string{sandboxlayout.HomeDir + "/.config/auth.json", sandboxlayout.HomeDir + "/.config/other.json"}}
 	binds, err := CredentialBinds(needs, root)
-	want := []Bind{{filepath.Join(root, ".config"), HomeDir + "/.config"}}
+	want := []Bind{{filepath.Join(root, ".config"), sandboxlayout.HomeDir + "/.config"}}
 	if err != nil || !slices.Equal(binds, want) {
 		t.Fatalf("credential binds = %v, %v, want %v", binds, err, want)
 	}
-	for _, path := range []string{"/run/token", HomeDir + "/../token", HomeDir + "-other/token"} {
+	for _, path := range []string{"/run/token", sandboxlayout.HomeDir + "/../token", sandboxlayout.HomeDir + "-other/token"} {
 		needs.CredentialPaths = []string{path}
 		if _, err := CredentialBinds(needs, root); err == nil {
 			t.Errorf("accepted credential path %s", path)

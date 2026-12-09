@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 // WriteEtc prepares the fixed identity and resolver files in dir. A repeat
@@ -14,10 +16,10 @@ func WriteEtc(dir string) error {
 		return err
 	}
 	for _, file := range []struct{ name, content string }{
-		{"passwd", fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh\n", User, UID, GID, HomeDir)},
-		{"group", fmt.Sprintf("%s:x:%d:\n", User, GID)},
-		{"hostname", Hostname + "\n"},
-		{"resolv.conf", "nameserver " + DNSForward + "\n"},
+		{"passwd", fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh\n", sandboxlayout.User, sandboxlayout.UID, sandboxlayout.GID, sandboxlayout.HomeDir)},
+		{"group", fmt.Sprintf("%s:x:%d:\n", sandboxlayout.User, sandboxlayout.GID)},
+		{"hostname", sandboxlayout.Hostname + "\n"},
+		{"resolv.conf", "nameserver " + sandboxlayout.DNSForward + "\n"},
 	} {
 		if err := writeIfChanged(dir, file.name, file.content); err != nil {
 			return fmt.Errorf("write sandbox %s: %w", file.name, err)

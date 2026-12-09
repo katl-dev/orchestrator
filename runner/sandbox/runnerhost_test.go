@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,7 +51,7 @@ func hostBox(t *testing.T, profile Profile) (Box, string) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build probe: %v\n%s", err, output)
 	}
-	return box, filepath.Join(WorkDir, "sandboxprobe")
+	return box, filepath.Join(sandboxlayout.WorkDir, "sandboxprobe")
 }
 
 func hostOutput(t *testing.T, path string, args ...string) string {
@@ -139,7 +140,7 @@ func TestAgentNetwork(t *testing.T) {
 	expectProbeFailure(t, box, "dial:", probe, "dial", "abstract", abstractName)
 
 	resolv := boxOutput(t, box, "/bin/sh", "-ec", "cat /etc/resolv.conf")
-	if resolv != "nameserver "+DNSForward {
+	if resolv != "nameserver "+sandboxlayout.DNSForward {
 		t.Fatalf("resolver config is %q", resolv)
 	}
 	name := lookupName()
@@ -250,7 +251,7 @@ func TestAttemptIsolation(t *testing.T) {
 	hidden := isolationFixture(t)
 	signInRoot := t.TempDir()
 	box.Launch, box.Out = t.TempDir(), t.TempDir()
-	const signedIn = HomeDir + "/.session/auth"
+	const signedIn = sandboxlayout.HomeDir + "/.session/auth"
 	binds, err := CredentialBinds(agent.SandboxNeeds{CredentialPaths: []string{signedIn}}, signInRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -266,8 +267,8 @@ func TestAttemptIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(signInRoot, "other-auth"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assertPaths(t, box, probe, []string{signedIn, LaunchDir, OutDir},
-		append(hidden, credential, HomeDir+"/other-auth", filepath.Join(signInRoot, "other-auth")))
+	assertPaths(t, box, probe, []string{signedIn, sandboxlayout.LaunchDir, sandboxlayout.OutDir},
+		append(hidden, credential, sandboxlayout.HomeDir+"/other-auth", filepath.Join(signInRoot, "other-auth")))
 	boxOutput(t, box, "/bin/sh", "-ec", "echo refreshed > \"$1.new\"; mv \"$1.new\" \"$1\"", "sh", signedIn)
 	if got, err := os.ReadFile(credential); err != nil || string(got) != "refreshed\n" {
 		t.Fatalf("sign-in replacement did not reach the host: %q, %v", got, err)
@@ -280,8 +281,8 @@ func TestCheckOffline(t *testing.T) {
 	endpoint := listenTCP(t, endpointIP(t, nil))
 	name := lookupName()
 	lookupHost(t, name)
-	assertPaths(t, box, probe, []string{WorkDir}, append(isolationFixture(t),
-		HomeDir+"/.session/auth", LaunchDir, OutDir, "/etc/resolv.conf", "/etc/hosts"))
+	assertPaths(t, box, probe, []string{sandboxlayout.WorkDir}, append(isolationFixture(t),
+		sandboxlayout.HomeDir+"/.session/auth", sandboxlayout.LaunchDir, sandboxlayout.OutDir, "/etc/resolv.conf", "/etc/hosts"))
 	expectProbeFailure(t, box, "dial:", probe, "dial", "tcp", endpoint.Addr().String())
 	expectProbeFailure(t, box, "resolve:", probe, "resolve", name)
 }
@@ -307,7 +308,7 @@ func TestSandboxHidesHost(t *testing.T) {
 	}
 	want := expectedEnv(box)
 	// Bubblewrap sets PWD from --chdir after applying --clearenv and --setenv.
-	want["PWD"] = WorkDir
+	want["PWD"] = sandboxlayout.WorkDir
 	if !maps.Equal(got, want) {
 		t.Fatalf("sandbox environment = %v, want %v", got, want)
 	}
@@ -324,10 +325,10 @@ func TestSandboxHidesHost(t *testing.T) {
 		t.Fatalf("need a host store path outside the closure, got %q", target)
 	}
 	hidden := []string{canary, excluded}
-	if home != HomeDir {
+	if home != sandboxlayout.HomeDir {
 		hidden = append(hidden, home)
 	}
-	assertPaths(t, box, probe, []string{"/usr/bin/env", HomeDir}, hidden)
+	assertPaths(t, box, probe, []string{"/usr/bin/env", sandboxlayout.HomeDir}, hidden)
 	const script = `
 test "$PWD" = /work
 test "$HOME" = /home/agent
