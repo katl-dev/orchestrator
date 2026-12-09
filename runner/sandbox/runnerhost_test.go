@@ -38,7 +38,20 @@ func hostBox(t *testing.T, profile Profile) (Box, string) {
 	} else {
 		t.Fatal("the development shell must provide SETER_IMAGE_CA_BUNDLE")
 	}
-	box.Env.Closure = strings.Fields(hostOutput(t, toolPath(t, "nix-store"), append([]string{"-qR"}, box.Env.Closure...)...))
+	if path := os.Getenv("SETER_SANDBOX_TEST_PATH"); path != "" {
+		box.Env.Vars["PATH"] = path
+	} else {
+		t.Fatal("the development shell must provide SETER_SANDBOX_TEST_PATH")
+	}
+	closureFile := os.Getenv("SETER_SANDBOX_TEST_CLOSURE")
+	if closureFile == "" {
+		t.Fatal("the development shell must provide SETER_SANDBOX_TEST_CLOSURE")
+	}
+	closure, err := os.ReadFile(closureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.Env.Closure = strings.Fields(string(closure))
 	if err := WriteEtc(box.Etc); err != nil {
 		t.Fatal(err)
 	}
@@ -52,15 +65,6 @@ func hostBox(t *testing.T, profile Profile) (Box, string) {
 		t.Fatalf("build probe: %v\n%s", err, output)
 	}
 	return box, filepath.Join(sandboxlayout.WorkDir, "sandboxprobe")
-}
-
-func hostOutput(t *testing.T, path string, args ...string) string {
-	t.Helper()
-	output, err := execute(t, path, args...)
-	if err != nil {
-		t.Fatalf("%s %q: %v\n%s", path, args, err, output)
-	}
-	return output
 }
 
 func execute(t *testing.T, path string, args ...string) (string, error) {
