@@ -160,7 +160,7 @@ The runner reports whether loads and compactions were observed as two booleans t
 
 | | Claude Code adapter | Codex adapter |
 | --- | --- | --- |
-| Plan usage | Proposed. Print mode with streaming JSON and `/usage` as the prompt. The adapter decodes `usage_report.rate_limits.limits` from the assistant message, and classifies each row by `kind`, never by its label. It requires the browser sign-in, not a `setup-token` token | Proposed. `codex app-server` over stdio with `initialize`, `initialized` and `account/rateLimits/read`. The adapter classifies each window by `windowDurationMins`, never by its slot, and reads the limits in `rateLimitsByLimitId` as scoped rows |
+| Plan usage | Proposed. Print mode with streaming JSON and `/usage` as the prompt. The adapter decodes `usage_report.rate_limits.limits` from the assistant message, and classifies each row by `kind`, never by its label. It requires the browser sign-in, not a `setup-token` token | Proposed. `codex app-server` over stdio with `initialize`, `initialized` and `account/rateLimits/read`. The adapter classifies each window by `windowDurationMins`, never by its slot, and reads the limits in `rateLimitsByLimitId` other than the main limit, which it repeats, as scoped rows |
 
 The conformance suite gains recorded probe outputs. They must reject an adapter that reads a missing window as zero, and one that names a Codex window by its slot.
 
