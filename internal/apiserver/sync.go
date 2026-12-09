@@ -82,11 +82,30 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	for name, count := range lease.Slots {
 		slots[name] = int32(count)
 	}
+	fix := make([]*apiv1.Command, 0, len(lease.Fix))
+	for _, args := range lease.Fix {
+		fix = append(fix, encodeCommand(args))
+	}
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
 		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
+		Prepare: encodeCommand(lease.Prepare), Refresh: encodeCommand(lease.Refresh), Fix: fix,
+		Context: encodeCommand(lease.Context), Focused: encodeCommand(lease.Focused), Check: encodeCommand(lease.Check),
+		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,
+		Environment: &apiv1.Environment{
+			Shell: lease.Environment.Shell, Systems: lease.Environment.Systems,
+			CacheVariable: lease.Environment.CacheVariable, Paths: lease.Environment.Paths,
+		},
+		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
 	}
+}
+
+func encodeCommand(args []string) *apiv1.Command {
+	if len(args) == 0 {
+		return nil
+	}
+	return &apiv1.Command{Args: args}
 }
 
 func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {

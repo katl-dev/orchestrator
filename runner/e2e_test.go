@@ -147,6 +147,9 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
 	sys.store = store
 	sys.leases = controlplane.NewLeases(store, controlplane.LeaseConfig{
 		Now: func() time.Time { return sys.start.Add(time.Duration(sys.offset.Load())) },

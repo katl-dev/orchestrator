@@ -10,11 +10,11 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/BurntSushi/toml"
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 func main() {
@@ -80,11 +80,13 @@ func runIssue(args []string, stdout, stderr io.Writer) int {
 }
 
 func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.Writer) error {
-	var target struct {
-		Intake issues.Config `toml:"intake"`
-	}
-	if _, err := toml.DecodeFile(targetPath, &target); err != nil {
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
 		return fmt.Errorf("read target configuration %q: %w", targetPath, err)
+	}
+	cfg, err := target.Parse(data)
+	if err != nil {
+		return fmt.Errorf("parse target configuration %q: %w", targetPath, err)
 	}
 	var corpus []issues.Issue
 	if err := readJSON(corpusPath, &corpus); err != nil {
@@ -103,7 +105,7 @@ func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.W
 		}
 	}
 
-	outcome, err := issues.NewIntake(target.Intake, corpus).Decide(draft, result.Decisions)
+	outcome, err := issues.NewIntake(cfg.Intake.Config, corpus).Decide(draft, result.Decisions)
 	if err != nil {
 		return err
 	}

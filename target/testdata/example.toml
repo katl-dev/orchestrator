@@ -1,0 +1,63 @@
+# The environment every command and attempt runs in, declared by the commit
+# (runner.md, Hermetic environment).
+[environment]
+shell = "default"                  # devShells.<system>.<shell> of the flake at the repository root
+systems = ["x86_64-linux"]         # Nix systems the shell is declared for; absent means every system
+cache_variable = "KATL_DEV_CACHE"  # the one variable that points the repository's tools at a cache root; set to /cache
+paths = ["/dev/kvm"]               # nothing by default; see Gates
+
+# Run with network, at the work item's commit.
+[commands]
+prepare = ["go", "mod", "download"]
+refresh = ["go", "mod", "tidy"]
+fix = [["gofumpt", "-w", "."]]
+context = ["scripts/orchestrator/context"]
+focused = ["scripts/orchestrator/focused"]   # the agent calls this one
+check = ["scripts/orchestrator/check"]
+timeout = "30m"                              # per run, for each command above
+
+[check]
+flakes = "dev/flakes.txt"           # failure names known to flake, one per line, read from the default branch
+
+[gates.unit]
+command = ["scripts/orchestrator/gate", "unit"]
+timeout = "40m"
+
+[gates.vmtest]
+command = ["scripts/orchestrator/gate", "vmtest"]
+paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent means always
+requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
+timeout = "90m"
+
+[journeys]
+build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
+up = ["scripts/orchestrator/journey-up"]         # from the trusted checkout
+clean = ["scripts/orchestrator/journey-clean"]   # from the trusted checkout
+requires = ["kvm", "mkosi"]
+timeout = "20m"
+
+# What role templates refer to by name (roles.md).
+[agents]
+guidance = "AGENTS.md"              # the agent guidance file every template tells the agent to read
+
+# What makes a head risky by its paths, and the label that marks an issue or
+# pull request risky (control-plane.md, Risk class). Absent paths mark nothing.
+[risk]
+paths = ["mkosi.conf", "mkosi.profiles/**", "kernels/**", "containers-policy.json"]
+label = "risk"
+
+[paths]
+documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
+
+[intake]
+kinds = ["kind/bug", "kind/task", "kind/design", "kind/spike"]
+bug_kinds = ["kind/bug"]
+area_prefix = "area/"
+priority_prefix = "priority/"
+required_section = "Acceptance criteria"
+match_floor = 0.20                  # the lowest score intake reports
+strong_floor = 0.40                 # a score at or above it is a strong match
+
+# Data the Merge controller needs from the repository, defined with #36.
+# There is no queue command.
+[queue]

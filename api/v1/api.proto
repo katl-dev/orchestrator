@@ -88,6 +88,28 @@ message Lease {
   map<string, int32> slots = 7;
   int64 time_left_millis = 8;
   string start_head = 9;
+  Command prepare = 10;
+  Command refresh = 11;
+  repeated Command fix = 12;
+  Command context = 13;
+  Command focused = 14;
+  Command check = 15;
+  int64 command_timeout_millis = 16;
+  string flakes = 17;
+  Environment environment = 18;
+  string config_commit = 19;
+  int32 round_limit = 20;
+}
+
+message Command {
+  repeated string args = 1;
+}
+
+message Environment {
+  string shell = 1;
+  repeated string systems = 2;
+  string cache_variable = 3;
+  repeated string paths = 4;
 }
 
 message Renewal {

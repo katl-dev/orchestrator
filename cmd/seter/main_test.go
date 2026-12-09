@@ -56,4 +56,17 @@ func TestIssueDecide(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2 with usage", code, &stdout, &stderr)
 		}
 	})
+
+	t.Run("unknown target key", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "target.toml")
+		data := []byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\nchek = []\n")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append(args, "--target", path), nil, &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "commands.chek") {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming commands.chek", code, &stdout, &stderr)
+		}
+	})
 }
