@@ -32,8 +32,8 @@ import (
 
 // Client reads a single repository with its App installation credentials.
 // Deliberate duplication: kindling/internal/github/github.go also has a Client.
-// Share repository queries when both callers need the same snapshots. Kindling
-// uses the maintainer's gh sign-in and this client uses an App installation.
+// Kindling refreshes earlier, retries a 401 and supplies tokens to workspace
+// git. Revisit sharing the App machinery if a third client needs it.
 type Client struct {
 	baseURL, owner, repo string
 	http                 *http.Client
@@ -70,6 +70,8 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 	}, nil
 }
 
+// Deliberate duplication: kindling/internal/github/app.go parses the same key
+// formats. Revisit sharing with its JWT signer if a third App client appears.
 func parsePrivateKey(raw []byte) (*rsa.PrivateKey, error) {
 	block, _ := pem.Decode(raw)
 	if block != nil {
@@ -105,6 +107,8 @@ type appTransport struct {
 	resumeAt time.Time
 }
 
+// Deliberate duplication: kindling/internal/github/app.go signs the same JWT.
+// Revisit sharing the key parsing and signer if a third App client appears.
 func (a *appTransport) jwt() (string, error) {
 	now := a.now()
 	claims, err := json.Marshal(struct {

@@ -58,12 +58,35 @@ reads the configuration from `$KINDLING_CONFIG`, by default
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
 
-Set `maintainer = "<your login>"` under `[github]` before starting Kindling.
-The required setting names the GitHub login whose text is always admitted,
-whose issue and display markers Kindling recognises as its own, and whose
-comments can supply a `closing` marker. Restart Kindling to change the login.
+Register a GitHub App owned by the repository's organisation and deactivate
+its webhook. Grant it these repository permissions and install it on the one
+repository Kindling develops.
 
-`run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and
+| Permission | Access |
+| --- | --- |
+| Contents | Read and write |
+| Pull requests | Read and write |
+| Issues | Read and write |
+| Workflows | Read and write |
+| Actions | Read |
+| Metadata | Read (required by GitHub) |
+
+Generate a private key for the App. Store it outside `state_dir` with mode
+`0600`, and add the App ID and key path to the configuration. Relative key
+paths are resolved from the configuration file's directory.
+
+```toml
+[github]
+app_id = 123456
+private_key = "~/.config/kindling/app.pem"
+maintainer = "<your login>"
+```
+
+`maintainer` names the GitHub login whose text is always admitted,
+whose issue and display markers Kindling recognises as its own, and whose
+comments can supply a `closing` marker. Restart Kindling to change the GitHub settings.
+
+`run` needs `git`, `nix`, `bwrap` and
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
 probes the store at startup and uses its local builder for shell realisation.
 The Kindling package supplies the harness executables. In an existing
@@ -91,7 +114,7 @@ kindling resync -config kindling/kindling.toml   # look at GitHub now
 kindling reload -config kindling/kindling.toml   # read the configuration and role instructions again
 ```
 
-`reload` makes the running kindling read the file it was started with, along with the role instructions it names, without draining. The next decision uses the new settings, and a running attempt finishes with its profile, instructions and timeout. A file that does not load, or that changes `repo`, `state_dir` or `harnesses` or puts a role on a harness kindling did not start with, is refused with the reason. The settings in force stay, and those changes need a restart. A reload is followed by a resync of every ready issue.
+`reload` makes the running kindling read the file it was started with, along with the role instructions it names, without draining. The next decision uses the new settings, and a running attempt finishes with its profile, instructions and timeout. A file that does not load, or that changes `repo`, `state_dir`, `github` or `harnesses` or puts a role on a harness kindling did not start with, is refused with the reason. The settings in force stay, and those changes need a restart. A reload is followed by a resync of every ready issue.
 
 Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or sub-issues, or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
 

@@ -173,7 +173,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 		_ = lock.Close()
 		t.Fatal(err)
 	}
-	f.s.self = self
+	f.s.self = self.Login
 	f.s.publishInterruptedLedgers(ctx, pending)
 	_ = lock.Close()
 	if d := f.readAttemptDocument(8); d.LedgerDisplay == nil || !d.LedgerDisplay.Pending {

@@ -1,7 +1,4 @@
-// Package github reads and writes the target repository with the maintainer's
-// own gh sign-in, which kindling reads from gh's configuration and holds in
-// memory for its lifetime. Attempts cannot reach it: the sandbox gives them
-// their own PID namespace and an empty home directory.
+// Package github reads and writes the target repository as Kindling's GitHub App.
 package github
 
 import (
@@ -16,7 +13,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,34 +20,47 @@ import (
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
-	"github.com/cli/go-gh/v2/pkg/auth"
 )
 
 // Deliberate duplication: controlplane/github/app.go also has a Client.
-// Share repository queries when both callers need the same snapshots. This
-// client uses the maintainer's gh sign-in and the control plane uses an App.
+// Kindling refreshes earlier, retries a 401 and supplies tokens to workspace
+// git. Revisit sharing the App machinery if a third client needs it.
 type Client struct {
 	Repo    string // owner/name
 	rest    *api.RESTClient
 	graphQL *api.GraphQLClient
+	auth    *appTransport
 }
 
-// New returns a client for repo, owner/name, signed in as gh is. One client
-// reuses its connections across calls, answers repeated GETs conditionally, and
-// holds back requests against a spent rate limit, which it logs to log. A nil
-// transport sends requests to GitHub; tests substitute one that answers them.
-func New(repo string, transport http.RoundTripper, log *slog.Logger) (*Client, error) {
-	opts := api.ClientOptions{Transport: newTransport(transport, log)}
-	// go-gh finds a token only in the environment, gh's hosts file or the
-	// keyring. gh itself, or a wrapper installed as gh, may hold it elsewhere,
-	// so it is asked for the token it would use.
-	opts.Host, _ = auth.DefaultHost()
-	if token, _ := auth.TokenForHost(opts.Host); token == "" {
-		out, err := exec.Command("gh", "auth", "token", "--hostname", opts.Host).Output()
-		if err != nil {
-			return nil, fmt.Errorf("no GitHub token for %s: gh auth token: %w", opts.Host, err)
-		}
-		opts.AuthToken = strings.TrimSpace(string(out))
+// New returns a client for repo, owner/name, signed in as the given App.
+// A nil transport sends requests to GitHub. Tests substitute one.
+func New(repo string, app App, transport http.RoundTripper, log *slog.Logger) (*Client, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	if owner == "" || name == "" || strings.Contains(name, "/") {
+		return nil, errors.New("expected GitHub repository in owner/name form")
+	}
+	if app.ID <= 0 {
+		return nil, errors.New("GitHub App ID must be positive")
+	}
+	key, err := parsePrivateKey(app.Key)
+	if err != nil {
+		return nil, err
+	}
+	next := newTransport(transport, log)
+	auth := &appTransport{
+		appID: strconv.FormatInt(app.ID, 10), key: key, now: time.Now,
+		repo: name, repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(name),
+		next: next,
+		raw: &http.Client{
+			Transport: next, Timeout: requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	// Explicit options keep gh's host and credentials out of resolution.
+	// The auth transport replaces the placeholder before sending a request.
+	opts := api.ClientOptions{
+		Host: "github.com", APIHost: apiHost, AuthToken: "kindling-app",
+		Transport: auth, Timeout: requestTimeout, LogIgnoreEnv: true,
 	}
 	rest, err := api.NewRESTClient(opts)
 	if err != nil {
@@ -61,7 +70,7 @@ func New(repo string, transport http.RoundTripper, log *slog.Logger) (*Client, e
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Repo: repo, rest: rest, graphQL: graphQL}, nil
+	return &Client{Repo: repo, rest: rest, graphQL: graphQL, auth: auth}, nil
 }
 
 type Issue struct {
@@ -246,18 +255,6 @@ func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 		}
 	}
 	return all, nil
-}
-
-func (c *Client) Self(ctx context.Context) (string, error) {
-	out, err := c.api(ctx, "GET", "user", nil)
-	if err != nil {
-		return "", err
-	}
-	var u User
-	if err := json.Unmarshal(out, &u); err != nil {
-		return "", err
-	}
-	return u.Login, nil
 }
 
 func (c *Client) DefaultBranch(ctx context.Context) (string, error) {

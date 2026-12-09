@@ -259,7 +259,7 @@ func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	interrupted := errors.New("delivery interrupted after the push")
 	var exposed string
 	normal := f.s.gh
-	f.s.gh, err = github.New(f.s.config().Repo, fakeGitHub{
+	f.s.gh, err = github.New(f.s.config().Repo, testApp(t), fakeGitHub{
 		file: f.file, origin: f.repo.origin,
 		beforeRequest: func() error {
 			head := f.repo.run(f.repo.origin, "rev-parse", "refs/heads/"+branchName(7))

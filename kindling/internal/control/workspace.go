@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
 
@@ -23,9 +24,11 @@ import (
 // and one worktree per issue. Agents never run git; kindling commits and
 // pushes for them.
 type workspace struct {
-	root string // state directory
-	repo string // owner/name
-	mu   sync.Mutex
+	root  string // state directory
+	repo  string // owner/name
+	token func(context.Context) (string, error)
+	ident github.Account
+	mu    sync.Mutex
 }
 
 func (w *workspace) mirror() string { return filepath.Join(w.root, "mirror.git") }
@@ -34,8 +37,7 @@ func (w *workspace) issueDir(n int) string {
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
 }
 
-// git runs git with the maintainer's gh sign-in as the only credential and with
-// hooks disabled, because worktrees hold agent-written files.
+// git runs git with hooks disabled, because worktrees hold agent-written files.
 func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	out, err := w.gitRaw(ctx, dir, stdin, args...)
 	return strings.TrimSpace(out), err
@@ -48,7 +50,10 @@ func (w *workspace) gitRaw(ctx context.Context, dir string, stdin []byte, args .
 }
 
 func (w *workspace) gitOutput(ctx context.Context, dir, index string, stdin []byte, args ...string) ([]byte, error) {
-	cmd := w.gitCommand(ctx, dir, index, stdin, args...)
+	cmd, err := w.gitCommand(ctx, dir, index, stdin, args...)
+	if err != nil {
+		return nil, err
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -58,21 +63,43 @@ func (w *workspace) gitOutput(ctx context.Context, dir, index string, stdin []by
 	return out, nil
 }
 
-func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []byte, args ...string) *exec.Cmd {
+const (
+	gitHubOrigin = "https://github.com"
+	gitTokenEnv  = "KINDLING_GITHUB_TOKEN"
+)
+
+func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []byte, args ...string) (*exec.Cmd, error) {
 	base := []string{
 		"-c", "credential.helper=",
-		"-c", "credential.helper=!gh auth git-credential",
 		"-c", "core.hooksPath=/dev/null",
+	}
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, gitTokenEnv+"=")
+	})
+	env = append(env,
+		"GIT_AUTHOR_NAME="+w.ident.Name(), "GIT_AUTHOR_EMAIL="+w.ident.Email(),
+		"GIT_COMMITTER_NAME="+w.ident.Name(), "GIT_COMMITTER_EMAIL="+w.ident.Email(),
+	)
+	switch args[0] {
+	case "clone", "fetch", "push":
+		token, err := w.token(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("git %s: get GitHub App token: %w", args[0], err)
+		}
+		const helper = `!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$` + gitTokenEnv + `"; fi; }; f`
+		base = append(base, "-c", "credential."+gitHubOrigin+".helper="+helper)
+		env = append(env, gitTokenEnv+"="+token)
 	}
 	if dir != "" {
 		base = append(base, "-C", dir)
 	}
 	cmd := proc.Command(ctx, "git", append(base, args...)...)
+	cmd.Env = env
 	if index != "" {
-		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}
 	cmd.Stdin = bytes.NewReader(stdin)
-	return cmd
+	return cmd, nil
 }
 
 // sync creates the mirror if needed and fetches every branch into
@@ -81,7 +108,7 @@ func (w *workspace) sync(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if _, err := os.Stat(w.mirror()); os.IsNotExist(err) {
-		url := "https://github.com/" + w.repo + ".git"
+		url := gitHubOrigin + "/" + w.repo + ".git"
 		if _, err := w.git(ctx, "", nil, "clone", "--bare", url, w.mirror()); err != nil {
 			return err
 		}
@@ -334,7 +361,10 @@ func (w *workspace) materializeTree(ctx context.Context, dir, tree, dest string)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := w.gitCommand(ctx, dir, "", []byte(objects.String()), "cat-file", "--batch")
+	cmd, err := w.gitCommand(ctx, dir, "", []byte(objects.String()), "cat-file", "--batch")
+	if err != nil {
+		return err
+	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

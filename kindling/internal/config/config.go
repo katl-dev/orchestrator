@@ -51,6 +51,8 @@ type Config struct {
 
 type GitHub struct {
 	Maintainer string `toml:"maintainer"`
+	AppID      int64  `toml:"app_id"`
+	PrivateKey string `toml:"private_key"`
 }
 
 // Scratch describes an optional private repository for investigation experiments.
@@ -244,6 +246,10 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
 	}
 	c.StateDir = expandHome(c.StateDir)
+	c.GitHub.PrivateKey, err = resolveConfigPath(path, c.GitHub.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("%s: github.private_key: %w", path, err)
+	}
 	if c.Self.MaintainerMerges && !slices.Contains(c.Self.Paths, selfPath) {
 		c.Self.Paths = append(c.Self.Paths, selfPath)
 	}
@@ -255,22 +261,16 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		c.Harnesses[name] = h
 	}
 	for name, p := range c.References {
-		p = expandHome(p)
-		if p != "" && !filepath.IsAbs(p) {
-			p, err = filepath.Abs(filepath.Join(filepath.Dir(path), p))
-			if err != nil {
-				return nil, fmt.Errorf("%s: references.%q: %w", path, name, err)
-			}
+		p, err = resolveConfigPath(path, p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: references.%q: %w", path, name, err)
 		}
 		c.References[name] = p
 	}
 	for name, p := range c.Scratch.Tokens {
-		p = expandHome(p)
-		if p != "" && !filepath.IsAbs(p) {
-			p, err = filepath.Abs(filepath.Join(filepath.Dir(path), p))
-			if err != nil {
-				return nil, fmt.Errorf("%s: scratch.tokens.%q: %w", path, name, err)
-			}
+		p, err = resolveConfigPath(path, p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: scratch.tokens.%q: %w", path, name, err)
 		}
 		c.Scratch.Tokens[name] = p
 	}
@@ -301,6 +301,15 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if strings.TrimSpace(c.GitHub.Maintainer) == "" {
 		return fmt.Errorf("github.maintainer is required")
+	}
+	if c.GitHub.AppID <= 0 {
+		return fmt.Errorf("github.app_id must be positive")
+	}
+	if c.GitHub.PrivateKey == "" {
+		return fmt.Errorf("github.private_key is required")
+	}
+	if err := validateKeyLocation(c.StateDir, c.GitHub.PrivateKey); err != nil {
+		return err
 	}
 	if c.Scratch.Repo == "" && len(c.Scratch.Tokens) > 0 {
 		return fmt.Errorf("scratch.repo is required when scratch.tokens is set")
@@ -522,6 +531,62 @@ func (c *Config) Price(modelID string) (agent.Price, bool) {
 		}
 	}
 	return agent.Price{}, false
+}
+
+func resolveConfigPath(configPath, p string) (string, error) {
+	p = expandHome(p)
+	if p == "" || filepath.IsAbs(p) {
+		return p, nil
+	}
+	return filepath.Abs(filepath.Join(filepath.Dir(configPath), p))
+}
+
+// Keep both spellings so a key below state_dir is rejected even if it is
+// itself a symlink, and a symlink elsewhere cannot point into state_dir.
+func validateKeyLocation(stateDir, privateKey string) error {
+	paths := func(p string) ([]string, error) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, err
+		}
+		// Resolve the original path so that a ".." after a symlink follows
+		// the same directory as the eventual open.
+		resolved, err := filepath.EvalSymlinks(p)
+		if os.IsNotExist(err) {
+			return []string{abs}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if resolved == abs {
+			return []string{abs}, nil
+		}
+		return []string{abs, resolved}, nil
+	}
+	dirs, err := paths(stateDir)
+	if err != nil {
+		return fmt.Errorf("state_dir: %w", err)
+	}
+	keys, err := paths(privateKey)
+	if err != nil {
+		return fmt.Errorf("github.private_key: %w", err)
+	}
+	for _, dir := range dirs {
+		for _, key := range keys {
+			rel, err := filepath.Rel(dir, key)
+			if err != nil {
+				return err
+			}
+			if filepath.IsLocal(rel) {
+				return fmt.Errorf("github.private_key must be outside state_dir")
+			}
+		}
+	}
+	return nil
 }
 
 func expandHome(p string) string {
