@@ -1342,23 +1342,31 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if err != nil {
 		return err
 	}
-	brief, err := s.recheckBrief(ctx, o)
-	if err != nil {
-		return err
-	}
-	files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
-	if err != nil {
-		return err
-	}
-
-	rec.Outcome, rec.Detail = run.outcome, run.detail
 	var result recheckerResult
-	if run.outcome == "" {
-		if err := json.Unmarshal(run.result, &result); err != nil {
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		} else {
-			rec.Outcome, rec.Detail = result.Verdict, result.Summary
+	if changes == "" {
+		// Nothing differs between the reviewed change and the rebased one, so
+		// there is nothing for a model to judge. A repeat after an interrupted
+		// recording appends another identical entry, as a repeated model run does.
+		result.Summary = "No model was asked: the interdiff was empty."
+		rec.Outcome, rec.Detail = outcomeHolds, result.Summary
+	} else {
+		brief, err := s.recheckBrief(ctx, o)
+		if err != nil {
+			return err
+		}
+		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
+		run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
+		if err != nil {
+			return err
+		}
+
+		rec.Outcome, rec.Detail = run.outcome, run.detail
+		if run.outcome == "" {
+			if err := json.Unmarshal(run.result, &result); err != nil {
+				rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+			} else {
+				rec.Outcome, rec.Detail = result.Verdict, result.Summary
+			}
 		}
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
@@ -1367,10 +1375,13 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if rec.Outcome != outcomeHolds {
 		return nil
 	}
+	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", profile)
+	if changes == "" {
+		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
+	}
 	r := *o.review
 	r.Head = head
-	r.Summary = fmt.Sprintf("Carried over from %s: `%s` found that kindling's rebase onto the base kept the change. %s\n\n%s",
-		shortSHA(reviewed), profile, result.Summary, r.Summary)
+	r.Summary = fmt.Sprintf("Carried over from %s: %s %s\n\n%s", shortSHA(reviewed), finding, result.Summary, r.Summary)
 	return s.recordReview(ctx, n, o.pr.Number, r)
 }
 

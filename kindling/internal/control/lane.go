@@ -1,0 +1,139 @@
+package control
+
+import (
+	"fmt"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+// laneEntry is what the merge order needs to know of one open pull request,
+// as of its issue's last reconcile.
+type laneEntry struct {
+	pr     int
+	owned  bool // kindling would merge it itself
+	inLane bool // owned, and next in line to merge once it is up to date
+	behind bool
+}
+
+// owned reports whether kindling would merge the open pull request itself:
+// not one left to the maintainer for changing kindling, and not one held by
+// the action-needed label.
+func (o observed) owned() bool {
+	return o.issue.State == "open" && !o.issue.HasLabel(labelActionNeeded) &&
+		o.pr != nil && o.pr.State == "open" && !o.pr.Merged && len(o.own) == 0
+}
+
+// approved reports whether the head holds an approving review. A head that
+// rebases the approved one counts while it awaits its recheck, so a head that
+// has just been rebased keeps its place in the lane.
+func (o observed) approved() bool {
+	if o.design() {
+		return true
+	}
+	if o.review == nil || o.review.Verdict != outcomeApprove {
+		return false
+	}
+	head := o.pr.Head.SHA
+	return o.review.Head == head || o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope())
+}
+
+// laneEntry is o's place in the merge order, false without an open pull request.
+// The lane holds the owned pull requests that are approved, do not conflict
+// and whose CI has not failed, pending included.
+func (o observed) laneEntry() (laneEntry, bool) {
+	if o.pr == nil || o.pr.State != "open" || o.pr.Merged {
+		return laneEntry{}, false
+	}
+	owned := o.owned()
+	return laneEntry{
+		pr:     o.pr.Number,
+		owned:  owned,
+		inLane: owned && !o.conflict && o.ci != ciFailure && o.approved(),
+		behind: o.behind,
+	}, true
+}
+
+// atCap reports whether a first implementation must wait for the cap on open
+// pull requests, and the wait that says so. Planning, triage, work on an issue
+// with a pull request and a p0 issue are not held.
+func atCap(o observed, limits config.Limits) (action, bool) {
+	if limits.OpenPRs == 0 || o.p0 || o.openPRs < limits.OpenPRs {
+		return action{}, false
+	}
+	return action{kind: actWait, reason: fmt.Sprintf("%d open pull requests that kindling merges; limits.open_prs is %d", o.openPRs, limits.OpenPRs)}, true
+}
+
+// noteLane records o's place in the merge order and reads the order for o: the
+// pull request o waits behind, and the open pull requests it counts against.
+// The head of the lane is the first by laneBefore, derived from the entries
+// each time and never stored.
+func (s *Kindling) noteLane(o *observed) {
+	entry, open := o.laneEntry()
+	n := o.issue.Number
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !open {
+		delete(s.lane, n)
+	} else {
+		if s.lane == nil {
+			s.lane = map[int]laneEntry{}
+		}
+		s.lane[n] = entry
+	}
+	// Until the first resync's issues have each reconciled, a better-ranked
+	// pull request may be missing from the entries. The resync that follows
+	// queues every pull request again.
+	o.laneUnsettled = s.awaiting != nil && !s.synced
+	o.laneAhead, o.openPRs = 0, 0
+	best, bestIssue := entry, n
+	for m, e := range s.lane {
+		if m == n {
+			continue
+		}
+		if e.owned {
+			o.openPRs++
+		}
+		if entry.inLane && e.inLane && s.laneBefore(m, e, bestIssue, best) {
+			best, bestIssue = e, m
+		}
+	}
+	if bestIssue != n {
+		o.laneAhead = best.pr
+	}
+	o.p0 = explicitPriority(o.issue) == p0 || s.rank(n).priority == p0
+}
+
+// laneBefore reports whether lane member a goes ahead of b: an up-to-date
+// pull request first, then a p0 issue's, then the older pull request. Age
+// decides, where rank decides who takes a slot, so that no pull request is
+// overtaken by one opened after it, a p0 aside, and its wait is bounded by the
+// pull requests already ahead of it. The caller holds mu.
+func (s *Kindling) laneBefore(a int, ea laneEntry, b int, eb laneEntry) bool {
+	if ea.behind != eb.behind {
+		return !ea.behind
+	}
+	if pa, pb := s.rank(a).priority == p0, s.rank(b).priority == p0; pa != pb {
+		return pa
+	}
+	return ea.pr < eb.pr
+}
+
+// requeueAfterMerge reconsiders, as a resync does, every other issue with an
+// open pull request and every issue the cap holds back, since the merge moved
+// the default branch and freed a place under the cap. A repeat only queues the
+// issues again, which the queue deduplicates.
+func (s *Kindling) requeueAfterMerge(merged int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.lane, merged)
+	for n := range s.lane {
+		s.queue.add(n)
+	}
+	for n := range s.capped {
+		if s.capped[n] {
+			s.queue.add(n)
+		}
+	}
+	s.grantLocked()
+}
