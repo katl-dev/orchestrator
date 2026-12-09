@@ -286,7 +286,7 @@ A restored store holds what the backup held. Everything the control plane record
 - **Attempts that ended since.** The backup holds them `open`, no runner reports them, and they expire after the item's grace period and count as failed. Their effects on GitHub remain.
 - **History entries since.** A label `kindling/action-needed` whose `escalated` entry was lost reads as a hold the maintainer added. A triage decision that was lost is made again.
 - **Plans, reviews and verdicts since.** The phase function asks for them again.
-- **Pushes since.** The store does not know the heads they produced. The admission rule then admits a head from GitHub's record that the App moved the branch to it ([delivery.md](delivery.md#what-a-model-may-read)).
+- **Pushes since.** The store does not know the heads they produced. The admission rule then admits a head from GitHub's repository activity, read again, that records the App moving the branch to its commit ([delivery.md](delivery.md#head-attribution)). A move that has left GitHub's retention admits nothing, and the head waits as any unattributed head does.
 - **Intents and checkpoints since.** A create made since may be made again, which leaves a second comment or, rarely, a second filed issue for the Groomer or the maintainer to close as a duplicate.
 - **The maintainer's writes through the API since**, which they make again, and the event log, readings, calibration and measures since.
 
