@@ -407,18 +407,22 @@ func TestMergedDesignFilesDraftsAsSiblings(t *testing.T) {
 	}
 }
 
-// Wrong implementations: filing before the merge, closing once a write was
-// accepted without reading it back, and filing or closing twice.
+// Wrong implementations: filing before the merge, refusing a prerequisite
+// completed after the merge, closing without reading back a write, and filing
+// or closing twice.
 func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	f := newFiling(t, "kind/design")
 	head := f.approvedPR(write(t, "docs/design.md"))
 	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	attempt := designed(outcomeDone, head)
 	attempt.Started = started
+	f.add(github.Issue{Number: 27})
 	f.addEpic(40)
 	f.edit(func(st *ghState) { st.Parent = 40 })
 	f.record(attempt)
-	f.postDrafts(started, fourDrafts()...)
+	drafts := fourDrafts()
+	drafts[1].BlockedBy = []int{27}
+	f.postDrafts(started, drafts...)
 
 	f.must() // the open pull request is merged by the queue, not filed from
 	if f.writes("POST issues") != 0 {
@@ -426,6 +430,9 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 	}
 
 	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged, st.HideParent = "closed", true, 40 })
+	f.edit(func(st *ghState) {
+		st.update(27, func(i *github.Issue) { i.State, i.StateReason = "closed", "completed" })
+	})
 	if err := f.reconcile(); err == nil {
 		t.Fatal("reconcile succeeded though no parent could be read back")
 	}
@@ -435,8 +442,8 @@ func TestDesignStaysOpenUntilDraftsAreReadBack(t *testing.T) {
 
 	f.edit(func(st *ghState) { st.HideParent = 0 })
 	f.must()
-	if f.state().Issue.State != "closed" {
-		t.Fatalf("design issue not closed once the drafts were read back; writes %q", f.state().Writes)
+	if st := f.state(); st.Issue.State != "closed" || st.Issue.StateReason != "completed" {
+		t.Fatalf("design issue is %s (%s), want closed as completed; writes %q", st.Issue.State, st.Issue.StateReason, st.Writes)
 	}
 
 	f.must()

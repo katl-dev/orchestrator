@@ -268,6 +268,94 @@ func TestDraftFieldsAreChecked(t *testing.T) {
 	})
 }
 
+// Reject linking the completed blocker, losing either open link, and writing
+// the issue or its links again on replay.
+func TestFilingWithCompletedBlocker(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 27, State: "closed", StateReason: "completed"})
+	f.add(github.Issue{Number: 28})
+	f.add(github.Issue{Number: 67})
+	d := leaseDraft()
+	d.BlockedBy, d.Blocks = []int{27, 28}, []int{67}
+
+	n := f.mustFile(d)[0].Issue.Number
+	st := f.state()
+	if got := st.Edges[n]; !slices.Equal(got, []int{28}) {
+		t.Errorf("#%d blocked by %v, want #28 only", n, got)
+	}
+	if got := st.Edges[67]; !slices.Equal(got, []int{n}) {
+		t.Errorf("#67 blocked by %v, want #%d", got, n)
+	}
+	if f.writes("POST issues") != 1 || f.writes(fmt.Sprintf("POST issues/%d/dependencies/blocked_by", n)) != 1 ||
+		f.writes("POST issues/67/dependencies/blocked_by") != 1 {
+		t.Errorf("want one issue and two link writes, got %q", st.Writes)
+	}
+
+	f.mustFile(d)
+	if got := f.state().Writes; !slices.Equal(got, st.Writes) {
+		t.Errorf("replay changed writes from %q to %q", st.Writes, got)
+	}
+}
+
+// Reject treating any closed reference as a satisfied prerequisite.
+func TestFilingRefusesInvalidBlocker(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		blocker github.Issue
+	}{
+		{"not planned", github.Issue{Number: 27, State: "closed", StateReason: "not_planned"}},
+		{"duplicate", github.Issue{Number: 27, State: "closed", StateReason: "duplicate"}},
+		{"no reason", github.Issue{Number: 27, State: "closed"}},
+		{"pull request", github.Issue{Number: 27, State: "closed", StateReason: "completed", PullRequest: &github.IssuePR{}}},
+		{"missing", github.Issue{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFiling(t)
+			if tt.blocker.Number != 0 {
+				f.add(tt.blocker)
+			}
+			f.add(github.Issue{Number: 28})
+			f.add(github.Issue{Number: 67})
+			d := leaseDraft()
+			d.BlockedBy, d.Blocks = []int{27, 28}, []int{67}
+
+			_, err := f.fileDrafts(d)
+			if !isRefusal(err) || len(f.state().Writes) != 0 {
+				t.Errorf("err = %v, writes %q", err, f.state().Writes)
+			}
+		})
+	}
+}
+
+// Reject accepting a completed issue as a dependant or parent, even when it
+// has already been accepted as a blocker in the same batch.
+func TestFilingRefusesCompletedDependantOrParent(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 27, State: "closed", StateReason: "completed", Type: &github.IssueType{Name: typeEpic}})
+	blocker, dependant, parent := leaseDraft(), tableDraft(), budgetDraft()
+	blocker.BlockedBy = []int{27}
+	dependant.Blocks = []int{27}
+	parent.Parent = 27
+	both := dependant
+	both.BlockedBy = []int{27}
+	for _, tt := range []struct {
+		name, field string
+		drafts      []draft
+	}{
+		{"dependant", "blocks", []draft{dependant}},
+		{"parent", "parent", []draft{parent}},
+		{"cached dependant", "blocks", []draft{both}},
+		{"cached parent", "parent", []draft{blocker, parent}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := f.fileDrafts(tt.drafts...)
+			if !isRefusal(err) || !strings.Contains(err.Error(), ", "+tt.field+": #27") || len(f.state().Writes) != 0 {
+				t.Errorf("err = %v, want refusal about %s #27, writes %q", err, tt.field, f.state().Writes)
+			}
+		})
+	}
+}
+
 // A failure at any write, whether or not it took effect, and a repeat end with
 // one issue per draft carrying every label, parent and link. An implementation
 // that looks only at open issues or at titles, or that parents and links only
