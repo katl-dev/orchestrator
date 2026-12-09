@@ -1,0 +1,109 @@
+package controlplane
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const (
+	runnerHealthy = "healthy"
+	runnerLost    = "lost"
+)
+
+type runnerRecord struct {
+	Name        string         `json:"name"`
+	Build       string         `json:"build"`
+	Labels      []string       `json:"labels"`
+	FreeSlots   map[string]int `json:"free_slots"`
+	BuildQueued bool           `json:"build_queued"`
+	LastSync    time.Time      `json:"last_sync"`
+}
+
+func (l *Leases) register(ctx context.Context, record runnerRecord) error {
+	key := Key{Kind: Runner, ID: record.Name}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		resource, err := l.store.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		change := Change{ExpectedRevision: resource.Revision, Phase: runnerHealthy, Data: data, Cause: "sync"}
+		if resource.Revision == 0 {
+			change.Cause = "registered"
+		}
+		// Store.Write skips identical snapshots and fences a stale revision.
+		if _, err := l.store.Write(ctx, key, change); !errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+	return ErrConflict
+}
+
+func (l *Leases) deadline(record AttemptRecord) time.Time {
+	return latestTime(l.start, latestTime(record.Granted, record.Renewed)).Add(record.Grace)
+}
+
+func latestTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// NewRunnerController reconciles runner health and their open leases.
+func NewRunnerController(store *Store, leases *Leases) (*Controller, error) {
+	return NewController(store, Runner, 30*time.Second, leases.ReconcileRunner)
+}
+
+// ReconcileRunner marks an absent runner lost and expires attempts at their own deadlines.
+func (l *Leases) ReconcileRunner(ctx context.Context, key Key) (time.Duration, error) {
+	// The snapshot and expiry must be ordered against Sync's renewals.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	resource, err := l.store.Get(ctx, key)
+	if err != nil || resource.Revision == 0 {
+		return 0, err
+	}
+	var record runnerRecord
+	if err := json.Unmarshal(resource.Data, &record); err != nil {
+		return 0, fmt.Errorf("decode runner %q: %w", key.ID, err)
+	}
+	now := l.cfg.Now()
+	var after time.Duration
+	if resource.Phase == runnerHealthy {
+		after = latestTime(l.start, record.LastSync).Add(l.cfg.LostAfter).Sub(now)
+		if after <= 0 {
+			// A repeated reconcile sees the lost phase and skips the write.
+			if _, err := l.store.Write(ctx, key, Change{
+				ExpectedRevision: resource.Revision, Phase: runnerLost, Data: resource.Data,
+				Cause: fmt.Sprintf("no sync within %s", l.cfg.LostAfter),
+			}); err != nil {
+				return 0, err
+			}
+			after = 0
+		}
+	}
+
+	attempts, err := l.store.openAttempts(ctx, key.ID)
+	if err != nil {
+		return 0, err
+	}
+	for _, attempt := range attempts {
+		left := l.deadline(attempt).Sub(now)
+		if left <= 0 {
+			if _, err := l.store.ExpireAttempt(ctx, attempt.ID); err != nil {
+				return 0, err
+			}
+		} else if after == 0 || left < after {
+			after = left
+		}
+	}
+	return after, nil
+}

@@ -42,6 +42,16 @@ const (
 	OutcomeFailed  Outcome = "failed"
 )
 
+// Valid reports whether the outcome classifies a completed attempt.
+func (o Outcome) Valid() bool {
+	switch o {
+	case OutcomeDone, OutcomeStopped, OutcomeFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Attempt holds the facts recorded for one attempt.
 type Attempt struct {
 	ID                  string

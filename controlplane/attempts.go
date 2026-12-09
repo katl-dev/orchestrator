@@ -17,6 +17,8 @@ var ErrUnknownAttempt = errors.New("unknown attempt")
 
 // Grant holds the facts fixed when the control plane grants a lease.
 type Grant struct {
+	Runner         string                 `json:"runner"`
+	Grace          time.Duration          `json:"grace"`
 	WorkItem       string                 `json:"work_item"`
 	Role           string                 `json:"role"`
 	TemplateDigest string                 `json:"template_digest"`
@@ -40,6 +42,7 @@ type AttemptRecord struct {
 	Verdict             string                                     `json:"verdict"`
 	Stop                string                                     `json:"stop"`
 	Granted             time.Time                                  `json:"granted"`
+	Renewed             time.Time                                  `json:"renewed"`
 	Ended               time.Time                                  `json:"ended"`
 	Usage               map[string]agent.Tokens                    `json:"usage"`
 	UsageSequence       int64                                      `json:"usage_sequence"`
@@ -244,8 +247,19 @@ func transitionAttempt(ctx context.Context, tx *sql.Tx, record *AttemptRecord, s
 // GrantAttempt creates an open attempt and assigns its generation atomically.
 // The caller checks whether a previous reconcile already granted the lease.
 func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, error) {
+	return s.grantAttempt(ctx, grant, time.Now(), nil)
+}
+
+func validateGrant(grant Grant) error {
 	if grant.WorkItem == "" || grant.Role == "" {
-		return AttemptRecord{}, errors.New("attempt grant requires a WorkItem and role")
+		return errors.New("attempt grant requires a WorkItem and role")
+	}
+	return nil
+}
+
+func (s *Store) grantAttempt(ctx context.Context, grant Grant, at time.Time, admit func(AttemptRecord) bool) (AttemptRecord, error) {
+	if err := validateGrant(grant); err != nil {
+		return AttemptRecord{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -263,7 +277,11 @@ func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, e
 	}
 	record := AttemptRecord{
 		Grant: grant, ID: id, Generation: generation + 1,
-		State: measures.StateOpen, Granted: time.Now().UTC(),
+		State: measures.StateOpen, Granted: at.UTC(),
+	}
+	// Admission sees the actual ID and generation before a grant can commit.
+	if admit != nil && !admit(record) {
+		return AttemptRecord{}, nil
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -525,4 +543,67 @@ func (s *Store) Pushes(ctx context.Context, attemptID string) ([]PushRecord, err
 		pushes = append(pushes, record)
 	}
 	return pushes, rows.Err()
+}
+
+func (s *Store) renewAttempt(ctx context.Context, id string, at time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, id)
+	if err != nil || record.State != measures.StateOpen {
+		return false, err
+	}
+	if !at.After(record.Renewed) {
+		return true, nil
+	}
+
+	// A retry only advances the timestamp. The phase stays open, and the
+	// Runner controller checks the new deadline when it next reconciles.
+	record.Renewed = at.UTC()
+	if err := updateAttempt(ctx, tx, record); err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
+}
+
+func (s *Store) openAttempts(ctx context.Context, runner string) ([]AttemptRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, data FROM attempts WHERE phase = 'open' AND json_extract(data, '$.runner') = ?
+	`, runner)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var records []AttemptRecord
+	for rows.Next() {
+		var id string
+		var data []byte
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, err
+		}
+		record, err := decodeAttempt(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode attempt %q: %w", id, err)
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+func (s *Store) busyAttemptPhase(ctx context.Context, workItem string) (measures.State, error) {
+	var phase measures.State
+	err := s.db.QueryRowContext(ctx, `
+		SELECT phase FROM attempts
+		WHERE json_extract(data, '$.work_item') = ? AND phase IN ('open', 'ended')
+		ORDER BY phase = 'ended' DESC LIMIT 1
+	`, workItem).Scan(&phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return phase, err
 }

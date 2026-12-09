@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -182,7 +183,6 @@ func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.L
 			identity := store.Identity()
 			log.Info("store in use", "store_id", identity.StoreID, "repository", identity.Repository,
 				"latest_recorded_at", identity.LatestRecordedAt.Format(time.RFC3339Nano))
-			ready.set(nil)
 			return store
 		}
 		ready.set(err)
@@ -198,7 +198,8 @@ func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.L
 
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
-	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.check)
+	var leases atomic.Pointer[controlplane.Leases]
+	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.check, leases.Load)
 	if err != nil {
 		return err
 	}
@@ -226,12 +227,26 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 
 	checkCtx, stopChecking := context.WithCancel(ctx)
 	storeDone := make(chan *controlplane.Store, 1)
+	controllerDone := make(chan error, 1)
 	go func() {
 		store := waitForStore(checkCtx, cfg, &ready, log)
 		defer func() { storeDone <- store }()
 		if store == nil {
 			return
 		}
+		active := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+		controller, err := controlplane.NewRunnerController(store, active)
+		if err != nil {
+			ready.set(err)
+			controllerDone <- err
+			return
+		}
+		leases.Store(active)
+		go func() {
+			controller.Run(checkCtx)
+			controllerDone <- nil
+		}()
+		ready.set(nil)
 
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
 		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)
@@ -243,7 +258,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}()
 	defer func() {
 		if store := <-storeDone; store != nil {
-			err = errors.Join(err, store.Close())
+			err = errors.Join(err, <-controllerDone, store.Close())
 		}
 	}()
 

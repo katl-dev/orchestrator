@@ -373,13 +373,11 @@ func validate(a Attempt) error {
 	default:
 		return fmt.Errorf("unknown settlement %q", a.Settlement)
 	}
-	switch a.Outcome {
-	case OutcomeDone, OutcomeStopped, OutcomeFailed:
-	case "":
+	if a.Outcome == "" {
 		if a.Settlement == SettlementApplied {
 			return fmt.Errorf("applied without an outcome")
 		}
-	default:
+	} else if !a.Outcome.Valid() {
 		return fmt.Errorf("unknown outcome %q", a.Outcome)
 	}
 	return nil
