@@ -1501,7 +1501,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded
 		if !o.closingRecorded {
 			n := o.issue.Number
-			legacy, err := s.legacyClosing(ctx, n, s.ownMarkerAuthor)
+			legacy, err := s.legacyClosing(ctx, n, s.trusts)
 			if err != nil {
 				return o, err
 			}

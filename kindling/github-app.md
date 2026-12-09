@@ -74,7 +74,7 @@ The slug changes when the App is renamed, and with it the login. Renaming the Ap
 
 **Objects written before the switch.** The store holds kindling's records and the addresses of the comments it published, so most of what kindling wrote as the maintainer needs no reading back. What it still recognises on GitHub by author is its own marker: the draft key in the body of an issue it filed, which keeps a repeated filing from opening the issue again and marks the issues triage opened; and a display comment whose address the store lacks after a stop. Kindling accepts these markers in an object authored by its bot account or by a trusted login, permanently. The maintainer's login, which kindling ran as until now, is in the trusted list, so the issues and comments it wrote before the switch keep counting as its own and the switch needs no window, no migration and no second configured identity. Accepting a trusted login's authorship grants nothing new: a trusted login can already hold, release, close and file anything, and a marker cannot reach GitHub in text a model wrote, because posted text has its markers neutralised.
 
-The `closing` marker on a sub-issue closed as not planned is human input ([state.md](state.md#where-each-piece-lives)), so kindling reads it from comments by a trusted login and never from its bot account.
+Kindling reads a `closing` marker on a sub-issue closed as not planned from comments by logins explicitly listed in `github.trusted`. See [where Kindling keeps moved-work records](state.md#where-each-piece-lives).
 
 ## Trusted logins
 
@@ -84,12 +84,12 @@ Configuration names one list of GitHub logins kindling trusts, `[github] trusted
 | --- | --- |
 | Whose issues and comments may reach a model | Kindling's bot account and every trusted login |
 | Whose origin keys and display markers count as kindling's own | Kindling's bot account and every trusted login |
-| Whose `closing` marker on a sub-issue closed as not planned counts | Every trusted login, never the bot account |
+| Whose `closing` marker on a sub-issue closed as not planned counts | Every login listed in `github.trusted` |
 | Whose approving review approves a change to kindling's own paths | Every trusted login, never the bot account |
 
 **One list, not roles.** The maintainer asked for the configuration to take one list of logins to trust ([#419](https://github.com/katl-dev/orchestrator/issues/419)). A list split into roles, one maintainer who alone may approve or close and further logins whose text is only admitted, would guard against a login trusted with less than everything. That guard buys little: a login whose text reaches a model already steers what the agents write, kindling's own code included. Kindling has one maintainer, so the list normally holds their login and perhaps a second account of theirs, and a login the maintainer would not trust with an approval does not belong in it. What the shape gives up is admitting someone's issues without letting them approve; the maintainer gets that by filing such an issue under their own login.
 
-**Kindling's own account.** The bot account is always admitted and its markers always count as its own, without being listed. The issues it files, from drafts, follow-ups, triage and failures on the default branch, are work it must select and plan, and their text was written by roles whose results kindling already checked. Its display comments carry markers and stay out of briefs as they do now. It never supplies a `closing` marker or an approval, because both are human input to kindling, and GitHub refuses an author's approval of its own pull request anyway.
+**Kindling's own account.** The bot account is always admitted and its markers always count as its own, without being listed. The issues it files, from drafts, follow-ups, triage and failures on the default branch, are work it must select and plan, and their text was written by roles whose results kindling already checked. Its display comments carry markers and stay out of briefs as they do now. A `closing` marker from the bot on a sub-issue closed as not planned counts only when the bot login is explicitly listed in `github.trusted`. Approval comes from people, and GitHub rejects an author's approval of its own pull request.
 
 **Configured, not derived.** The App's owner is an organisation, and nothing an installation token can read names the people who lead the repository.
 
