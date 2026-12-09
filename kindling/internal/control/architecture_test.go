@@ -146,7 +146,9 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			f := newFixture(t)
 			f.fakeDelivery(h)
 			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 2 })
-			f.configure(func(c *config.Config) { c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"} })
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
+			})
 			f.configure(func(c *config.Config) {
 				c.Roles = map[string]config.RoleSpec{
 					config.RoleScout:        {Profiles: []string{"two/c/low"}},
@@ -306,8 +308,12 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			f := newFixture(t)
 			f.fakeDelivery(h)
 			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 2 })
-			f.configure(func(c *config.Config) { c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"} })
-			f.configure(func(c *config.Config) { c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low", "two/c/medium"}}} })
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
+			})
+			f.configure(func(c *config.Config) {
+				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low", "two/c/medium"}}}
+			})
 			f.configure(func(c *config.Config) { c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}} })
 			f.repo.commit("main", map[string]string{
 				"a.go": "package example\n\nfunc repoName() string { return \"repo\" }\n// Deliberate duplication: see b.go.\n",

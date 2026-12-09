@@ -2391,10 +2391,11 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 			check.judgedOnHead = o.judgedOnHead
 		} else {
 			check.earlier = earlier.Instances
-			check.since, err = s.ws.addedSince(ctx, work, earlier.Head)
+			changes, err := s.ws.changesSince(ctx, work, earlier.Head)
 			if err != nil {
 				return err
 			}
+			check.since = addedLines(changes)
 		}
 	}
 

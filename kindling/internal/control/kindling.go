@@ -1062,7 +1062,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actArchReview:
 		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
 		if err != nil {
-			return s.refuse(ctx, o, config.RoleArchitecture, err)
+			return err
 		}
 		return start("architecture", func(ctx context.Context) error { return s.archReviewJob(ctx, o, profile) })
 	case actReview:
@@ -1956,20 +1956,20 @@ func (s *Kindling) logIfIdle() {
 
 // Status is the API's view of kindling.
 type Status struct {
-	Measures     Measures       `json:"measures"`
+	Measures     Measures          `json:"measures"`
 	Architecture ArchitectureStats `json:"architecture"`
-	Repo         string         `json:"repo"`
-	Behind       string         `json:"behind,omitempty"`
-	Slots        int            `json:"slots"`
-	SlotsUsed    int            `json:"slots_used"`
-	Draining     bool           `json:"draining"`
-	Synced       bool           `json:"synced"` // the first resync is done and its issues are reconciled
-	Issues       []IssueState   `json:"issues"`
-	Epics        []EpicState    `json:"epics"`
-	Reports      []Report       `json:"reports"`
-	Stalled      bool           `json:"stalled"`
-	DeadEnds     []DeadEndState `json:"dead_ends"`
-	Cycles       []CycleState   `json:"cycles"`
+	Repo         string            `json:"repo"`
+	Behind       string            `json:"behind,omitempty"`
+	Slots        int               `json:"slots"`
+	SlotsUsed    int               `json:"slots_used"`
+	Draining     bool              `json:"draining"`
+	Synced       bool              `json:"synced"` // the first resync is done and its issues are reconciled
+	Issues       []IssueState      `json:"issues"`
+	Epics        []EpicState       `json:"epics"`
+	Reports      []Report          `json:"reports"`
+	Stalled      bool              `json:"stalled"`
+	DeadEnds     []DeadEndState    `json:"dead_ends"`
+	Cycles       []CycleState      `json:"cycles"`
 }
 
 type ArchitectureStats struct {

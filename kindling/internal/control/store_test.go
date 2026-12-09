@@ -538,6 +538,20 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Final: true, Statement: &statement,
 	}
 	pr := pullRequestRecords{
+		Scouts: []displayRecord[scoutReport]{{
+			Value: scoutReport{
+				Started: start, Head: "new", Searched: []string{"lease parser"},
+				Candidates: []Candidate{{
+					Added: Range{Path: "kindling/new.go", Line: 12, Lines: 3}, Does: "Parse a lease",
+					Sites: []Site{{
+						At: Range{Path: "kindling/lease.go", Line: 4, Lines: 5}, Does: "Parse a lease",
+						Used: "Read stored leases", Differs: "Reports malformed fields",
+					}},
+				}},
+			},
+			Display: published(112),
+		}},
+		Architectures: []displayRecord[time.Time]{{Value: start.Add(time.Minute), Display: published(113)}},
 		Reviews: []displayRecord[Review]{{
 			Value: Review{
 				PlanStarted: start, Head: "new", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
@@ -625,7 +639,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	if _, err := s.open("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	for id := int64(101); id <= 111; id++ {
+	for id := int64(101); id <= 113; id++ {
 		if _, found := s.published.Load(id); !found {
 			t.Errorf("published index is missing comment %d", id)
 		}

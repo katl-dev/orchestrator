@@ -1058,9 +1058,9 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		})
 	}
 
-	s := &Kindling{cfg: &config.Config{Roles: map[string]config.RoleSpec{
+	s := &Kindling{cfg: holding(&config.Config{Roles: map[string]config.RoleSpec{
 		config.RoleScout: {Profiles: []string{"one/a/low", "two/b/low"}},
-	}}}
+	}})}
 	if got := s.scoutProfile(observed{ledger: Ledger{Attempts: []Attempt{scout, more}}}); got != "two/b/low" {
 		t.Errorf("profile after more = %q, want second profile", got)
 	}
