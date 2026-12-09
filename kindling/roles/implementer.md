@@ -87,7 +87,11 @@ issue.
   becomes part of the first. `parent` and `parent_draft` are 0, which means this issue's parent, and
   `accepts` is false. Use
   `after` for the one-based position of a draft of yours that it waits on, and
-  leave `blocked_by` and `blocks` empty unless an open issue requires them.
+  leave `blocks` empty unless an open issue requires it.
+  An issue whose work builds on the change of another open issue that has not
+  merged (its pull request is open, or it has none yet) names that issue in
+  `blocked_by`; kindling links it as blocked by it, so it is not worked before
+  that change is on the default branch.
 - A review's follow-up findings are filed as their own issues when the pull request
   merges. When you fix a review, do not act on them.
 - Search the tracker first and do not draft what an open issue already covers.
