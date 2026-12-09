@@ -293,7 +293,7 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
-		func() error { return nil }, func() *controlplane.Leases { return leases })
+		func() (*controlplane.Store, error) { return store, nil }, func() *controlplane.Leases { return leases })
 	if err != nil {
 		t.Fatal(err)
 	}

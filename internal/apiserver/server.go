@@ -99,8 +99,9 @@ func (a authenticator) authenticate(ctx context.Context, req any, _ *grpc.UnaryS
 // runnerMethods are the only methods a runner token may call. Every other
 // method is maintainer-only.
 var runnerMethods = map[string]struct{}{
-	apiv1.API_Ping_FullMethodName: {},
-	apiv1.API_Sync_FullMethodName: {},
+	apiv1.API_Ping_FullMethodName:   {},
+	apiv1.API_Sync_FullMethodName:   {},
+	apiv1.API_Upload_FullMethodName: {},
 }
 
 func authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
