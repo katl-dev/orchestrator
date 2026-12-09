@@ -156,7 +156,7 @@ func (o observed) readablePlan() bool {
 
 // unblock carries out the ledger's latest triage. Each write looks for its
 // earlier effect first. The terminal ledger entry records completion after
-// the requested changes are visible. A refusal sends the issue back to triage.
+// the requested changes succeed. A refusal sends the issue back to triage.
 func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	n, last := o.issue.Number, o.ledger.last()
 	t := *last.Triage
@@ -183,29 +183,38 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 	}
 
-	var blocker *github.Issue
+	var blockers []int
 	switch t.Action {
 	case triageRetry, triageChange, triageRedo:
 	case triageExisting:
-		if t.Issue == n || t.Issue <= 0 {
-			return refuse(fmt.Sprintf("Triage named issue %d as the blocker, which cannot block this one.", t.Issue))
+		blockers = t.existingBlockers()
+		if len(blockers) == 0 {
+			return refuse("Triage did not name any existing blockers.")
 		}
-		b, problem, err := s.openIssueByNumber(ctx, t.Issue)
-		if err != nil {
-			return err
+		var links []link
+		for _, number := range blockers {
+			if number == n || number <= 0 {
+				return refuse(fmt.Sprintf("Triage named issue %d as a blocker, which cannot block this one.", number))
+			}
+			b, problem, err := s.openIssueByNumber(ctx, number)
+			if err != nil {
+				return err
+			}
+			if problem != "" {
+				return refuse(problem)
+			}
+			links = append(links, link{waiting: o.issue, blocker: b})
 		}
-		if problem != "" {
-			return refuse(problem)
+		for _, l := range links {
+			err := s.addLink(ctx, l, nil)
+			var rejected refusal
+			if errors.As(err, &rejected) {
+				return refuse(rejected.Error())
+			}
+			if err != nil {
+				return err
+			}
 		}
-		err = s.addLink(ctx, link{waiting: o.issue, blocker: b}, nil)
-		var rejected refusal
-		if errors.As(err, &rejected) {
-			return refuse(rejected.Error())
-		}
-		if err != nil {
-			return err
-		}
-		blocker = &b
 	case triageTask, triageDesign, triageSplit:
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
 			return refuse("Triage asked for an issue without a title and a body.")
@@ -254,14 +263,16 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		if b.State != "open" && t.Action != triageSplit {
 			return refuse(fmt.Sprintf("Triage asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
-		blocker = &b
+		if b.State == "open" {
+			blockers = []int{b.Number}
+		}
 	default:
 		return refuse("Triage returned the unknown action " + t.Action + ".")
 	}
 
 	text := "**Unblocked: retrying.**\n\n" + neutralise(t.Reason)
-	if blocker != nil && blocker.State == "open" {
-		text = fmt.Sprintf("**Blocked by #%d.** Kindling continues when it closes.\n\n%s", blocker.Number, neutralise(t.Reason))
+	if len(blockers) > 0 {
+		text = fmt.Sprintf("**Blocked by %s.** Kindling continues once all blockers close.\n\n%s", issueRefs(blockers), neutralise(t.Reason))
 	}
 	if t.replans() {
 		body := replacementBody(o.issue, t.ReplacementBody)
@@ -278,7 +289,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 				return err
 			}
 		}
-		if blocker == nil || blocker.State != "open" {
+		if len(blockers) == 0 {
 			text = "**Replanning.**\n\n" + neutralise(t.Reason)
 		}
 	}
@@ -286,19 +297,16 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		return err
 	}
 	detail := t.Reason
-	if blocker != nil && blocker.State == "open" {
-		detail = fmt.Sprintf("blocked by #%d: %s", blocker.Number, t.Reason)
+	if len(blockers) > 0 {
+		detail = fmt.Sprintf("blocked by %s: %s", issueRefs(blockers), t.Reason)
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
 	completed := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
 	if t.replans() {
 		completed.Outcome = outcomeReplanned
-		completed.Replan = &replanCompletion{TriageStarted: last.Started}
-		if blocker != nil {
-			completed.Replan.Blocker = blocker.Number
-		}
-	} else if blocker != nil {
-		completed.Blocker = blocker.Number
+		completed.Replan = &replanCompletion{TriageStarted: last.Started, Blockers: blockers}
+	} else {
+		completed.Blockers = blockers
 	}
 	if err := s.appendAttempt(ctx, n, completed); err != nil {
 		return err

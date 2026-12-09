@@ -19,13 +19,15 @@ import (
 func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		blockers     []int
+		deferrals    []Attempt
 		openBlockers []int
 		want         int
 	}{
-		{"two closed blockers", []int{9, 10}, nil, 8},
-		{"open blocker", []int{9}, []int{9}, 4},
-		{"retry", []int{0}, nil, 5},
+		{"two legacy deferrals", []Attempt{{Blocker: 9}, {Blocker: 10}}, nil, 8},
+		{"open legacy blocker", []Attempt{{Blocker: 9}}, []int{9}, 4},
+		{"some blockers are still open", []Attempt{{Blockers: []int{9, 10, 11}}}, []int{10}, 4},
+		{"all blockers are closed", []Attempt{{Blockers: []int{9, 10, 11}}}, nil, 6},
+		{"retry", []Attempt{{}}, nil, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const base = 4
@@ -40,8 +42,9 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 			for range base - 2 {
 				o.ledger.Attempts = append(o.ledger.Attempts, failed)
 			}
-			for _, n := range tc.blockers {
-				o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: n})
+			for _, a := range tc.deferrals {
+				a.Role, a.Outcome = roleKindling, outcomeDeferred
+				o.ledger.Attempts = append(o.ledger.Attempts, a)
 			}
 			for spent := base - 1; spent < tc.want-1; spent++ {
 				o.ledger.Attempts = append(o.ledger.Attempts, failed)

@@ -157,6 +157,119 @@ func TestPlannerReportsUnmergedDependencyToTriage(t *testing.T) {
 	}
 }
 
+// An earlier replan must stay deferred even when GitHub accepts the links
+// but omits them from the next observation. Closing only one is insufficient.
+func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
+	blockers := []int{32, 39, 43}
+	f, h := replanFixture(t, []string{
+		triageResult(t, triageRedo, ""),
+		marshal(t, plannerResult{Status: outcomeStopped, Need: Need{
+			Kind: needPrerequisite, Summary: "The plan needs three changes",
+			What: "Issues #32, #39 and #43 provide the required records.",
+			Why:  "Those records are absent from the default branch.",
+		}, Risk: []riskMark{}}),
+		marshal(t, Triage{Action: triageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: defectNone}),
+	})
+	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &Need{
+		Kind: needPrerequisite, Summary: "Check the scope against the default branch",
+	}})
+	for _, n := range blockers {
+		f.add(github.Issue{Number: n})
+	}
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+	f.replanStep(actTriage)
+	f.edit(func(st *ghState) { st.HideEdges = 7 })
+	f.replanStep(actUnblock)
+
+	if st := f.state(); !slices.Equal(st.Hidden[7], blockers) || len(st.Edges[7]) != 0 {
+		t.Fatalf("hidden links = %v, visible links = %v, want only hidden links %v", st.Hidden[7], st.Edges[7], blockers)
+	}
+	ledger := f.document().Ledger
+	last := ledger.last()
+	if last.Outcome != outcomeDeferred || !slices.Equal(last.Blockers, blockers) || !strings.Contains(last.Detail, "#32, #39, #43") {
+		t.Fatalf("deferral = %+v, want all prerequisites recorded", last)
+	}
+	if len(f.commentsOn(7, "**Blocked by #32, #39, #43.**")) != 1 {
+		t.Error("the status comment should name all prerequisites")
+	}
+
+	wait := func(reason string) {
+		t.Helper()
+		if next := f.next(); next.kind != actWait || next.reason != reason {
+			t.Fatalf("next = %s (%s), want to wait with %q", next.kind, next.reason, reason)
+		}
+		f.replanStep(actWait)
+	}
+	wait("blocked by #32, #39, #43")
+	wait("blocked by #32, #39, #43")
+	f.restartReplan()
+	wait("blocked by #32, #39, #43")
+
+	f.edit(func(st *ghState) { st.update(32, func(i *github.Issue) { i.State = "closed" }) })
+	wait("blocked by #39, #43")
+	f.edit(func(st *ghState) {
+		for _, n := range []int{39, 43} {
+			st.update(n, func(i *github.Issue) { i.State = "closed" })
+		}
+	})
+	if next := f.next(); next.kind != actPlan {
+		t.Errorf("next = %s (%s), want to resume planning", next.kind, next.reason)
+	}
+	if len(h.specs) != 3 || len(f.statements()) != 0 || f.state().Issue.HasLabel(labelActionNeeded) {
+		t.Errorf("got %d model calls and %d escalations while deferred", len(h.specs), len(f.statements()))
+	}
+}
+
+// A decision containing a closed issue must be refused before creating any
+// links, even if an earlier number is a valid prerequisite.
+func TestTriageRefusesPartiallyValidPrerequisites(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 32})
+	f.add(github.Issue{Number: 39, State: "closed"})
+	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{
+		Action: triageExisting, BlockedBy: []int{32, 39},
+	}})
+	f.replanStep(actUnblock)
+
+	ledger := f.document().Ledger
+	if last := ledger.last(); last.Outcome != outcomeRefused || !strings.Contains(last.Detail, "#39 is not an open issue") {
+		t.Errorf("last attempt = %+v, want a refusal naming #39", last)
+	}
+	if got := f.writes("POST issues/7/dependencies/blocked_by"); got != 0 {
+		t.Errorf("wrote %d dependency links before validation finished", got)
+	}
+}
+
+func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 32})
+	f.record(Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 32})
+	f.restartReplan()
+
+	for _, tc := range []struct {
+		state  string
+		next   actionKind
+		credit int
+	}{
+		{"open", actWait, 0},
+		{"closed", actPlan, 2},
+	} {
+		f.edit(func(st *ghState) { st.update(32, func(i *github.Issue) { i.State = tc.state }) })
+		o, err := f.s.observe(context.Background(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next := derive(o, f.s.config().Limits); next.kind != tc.next {
+			t.Errorf("with #32 %s, next = %s (%s), want %s", tc.state, next.kind, next.reason, tc.next)
+		}
+		if allowance := o.ledger.attemptAllowance(config.RoleImplementer, 1, o.blockedBy); allowance != 1+tc.credit {
+			t.Errorf("with #32 %s, allowance = %d, want %d", tc.state, allowance, 1+tc.credit)
+		}
+	}
+}
+
 func TestTriageFilesTaskWithDependency(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {
@@ -669,14 +782,17 @@ func TestReplanBodyRetainsControllerMetadata(t *testing.T) {
 
 func TestReplanCompletionCreditsOnceAcrossReplay(t *testing.T) {
 	key := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	l := Ledger{Attempts: []Attempt{
-		{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{TriageStarted: key, Blocker: 100}},
-		{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{TriageStarted: key, Blocker: 100}},
-	}}
-	if got := l.attemptAllowance(config.RoleImplementer, 1, nil); got != 3 {
-		t.Errorf("author allowance = %d, want 3 after replay of one split", got)
-	}
-	if got := l.attemptAllowance(config.RolePlanner, 1, nil); got != 2 {
-		t.Errorf("planner allowance = %d, want 2 after replay of one split", got)
+	for _, completion := range []replanCompletion{
+		{TriageStarted: key, Blocker: 100},
+		{TriageStarted: key, Blockers: []int{100}},
+	} {
+		entry := Attempt{Role: roleKindling, Outcome: outcomeReplanned, Replan: &completion}
+		l := Ledger{Attempts: []Attempt{entry, entry}}
+		if got := l.attemptAllowance(config.RoleImplementer, 1, nil); got != 3 {
+			t.Errorf("author allowance = %d, want 3 after replay of %+v", got, completion)
+		}
+		if got := l.attemptAllowance(config.RolePlanner, 1, nil); got != 2 {
+			t.Errorf("planner allowance = %d, want 2 after replay of %+v", got, completion)
+		}
 	}
 }
