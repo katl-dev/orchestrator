@@ -85,12 +85,18 @@
               ln -s ${goWithCache}/bin/go "$out/bin/go"
             '';
           };
+          sandboxTestTools = [
+            pkgs.bash
+            pkgs.coreutils
+          ];
         in
         {
           default = pkgs.mkShell {
             GOTOOLCHAIN = "local";
             GOTELEMETRY = "off";
             SETER_IMAGE_CA_BUNDLE = imageCABundle pkgs;
+            SETER_SANDBOX_TEST_PATH = pkgs.lib.makeBinPath sandboxTestTools;
+            SETER_SANDBOX_TEST_CLOSURE = "${pkgs.closureInfo { rootPaths = sandboxTestTools; }}/store-paths";
             packages =
               imageTools pkgs
               ++ [ go ]

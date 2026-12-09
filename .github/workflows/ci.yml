@@ -40,6 +40,8 @@ jobs:
             ~/.cache/golangci-lint
           key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'flake.lock') }}
           restore-keys: go-${{ runner.os }}-
+      # TestSandboxHidesHost needs unprivileged user namespaces for Nix's bwrap.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # path:. because Nix cannot open a Git repository in the SHA-256 object format.
       - run: nix develop path:. -c scripts/check
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true' }}

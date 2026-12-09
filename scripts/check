@@ -24,6 +24,9 @@ fi
 go vet ./...
 golangci-lint run ./...
 go test -race ./...
+# Probe the current host's namespace support on every run.
+go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
+grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
 
 go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
 "$generated/seter" issue decide --target cmd/seter/testdata/target.toml \
