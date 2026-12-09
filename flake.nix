@@ -95,6 +95,7 @@
               imageTools pkgs
               ++ [ go ]
               ++ (with pkgs; [
+                bubblewrap
                 git
                 gofumpt
                 golangci-lint
@@ -103,6 +104,7 @@
                 jq
                 lychee
                 nixfmt
+                passt
                 protobuf
                 protoc-gen-go
                 protoc-gen-go-grpc

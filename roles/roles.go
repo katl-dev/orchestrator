@@ -3,9 +3,12 @@ package roles
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
+
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
 //go:embed *.md
@@ -38,4 +41,10 @@ func Load(role string) (*Template, error) {
 		return nil, err
 	}
 	return Parse(role, common, body)
+}
+
+// SandboxInstructions renders the role's shared prefix for a runner attempt.
+func (t *Template) SandboxInstructions() string {
+	return fmt.Sprintf("%s\n\n%s\n\nThe worktree is at %s. Read launch material from %s, write result files to %s, and use %s for scratch files.\n",
+		t.CommonBody, t.Body, sandbox.WorkDir, sandbox.LaunchDir, sandbox.OutDir, sandbox.TmpDir)
 }

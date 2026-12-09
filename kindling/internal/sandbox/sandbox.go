@@ -157,6 +157,8 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, e
 		"--symlink", shBin, "/bin/sh",
 		"--ro-bind", b.CA, caBundle,
 	}
+	// Deliberate duplication: runner/sandbox/sandbox.go also assembles store
+	// binds. Share the loop when both launchers can use one sandbox package.
 	closure := append(slices.Clone(b.Env.Closure), b.Harness...)
 	slices.Sort(closure)
 	for _, path := range slices.Compact(closure) {
@@ -220,6 +222,9 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, e
 	return cmd, argFile, nil
 }
 
+// Deliberate duplication: runner/sandbox/sandbox.go assembles the same
+// fixed environment. Share it when both launchers use one sandbox package.
+//
 // environ is the box's whole environment: the commit's shell plus fixed values,
 // so nothing about the host or the runner's user reaches the command.
 func (b Box) environ() []string {
@@ -255,6 +260,9 @@ func (env Env) Has(name string) bool {
 	return err == nil
 }
 
+// Deliberate duplication: runner/sandbox/sandbox.go also resolves shell
+// tools inside the closure. Share it when both launchers use one sandbox package.
+//
 // lookPath returns the first executable called name on the shell's PATH that
 // proc.CheckExecutable accepts, so it resolves through the environment's closure.
 func lookPath(env Env, name string) (string, error) {
