@@ -251,7 +251,7 @@ func TestReadIssueBoundsByCharacters(t *testing.T) {
 	}
 }
 
-// Reviews must be opt-in, and opting in must still apply admission.
+// Opting in to reviews must apply admission to both the comments and their locations.
 func TestReadIssueReviewsOnRequest(t *testing.T) {
 	line := 3
 	reviews := []github.Review{
@@ -259,11 +259,12 @@ func TestReadIssueReviewsOnRequest(t *testing.T) {
 		{User: github.User{Login: "outsider"}, State: "COMMENTED", Body: "outside review text"},
 	}
 	src := &fakeSource{
-		items:   []github.Issue{pull(5, "maintainer"), issue(6, "maintainer", "Add it")},
+		items:   []github.Issue{pull(5, "maintainer"), issue(6, "maintainer", "Add it"), pull(7, "outsider")},
 		reviews: map[int][]github.Review{5: reviews, 6: reviews},
-		reviewComments: map[int][]github.ReviewComment{5: {
-			{User: github.User{Login: "maintainer"}, Path: "a.go", Line: &line, Body: "inline review text"},
-		}},
+		reviewComments: map[int][]github.ReviewComment{
+			5: {{User: github.User{Login: "maintainer"}, Path: "a.go", Line: &line, Body: "inline review text"}},
+			7: {{User: github.User{Login: "maintainer"}, Path: "outsider-chosen.go", Line: &line, Body: "maintainer comment on outsider pull"}},
+		},
 	}
 	_, s := connect(t, src)
 
@@ -286,6 +287,12 @@ func TestReadIssueReviewsOnRequest(t *testing.T) {
 	got = call(t, s, "read_issue", map[string]any{"number": 6, "reviews": true})
 	if strings.Contains(got, "review") {
 		t.Errorf("issue has review output:\n%s", got)
+	}
+
+	got = call(t, s, "read_issue", map[string]any{"number": 7, "reviews": true})
+	if strings.Contains(got, "outsider-chosen.go") || !strings.Contains(got, "--- review comment by maintainer, ") ||
+		!strings.Contains(got, "maintainer comment on outsider pull") {
+		t.Errorf("want the maintainer's comment with a location-free header, got:\n%s", got)
 	}
 }
 

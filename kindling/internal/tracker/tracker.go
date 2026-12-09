@@ -272,7 +272,7 @@ func (s *Server) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (
 
 	s.writeComments(&b, comments, a.AllComments)
 	if i.PullRequest != nil {
-		if err := s.writeReviews(ctx, &b, a.Number, a.Reviews); err != nil {
+		if err := s.writeReviews(ctx, &b, i, a.Reviews); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -306,12 +306,12 @@ func (s *Server) writeComments(b *strings.Builder, comments []github.Comment, al
 	}
 }
 
-func (s *Server) writeReviews(ctx context.Context, b *strings.Builder, number int, show bool) error {
-	reviews, err := s.src.Reviews(ctx, number)
+func (s *Server) writeReviews(ctx context.Context, b *strings.Builder, pr github.Issue, show bool) error {
+	reviews, err := s.src.Reviews(ctx, pr.Number)
 	if err != nil {
 		return err
 	}
-	comments, err := s.src.ReviewComments(ctx, number)
+	comments, err := s.src.ReviewComments(ctx, pr.Number)
 	if err != nil {
 		return err
 	}
@@ -330,12 +330,18 @@ func (s *Server) writeReviews(ctx context.Context, b *strings.Builder, number in
 			fmt.Fprintln(b, s.visible(r.User.Login, r.Body, "review"))
 		}
 	}
+	// Review locations come from the pull request's change, so they follow
+	// the same author admission rule as the diff.
+	_, showLocations := s.render(pr.User.Login, "")
 	for _, c := range comments {
-		location := c.Path
-		if c.Line != nil {
-			location = fmt.Sprintf("%s:%d", c.Path, *c.Line)
+		var location string
+		if showLocations {
+			location = " on " + c.Path
+			if c.Line != nil {
+				location += fmt.Sprintf(":%d", *c.Line)
+			}
 		}
-		fmt.Fprintf(b, "\n--- review comment by %s on %s, %s\n%s\n", c.User.Login, location, c.CreatedAt.UTC().Format(time.RFC3339), s.visible(c.User.Login, c.Body, "review comment"))
+		fmt.Fprintf(b, "\n--- review comment by %s%s, %s\n%s\n", c.User.Login, location, c.CreatedAt.UTC().Format(time.RFC3339), s.visible(c.User.Login, c.Body, "review comment"))
 	}
 	return nil
 }
