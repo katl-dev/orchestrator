@@ -16,7 +16,7 @@ The plan usage design ([budget.md](../design/budget.md#plan-usage)) chose one so
   - `/usage` in print mode returns `usage_report.rate_limits` on the browser sign-in.
   - It makes no model request.
   - It shows Fable as a `weekly_scoped` row naming the model.
-  - The minimum CLI is 2.1.277.
+  - Claude Code 2.1.273 is the first CLI to attach `usage_report`. Claude Code 2.1.277 is the first whose rows are only the server's current reply, so 2.1.277 is the minimum that meets the design.
 - **Passed, Codex.**
   - The probe gets a non-empty answer and app-server then exits, provided stdin stays open until the answer arrives.
   - The plan reports one weekly window.
@@ -249,7 +249,9 @@ The maintainer supplied no evidence in a comment. Two things came from the maint
 - **The `session` row.** No `session` row and no five-hour window was seen, so the decoding of a `session` row has no recorded probe output on this account. A recorded `/usage` reply from an account that has a five-hour limit would supply one. Until then, conformance fixtures can be taken from the SDK's declared shape.
 - **The plan name.** This account's credential reads `subscriptionType` `max` with tier `default_claude_max_20x`. Whether that is the plan [budget.md](../design/budget.md) calls Ultra is not established. The Fable row is present either way.
 - **Whether `/usage` adds account usage.** The probe made no model request, and readings showed no change during five seconds. Readings lag usage, so this places no bound on what the probes may add later. Settling this would take many probes with no other usage on the account, followed by a settled reading. Alternatively, the vendor could state it.
-- **No model request from the Codex probe.** The reference says the method will "fetch ChatGPT rate limits", and the probe returned a reading in under a second. Nothing visible from the sandbox shows what the backend does to answer. A vendor statement would settle it, and so would a settled reading after many probes on an otherwise idle account.
+- **No model request from the Codex probe.** The reference says the method will "fetch ChatGPT rate limits", and the probe returned a reading in under a second. Nothing visible from the sandbox shows what the backend does to answer. Two questions are open here, and they need different evidence.
+  - **Whether the probe adds visible usage.** Many probes on an otherwise idle account, followed by a settled reading, would show whether probing moves the reported limit.
+  - **Whether the backend makes a model request.** A settled reading that stays flat would not answer this, because a request might not count toward the reported limit. Only a vendor statement or the backend's source would settle it.
 - **The single-attempt calibration check.** No reading pair isolates one recorded attempt. Two things would establish it. The account must have no other usage. A single attempt must cost several points: on these accounts that is $20 or more at list price. Readings would be taken before the attempt and again once the reading has stopped moving after it ends, and the change compared with that attempt's priced usage. Once #175 lands, the orchestrator's own readings and attempt records can make the same comparison over longer spans.
 - **How long readings lag usage.** The Claude run shows a lag of at least tens of seconds, and the Codex run does not measure one. Neither gives an upper bound. Settling it would take readings polled every few seconds around an isolated attempt.
 - **Other runners.** Usage on the same accounts from other runners during the Claude window was not excluded, because only this sandbox's Claude sessions are visible. The Fable row rose with only this attempt's Fable usage and is consistent with it. Concurrent Codex usage was counted only where it happened in the host's `~/.codex`.
