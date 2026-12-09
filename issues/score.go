@@ -1,6 +1,6 @@
-// Package issues ranks issues by similarity of text, walks what blocks them,
-// and finds cycles and dead ends in dependency graphs. It reads and writes
-// nothing outside memory. The caller supplies the data.
+// Package issues decides issue intake, ranks issues by similarity of text,
+// walks what blocks them, and finds cycles and dead ends in dependency graphs.
+// It reads and writes nothing outside memory. The caller supplies the data.
 package issues
 
 import (
@@ -11,25 +11,28 @@ import (
 	"strings"
 )
 
-// MatchFloor is the lowest score worth reporting, and StrongFloor the score
-// from which two issues are taken to be about the same thing. Both were tuned
-// on katl's issues.
+// MatchFloor and StrongFloor are the defaults for Config's floors. MatchFloor
+// is the lowest score worth reporting, and StrongFloor the score from which
+// two issues are taken to be about the same thing. Both were tuned on katl's issues.
 const (
 	MatchFloor  = 0.20
 	StrongFloor = 0.40
 )
 
 type Text struct {
-	Title, Body string
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type Match struct {
-	Number    int
-	Score     float64
-	Identical bool
+	Number    int     `json:"number"`
+	Score     float64 `json:"score"`
+	Identical bool    `json:"identical"`
 }
 
-func (m Match) Strong() bool { return m.Identical || m.Score >= StrongFloor }
+func (m Match) Strong() bool { return m.strongAt(StrongFloor) }
+
+func (m Match) strongAt(floor float64) bool { return m.Identical || m.Score >= floor }
 
 type document struct {
 	text   Text

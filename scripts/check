@@ -25,6 +25,11 @@ go vet ./...
 golangci-lint run ./...
 go test -race ./...
 
+go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
+"$generated/seter" issue decide --target cmd/seter/testdata/target.toml \
+  --corpus issues/testdata/intake.json --draft cmd/seter/testdata/draft.json \
+  --decisions cmd/seter/testdata/decisions.json | jq -e '.file == true'
+
 # Keep Helm's writable state in temporary storage for the closed check.
 export HELM_CACHE_HOME="$generated/helm/cache"
 export HELM_CONFIG_HOME="$generated/helm/config"
