@@ -178,7 +178,7 @@ Status: proposal
 
 **Usage counts once it is in the store.** A usage snapshot is recorded on its attempt when it arrives, and the one with the highest sequence is kept whole. The sync answer names, for every attempt the runner reports, the sequence the store holds, and while that is below the runner's latest the runner sends its latest again. An expired attempt keeps the usage it holds. The per-PR cap, each pool's pacing and the measures read the store's attempts and nothing else.
 
-**What the limits read.** An item's spend is the spend of the attempts charged to it since its latest reset, each at its share, against the lane's cap for its risk class. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the attempts that ended after it.
+**What the limits read.** An item's spend is the spend of the attempts charged to it since its latest reset, each at its share, against the lane's cap for its risk class. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
 
 ### Phase
 
