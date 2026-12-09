@@ -1694,13 +1694,21 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			d.showLedger(n)
 			return
 		}
-		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome}
+		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome, Expected: expected}
 		d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
 	}); err != nil {
 		return err
 	}
 	if !a.Unchanged {
 		if err := s.ws.push(ctx, work, branchName(n), expected, a.Head); err != nil {
+			// Repeating this write only overwrites the pending push's error field.
+			if storeErr := s.store.edit(n, func(d *issueDocument) {
+				if d.Push != nil {
+					d.Push.Error = truncateBytes(err.Error(), 2000)
+				}
+			}); storeErr != nil {
+				s.log.Error("record push error", "issue", n, "err", storeErr)
+			}
 			return err
 		}
 		if err := s.settlePush(n, true); err != nil {
@@ -1719,14 +1727,17 @@ func (s *Kindling) settlePush(n int, landed bool) error {
 		if landed {
 			d.Ledger.Attempts[p.Attempt].Outcome = p.Outcome
 		} else {
+			a := &d.Ledger.Attempts[p.Attempt]
+			diagnostic := p.Error
+			if diagnostic == "" {
+				diagnostic = "no push error was recorded"
+			}
+			a.Outcome = outcomePushFailed
+			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, branchName(n), p.Expected, diagnostic)
 			for i := p.Start; i < p.End; i++ {
-				a := &d.Ledger.Attempts[i]
-				switch {
-				case i == p.Attempt:
-					a.Outcome, a.Detail = outcomeFailed, "attempted head was not observed on the branch or pull request"
-				case a.rewrote():
-					// Intermediate heads in a missed push never became rewrite edges.
-					a.Head = ""
+				if i != p.Attempt {
+					// No other row in this batch records a delivered head.
+					d.Ledger.Attempts[i].Head = ""
 				}
 			}
 		}

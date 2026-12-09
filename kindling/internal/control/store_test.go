@@ -553,7 +553,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	docs := []issueDocument{
 		{
-			Push:              &pendingPush{Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone},
+			Push:              &pendingPush{Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone, Expected: "old", Error: "remote rejected"},
 			Ledger:            Ledger{Attempts: []Attempt{{Outcome: outcomePlanned, Started: start}, attempt}, Writers: map[string]string{"old": "one/a/low"}},
 			LedgerDisplay:     &ledgerDisplay,
 			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},

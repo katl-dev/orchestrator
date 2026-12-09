@@ -149,6 +149,7 @@ const (
 	outcomeMet           = "met"            // planner or implementer: Done-when met, evidence checked
 	outcomeMetUnchecked  = "met_unchecked"  // planner or implementer: Done-when met, evidence unchecked
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
+	outcomePushFailed    = "push_failed"    // the runner's push of a checked head did not land
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
 	outcomeGroomed       = "groomed"        // not an attempt: kindling filed a spike's follow-ups and moved its dependants
 	outcomeStopped       = "stopped"        // the operator cancelled it, or the role returned a need
@@ -287,13 +288,14 @@ type Statement struct {
 }
 
 const (
-	causeNeed    = "need"
-	causeStopped = "stopped"
-	causeTriage  = "triage"
-	causeHarness = "harness"
-	causeBudget  = "budget"
-	causeRebuild = "rebuild"
-	causeManual  = "manual"
+	causeNeed     = "need"
+	causeStopped  = "stopped"
+	causeTriage   = "triage"
+	causeHarness  = "harness"
+	causeDelivery = "delivery"
+	causeBudget   = "budget"
+	causeRebuild  = "rebuild"
+	causeManual   = "manual"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
 	// causeDrafts: the drafts of a merged design cannot be filed.
@@ -599,6 +601,25 @@ func (l Ledger) trailingHarnessFailures() int {
 			break
 		}
 		n++
+	}
+	return n
+}
+
+// trailingPushFailures counts missed pushes in the current ledger since the
+// last delivered head.
+func (l Ledger) trailingPushFailures() int {
+	cur := l.current()
+	n := 0
+	for i := len(cur) - 1; i >= 0; i-- {
+		a := cur[i]
+		switch a.Outcome {
+		case outcomePushFailed:
+			n++
+		case outcomeDone, outcomeRebased:
+			if a.Head != "" && !a.Unchanged {
+				return n
+			}
+		}
 	}
 	return n
 }
