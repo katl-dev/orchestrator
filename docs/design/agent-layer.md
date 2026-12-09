@@ -168,7 +168,9 @@ The conformance suite gains recorded probe outputs. They must reject an adapter 
 
 Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
 
-The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. `cache_write` is the rate for writes at standard retention and `cache_write_long` for an extended one. A model that states `cache_write` and omits `cache_write_long`, referenced by a role or not, is a start-up error.
+The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. `cache_write` is the rate for writes at standard retention and `cache_write_long` for an extended one. A model that states `cache_write` and omits `cache_write_long`, referenced by a role or not, is a start-up error. The `prices` table is the only place a rate is stated ([budget.md](budget.md#prices)).
+
+Proposed: the `pools` table declares each harness account the Budget controller paces, with its harness and its limits, and the loader validates it with the profiles: a harness that a profile names and no pool names, or that two pools name, is a start-up error ([budget.md](budget.md#what-a-pool-is)).
 
 ```toml
 [models]

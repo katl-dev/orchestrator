@@ -2,19 +2,17 @@
 
 Status: draft · Part of [seter](../north-star.md)
 
-The binding limit for an account is its plan allowance, shared by every runner signed in to it. Today that is one Claude account on the Ultra plan, whose weekly allowance has a separate limit for Fable. So the Budget controller is global and paces the week, not the hour.
-
-Each harness account is its own pool with its own allowance and reset, and the controller paces each pool separately. The sections below describe the Claude pool, which is the only one measured so far.
+The binding limit for an account is its plan allowance, shared by every runner signed in to it. Each harness account is a **pool** with its own limits and resets ([Pools](#pools)): one Claude account on the Ultra plan, whose weekly allowance has a separate limit for Fable, and one ChatGPT Pro account for Codex. So the Budget controller is global and paces each pool's week, not the hour.
 
 **Inputs.** Usage from every Attempt result (input, output, cache reads, cache writes by retention, model; [Cache writes by retention](#cache-writes-by-retention) defines the split), priced at list as a proxy, and the plan usage a harness reports to runners where it is available ([Plan usage](#plan-usage)). Each attempt's usage is recorded on its attempt in the store and priced at the rates in force at its grant, and the controller sums it from there ([control-plane.md](control-plane.md#limits-and-spend)). Anthropic does not publish how plan usage weights models or caching, so the controller calibrates the proxy against the real bars: from each plan usage reading where a harness gives one, and by a weekly manual reading where none does.
 
-**Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
+**Pacing.** Target: each paced limit of each pool, the whole account's and any separate model limit inside it, reaches about 90% at its reset ([Pace and headroom](#pace-and-headroom)). When limits run ahead, the controller steps down in this order, which [Step-down across pools](#step-down-across-pools) applies across pools:
 
-1. Proposed: move a role to the next profile in its list that draws on a pool with headroom ([roles.md](roles.md#profiles)). A role with the family preference steps first to a profile of another family with headroom. If none has headroom, it steps to a profile of the author's family with headroom. If no entry has headroom, the role waits ([roles.md](roles.md#reading-a-list)).
+1. Proposed: move a role to the next profile in its list whose pool is on pace for that profile's model ([roles.md](roles.md#profiles)). A role with the family preference steps first to a profile of another family that is on pace. If none is, it steps to a profile of the author's family that is on pace, and failing that to the first entry that is ahead but not spent. If every entry is spent, the role waits ([roles.md](roles.md#reading-a-list)).
 2. Lower lane concurrency.
 3. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
 4. Hold new unplanned work; finish work already in flight.
-5. Hold all new work until the pool resets; work in flight finishes. Waiting costs nothing, and nobody is asked: a pool's allowance is a limit the maintainer set, raised in configuration ([releases.md](releases.md#bounds)).
+5. Hold all new work on a spent pool until its limit resets; work in flight finishes. A role with an entry on another pool that is not spent moves there by step 1, so the fleet stops only when every pool its roles reach is spent. Waiting costs nothing, and nobody is asked: a pool's limits are what the vendor sets and the maintainer configures ([releases.md](releases.md#bounds)).
 
 **Per-PR caps.** Each WorkItem has a spend cap set by its lane and risk class. A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
 
@@ -28,6 +26,100 @@ Each harness account is its own pool with its own allowance and reset, and the c
 
 **Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead, the part that is not useful work: startup tokens, reload tokens and failed attempts, each as a share of spend. These replace the hand-built cost reports. [Measures](#measures) defines how the first three and the overhead shares are computed and who reports their inputs.
 
+## Pools
+
+Status: proposal
+
+### Requirement
+
+Pacing was first written for one Claude account. With profiles on two harnesses, the controller must know which allowance each attempt draws on, how close each allowance is to its limit and when it resets, what each model's tokens cost, and where a role goes when the allowance it would draw on is used up. Four constraints apply:
+
+- **Harness-neutral controllers.** The controller reads pools, limits and profiles, never a harness name. What ties a pool to a harness, and the vendor's labels for its limits, is configuration beside the profiles, which already name harnesses ([agent-layer.md](agent-layer.md#configuration)).
+- **One owner per fact.** A model's price is stated once, and a limit's window and reset once.
+- **Every attempt is paced.** No profile can run on an allowance no limit counts.
+- **One maintainer.** Each harness has one account: a runner holds one sign-in per harness ([runner.md](runner.md#the-model-credential)), so which account an attempt drew on follows from its profile's harness.
+
+katl's development workflow puts no further demand on pools. Its image builds, VM tests on both kernel flavours, journeys and release tooling are commands of the target ([target-repository.md](target-repository.md)) that spend no model tokens, so a round that waits on them spends nothing from any pool, and the snapshot step is counted in dollars for that reason ([The snapshot step](#reporting-contract)). The model work around them, the journey runner and judge, the risky-change reviewer that reviews katl's boot, disk and update code, and the asks that replace katl's Coordinator, draws on pools through role profiles like any other attempt. katl's `dev/agents/policy.toml` sets one model and effort per tier and has no allowance in it; its tiers become the profile lists of [roles.md](roles.md#profiles), whose later entries are where pacing steps down to.
+
+### What a pool is
+
+A **pool** is one harness account: the allowance its sign-in draws on, shared by every runner and every attempt that uses that sign-in. It is configured in the agent configuration with the models, prices and profiles ([agent/roles.toml](../../agent/roles.toml)), and the agent layer's loader validates it with them.
+
+| Field | Meaning |
+| --- | --- |
+| Name | The pool's key, such as `claude`. The controller and the budget read endpoint name a pool only by it |
+| Harness | The harness whose sign-in this is. Every profile of that harness draws on this pool, and only those |
+| Limits | One or more, each paced on its own |
+| Limit: window | `session`, `weekly` or `other`, the window kinds of a [reading](#the-reading) |
+| Limit: scope | Empty for a limit on the whole account; otherwise the vendor's label that a reading's row carries for it, matched as written |
+| Limit: models | For a scoped limit, the model IDs whose usage it counts. Empty for a whole-account limit, which counts every model of the pool |
+| Limit: length and anchor | The window's length and one past reset time, from which the controller derives the reset when no reading gives one |
+| Limit: target | Percent of the window to reach at the reset, 90 by default |
+| Limit: paced | Whether the limit is paced across its window, or only held below its target. A five-hour session window is not paced: an hour's burst is normal, and pacing it would step down on every busy afternoon |
+| Limit: dollars | Optional. The list-price dollars that make up the whole window, for a pool whose vendor gives no bars. It fixes the calibration at 100 ÷ dollars percent per dollar |
+| Off | Set by the maintainer when the vendor withdraws the allowance or its terms rule out the fleet's use ([Plan terms](#plan-terms)). Every limit of the pool is spent, and the pool stays configured so its attempts in flight are still counted |
+
+```toml
+[pools.claude]
+harness = "claude"
+limits = [
+  { window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" },
+  { window = "weekly", scope = "Fable", models = ["claude-fable-5-2"], length = "168h", anchor = "2026-12-03T08:00:00Z" },
+  { window = "session", length = "5h", anchor = "2026-12-09T06:00:00Z", paced = false },
+]
+
+[pools.codex]
+harness = "codex"
+limits = [
+  { window = "weekly", length = "168h", anchor = "2026-12-05T00:00:00Z" },
+  { window = "session", length = "5h", anchor = "2026-12-09T04:00:00Z", paced = false },
+]
+```
+
+**Validation at start.** A harness that a role's profile names and no pool names is a start-up error, so no attempt runs unpaced. Two pools on one harness are a start-up error, because a runner signs in once per harness and could not tell which pool an attempt drew on. A scoped limit with no models, or whose models are not in the `models` table, is a start-up error; so is a pool with no whole-account limit, because a model outside every scoped limit would then be counted by none.
+
+**Which limits an attempt counts against.** An attempt's pool is the pool of its profile's harness. Its spend counts against every whole-account limit of that pool, and against a scoped limit only for the tokens of the models that limit lists. A pool's usage in a window is therefore the sum over the attempts that ended in it, and a scoped limit's is the same sum restricted to its models.
+
+**Resets.** A limit's reset is the `resets at` of the newest reading's matching row. Without one it is the next anchor plus a whole number of lengths, so a pool whose harness lacks plan usage still has a reset to pace towards. A vendor that moves a reset shows it in the next reading, and the configured anchor is only the fallback; a pool paced on the fallback reports it on the budget read endpoint, so a wrong anchor is seen and corrected in configuration.
+
+### Prices
+
+The `prices` table of the agent configuration ([agent-layer.md](agent-layer.md#configuration)) is the one price table, and the maintainer owns it: a price changes by a change to that file, reviewed like any other configuration. The control plane copies a model's rates onto an attempt at its grant ([control-plane.md](control-plane.md#limits-and-spend)), the runner prices usage for the snapshot step and its spend caps from the same table, and nothing else holds a rate. Pools hold no prices: a price belongs to a model, and one model can be reached through more than one harness.
+
+Each rate is a list price in dollars per million tokens, the vendor's API price for the model, or its published conversion where the vendor rates the model in credits, as Codex does. For a subscription pool that price is a proxy, which pacing calibrates against the vendor's bars ([Pacing from a reading](#pacing-from-a-reading)); the measures report it as dollars at list ([Measures](#measures)). A model with no rate is inexact as `unpriced`, never free ([Records](#records)).
+
+### Pace and headroom
+
+For each limit, the controller computes **used**, the percent of its window used ([Pacing from a reading](#pacing-from-a-reading)), and the **pace line**, the limit's target times the share of the window elapsed. A paced limit's **lead** is used less the pace line. Each limit is in one of three states:
+
+| State | Paced limit | Limit that is not paced |
+| --- | --- | --- |
+| On pace | Lead at or below the margin | Used below its target |
+| Ahead | Lead above the margin, used below the target | Never |
+| Spent | Used at or above the target, or the pool is off | Used at or above the target, or the pool is off |
+
+The margin is 5 percentage points by default, so a morning's burst early in a week does not move work off its pool. A pool's state **for a model** is the worst state among the limits that count that model, and a profile is on pace, ahead or spent as its pool is for its model. Fable's own weekly limit can therefore be spent while the rest of the Claude pool is on pace: the designer steps from `claude/fable/medium` to `claude/opus/high` in the same pool, and every role that does not use Fable is untouched.
+
+A pool with no reading and no calibration has no used figure, so it is on pace until it has one; the budget read endpoint shows it as uncalibrated. A limit configured with `dollars` is calibrated from the start.
+
+### Step-down across pools
+
+Step 1 is taken per dispatch, and it is the only step that moves work between pools. When the controller grants an attempt, the role reads its list as [roles.md](roles.md#reading-a-list) says: from the entry escalation has reached onward, it takes the first entry on pace, then the first ahead, and waits when every entry is spent. Once granted, an attempt keeps its profile to the end, as the caching rules require, and so does a session it resumes: a later attempt that would resume a session on a pool that is now ahead starts fresh on the new profile instead, with the hand-back as its context ([delivery.md](delivery.md#handing-over)).
+
+Steps 2 to 4 are levels of the whole fleet, because lane concurrency and the holds apply to all work. They are taken only when step 1 has nowhere to go: when no pool is on pace for the models its roles use. A pool's lead is the largest lead among its paced limits, and the level follows the smallest pool lead, so the pool with the most room left decides how hard the fleet slows. A lead over the margin takes step 2, over twice the margin step 3, and over three times the margin step 4. A pool that returns to pace lowers the level on the next pass. Step 5 is per pool: a spent pool takes no new attempt until the limit that is spent resets, and the fleet holds all new work only when every pool is spent for every model its roles' lists name.
+
+The order puts moving work before slowing it because a pool that is on pace is capacity already paid for, and the measures show what each profile costs per merged PR, so a step to the other harness that proves dearer or weaker is seen and the lists reordered ([roles.md](roles.md#where-codex-comes-first)). The fallbacks beyond the subscriptions, plan top-ups, the monthly API credit and API keys, are not pools of this design: whether seter may draw on each, and where it falls in this order, is decided in [#354](https://github.com/katl-dev/orchestrator/issues/354). A pool of one of them would be configured like any other, with `dollars` limits where it has no bars.
+
+### Alternatives
+
+| Considered | Outcome |
+| --- | --- |
+| A pool per model, with no account in it | Rejected. The account's allowance is shared by every model of the harness, and a model limit such as Fable's sits inside it, so a pool per model would count the shared allowance once per model |
+| A pool named on each profile, allowing several accounts per harness | Rejected for now. A runner holds one sign-in per harness, so it could not choose the account an attempt draws on without a credential per pool, and one maintainer has one account per harness. Adding it later is a field on the profile and a credential per pool on the runner |
+| Prices on the pool, as dollars per percent of the bar | Rejected. The calibration already gives that figure from readings, per limit, and a price on the pool would be a second owner of what a model costs |
+| Step down by lowering concurrency first and moving harness only at the end | Rejected. It leaves a paid allowance unused while slowing the fleet, and the step to another pool costs nothing that the measures do not show |
+| One fleet level from the pool furthest ahead | Rejected. It would slow every role because one pool is ahead, even when step 1 has already moved the work that pool was carrying |
+
 ## Plan terms
 
 Read on 2026-12-09. The vendors' passages, quoted with their sources, are in [the spike report](../spikes/2-harness-plan-terms-headless-fleet.md).
@@ -39,8 +131,8 @@ Read on 2026-12-09. The vendors' passages, quoted with their sources, are in [th
 
 Neither vendor has confirmed coverage in writing. A subscription pool's allowance is therefore capacity the vendor can reduce or withdraw, as the plan usage bars already treat it, and never a number the cost case relies on.
 
-- **Reduced allowance.** A pool whose allowance is reduced is paced like any other. Its headroom is measured against the allowance that remains, so it keeps running the work that fits.
-- **Exhausted or withdrawn allowance.** A pool whose allowance is exhausted, or whose subscription use is withdrawn or ruled out by the terms, has no headroom. Work steps to another pool as in step 1 of [Pacing](#budget-and-caching).
+- **Reduced allowance.** A pool whose allowance is reduced is paced like any other. Its pace is measured against the allowance that remains, because the bars a reading gives are shares of that allowance, so it keeps running the work that fits.
+- **Exhausted or withdrawn allowance.** A pool whose allowance is exhausted, or whose subscription use is withdrawn or ruled out by the terms, is spent: by its readings when exhausted, and by the maintainer turning the pool off when withdrawn or ruled out ([What a pool is](#what-a-pool-is)). Work steps to another pool as in step 1 of [Pacing](#budget-and-caching).
 
 The fallbacks fall into two groups, and each vendor documents them as follows.
 
@@ -103,13 +195,13 @@ Some facts apply to both chosen sources. A window is identified by what it is, n
 
 A probe that fails, or whose output decodes to no rows, yields no reading. Nothing is estimated in its place.
 
-**In configuration.** Each pool lists the limits it paces, each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
+**In configuration.** Each pool lists the limits it paces ([What a pool is](#what-a-pool-is)), each as a window with an optional scope, and the scope is matched as written against the reading's label. A configured limit that no reading row matches is reported on the budget read endpoint, so a vendor that renames a row shows as a missing limit and not as headroom. The label is the vendor's text, and it lives in configuration beside the profiles that already name harnesses, never in a controller.
 
 **Who reads, and when.** The Budget controller wants a reading of each pool at most 30 minutes old, and one at start. When the newest is older, it names the pool in the sync answer to one runner whose adapters include the pool's harness. That runner runs the probe outside its attempt slots and uploads the reading keyed by pool and observation time. The store keeps the newest reading per pool, so a repeated or late upload changes nothing. Readings live in the store, and the controller asks for one at start, so a restore that lost the newest reading is corrected at once. 30 minutes is a starting value. Each Codex read reaches the vendor's backend, and half an hour is small beside a weekly window.
 
 ### Pacing from a reading
 
-For each configured limit, used now is the reading's figure plus the spend of the attempts that ended after the reading, converted at that limit's calibration. The **calibration** of a limit is percent of the window per list-price dollar, taken from two consecutive readings in the same window: the change in used over the spend of the attempts that ended between them. A pair that straddles a reset, a change of `resets at`, or a pair with too little spend between them to divide by, leaves the calibration as it was. The controller keeps the last calibration per limit in the store, as it already does for the manual one.
+For each configured limit, used now is the reading's figure plus the spend of the attempts that ended after the reading, converted at that limit's calibration. The spend a limit reads is the spend it counts: for a scoped limit, only the tokens of its models ([What a pool is](#what-a-pool-is)). The **calibration** of a limit is percent of the window per list-price dollar, taken from two consecutive readings in the same window: the change in used over the spend of the attempts that ended between them. A pair that straddles a reset, a change of `resets at`, or a pair with too little spend between them to divide by, leaves the calibration as it was. The controller keeps the last calibration per limit in the store, as it already does for the manual one.
 
 This replaces the weekly manual calibration for a pool whose harness has the capability. The manual calibration remains the fallback for a pool whose harness lacks it, and for any pool whose newest reading is older than four hours or whose limit has no matching row. Then the controller uses the last calibration with the store's sums alone, as today's design does. A reading below the one before it in the same window is accepted, because the vendor's figure is the one that binds.
 
