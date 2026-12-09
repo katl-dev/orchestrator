@@ -158,7 +158,7 @@ func TestNeutralise(t *testing.T) {
 }
 
 func TestRounds(t *testing.T) {
-	done := json.RawMessage(`{"status":"done","summary":"s","commit_subject":"c","commit_body":"b","question":""}`)
+	done := json.RawMessage(`{"status":"done","summary":"s","commit_subject":"c","commit_body":"b","need":{}}`)
 	type call struct{ brief, resume string }
 
 	// script returns an attempt func that records its calls and a check func
@@ -239,13 +239,13 @@ func TestRounds(t *testing.T) {
 		}
 	})
 
-	t.Run("a question stops before the checks", func(t *testing.T) {
+	t.Run("a prerequisite stops before the checks", func(t *testing.T) {
 		attempt := func(*Attempt, agentTurn) (agentRun, error) {
-			return agentRun{result: json.RawMessage(`{"status":"blocked","question":"A or B?"}`)}, nil
+			return agentRun{result: json.RawMessage(`{"status":"stopped","need":{"kind":"prerequisite","summary":"A or B?","what":"A or B?","why":"This attempt cannot provide it."}}`)}, nil
 		}
 		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
 		res, err := rounds{max: 3, attempt: attempt, check: check}.run(Attempt{}, "brief", "")
-		if err != nil || res.record.Outcome != outcomeBlocked || res.record.Detail != "A or B?" {
+		if err != nil || res.record.Outcome != outcomeStopped || res.record.Detail != "A or B?" {
 			t.Errorf("res = %+v, err = %v", res, err)
 		}
 	})
@@ -277,5 +277,193 @@ func TestRenderStripsMarkersAfterAdmission(t *testing.T) {
 	}
 	if got, ok := s.render("outsider", "text "+marker); ok {
 		t.Errorf("render(outsider) = %q, admitted", got)
+	}
+}
+
+func TestLegacyBlockedAttemptReadsAsPrerequisite(t *testing.T) {
+	var a Attempt
+	if err := json.Unmarshal([]byte("{\"outcome\":\"blocked\",\"detail\":\"q\"}"), &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Outcome != outcomeStopped || a.Need == nil || a.Need.Kind != needPrerequisite || a.Need.What != "q" {
+		t.Errorf("attempt = %+v, need = %+v", a, a.Need)
+	}
+}
+
+func environmentNeed() Need {
+	return Need{
+		Kind: needEnvironment, Summary: "Two commands are missing",
+		What: "Added them to the shell declaration.", Why: "The turn needs the shell reloaded.",
+		Tools: []string{"bash", "kindling-test-tool"},
+	}
+}
+
+// Reloads must precede all validation and checks and use the same session
+// without spending rounds.
+func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
+	const report = "bash: provided\nkindling-test-tool: not on PATH"
+	for _, exhaust := range []bool{false, true} {
+		name := "continues to check"
+		if exhaust {
+			name = "exhausts reloads"
+		}
+		t.Run(name, func(t *testing.T) {
+			var turns, reloads, checks, validations int
+			need := environmentNeed()
+			r := rounds{
+				max: 1, role: config.RoleImplementer, reloads: 2, canResume: true,
+				attempt: func(_ *Attempt, turn agentTurn) (agentRun, error) {
+					turns++
+					if turns > 1 && (turn.resume != "s1" || !strings.Contains(turn.text, report)) {
+						t.Fatalf("turn %d did not resume with the reload report: %+v", turns, turn)
+					}
+					if turns > 3 {
+						t.Fatal("continued after using both reloads")
+					}
+					result := implementerResult{Status: outcomeStopped, Need: need}
+					if turns == 2 && !exhaust {
+						result = implementerResult{Status: outcomeDone}
+					}
+					return agentRun{session: "s1", result: json.RawMessage(mustJSON(result))}, nil
+				},
+				reload: func(tools []string) (string, error) {
+					reloads++
+					if !slices.Equal(tools, need.Tools) || turns != reloads {
+						t.Fatalf("reload %d at turn %d for %v", reloads, turns, tools)
+					}
+					return report, nil
+				},
+				validate: func(implementerResult) (string, error) {
+					validations++
+					if exhaust || turns != 2 {
+						t.Fatal("validated drafts after an environment stop")
+					}
+					return "", nil
+				},
+				check: func() (bool, string, error) {
+					checks++
+					if exhaust || turns != 2 {
+						t.Fatal("checked after an environment stop")
+					}
+					return true, "", nil
+				},
+			}
+			res, err := r.run(Attempt{}, "brief", "")
+			if err != nil || res.record.Rounds != 1 {
+				t.Fatalf("attempt = %+v, err = %v", res.record, err)
+			}
+			if exhaust {
+				n := res.record.Need
+				if reloads != 2 || checks != 0 || validations != 0 || turns != 3 ||
+					res.record.Outcome != outcomeStopped || n == nil || n.Kind != needPrerequisite ||
+					!strings.Contains(n.What, "bash, kindling-test-tool") || !strings.Contains(n.What, report) {
+					t.Errorf("exhaustion result = %+v, need = %+v, turns = %d, reloads = %d", res.record, n, turns, reloads)
+				}
+			} else if res.record.Outcome != outcomeDone || checks != 1 || validations != 1 || reloads != 1 {
+				t.Errorf("attempt = %+v, checks = %d, validations = %d, reloads = %d", res.record, checks, validations, reloads)
+			}
+		})
+	}
+}
+
+// The model gets one chance to correct a need, with the refusal and context.
+func TestInvalidNeedGetsOneRepair(t *testing.T) {
+	turns := 0
+	r := rounds{
+		max: 1, role: config.RoleImplementer, canResume: true,
+		attempt: func(_ *Attempt, turn agentTurn) (agentRun, error) {
+			turns++
+			if turns > 2 {
+				t.Fatal("a second invalid need got another repair")
+			}
+			if turns == 2 && (turn.resume != "s1" || !strings.Contains(turn.text, "at least one tool")) {
+				t.Fatalf("repair turn = %+v", turn)
+			}
+			n := environmentNeed()
+			n.Tools = nil
+			return agentRun{session: "s1", result: json.RawMessage(mustJSON(implementerResult{Status: outcomeStopped, Need: n}))}, nil
+		},
+	}
+	res, err := r.run(Attempt{}, "brief", "")
+	if err != nil || turns != 2 || res.record.Rounds != 1 || res.record.Outcome != outcomeFailed ||
+		!strings.Contains(res.record.Detail, "need refused") {
+		t.Errorf("attempt = %+v, err = %v, turns = %d", res.record, err, turns)
+	}
+}
+
+// A handover explains the failing check without changing the attempt outcome.
+// With no session, kindling still supplies the report to the next author.
+func TestChecksFailedCarriesHandover(t *testing.T) {
+	for _, session := range []string{"s1", ""} {
+		t.Run("session="+session, func(t *testing.T) {
+			n := Need{Kind: needHandover, Summary: "checks failed", What: "Tried a fix", Why: "The failure remained", State: "check fails", Suggest: "retry"}
+			calls := 0
+			r := rounds{
+				max: 1, canResume: true,
+				attempt: func(rec *Attempt, _ agentTurn) (agentRun, error) {
+					rec.Session = session
+					return agentRun{session: session, result: json.RawMessage(mustJSON(implementerResult{Status: outcomeDone}))}, nil
+				},
+				check: func() (bool, string, error) { return false, "last failure", nil },
+				handover: func(got string) (Need, bool) {
+					calls++
+					if session == "" || got != session {
+						t.Fatalf("handover resumed %q, want %q", got, session)
+					}
+					return n, true
+				},
+			}
+			res, err := r.run(Attempt{}, "brief", "")
+			if err != nil || res.record.Outcome != outcomeChecksFailed || res.record.Need == nil {
+				t.Fatalf("attempt = %+v, err = %v", res.record, err)
+			}
+			got := res.record.Need
+			if session == "" {
+				if calls != 0 || !got.Built || got.Kind != needHandover || got.State != "last failure" || got.Suggest != "retry" {
+					t.Errorf("built handover = %+v, turns = %d", got, calls)
+				}
+			} else if calls != 1 || !reflect.DeepEqual(*got, n) {
+				t.Errorf("agent handover = %+v, turns = %d", got, calls)
+			}
+		})
+	}
+}
+
+func TestNeedValidation(t *testing.T) {
+	tests := []struct {
+		name, role string
+		change     func(*Need)
+	}{
+		{"empty summary", config.RoleImplementer, func(n *Need) { n.Summary = "" }},
+		{"long summary", config.RoleImplementer, func(n *Need) { n.Summary = strings.Repeat("é", 121) }},
+		{"multiline summary", config.RoleImplementer, func(n *Need) { n.Summary = "one\ntwo" }},
+		{"empty what", config.RoleImplementer, func(n *Need) { n.What = "" }},
+		{"long what", config.RoleImplementer, func(n *Need) { n.What = strings.Repeat("w", 4001) }},
+		{"empty why", config.RoleImplementer, func(n *Need) { n.Why = "" }},
+		{"long why", config.RoleImplementer, func(n *Need) { n.Why = strings.Repeat("w", 4001) }},
+		{"no tools", config.RoleImplementer, func(n *Need) { n.Tools = nil }},
+		{"option as tool", config.RoleImplementer, func(n *Need) { n.Tools = []string{"-rf"} }},
+		{"spaces in tool", config.RoleImplementer, func(n *Need) { n.Tools = []string{"a b"} }},
+		{"resolver environment", config.RoleResolver, func(*Need) {}},
+		{"planner handover", config.RolePlanner, func(n *Need) { n.Kind, n.State, n.Suggest = needHandover, "test fails", "retry" }},
+		{"handover without state", config.RoleImplementer, func(n *Need) { n.Kind, n.Suggest = needHandover, "retry" }},
+		{"handover without suggestion", config.RoleDesigner, func(n *Need) { n.Kind, n.State = needHandover, "test fails" }},
+		{"unknown category", config.RoleFixer, func(n *Need) { n.Kind, n.Category, n.Do = needMaintainer, "other", "act" }},
+		{"empty maintainer steps", config.RoleFixer, func(n *Need) { n.Kind, n.Category = needMaintainer, "access" }},
+		{"unknown kind", config.RoleImplementer, func(n *Need) { n.Kind = "other" }},
+	}
+	valid := environmentNeed()
+	valid.Summary = strings.Repeat("é", 120)
+	if problems := validateNeed(config.RoleImplementer, valid); len(problems) != 0 {
+		t.Fatalf("valid environment need refused: %v", problems)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := environmentNeed()
+			tc.change(&n)
+			if problems := validateNeed(tc.role, n); len(problems) == 0 {
+				t.Errorf("accepted an invalid need: %+v", n)
+			}
+		})
 	}
 }

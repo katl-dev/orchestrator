@@ -60,7 +60,7 @@ Kindling saves the closure assessment and its attempt entry together before publ
 
 The key in the body of an issue kindling filed from a draft stays, because filing happens on GitHub and that key is what stops a repeat from filing a draft twice, whatever the store holds. That key is a second source the maintainer can edit: deleting it by hand lets a later pass of the same batch file the draft again, which is the maintainer's to notice, as any duplicate is.
 
-Some of kindling's state lives on the machine outside `store/` and is not part of the store. Each issue's worktree, with the `handback.md` a failed attempt leaves for the next, is disposable: losing it costs the next attempt context, not work. Each harness keeps its sessions under `<state_dir>/harness/<name>`, and an attempt resumes a session only when the role's last attempt ended done. A resume whose session files are gone fails as a harness failure, and the attempt after it starts a new session. The tracker's corpus and the status of each issue are held in memory and rebuilt from GitHub and the store on start.
+Some of kindling's state lives on the machine outside `store/` and is not part of the store. Each issue's worktree is disposable. The mirror holds a kept ref for unfinished work, while `last-check.md` in the issue directory holds the last failing check report. The ledger holds handovers. Each harness keeps its sessions under `<state_dir>/harness/<name>`, and an attempt resumes a session only when the role's last attempt ended done. A resume whose session files are gone fails as a harness failure, and the attempt after it starts a new session. The tracker's corpus and the status of each issue are held in memory and rebuilt from GitHub and the store on start.
 
 ## Writes and repeats
 

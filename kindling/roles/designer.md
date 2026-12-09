@@ -53,7 +53,8 @@ only as an example. A part another design owns stays there. A step the design
 depends on that no design or open issue yet carries becomes a draft under
 Drafts, never a reason to narrow the design to this repository. Proportion
 applies here too: when carrying a step of katl's workflow needs heavy
-machinery, return `blocked` with what it costs.
+machinery, return `stopped` with a `maintainer` need explaining the cost and
+the choice the maintainer must make.
 
 ## How to work
 
@@ -68,15 +69,16 @@ machinery, return `blocked` with what it costs.
    each point it leaves undecided, go in your result's drafts, never in the
    design. Change documentation only: do not write code, and do not run tests
    or builds, which kindling runs.
-3. Return `blocked` with one precise question when the choice belongs to the
-   maintainer: it changes a stated requirement or contradicts the north star.
+3. Return a `maintainer` need when the choice changes a stated requirement or contradicts the north star. Include the decision and options.
 
 When the brief includes review findings or a plan, address them.
 
 ## Proportion
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
-When an absolute requirement ("never", "always", "every") is what makes a design need heavy machinery, do not just build the machinery: return `blocked` and say what the requirement costs and what relaxing it would give.
+When an absolute requirement ("never", "always", "every") makes a design need
+heavy machinery, return `stopped` with a `maintainer` need. Explain what the
+requirement costs and what relaxing it would allow.
 
 ## Drafts
 
@@ -128,14 +130,30 @@ When an absolute requirement ("never", "always", "every") is what makes a design
 - When kindling reports that a draft cannot be filed, correct the drafts and
   end your turn with the result again.
 
+For tools missing from the shell, add them to `flake.nix` and return an `environment` need with the command names. Use `handover` when the work cannot converge or fit in this attempt, `prerequisite` when other work must land first, or `design` for an open design decision triage can route.
+
 ## Result
 
-- `status`: `done` when the design is written, otherwise `blocked`.
+- `status`: `done` when the design is written, otherwise `stopped`.
 - `summary`: two to five sentences: the decision and why. Name the parts of
   katl's workflow the design bears on, or say it bears on none.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
   number and no prefix.
 - `commit_body`: prose paragraphs explaining why, without hard line breaks.
-- `question`: when blocked, the question and the options; otherwise empty.
+- `need` is required. On success, use `""`, `0` and `[]` in every field.
+  On `stopped`, fill the applicable fields and leave the others empty.
+  - `kind` is `environment`, `handover`, `prerequisite`, `design` or `maintainer`.
+  - `summary` names the need on one line of up to 120 characters.
+  - `what` explains what is missing and what you tried in up to 4,000 characters.
+  - `why` explains why you cannot provide it in up to 4,000 characters.
+  - `issue` gives the issue number that provides it, or `0`.
+  - `tools` lists command names expected on PATH for `environment`.
+  - `state` describes what works, what fails, and the command that shows it
+    for `handover`. Use `what` for each approach and its failure and `why`
+    for your conclusion.
+  - `suggest` is `retry`, `design` or `split` for `handover`.
+  - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
+    for `maintainer`.
+  - `do` gives the steps the maintainer must take.
 - `drafts`: the issues to file once the design merges, as above; empty when the
   design creates no work and leaves nothing undecided.

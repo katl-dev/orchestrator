@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -221,8 +222,8 @@ func TestDerive(t *testing.T) {
 			want: actImplement,
 		},
 		{
-			name:   "a question goes to the maintainer",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "A or B?"}}}},
+			name:   "a prerequisite is escalated when triage is unavailable",
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "A or B?", Need: &Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"}}}}},
 			want:   actEscalate,
 			reason: "A or B?",
 		},
@@ -543,10 +544,10 @@ func TestDerivePlan(t *testing.T) {
 			reason: "3 planner attempts",
 		},
 		{
-			name:   "a planner's question is triaged",
-			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeBlocked, Detail: "A or B?"}}}},
+			name:   "a planner's prerequisite is triaged",
+			o:      observed{issue: openIssue(), ledger: Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeStopped, Detail: "A or B?", Need: &Need{Kind: needPrerequisite, Summary: "A or B?", What: "A or B?"}}}}},
 			want:   actTriage,
-			reason: "planner asks: A or B?",
+			reason: "planner stopped (prerequisite): A or B?",
 		},
 	}
 	for _, tt := range tests {
@@ -700,7 +701,7 @@ func TestDeriveRecheck(t *testing.T) {
 func TestDeriveTriage(t *testing.T) {
 	limits := testLimits
 	limits.Triages = 2
-	blocked := Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "no module"}
+	blocked := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "no module", Need: &Need{Kind: needPrerequisite, Summary: "no module", What: "no module"}}
 	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
 	released := Attempt{Role: "kindling", Outcome: outcomeReleased}
 	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageTask}}
@@ -717,17 +718,17 @@ func TestDeriveTriage(t *testing.T) {
 		want  actionKind
 		cause string
 	}{
-		{"a question is triaged", observed{issue: openIssue(), ledger: ledger(blocked)}, actTriage, ""},
-		{"operator stops preserve the question and both triage attempts", observed{issue: openIssue(), ledger: ledger(blocked, stopped, stopped)}, actTriage, ""},
+		{"a prerequisite is triaged", observed{issue: openIssue(), ledger: ledger(blocked)}, actTriage, ""},
+		{"operator stops preserve the prerequisite and both triage attempts", observed{issue: openIssue(), ledger: ledger(blocked, stopped, stopped)}, actTriage, ""},
 		{"a decision is carried out", observed{issue: openIssue(), ledger: ledger(blocked, triaged)}, actUnblock, ""},
 		{"a decision for the maintainer is handed over", observed{issue: openIssue(), ledger: ledger(blocked, forMe)}, actEscalate, causeTriage},
 		{"a triage that did not run is handed over", observed{issue: openIssue(), ledger: ledger(blocked, broke)}, actEscalate, causeTriage},
 		{"waits on the blocker, with a PR too", observed{issue: openIssue(), pr: openPR("h1", true), blockedBy: []int{9}, ledger: ledger(blocked, triaged, deferred)}, actWait, ""},
 		{"retries once the blocker closes", observed{issue: openIssue(), plan: inForce, ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
 		// Deferrals grant attempts afresh but must not grant triage afresh.
-		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actEscalate, causeNeed},
+		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actEscalate, causeStopped},
 		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
-		{"an issue triage opened is not triaged", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actEscalate, causeNeed},
+		{"an issue triage opened is not triaged", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actEscalate, causeStopped},
 		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
 		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
 		{"a release grants attempts afresh", observed{issue: openIssue(), plan: inForce, ledger: ledger(failed, failed, held, released)}, actImplement, ""},
@@ -811,5 +812,85 @@ func TestMergedPullRequestFilesItsDrafts(t *testing.T) {
 	ordinary.issue = openIssue(labelActionNeeded)
 	if got := derive(ordinary, testLimits); got.kind != actRecordHold {
 		t.Errorf("merged implementer PR with the label, unrecorded: %v, want record-hold", got.kind)
+	}
+}
+
+// The action follows the typed need even when a triager is available, and a
+// retry uses the remaining author allowance.
+func TestStopRouting(t *testing.T) {
+	limits := testLimits
+	limits.Triages = 2
+	for _, tc := range []struct {
+		kind, suggest string
+		attempts      int
+		want          actionKind
+	}{
+		{needMaintainer, "", 1, actEscalate},
+		{needPrerequisite, "", 1, actTriage},
+		{needDesign, "", 1, actTriage},
+		{needHandover, "split", 1, actTriage},
+		{needHandover, "design", 1, actTriage},
+		{needHandover, "retry", 1, actImplement},
+		{needHandover, "retry", limits.Attempts, actTriage},
+	} {
+		t.Run(tc.kind+"/"+tc.suggest+fmt.Sprint(tc.attempts), func(t *testing.T) {
+			n := Need{
+				Kind: tc.kind, Suggest: tc.suggest, Summary: "Request access",
+				What: "The data needs access", Why: "The author has read-only access",
+				Do: "Grant read access", Category: "access",
+			}
+			o := observed{issue: openIssue()}
+			for range tc.attempts {
+				a := Attempt{Role: config.RoleImplementer}
+				a.stop(n)
+				o.ledger.Attempts = append(o.ledger.Attempts, a)
+			}
+			got := derive(o, limits)
+			if got.kind != tc.want {
+				t.Fatalf("action = %+v, want %v", got, tc.want)
+			}
+			if tc.kind == needMaintainer {
+				want := Statement{Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed}
+				if got.statement == nil || *got.statement != want {
+					t.Errorf("statement = %+v, want %+v", got.statement, want)
+				}
+			}
+		})
+	}
+}
+
+// The first timeout grants only one fresh session on a profile. A handover
+// asking to retry immediately advances, and timeouts with handovers are not
+// harness failures.
+func TestChooseAuthorAfterHandover(t *testing.T) {
+	profiles := []string{"one/a/low", "two/c/low"}
+	timeout := Attempt{
+		Role: config.RoleImplementer, Profile: profiles[0], Outcome: outcomeTimeout, Session: "old",
+		Need: &Need{Kind: needHandover, Suggest: "retry"},
+	}
+	retry := timeout
+	retry.Outcome = outcomeStopped
+	failed := timeout
+	failed.Outcome = outcomeChecksFailed
+	for _, tc := range []struct {
+		name     string
+		attempts []Attempt
+		want     string
+	}{
+		{"one timeout", []Attempt{timeout}, profiles[0]},
+		{"two timeouts", []Attempt{timeout, timeout}, profiles[1]},
+		{"handover", []Attempt{retry}, profiles[1]},
+		{"checks failed", []Attempt{failed}, profiles[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Ledger{Attempts: tc.attempts}
+			profile, resume := chooseAuthor(l, config.RoleImplementer, profiles, func(string) bool { return true })
+			if profile != tc.want || resume != "" {
+				t.Errorf("profile = %s, resume = %q, want %s fresh", profile, resume, tc.want)
+			}
+			if l.trailingHarnessFailures() != 0 {
+				t.Error("a handover was counted as a harness failure")
+			}
+		})
 	}
 }

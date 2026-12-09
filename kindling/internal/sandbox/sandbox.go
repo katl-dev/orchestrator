@@ -99,11 +99,11 @@ type Box struct {
 // its working directory. Cancelling ctx kills bubblewrap, and with it every
 // process in the box's PID namespace.
 func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
-	envBin, err := lookPath(b.Env, "env")
+	envBin, err := b.Env.lookPath("env")
 	if err != nil {
 		return nil, err
 	}
-	shBin, err := lookPath(b.Env, "bash")
+	shBin, err := b.Env.lookPath("bash")
 	if err != nil {
 		return nil, err
 	}
@@ -185,10 +185,16 @@ func (b Box) environ() []string {
 	return env
 }
 
-func lookPath(env Env, name string) (string, error) {
+// Has reports whether name is provided by the development shell.
+func (env Env) Has(name string) bool {
+	_, err := env.lookPath(name)
+	return err == nil
+}
+
+func (env Env) lookPath(name string) (string, error) {
 	for _, dir := range filepath.SplitList(env.Vars["PATH"]) {
 		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && strings.HasPrefix(p, "/nix/store/") {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 && strings.HasPrefix(p, "/nix/store/") {
 			return p, nil
 		}
 	}

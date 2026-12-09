@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -42,6 +44,24 @@ const draftItemSchema = `{
           }
         }`
 
+const needSchema = `{
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "do"],
+	"properties": {
+		"kind": {"type": "string", "enum": ["", "` + needEnvironment + `", "` + needHandover + `", "` + needPrerequisite + `", "` + needDesign + `", "` + needMaintainer + `"]},
+		"summary": {"type": "string"},
+		"what": {"type": "string"},
+		"why": {"type": "string"},
+		"issue": {"type": "integer"},
+		"tools": {"type": "array", "items": {"type": "string"}},
+		"state": {"type": "string"},
+		"suggest": {"type": "string"},
+		"category": {"type": "string"},
+		"do": {"type": "string"}
+	}
+}`
+
 // Result schemas. Every property is required and no other is allowed, which is
 // what the strictest structured-output mode among the harnesses demands.
 var (
@@ -49,13 +69,13 @@ var (
 	resolverSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "summary", "commit_subject", "commit_body", "question"],
+  "required": ["status", "summary", "commit_subject", "commit_body", "need"],
   "properties": {
-    "status": {"type": "string", "enum": ["done", "blocked"]},
+    "status": {"type": "string", "enum": ["done", "stopped"]},
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
-    "question": {"type": "string"}
+    "need": ` + needSchema + `
   }
 }`)
 	// draftingSchema is the resolver's with drafts: the issues a design creates,
@@ -63,13 +83,13 @@ var (
 	draftingSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "summary", "commit_subject", "commit_body", "question", "drafts"],
+  "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"],
   "properties": {
-    "status": {"type": "string", "enum": ["done", "blocked"]},
+    "status": {"type": "string", "enum": ["done", "stopped"]},
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
-    "question": {"type": "string"},
+    "need": `+needSchema+`,
     "drafts": {
       "type": "array",
       "items": DRAFT_ITEM
@@ -106,11 +126,10 @@ var (
 	plannerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "plan", "question", "risk"],
+  "required": ["status", "plan", "need", "risk"],
   "properties": {
-    "status": {"type": "string", "enum": ["plan", "blocked"]},
+    "status": {"type": "string", "enum": ["plan", "stopped"]},
     "plan": {"type": "string"},
-    "question": {"type": "string"},
     "risk": {
       "type": "array",
       "items": {
@@ -122,7 +141,8 @@ var (
           "reason": {"type": "string"}
         }
       }
-    }
+    },
+    "need": ` + needSchema + `
   }
 }`)
 
@@ -162,10 +182,10 @@ type recheckerResult struct {
 }
 
 type plannerResult struct {
-	Status   string     `json:"status"`
-	Plan     string     `json:"plan"`
-	Question string     `json:"question"`
-	Risk     []riskMark `json:"risk"`
+	Status string     `json:"status"`
+	Plan   string     `json:"plan"`
+	Need   Need       `json:"need"`
+	Risk   []riskMark `json:"risk"`
 }
 
 type implementerResult struct {
@@ -173,10 +193,68 @@ type implementerResult struct {
 	Summary       string `json:"summary"`
 	CommitSubject string `json:"commit_subject"`
 	CommitBody    string `json:"commit_body"`
-	Question      string `json:"question"`
+	Need          Need   `json:"need"`
 	// Drafts is what the drafting schema adds: the designer's issues, or the
 	// follow-ups of an implementer or a fixer.
 	Drafts []draft `json:"drafts,omitempty"`
+}
+
+var toolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+func validateNeed(role string, n Need) []string {
+	var problems []string
+	for _, field := range []struct {
+		name, value string
+		limit       int
+	}{
+		{"summary", n.Summary, 120},
+		{"what", n.What, 4000},
+		{"why", n.Why, 4000},
+	} {
+		if strings.TrimSpace(field.value) == "" || utf8.RuneCountInString(field.value) > field.limit {
+			problems = append(problems, fmt.Sprintf("%s must contain 1 to %d characters", field.name, field.limit))
+		}
+	}
+	if strings.ContainsAny(n.Summary, "\r\n") {
+		problems = append(problems, "summary must be one line")
+	}
+	if (n.Kind == needEnvironment || n.Kind == needHandover) &&
+		role != config.RoleImplementer && role != config.RoleDesigner && role != config.RoleFixer {
+		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
+	}
+	switch n.Kind {
+	case needEnvironment:
+		if len(n.Tools) == 0 {
+			problems = append(problems, "environment needs at least one tool")
+		}
+		for _, name := range n.Tools {
+			if !toolName.MatchString(name) {
+				problems = append(problems, fmt.Sprintf("%q is not a command name", name))
+			}
+		}
+	case needHandover:
+		if strings.TrimSpace(n.State) == "" {
+			problems = append(problems, "handover needs the worktree state")
+		}
+		switch n.Suggest {
+		case "retry", "design", "split":
+		default:
+			problems = append(problems, "handover must suggest retry, design or split")
+		}
+	case needMaintainer:
+		switch n.Category {
+		case "access", "spend", "requirement", "outside", categoryInstallation:
+		default:
+			problems = append(problems, "maintainer needs a valid category")
+		}
+		if strings.TrimSpace(n.Do) == "" {
+			problems = append(problems, "maintainer needs steps in do")
+		}
+	case needPrerequisite, needDesign:
+	default:
+		problems = append(problems, fmt.Sprintf("unknown need kind %q", n.Kind))
+	}
+	return problems
 }
 
 type reviewerResult struct {
@@ -228,6 +306,7 @@ var errSlotInterrupted = errors.New("slot needed by " + labelP0)
 // context from a resumed session.
 type agentTurn struct {
 	text, resume, freshBrief string
+	timeout                  time.Duration
 }
 
 // runAgent retries a launch interrupted for a slot in the same logical round.
@@ -244,7 +323,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 		if err := s.beginTurn(ctx, n, nil); err != nil {
 			return agentRun{}, err
 		}
-		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn.text, turn.resume, baseline, files, readOnlySchema...)
+		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
 		if !errors.Is(err, errSlotInterrupted) {
 			return run, err
 		}
@@ -256,10 +335,12 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
 func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
-	brief, resume string, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
+	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	role, profile := rec.Role, rec.Profile
-	p, model := s.config().Profile(profile)
+	cfg := s.config()
+	p, model := cfg.Profile(profile)
+	brief, resume := turn.text, turn.resume
 	h := s.harnesses[p.Harness]
 	dir := s.ws.issueDir(n)
 	reports := filepath.Join(dir, "reports")
@@ -298,9 +379,9 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	l, err := h.Prepare(agent.Spec{
 		Profile: p, ModelID: model.ID,
-		Instructions: s.config().Instructions[role], Brief: brief,
+		Instructions: cfg.Instructions[role], Brief: brief,
 		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
-		Web: writes(role) || role == config.RolePlanner,
+		Web: cfg.Roles[role].Web,
 		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
 	})
 	if err != nil {
@@ -324,7 +405,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if err := s.beginTurn(ctx, n, interrupt); err != nil {
 		return agentRun{}, err
 	}
-	runCtx, cancel := context.WithTimeout(child, s.config().Limits.AttemptTimeout.Duration)
+	timeout := turn.timeout
+	if timeout == 0 {
+		timeout = cfg.Limits.AttemptTimeout.Duration
+	}
+	runCtx, cancel := context.WithTimeout(child, timeout)
 	defer cancel()
 	cmd, err := box.Command(runCtx, l.Argv)
 	if err != nil {
@@ -414,7 +499,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 			return run, errSlotInterrupted
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
-		run.outcome, run.detail = outcomeTimeout, "runtime limit "+s.config().Limits.AttemptTimeout.String()
+		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()
 	case decodeErr != nil:
 		return run, decodeErr
 	case !completed:
@@ -501,8 +586,12 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // rounds is the inner loop of one author attempt: the agent works, the
 // kindling runs the checks, and a failure goes back to the same session.
 type rounds struct {
-	max     int
-	attempt func(*Attempt, agentTurn) (agentRun, error)
+	role     string
+	reloads  int
+	reload   func(tools []string) (report string, err error)
+	handover func(session string) (Need, bool)
+	max      int
+	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	validate  func(implementerResult) (string, error)
@@ -523,11 +612,40 @@ type roundsResult struct {
 	report string // the last failing check report
 }
 
-func (r rounds) run(rec Attempt, brief, resume string) (roundsResult, error) {
-	res := roundsResult{record: rec}
-	var prevReport string
+func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err error) {
+	res = roundsResult{record: rec}
+	defer func() {
+		if err != nil || r.handover == nil {
+			return
+		}
+		a := &res.record
+		switch a.Outcome {
+		case outcomeTimeout, outcomeNoProgress, outcomeChecksFailed:
+			if r.canResume && a.Session != "" {
+				if need, ok := r.handover(a.Session); ok {
+					a.Need = &need
+					return
+				}
+			}
+			state := res.report
+			if state == "" {
+				state = "no check ran"
+			}
+			a.Need = &Need{
+				Kind: needHandover, Built: true, Suggest: "retry",
+				Summary: oneLine("ended "+a.Outcome+": "+a.Detail, 120),
+				What:    a.Detail, Why: "Kindling built this handover because it obtained none from the session.",
+				State: state,
+			}
+		}
+	}()
+
+	var prevReport, lastReload string
+	var usedReloads int
+	var repaired bool
 	turn := agentTurn{text: brief, resume: resume}
-	for res.record.Rounds = 1; ; res.record.Rounds++ {
+	res.record.Rounds = 1
+	for {
 		run, err := r.attempt(&res.record, turn)
 		if err != nil {
 			return res, err
@@ -541,8 +659,52 @@ func (r rounds) run(rec Attempt, brief, resume string) (roundsResult, error) {
 			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
 		}
-		if res.result.Status == "blocked" {
-			res.record.Outcome, res.record.Detail = outcomeBlocked, res.result.Question
+		session := run.session
+		if session == "" {
+			session = run.resume
+		}
+		nextTurn := func(text, heading string) agentTurn {
+			fresh := brief + "\n\n## " + heading + "\n\n" + text
+			if r.canResume && session != "" {
+				return agentTurn{text: text, resume: session, freshBrief: fresh + "\n\n## Previous result\n\n" + string(run.result)}
+			}
+			return agentTurn{text: fresh}
+		}
+		if res.result.Status == outcomeStopped {
+			need := res.result.Need
+			if problems := validateNeed(r.role, need); len(problems) > 0 {
+				if repaired || !r.canResume || session == "" {
+					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(problems, "; ")
+					return res, nil
+				}
+				repaired = true
+				turn = nextTurn(repairBrief(problems, "result"), "Result to repair")
+				continue
+			}
+			if need.Kind != needEnvironment {
+				res.record.stop(need)
+				return res, nil
+			}
+			if usedReloads >= r.reloads || r.reload == nil {
+				tools := strings.Join(need.Tools, ", ")
+				res.record.stop(Need{
+					Kind:    needPrerequisite,
+					Summary: oneLine("tools still missing from the development shell: "+tools, 120),
+					What:    tools + "\n\n" + lastReload,
+					Why:     "This attempt has no development shell reloads left.",
+				})
+				return res, nil
+			}
+			usedReloads++
+			lastReload, err = r.reload(need.Tools)
+			if err != nil {
+				return res, err
+			}
+			turn = nextTurn(lastReload, "Development shell reload")
+			continue
+		}
+		if res.result.Status != outcomeDone {
+			res.record.Outcome, res.record.Detail = outcomeFailed, "unexpected author result status"
 			return res, nil
 		}
 
@@ -579,13 +741,8 @@ func (r rounds) run(rec Attempt, brief, resume string) (roundsResult, error) {
 		}
 		prevReport = report
 		fix := "The checks failed after your last turn.\n\n" + report + "\n\nFix the cause, then end your turn with the result again."
-		fresh := brief + "\n\n## Previous round\n\n" + fix
-		if r.canResume && run.session != "" {
-			fresh += "\n\n## Previous result\n\n" + string(run.result)
-			turn = agentTurn{text: fix, resume: run.session, freshBrief: fresh}
-		} else {
-			turn = agentTurn{text: fresh}
-		}
+		turn = nextTurn(fix, "Previous round")
+		res.record.Rounds++
 	}
 }
 
@@ -825,8 +982,8 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 }
 
 // mechanical runs a cheap role once on work and then check, and returns its
-// ledger entry, with outcome done only when check passed. A question from it is
-// never for the maintainer: it means the work needs the implementer.
+// ledger entry, with outcome done only when check passed. A need that kindling
+// can act on means the work needs the implementer.
 func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string, env sandbox.Env, work, brief string,
 	files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
@@ -834,9 +991,15 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles)
 	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now()}
 	r := rounds{
-		max: 1,
+		max:       1,
+		role:      role,
+		canResume: s.canResume(profile),
+		reloads:   s.config().Limits.Reloads,
+		reload: func(tools []string) (string, error) {
+			return s.reloadEnvironment(ctx, n, work, &env, tools)
+		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			return s.runAgent(ctx, n, rec, env, work, turn, nil, files)
+			return s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
 		},
 		check: check,
 	}
@@ -851,7 +1014,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	}
 	res, err := r.run(rec, brief, "")
 	rec = res.record
-	if rec.Outcome == outcomeBlocked {
+	if rec.Outcome == outcomeStopped && rec.Need != nil && rec.Need.Kind != needMaintainer {
 		rec.Outcome = outcomeNotMechanical
 	}
 	if err != nil {
@@ -886,6 +1049,31 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string) (env sandbox
 		return env, "", fmt.Errorf("the default branch's development shell: %w", err)
 	}
 	return env, report, nil
+}
+
+// reloadEnvironment changes the shell for the next author turn without
+// running any of the commands that prepare or check a delivery.
+func (s *Kindling) reloadEnvironment(ctx context.Context, n int, work string, env *sandbox.Env, tools []string) (string, error) {
+	next, report, err := s.loadEnv(ctx, n, work)
+	if err != nil {
+		return "", err
+	}
+	if report == "" {
+		*env = next
+	}
+	var b strings.Builder
+	b.WriteString("Development shell reload report:\n")
+	for _, tool := range tools {
+		status := "not on PATH"
+		if report == "" && env.Has(tool) {
+			status = "provided"
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", tool, status)
+	}
+	if report != "" {
+		b.WriteString("\n" + report)
+	}
+	return b.String(), nil
 }
 
 // prepare loads the worktree's environment and runs the prepare command in it,
@@ -964,16 +1152,65 @@ type delivery struct {
 	files      map[string]string // extra files for the launch folder
 }
 
+const handoverBrief = "Stop work here. Return stopped with a handover need and empty drafts. Record what you tried and how each approach failed, what you concluded, what works in the worktree and what command demonstrates it, and whether to retry, design or split. Make no further changes."
+
 // deliver runs the issue's author with check-and-fix rounds and, if the checks
 // pass, commits, pushes and opens or updates the pull request.
 func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
+	first := d.brief
+	applied, patch, err := s.ws.restore(ctx, d.work, n)
+	if err != nil {
+		s.log.Warn("restore kept work", "issue", n, "err", err)
+	}
+	var startingTree string
+	if applied {
+		first += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
+	} else if patch != "" {
+		d.files = maps.Clone(d.files)
+		if d.files == nil {
+			d.files = make(map[string]string)
+		}
+		d.files["kept.patch"] = patch
+		first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
+		startingTree, err = s.ws.worktreeTree(ctx, d.work)
+		if err != nil {
+			s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+		}
+	}
+
+	var unpublished string
+	pushed := false
+	defer func() {
+		if pushed {
+			return
+		}
+		keepCtx := context.WithoutCancel(ctx)
+		var err error
+		if unpublished != "" {
+			// The checked commit already holds the work and its starting
+			// parent. Snapshotting its checkout would produce an empty diff.
+			err = s.ws.setKept(keepCtx, n, unpublished)
+		} else if startingTree == "" {
+			err = s.ws.keep(keepCtx, d.work, n)
+		} else {
+			var tree string
+			tree, err = s.ws.worktreeTree(keepCtx, d.work)
+			// When the prior work was available only as a patch, an unchanged
+			// checkout has nothing to replace that snapshot with.
+			if err == nil && tree != startingTree {
+				err = s.ws.keepTree(keepCtx, d.work, n, tree)
+			}
+		}
+		if err != nil {
+			s.log.Warn("keep work", "issue", n, "err", err)
+		}
+	}()
 	env, unloadable, err := s.loadEnv(ctx, n, d.work)
 	if err != nil {
 		return err
 	}
-	first := d.brief
 	if unloadable != "" {
 		// Conflict markers can keep a tree's declarations from loading; the
 		// implementer is there to remove them.
@@ -994,7 +1231,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if len(d.conflicted) == 0 {
 				return s.appendAttempt(ctx, n, Attempt{
 					Role: o.authorRole(), Profile: d.profile, Outcome: outcomeFailed,
-					Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started,
+					Detail: "prepare failed: " + lastLines(report, 3), EnvID: env.ID, Started: started, Resumed: d.resume != "",
 				})
 			}
 			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
@@ -1003,10 +1240,16 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 
 	var fixerFailure string
 	baseline := o.ledger.sessionBaseline(d.resume)
-	p, _ := s.config().Profile(d.profile)
+	var active *Attempt
 	r := rounds{
-		max: s.config().Limits.Rounds,
+		max:     s.config().Limits.Rounds,
+		role:    o.authorRole(),
+		reloads: s.config().Limits.Reloads,
+		reload: func(tools []string) (string, error) {
+			return s.reloadEnvironment(ctx, n, d.work, &env, tools)
+		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+			active = rec
 			run, err := s.runAgent(ctx, n, rec, env, d.work, turn, baseline, d.files)
 			baseline = run.sessionUsage
 			return run, err
@@ -1050,7 +1293,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return rec.Outcome == outcomeDone, report, err
 		},
 		giveUp:    func() string { return fixerFailure },
-		canResume: s.harnesses[p.Harness].Capabilities().Resume,
+		canResume: s.canResume(d.profile),
 	}
 	limit := s.config().Limits.AuthorFollowUps
 	if o.design() {
@@ -1059,10 +1302,33 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	r.validate = func(res implementerResult) (string, error) {
 		return s.checkResultDrafts(ctx, n, o.authorRole(), res.Drafts, limit, nil)
 	}
+	var handoverRun agentRun
+	var ranHandover bool
+	if o.authorRole() == config.RoleImplementer {
+		r.handover = func(session string) (Need, bool) {
+			// runAgent checkpoints into this copy. Clone slices it can update
+			// before merging the handover's usage into the final attempt.
+			checkpoint := *active
+			checkpoint.Usage = slices.Clone(active.Usage)
+			checkpoint.OtherModels = slices.Clone(active.OtherModels)
+			turn := agentTurn{text: handoverBrief, resume: session, timeout: s.config().Limits.HandoverTimeout.Duration}
+			run, err := s.runAgent(ctx, n, &checkpoint, env, d.work, turn, baseline, d.files, draftingSchema)
+			handoverRun, ranHandover = run, run.resume != "" || run.session != ""
+			var result implementerResult
+			if err != nil || run.outcome != "" || json.Unmarshal(run.result, &result) != nil {
+				return Need{}, false
+			}
+			return result.Need, result.Status == outcomeStopped && result.Need.Kind == needHandover &&
+				len(validateNeed(r.role, result.Need)) == 0
+		}
+	}
 	res, err := r.run(Attempt{
-		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(),
+		Role: o.authorRole(), Profile: d.profile, EnvID: env.ID, Started: started, PlanStarted: o.planScope(), Resumed: d.resume != "",
 	}, first, d.resume)
 	rec := res.record
+	if ranHandover {
+		rec.addRun(handoverRun)
+	}
 	// Once a model has run, every way out records the attempt, so its spend
 	// counts and the attempt limit holds even when kindling's own step fails.
 	record := func(err error) error {
@@ -1072,13 +1338,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		if err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 		}
+		s.writeLastReport(n, res.report)
 		return errors.Join(err, s.appendAttempt(ctx, n, rec))
 	}
 	if err != nil {
 		return record(err)
 	}
 	if rec.Outcome != outcomeDone {
-		s.writeHandback(n, res)
 		return record(nil)
 	}
 
@@ -1086,7 +1352,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if err != nil {
 		return record(err)
 	}
-	head, err := s.ws.commit(ctx, d.work, msg)
+	unpublished, err = s.ws.commit(ctx, d.work, msg)
+	head := unpublished
 	if err != nil {
 		return record(err)
 	}
@@ -1106,6 +1373,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	rec.Head = head
 	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, res.result.Drafts); err != nil {
 		return err
+	}
+	pushed = true
+	if err := s.ws.drop(ctx, n); err != nil {
+		s.log.Warn("drop kept work", "issue", n, "err", err)
 	}
 	if kept {
 		return s.ensurePR(ctx, o, res.result.Summary, head)
@@ -1230,28 +1501,8 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	if err != nil {
 		return err
 	}
-	if len(problems) > 0 && (run.session == "" || !s.canResume(profile)) {
-		rec.Outcome, rec.Detail = outcomeFailed, "result refused, and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
-	} else if len(problems) > 0 {
-		// One repair turn in the same session, priced against the first run's usage.
-		fix := repairBrief(problems)
-		turn := agentTurn{
-			text: fix, resume: run.session,
-			freshBrief: brief + "\n\n## Review to repair\n\n" + string(run.result) + "\n\n" + fix,
-		}
-		repair, err := s.runAgent(ctx, n, &rec, env, work, turn, run.sessionUsage, files)
-		if err != nil {
-			if ctx.Err() != nil {
-				return err
-			}
-			rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-			return errors.Join(err, s.appendAttempt(ctx, n, rec))
-		}
-		if problems, err = read(repair); err != nil {
-			return err
-		} else if len(problems) > 0 {
-			rec.Outcome, rec.Detail = outcomeFailed, "result refused again after the repair turn: "+strings.Join(problems, "; ")
-		}
+	if err := s.repairResult(ctx, n, &rec, env, work, brief, "review", run, files, problems, read); err != nil {
+		return err
 	}
 	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {
 		return s.appendAttempt(ctx, n, rec)
@@ -1270,6 +1521,43 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		return err
 	}
 	return s.recordReview(ctx, n, o.pr.Number, review)
+}
+
+// repairResult gives a refused result one correction turn and reads it again.
+func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief, what string,
+	run agentRun, files map[string]string, problems []string, read func(agentRun) ([]string, error),
+) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	refused := "result refused"
+	if what == "result" {
+		refused = "need refused"
+	}
+	if run.session == "" || !s.canResume(rec.Profile) {
+		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+		return nil
+	}
+	fix := repairBrief(problems, what)
+	turn := agentTurn{
+		text: fix, resume: run.session,
+		freshBrief: brief + "\n\n## Result to repair\n\n" + string(run.result) + "\n\n" + fix,
+	}
+	// The resumed report includes the first run's usage, which is already
+	// recorded on rec and serves as the baseline for this turn.
+	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		return errors.Join(err, s.appendAttempt(ctx, n, *rec))
+	}
+	problems, err = read(repair)
+	if err == nil && len(problems) > 0 {
+		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
+	}
+	return err
 }
 
 // planJob asks the planner for an initial or replacement plan. The ledger
@@ -1293,19 +1581,35 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return err
 	}
 
-	rec.Outcome, rec.Detail = run.outcome, run.detail
 	var result plannerResult
-	if run.outcome == "" {
+	read := func(run agentRun) ([]string, error) {
+		rec.Outcome, rec.Detail = run.outcome, run.detail
+		if run.outcome != "" {
+			return nil, nil
+		}
+		result = plannerResult{}
 		switch err := json.Unmarshal(run.result, &result); {
 		case err != nil:
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-		case result.Status == "blocked":
-			rec.Outcome, rec.Detail = outcomeBlocked, result.Question
-		case strings.TrimSpace(result.Plan) == "":
-			rec.Outcome, rec.Detail = outcomeFailed, "returned an empty plan"
+		case result.Status == outcomeStopped:
+			problems := validateNeed(rec.Role, result.Need)
+			if len(problems) == 0 {
+				rec.stop(result.Need)
+			}
+			return problems, nil
+		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
+			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
 		default:
 			rec.Outcome = outcomePlanned
 		}
+		return nil, nil
+	}
+	problems, err := read(run)
+	if err != nil {
+		return err
+	}
+	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
+		return err
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
@@ -1448,18 +1752,13 @@ func (s *Kindling) canResume(profile string) bool {
 	return s.harnesses[p.Harness].Capabilities().Resume
 }
 
-// writeHandback keeps what a failed attempt learned for the next one. It lives
-// on this machine only: losing it costs the next attempt context, not work.
-func (s *Kindling) writeHandback(n int, res roundsResult) {
-	text := fmt.Sprintf("The previous attempt ended %s after %d rounds: %s\n", res.record.Outcome, res.record.Rounds, res.record.Detail)
-	if res.result.Summary != "" {
-		text += "\nIts summary: " + res.result.Summary + "\n"
-	}
-	if res.report != "" {
-		text += "\nIts last check report:\n\n" + res.report + "\n"
-	}
-	if err := os.WriteFile(filepath.Join(s.ws.issueDir(n), "handback.md"), []byte(text), 0o644); err != nil {
-		s.log.Warn("write hand-back", "issue", n, "err", err)
+const lastCheckName = "last-check.md"
+
+// writeLastReport replaces the previous report so triage sees the latest
+// check failure, if any.
+func (s *Kindling) writeLastReport(n int, report string) {
+	if err := os.WriteFile(filepath.Join(s.ws.issueDir(n), lastCheckName), []byte(report), 0o644); err != nil {
+		s.log.Warn("write last check report", "issue", n, "err", err)
 	}
 }
 

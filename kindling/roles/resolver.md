@@ -21,17 +21,26 @@ what the combination strictly needs, such as an import the merged code uses.
 
 Some conflicts are not mechanical: both sides changed the same behaviour in
 different ways, or the default branch removed or redesigned what the pull
-request builds on. Then do not choose between them. Return `blocked` and say in
-`question` which conflict needs a decision and why; the implementer resolves it
-instead.
+request builds on. Return a `design` need describing the conflict and the
+decision the implementer must make.
 
 End your turn as soon as the markers are resolved. Do not run tests or checks:
 kindling runs them after you, and they fail while any marker remains.
 
 ## Result
 
-- `status`: `done` when every marker is resolved, `blocked` as above.
+- `status`: `done` when every marker is resolved, `stopped` with a `design` need for a decision, a `prerequisite` need for work that must land first, or a `maintainer` need for a step only the maintainer can take.
 - `summary`, `commit_subject`, `commit_body`: empty strings. Kindling keeps the
   pull request's own commit message, because the change it describes is the
   same.
-- `question`: when blocked, the conflict that needs a decision; otherwise empty.
+- `need` is required. On success, use `""`, `0` and `[]` in every field.
+  On `stopped`, fill the applicable fields and leave the others empty.
+  - `kind` is `prerequisite`, `design` or `maintainer`.
+  - `summary` names the need on one line of up to 120 characters.
+  - `what` explains what is missing and what you tried in up to 4,000 characters.
+  - `why` explains why you cannot provide it in up to 4,000 characters.
+  - `issue` gives the issue number that provides it, or `0`.
+  - `tools`, `state` and `suggest` stay empty.
+  - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
+    for `maintainer`.
+  - `do` gives the steps the maintainer must take.

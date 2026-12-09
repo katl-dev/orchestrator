@@ -86,8 +86,10 @@ type Risk struct {
 }
 
 type Limits struct {
-	Rounds   int `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts int `toml:"attempts"` // implementer or planner attempts per issue before it is stuck
+	Reloads         int      `toml:"reloads"`
+	HandoverTimeout Duration `toml:"handover_timeout"`
+	Rounds          int      `toml:"rounds"`   // check and fix rounds within one attempt
+	Attempts        int      `toml:"attempts"` // implementer or planner attempts per issue before it is stuck
 	// ReviewRounds is how many reviews may ask for changes before the issue
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
@@ -138,6 +140,7 @@ type Model struct {
 }
 
 type RoleSpec struct {
+	Web          bool     `toml:"web"`
 	Instructions string   `toml:"instructions"` // path relative to the config file
 	Profiles     []string `toml:"profiles"`     // in escalation order
 	// Paths are git glob patterns for the files the role's change may touch;
@@ -177,7 +180,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
+		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
 		StateDir:     "~/.local/share/kindling",
@@ -258,6 +261,12 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			return fmt.Errorf("references.%q: %q is not a directory", name, p)
 		}
 	}
+	if c.Limits.Reloads < 0 {
+		return fmt.Errorf("limits.reloads must not be negative")
+	}
+	if c.Limits.HandoverTimeout.Duration <= 0 {
+		return fmt.Errorf("limits.handover_timeout must be positive")
+	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
 	}
@@ -307,6 +316,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		r := c.Roles[name]
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
+		}
+		if r.Web && (name == RoleReviewer || name == RoleRechecker || name == RoleTriager) {
+			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
 		for _, s := range r.Profiles {
 			p, err := agent.ParseProfile(s)

@@ -68,6 +68,11 @@ Each poll lists the open issues, and reconciles a ready issue only when it has a
 
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
+Both status modes report the issues kindling has seen merge since it started.
+They show cost per merged pull request, the share of implementer attempts that
+passed their first check among those that reached a check, rounds per pull
+request and fresh implementer starts per pull request.
+
 Stop it with Ctrl+C or SIGTERM. The first signal drains. The resync loop
 stops and kindling admits no new jobs. Jobs already admitted can take slots
 to finish their attempts, pushes, pull requests and comments before kindling
@@ -196,9 +201,9 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | --- | --- |
 | The issue has a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
-| An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. A question goes to triage |
+| An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Prerequisite and design needs go to triage. Maintainer needs go directly to Action needed |
 | A replacement plan awaits its first delivery | Implement in a fresh session with that plan. Use the kept pull request's head or start from the default branch. A split waits for its blockers before either planning or delivery |
-| No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. The implementer only writes; kindling formats and checks |
+| No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. Authoring attempts have the network and web tools by decision. The implementer compiles and runs focused tests during its turn so it hands over a change it has seen work. Kindling formats and runs the full checks offline |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. Kindling pushes a clean rebase that passes and carries its review forward. The ledger row records the profile that wrote the source head at zero cost, so the new head is judged against that profile's model family. A source head that no attempt wrote leaves the profile empty. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model of another family than whichever of them wrote the head (chosen, kept and refused as the reviewer is), compares the change as reviewed with the change now and carries the review over if the rebase kept the change, and is not asked at all when the interdiff is empty, which is recorded as the same answer with a summary that no model was asked; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
 | CI failing on the head | If the head is behind the default branch, rebase it as above so CI reruns on the current default branch. If CI fails on an up-to-date head, the implementer fixes it with the failing job's log in the brief. On a design issue the fixer gets one attempt, and a failure it leaves goes to Action needed |
@@ -210,7 +215,10 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
 | The issue's pull request merged | File the drafts of the author and fixers on the merged head's rewrite chain and, for ordinary issues, the last review of that head. Read every parent and link back, then post the closing comment and close the issue. Action needed when filing is refused, the design's author or draft record is missing, or stored follow-ups need a filing decision |
 | Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
-| Attempt limit, reviews that did not converge, or an agent's question | Triage it (below) |
+| An author reports an `environment` need | Reload the shell and report which tools it provides. When reloads are spent, send a `prerequisite` need to triage |
+| A `handover` suggests `retry` | Start fresh on the next profile while attempts remain, otherwise triage |
+| Attempt limit, reviews that did not converge, a `prerequisite` or `design` need, or a `handover` that suggests `design` or `split` | Triage it (below) |
+| A `maintainer` need | Action needed with the attempt's statement |
 | Repeated harness failures, or triage cannot help | Action needed (below) |
 
 ### Sub-issues
@@ -376,6 +384,12 @@ before kindling runs it.
 [github-app.md](github-app.md) proposes that kindling act as its own GitHub
 App, after which your approving review, not your merge, approves such a change.
 
+The `web` setting under each role enables the harness's web search and fetch.
+The example enables it for the implementer, designer, planner, resolver and
+fixer. Copy those role settings into an existing configuration to enable the
+web tools there. Configuration rejects it for the reviewer, rechecker and
+triager.
+
 ## Action needed
 
 When only you can move an issue, Kindling records a raised hold with its
@@ -386,11 +400,31 @@ continues with a fresh attempt and triage allowance, and your comments on the
 issue go into the next brief. You can also add the label yourself to hold an
 issue. A job already running when you add it can finish.
 
-After each implementer turn kindling reloads the worktree's development shell
+After an implementer reports `done`, kindling reloads the worktree's development shell
 and runs `commands.refresh` with network, so a tool added to `flake.nix` or a
 dependency added to the code is there for the checks and the next turn. This
 runs what the agent declared with network access, with only the worktree and
 the build caches visible.
+
+When an attempt adds a tool to `flake.nix` and reports an `environment` need,
+kindling only reloads the development shell. It reports each named command as
+provided or missing and resumes the session. A reload spends no check round.
+`limits.reloads` defaults to two. When the reload allowance is spent, kindling
+sends the tool list and latest reload report to triage as a `prerequisite` need.
+
+`limits.attempt_timeout` bounds one harness turn and one configured command.
+The example sets it to 30 minutes. If an implementer times out, repeats a check
+failure, or spends its check rounds, kindling asks the session for a handover in
+one turn bounded by `limits.handover_timeout` (five minutes by default). When
+kindling obtains no handover, it builds one from the outcome and check report.
+The next author brief includes handovers since the last successful delivery.
+The first timeout on a profile grants a fresh attempt on that profile while
+attempts remain.
+
+When a delivery ends without a push, kindling keeps the worktree state,
+including untracked files. At the same clean starting commit, the next
+delivery gets those files as uncommitted changes. When the base has changed or
+the checkout is already dirty, the launch includes `/launch/kept.patch`.
 
 The triager reads why an issue stopped and decides what unblocks it: try again,
 wait for an open issue, open a task or a design issue, or hand it to you.
@@ -501,10 +535,15 @@ of it kindling does not yet implement is tracked in the sub-issues of #171.
 These are the points of [runner.md](../docs/design/runner.md) that kindling does
 not close:
 
-- An attempt has the whole network when it has any, because a filtering proxy is
-  out of scope. Checks run with no network.
-- The model sign-in is readable inside the attempt. For Codex the whole
-  `CODEX_HOME` is mounted, including its global `AGENTS.md`.
+- Authoring attempts have the network and can read their model sign-in, so it
+  can leave the machine. That sign-in acts on the model account and can be
+  revoked by signing in again. For Codex the whole `CODEX_HOME` is mounted,
+  including its global `AGENTS.md`.
+- Web content can steer an author's output. Offline checks and review by roles
+  without web tools bound the effects of a steered code change. Design changes
+  go through the checks and can merge without review.
+- The kept ref `refs/kindling/kept/issue-<n>` lives only in this machine's
+  mirror. Kindling drops it after a push.
 - One build cache is shared by every issue, so an attempt or a check on one
   issue can write what another issue's check reads.
 - Prices for Codex models in the example configuration are placeholders.

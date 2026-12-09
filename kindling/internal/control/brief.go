@@ -3,8 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -89,6 +87,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		}
 		b.WriteString("\n")
 		writePlan(&b, o.plan)
+		writeHandovers(&b, o.ledger, o.authorRole())
 		return b.String(), nil
 	}
 	if fix != nil {
@@ -126,12 +125,39 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	if fix != nil {
 		writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
 	}
-	if handback, err := os.ReadFile(filepath.Join(s.ws.issueDir(o.issue.Number), "handback.md")); err == nil {
-		if li := o.ledger.lastAuthor(o.authorRole()); li != nil && li.Outcome != outcomeDone {
-			fmt.Fprintf(&b, "\n## Hand-back from the previous attempt\n\n%s\n", handback)
-		}
-	}
+	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
+}
+
+// writeHandovers passes forward the work left by attempts since the last
+// successful delivery by this author.
+func writeHandovers(b *strings.Builder, l Ledger, role string) {
+	start := len(l.Attempts)
+	for start > 0 {
+		a := l.Attempts[start-1]
+		if authored(a, role) && a.Outcome == outcomeDone {
+			break
+		}
+		start--
+	}
+
+	heading := false
+	for _, a := range l.Attempts[start:] {
+		n := a.Need
+		if n == nil || n.Kind != needHandover {
+			continue
+		}
+		if !heading {
+			b.WriteString("\n## Handovers\n")
+			heading = true
+		}
+		fmt.Fprintf(b, "\n**%s (%s)**", neutralise(a.Profile), neutralise(a.Outcome))
+		if n.Built {
+			b.WriteString(" (built by kindling)")
+		}
+		fmt.Fprintf(b, "\n\n%s\n\n**Concluded.** %s\n\n**State.** %s\n\n**Suggests.** %s\n",
+			neutralise(n.What), neutralise(n.Why), neutralise(n.State), neutralise(n.Suggest))
+	}
 }
 
 func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []string) (string, error) {
@@ -159,6 +185,7 @@ changed and still does what the pull request intended.
 			fmt.Fprintf(&b, "- %s\n", f)
 		}
 	}
+	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
 }
 
@@ -224,15 +251,15 @@ the default branch is in /launch/diff.patch.
 	return b.String(), nil
 }
 
-// repairBrief asks a reviewer whose result was refused for the whole result
+// repairBrief asks the agent whose result was refused for the whole result
 // again.
-func repairBrief(problems []string) string {
+func repairBrief(problems []string, what string) string {
 	var b strings.Builder
 	b.WriteString("Your result was refused, for these reasons:\n\n")
 	for _, p := range problems {
 		fmt.Fprintf(&b, "- %s\n", p)
 	}
-	b.WriteString("\nReturn the whole result again with them corrected. Make no other change to your review.\n")
+	fmt.Fprintf(&b, "\nReturn the whole result again with them corrected. Make no other change to your %s.\n", what)
 	return b.String()
 }
 

@@ -35,6 +35,11 @@ func (w *workspace) issueDir(n int) string {
 // git runs git with the maintainer's gh sign-in as the only credential and with
 // hooks disabled, because worktrees hold agent-written files.
 func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
+	out, err := w.gitOutput(ctx, dir, stdin, args...)
+	return strings.TrimSpace(out), err
+}
+
+func (w *workspace) gitOutput(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	base := []string{
 		"-c", "credential.helper=",
 		"-c", "credential.helper=!gh auth git-credential",
@@ -51,7 +56,7 @@ func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...s
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(string(out)), nil
+	return string(out), nil
 }
 
 // sync creates the mirror if needed and fetches every branch into
@@ -73,8 +78,7 @@ func (w *workspace) sync(ctx context.Context) error {
 }
 
 // checkout replaces the issue's worktree with a clean, detached one at rev.
-// Starting from scratch each time keeps a stopped attempt's leftovers out of
-// the next one.
+// Delivery restores kept work separately, after establishing this base.
 func (w *workspace) checkout(ctx context.Context, n int, rev string) (string, error) {
 	return w.checkoutAt(ctx, filepath.Join(w.issueDir(n), "src"), rev)
 }
@@ -209,6 +213,72 @@ func (w *workspace) worktreeTree(ctx context.Context, dir string) (string, error
 		return "", err
 	}
 	return w.git(ctx, dir, nil, "write-tree")
+}
+
+func keptRef(n int) string {
+	return fmt.Sprintf("refs/kindling/kept/issue-%d", n)
+}
+
+func (w *workspace) keep(ctx context.Context, dir string, n int) error {
+	tree, err := w.worktreeTree(ctx, dir)
+	if err != nil {
+		return err
+	}
+	return w.keepTree(ctx, dir, n, tree)
+}
+
+func (w *workspace) keepTree(ctx context.Context, dir string, n int, tree string) error {
+	commit, err := w.git(ctx, dir, nil, "commit-tree", tree, "-p", "HEAD", "-m", fmt.Sprintf("kindling kept state of issue %d", n))
+	if err != nil {
+		return err
+	}
+	return w.setKept(ctx, n, commit)
+}
+
+func (w *workspace) setKept(ctx context.Context, n int, commit string) error {
+	// Replacing the ref leaves one snapshot per issue, with the same parent
+	// and tree on a repeat.
+	_, err := w.git(ctx, w.mirror(), nil, "update-ref", keptRef(n), commit)
+	return err
+}
+
+func (w *workspace) restore(ctx context.Context, dir string, n int) (applied bool, patch string, err error) {
+	ref := keptRef(n)
+	if _, err := w.git(ctx, dir, nil, "show-ref", "--verify", "--quiet", ref); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	refs, err := w.git(ctx, dir, nil, "rev-parse", "HEAD", ref+"^")
+	if err != nil {
+		return false, "", err
+	}
+	head, parent, _ := strings.Cut(refs, "\n")
+	// Preserve the final newline and any whitespace that belongs to the patch.
+	patch, err = w.gitOutput(ctx, dir, nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", parent, ref)
+	if err != nil || patch == "" {
+		return false, "", err
+	}
+	dirty, err := w.git(ctx, dir, nil, "status", "--porcelain")
+	if err != nil {
+		return false, "", err
+	}
+	if head != parent || dirty != "" {
+		return false, patch, nil
+	}
+	// Apply only to the worktree. The index and HEAD stay at the starting point.
+	if _, err := w.git(ctx, dir, []byte(patch), "apply", "--whitespace=nowarn", "-"); err != nil {
+		return false, patch, err
+	}
+	return true, "", nil
+}
+
+func (w *workspace) drop(ctx context.Context, n int) error {
+	// Deleting a missing ref is also success.
+	_, err := w.git(ctx, w.mirror(), nil, "update-ref", "-d", keptRef(n))
+	return err
 }
 
 // amend folds every uncommitted change in dir into its HEAD commit, keeping

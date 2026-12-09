@@ -27,6 +27,19 @@ func TestExampleLoads(t *testing.T) {
 	if c.Instructions[RoleRiskyReviewer] == "" || c.Risk.Label != "risk" || len(c.Risk.Paths) != 0 {
 		t.Errorf("want risky reviewer instructions and risk label with empty paths, got risk = %+v", c.Risk)
 	}
+	// The example equips authoring roles and leaves web tools off for judges.
+	for _, role := range roles {
+		switch role {
+		case RoleImplementer, RoleDesigner, RolePlanner, RoleResolver, RoleFixer:
+			if !c.Roles[role].Web {
+				t.Errorf("%s has no web tools", role)
+			}
+		default:
+			if c.Roles[role].Web {
+				t.Errorf("%s has web tools", role)
+			}
+		}
+	}
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
@@ -140,6 +153,11 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
+		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
+		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
+		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},
+		{"negative reloads", "reloads = 2", "reloads = -1", "limits.reloads must not be negative"},
+		{"zero handover timeout", "handover_timeout = \"5m\"", "handover_timeout = \"0s\"", "limits.handover_timeout must be positive"},
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},
 		{"negative follow-ups", "author_followups = 3", "author_followups = -1", "author_followups must not be negative"},
 		{"negative review follow-ups", "review_followups = 3", "review_followups = -1", "review_followups must not be negative"},

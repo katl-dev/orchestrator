@@ -145,10 +145,9 @@ const (
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
-	outcomeBlocked       = "blocked"        // author or planner: asked the maintainer a question
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
-	outcomeStopped       = "stopped"        // the operator cancelled it
+	outcomeStopped       = "stopped"        // the operator cancelled it, or the role returned a need
 	outcomeAbandoned     = "abandoned"      // kindling exited with the attempt still running
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
@@ -166,13 +165,37 @@ const (
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
 
+const (
+	needEnvironment  = "environment"
+	needHandover     = "handover"
+	needPrerequisite = "prerequisite"
+	needDesign       = "design"
+	needMaintainer   = "maintainer"
+)
+
+type Need struct {
+	Kind     string   `json:"kind"`     // environment, handover, prerequisite, design or maintainer
+	Summary  string   `json:"summary"`  // one line, at most 120 characters
+	What     string   `json:"what"`     // what is missing and what was tried; handover: each approach and how it failed
+	Why      string   `json:"why"`      // why this attempt cannot provide it; handover: what it concluded
+	Issue    int      `json:"issue"`    // the issue that provides it, or 0
+	Tools    []string `json:"tools"`    // environment: command names expected on PATH
+	State    string   `json:"state"`    // handover: what in the worktree works, what does not, and the command that shows it
+	Suggest  string   `json:"suggest"`  // handover: retry, design or split
+	Category string   `json:"category"` // maintainer: as Statement.Category
+	Do       string   `json:"do"`       // maintainer: the steps
+	Built    bool     `json:"built"`    // handover: kindling composed it, because the agent gave none
+}
+
 // Attempt is one ledger line.
 type Attempt struct {
+	Resumed bool         `json:"resumed,omitempty"`
+	Need    *Need        `json:"need,omitempty"`
 	Role    string       `json:"role"`
 	Profile string       `json:"profile"`
 	Session string       `json:"session,omitempty"`
 	Outcome string       `json:"outcome"`
-	Detail  string       `json:"detail,omitempty"` // question, failure or deferral reason
+	Detail  string       `json:"detail,omitempty"` // need summary, failure or deferral reason
 	Rounds  int          `json:"rounds,omitempty"`
 	Plan    bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
 	Head    string       `json:"head,omitempty"` // commit pushed or reviewed
@@ -195,6 +218,25 @@ type Attempt struct {
 	// Final marks a stuck entry that triage has no further say in.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
+}
+
+func (a *Attempt) UnmarshalJSON(data []byte) error {
+	type entry Attempt
+	if err := json.Unmarshal(data, (*entry)(a)); err != nil {
+		return err
+	}
+	if a.Outcome == "blocked" {
+		a.stop(Need{Kind: needPrerequisite, Summary: oneLine(a.Detail, 120), What: a.Detail})
+	}
+	return nil
+}
+
+func (a *Attempt) stop(n Need) {
+	a.Outcome, a.Detail, a.Need = outcomeStopped, n.Summary, &n
+}
+
+func (a Attempt) operatorStopped() bool {
+	return a.Outcome == outcomeStopped && a.Need == nil
 }
 
 type modelUsage struct {
@@ -225,6 +267,7 @@ type Statement struct {
 
 const (
 	causeNeed    = "need"
+	causeStopped = "stopped"
 	causeTriage  = "triage"
 	causeHarness = "harness"
 	causeBudget  = "budget"
@@ -359,7 +402,7 @@ func (l Ledger) triages() int {
 		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
 			break
 		}
-		if a.Role == config.RoleTriager && a.Outcome != outcomeStopped {
+		if a.Role == config.RoleTriager && !a.operatorStopped() {
 			n++
 		}
 	}
@@ -403,7 +446,7 @@ func (l Ledger) current() []Attempt {
 
 func (l Ledger) lastIndex() int {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Outcome != outcomeStopped {
+		if !l.Attempts[i].operatorStopped() {
 			return i
 		}
 	}
@@ -446,10 +489,10 @@ func (l Ledger) trailingHarnessFailures() int {
 	cur := l.current()
 	n := 0
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Outcome == outcomeStopped {
+		if cur[i].operatorStopped() {
 			continue
 		}
-		if !harnessFailure(cur[i].Outcome) {
+		if !harnessFailure(cur[i].Outcome) || cur[i].Outcome == outcomeTimeout && cur[i].Need != nil {
 			break
 		}
 		n++
@@ -476,7 +519,7 @@ func authored(a Attempt, role string) bool {
 func (l Ledger) currentAttempts(role string) int {
 	n := 0
 	for _, a := range l.current() {
-		if authored(a, role) && a.Outcome != outcomeStopped {
+		if authored(a, role) && !a.operatorStopped() {
 			n++
 		}
 	}
@@ -489,7 +532,7 @@ func (l Ledger) rejections(planStarted time.Time) []string {
 	var verdicts []string
 	for _, a := range l.current() {
 		switch {
-		case planStarted.IsZero() && authored(a, config.RolePlanner) && a.Outcome != outcomeStopped:
+		case planStarted.IsZero() && authored(a, config.RolePlanner) && !a.operatorStopped():
 			verdicts = nil
 		case reviews(a.Role) && a.PlanStarted.Equal(planStarted) && !a.Plan && (a.Outcome == outcomeChanges || a.Outcome == outcomeDesign):
 			verdicts = append(verdicts, a.Outcome)
@@ -506,7 +549,7 @@ func reviews(role string) bool {
 // stuck and did not produce a head that passed the checks.
 func (l Ledger) fixerFailed(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone && a.Outcome != outcomeStopped {
+		if a.Role == config.RoleFixer && a.From == head && a.Outcome != outcomeDone && !a.operatorStopped() {
 			return true
 		}
 	}
@@ -517,7 +560,7 @@ func (l Ledger) fixerFailed(head string) bool {
 // produce a head that passed the checks.
 func (l Ledger) resolverGaveUp(head string) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone && a.Outcome != outcomeStopped {
+		if a.Role == config.RoleResolver && a.From == head && a.Outcome != outcomeDone && !a.operatorStopped() {
 			return true
 		}
 	}
@@ -578,7 +621,7 @@ func (l Ledger) followUpAttempts() []Attempt {
 func (l Ledger) lastAuthor(role string) *Attempt {
 	cur := l.current()
 	for i := len(cur) - 1; i >= 0; i-- {
-		if authored(cur[i], role) && cur[i].Outcome != outcomeStopped {
+		if authored(cur[i], role) && !cur[i].operatorStopped() {
 			return &cur[i]
 		}
 	}
@@ -618,7 +661,7 @@ func (l Ledger) rewriteOf(head, reviewed string) bool {
 // stuck ended without finding that the review still holds.
 func (l Ledger) recheckRefused(head string, planStarted time.Time) bool {
 	for _, a := range l.current() {
-		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds && a.Outcome != outcomeStopped {
+		if a.Role == config.RoleRechecker && a.Head == head && a.PlanStarted.Equal(planStarted) && a.Outcome != outcomeHolds && !a.operatorStopped() {
 			return true
 		}
 	}
@@ -685,7 +728,7 @@ func (l Ledger) writer(head string) *string {
 // lastProfile returns the profile of the role's latest attempt, or empty.
 func (l Ledger) lastProfile(role string) string {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Role == role && l.Attempts[i].Outcome != outcomeStopped {
+		if l.Attempts[i].Role == role && !l.Attempts[i].operatorStopped() {
 			return l.Attempts[i].Profile
 		}
 	}
@@ -726,6 +769,9 @@ func renderLedger(l Ledger) string {
 			role += " (plan)"
 		}
 		need := ""
+		if a.Need != nil {
+			need = a.Need.Kind
+		}
 		if a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
 			need = "[statement](" + a.Statement.URL + ")"
 		}
@@ -810,11 +856,11 @@ func neutralise(s string) string {
 }
 
 func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		s = s[:n] + "…"
+	line := []rune(strings.Join(strings.Fields(s), " "))
+	if len(line) > n {
+		return string(line[:n-1]) + "…"
 	}
-	return s
+	return string(line)
 }
 
 func shortSHA(s string) string {

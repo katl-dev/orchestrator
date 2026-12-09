@@ -45,7 +45,7 @@ func closureFixture(t *testing.T, result closureResult, withPR bool, continuatio
 	if withPR {
 		priorVerdict = outcomeDesign
 	}
-	f.seedReplan(priorVerdict, Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "The queue contract changed."})
+	f.seedReplan(priorVerdict, Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "The queue contract changed.", Need: &Need{Kind: needPrerequisite, Summary: "The queue contract changed.", What: "The queue contract changed."}})
 	f.edit(func(st *ghState) { st.Issue.Body = closureSource })
 	f.add(github.Issue{Number: 30, Body: closureDestination})
 	return f, h
@@ -282,7 +282,7 @@ func TestClosureRecoversAssessmentAfterLostPublicationResponse(t *testing.T) {
 	}
 	l := Ledger{Attempts: f.ledger()}
 	// The ledger also recognizes implementer entries as legacy design authors.
-	if a := l.lastAuthor(config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != outcomeBlocked {
+	if a := l.lastAuthor(config.RoleDesigner); a == nil || a.Role != config.RoleImplementer || a.Outcome != outcomeStopped || a.Need == nil || a.Need.Kind != needPrerequisite {
 		t.Errorf("last design author = %+v, want the original blocked author", a)
 	}
 }

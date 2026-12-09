@@ -296,3 +296,74 @@ func TestInterdiff(t *testing.T) {
 		t.Errorf("interdiff should show the changed line of the change:\n%s", got)
 	}
 }
+
+// A snapshot must preserve untracked files and their bytes without changing
+// HEAD or the index, and supply a patch when the base has moved.
+func TestRestoreKeptWork(t *testing.T) {
+	r := newGitRepo(t)
+	r.fetch()
+	ctx := context.Background()
+	base := r.run(r.ws.mirror(), "rev-parse", "origin/main")
+	work, err := r.ws.checkout(ctx, 7, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const contents = "unfinished with trailing space \n"
+	if err := os.WriteFile(filepath.Join(work, "unfinished.txt"), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const ref = "refs/kindling/kept/issue-7"
+	var tree string
+	for i := range 2 {
+		if err := r.ws.keep(ctx, work, 7); err != nil {
+			t.Fatal(err)
+		}
+		got := r.run(r.ws.mirror(), "rev-parse", ref+"^{tree}")
+		if i == 0 {
+			tree = got
+		} else if got != tree {
+			t.Errorf("repeat keep changed the tree from %s to %s", tree, got)
+		}
+	}
+
+	work, err = r.ws.checkout(ctx, 7, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, patch, err := r.ws.restore(ctx, work, 7)
+	if err != nil || !applied || patch != "" {
+		t.Fatalf("restore at original base: applied = %t, patch = %q, err = %v", applied, patch, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(work, "unfinished.txt")); err != nil || string(got) != contents {
+		t.Errorf("restored file = %q, err = %v", got, err)
+	}
+	if got := r.run(work, "status", "--porcelain"); got != "?? unfinished.txt" {
+		t.Errorf("status = %q, want untracked unfinished.txt", got)
+	}
+	if got := r.run(work, "rev-parse", "HEAD"); got != base {
+		t.Errorf("HEAD = %s, want %s", got, base)
+	}
+
+	next := r.commit("main", map[string]string{"new.txt": "new base\n"}, "move base")
+	r.fetch()
+	work, err = r.ws.checkout(ctx, 7, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, patch, err = r.ws.restore(ctx, work, 7)
+	if err != nil || applied || !strings.Contains(patch, "+unfinished with trailing space \n") {
+		t.Fatalf("restore at moved base: applied = %t, patch = %q, err = %v", applied, patch, err)
+	}
+	if status := r.run(work, "status", "--porcelain"); status != "" {
+		t.Errorf("restore modified the moved checkout: %s", status)
+	}
+
+	for range 2 {
+		if err := r.ws.drop(ctx, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.run(r.ws.mirror(), "for-each-ref", "--format=%(refname)", ref); got != "" {
+		t.Errorf("kept ref survived drop: %s", got)
+	}
+}

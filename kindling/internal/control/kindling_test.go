@@ -242,3 +242,22 @@ func TestSyncedAfterTheFirstResyncIsReconciled(t *testing.T) {
 		t.Error("a resync that queued nothing leaves kindling unsynced for ever")
 	}
 }
+
+// A merged issue stays in the session measures after it leaves the work list.
+// Repeated observations of the same merged issue must count only once.
+func TestStatusKeepsMergedIssueMeasures(t *testing.T) {
+	s := &Kindling{cfg: holding(&config.Config{}), status: map[int]IssueState{}}
+	o := observed{
+		issue: openIssue(), pr: &github.PR{Number: 70, Merged: true},
+		ledger: Ledger{Attempts: []Attempt{{Role: config.RoleImplementer, Outcome: outcomeDone, Cost: 4, Rounds: 1}}},
+	}
+	for range 2 {
+		s.setStatus(o, action{kind: actNone}, nil)
+	}
+	o.ledger.Attempts[0].Cost = 100
+	delete(s.status, o.issue.Number)
+	want := Measures{Merged: 1, Cost: 4, ReachedCheck: 1, PassedFirst: 1, Rounds: 1, FreshStarts: 1}
+	if got := s.snapshot().Measures; got != want {
+		t.Errorf("measures = %+v, want %+v", got, want)
+	}
+}

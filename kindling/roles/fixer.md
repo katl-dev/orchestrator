@@ -24,12 +24,13 @@ that adapts the pull request to the default branch as it is now. Keep
 everything the default branch changed and everything the pull request does.
 
 Do not change behaviour, weaken or delete a test, or rewrite the pull request's
-approach. If the failure cannot be fixed that way, because the two changes
-disagree about what the code should do, return `blocked` and say why; the
-author fixes it instead.
+approach. If the two changes disagree about what the code should do, return
+`stopped` with a `design` need explaining the decision the author must make.
 
 End your turn as soon as the fix is written. Kindling runs the checks after
 you; you do not need to.
+
+For tools missing from the shell, add them to `flake.nix` and return an `environment` need with the command names. Use `handover` when the fix cannot converge or fit in the attempt, `prerequisite` for work that must land first, and `maintainer` for a step only the maintainer can take.
 
 ## Follow-ups
 
@@ -49,8 +50,22 @@ to touch `kindling/`, including mixed changes, and false otherwise.
 
 ## Result
 
-- `status`: `done` when the fix is written, `blocked` as above.
+- `status`: `done` when the fix is written, `stopped` with a need.
 - `summary`, `commit_subject`, `commit_body`: empty strings. Kindling folds the
   fix into the pull request's last commit and keeps its message.
-- `question`: when blocked, why the failure is not mechanical; otherwise empty.
+- `need` is required. On success, use `""`, `0` and `[]` in every field.
+  On `stopped`, fill the applicable fields and leave the others empty.
+  - `kind` is `environment`, `handover`, `prerequisite`, `design` or `maintainer`.
+  - `summary` names the need on one line of up to 120 characters.
+  - `what` explains what is missing and what you tried in up to 4,000 characters.
+  - `why` explains why you cannot provide it in up to 4,000 characters.
+  - `issue` gives the issue number that provides it, or `0`.
+  - `tools` lists command names expected on PATH for `environment`.
+  - `state` describes what works, what fails, and the command that shows it
+    for `handover`. Use `what` for each approach and its failure and `why`
+    for your conclusion.
+  - `suggest` is `retry`, `design` or `split` for `handover`.
+  - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
+    for `maintainer`.
+  - `do` gives the steps the maintainer must take.
 - `drafts`: the follow-ups, as above; empty when there are none.

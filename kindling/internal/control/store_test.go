@@ -48,7 +48,7 @@ func TestPlannerRecordsAndDisplaysRisk(t *testing.T) {
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	h := &scriptedReviewer{results: []string{
-		`{"status":"plan","plan":"Update the reader.","question":"","risk":[{"category":"security","reason":"Input crosses the trust boundary. Ask @maintainer."}]}`,
+		`{"status":"plan","plan":"Update the reader.","need":{},"risk":[{"category":"security","reason":"Input crosses the trust boundary. Ask @maintainer."}]}`,
 	}}
 	f.fakeDelivery(h)
 
@@ -99,7 +99,7 @@ func TestPlannerRecordsAndDisplaysRisk(t *testing.T) {
 func TestEditedDisplaysDoNotChangeWork(t *testing.T) {
 	ctx := context.Background()
 	t.Run("plan", func(t *testing.T) {
-		f, h := newDesign(t, `{"status":"plan","plan":"Keep the saved plan.","question":"","risk":[]}`)
+		f, h := newDesign(t, `{"status":"plan","plan":"Keep the saved plan.","need":{},"risk":[]}`)
 		f.s.config().Roles[config.RolePlanner] = f.s.config().Roles[config.RoleDesigner]
 		f.removeLabel("kind/design")
 		f.initStore()
@@ -303,7 +303,7 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 func TestStoredStatementCompletesHold(t *testing.T) {
 	f := newFixture(t, labelActionNeeded)
 	f.initStore()
-	st := Statement{Cause: causeNeed, Raised: planStarted, Summary: "An answer."}
+	st := Statement{Cause: causeStopped, Raised: planStarted, Summary: "An answer."}
 	var posted github.Comment
 	f.edit(func(state *ghState) {
 		posted = state.comment(7, "me", legacyMarker("statement", `{"cause":"need","raised":"2026-12-03T20:00:00Z","summary":"An answer."}`))
@@ -311,7 +311,7 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 	d := display{Destination: 7, Marker: keyMarker(kindStatement, timeKey(st.Raised)), Body: st.Summary}
 	d.setAddress(posted)
 	f.seed(func(doc *issueDocument) {
-		doc.Ledger.Attempts = []Attempt{{Role: config.RoleImplementer, Outcome: outcomeBlocked, Started: st.Raised}}
+		doc.Ledger.Attempts = []Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Started: st.Raised, Need: &Need{Kind: needPrerequisite, Summary: "An answer."}}}
 		doc.Statements = []displayRecord[Statement]{{Value: st, Display: d}}
 	})
 	f.reopenStore()

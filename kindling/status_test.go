@@ -124,3 +124,20 @@ func TestAwaitSyncedWaitsAndSaysSo(t *testing.T) {
 		t.Errorf("a synced kindling printed %q, err %v", out.String(), err)
 	}
 }
+
+// Both status modes end with the same measures, expressed per merged PR.
+func TestPrintMergedMeasures(t *testing.T) {
+	st := control.Status{Measures: control.Measures{
+		Merged: 2, Cost: 7, ReachedCheck: 3, PassedFirst: 2, Rounds: 7, FreshStarts: 3,
+	}}
+	const want = "merged since start: 2 PRs; $3.50 per PR; first check passed in 2 of 3 implementer attempts that reached one; 3.50 rounds per PR; 1.50 fresh starts per PR\n"
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		if err := printStatus(&out, st, verbose, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(out.String(), want) || verbose && !strings.Contains(out.String(), "total") {
+			t.Errorf("verbose=%t, output = %q", verbose, out.String())
+		}
+	}
+}

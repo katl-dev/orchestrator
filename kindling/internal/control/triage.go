@@ -82,6 +82,13 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
+		fmt.Fprintf(&b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
+	}
+	if report := s.lastCheckReport(o); report != "" {
+		fmt.Fprintf(&b, "\n## Last check report\n\n%s\n", neutralise(report))
+	}
+	writeHandovers(&b, o.ledger, o.authorRole())
 	if allowClosure {
 		b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
 	} else {

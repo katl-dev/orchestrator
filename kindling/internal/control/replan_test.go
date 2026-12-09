@@ -65,7 +65,7 @@ func planResult(t *testing.T) string {
 	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText, Risk: []riskMark{}})
 }
 
-const replanDelivery = `{"status":"done","summary":"The replacement scope is delivered.","commit_subject":"Extend the queue","commit_body":"","question":"","drafts":[]}`
+const replanDelivery = `{"status":"done","summary":"The replacement scope is delivered.","commit_subject":"Extend the queue","commit_body":"","need":{},"drafts":[]}`
 
 func (f *fixture) seedReplan(priorVerdict string, stop Attempt) string {
 	f.t.Helper()
@@ -135,7 +135,7 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 	for _, verdict := range []string{outcomeApprove, outcomeDesign} {
 		t.Run(verdict, func(t *testing.T) {
 			change := "test -e old-pr.txt"
-			stop := Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "scope needs triage"}
+			stop := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "scope needs triage", Need: &Need{Kind: needPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}}
 			if verdict == outcomeDesign {
 				stop = Attempt{}
 				change += "\nprintf replacement > replacement.txt"
@@ -458,7 +458,7 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 			}
 			f, h := replanFixture(t, []string{triageResult(t, triageSplit, disposition), planResult(t), replanDelivery},
 				"", "test ! -e old-pr.txt", authorScript+"\nprintf replacement > replacement.txt")
-			f.seedReplan(verdict, Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "split the work"})
+			f.seedReplan(verdict, Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "split the work", Need: &Need{Kind: needPrerequisite, Summary: "split the work", What: "split the work"}})
 			f.add(github.Issue{Number: 30, Title: "Extract the lease parser", Body: formBody("Read lease files.", "malformed leases are rejected.")})
 			if tc.epic {
 				f.addEpic(20)
@@ -528,13 +528,13 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 // Replanning at the limit buys a planner and author call while retaining
 // spend and the triage count. A missing plan cannot revive the old one.
 func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
-	blocked := `{"status":"blocked","question":"The change still needs a requirement."}`
+	blocked := `{"status":"stopped","need":{"kind":"prerequisite","summary":"The change still needs a requirement.","what":"The change still needs a requirement.","why":"This attempt cannot provide it."}}`
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 	})
 	f.s.config().Limits.Attempts = 1
-	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Cost: 3, Detail: "spent the base attempt"})
+	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "spent the base attempt", Need: &Need{Kind: needPrerequisite, Summary: "spent the base attempt", What: "spent the base attempt"}, Cost: 3})
 	for range 2 {
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
@@ -562,7 +562,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	t.Run("replacement comment retries without another plan", func(t *testing.T) {
 		f, h := replanFixture(t, []string{triageResult(t, triageRedo, ""), planResult(t), replanDelivery},
 			"", "", "printf replacement > replacement.txt")
-		f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "scope needs triage"})
+		f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "scope needs triage", Need: &Need{Kind: needPrerequisite, Summary: "scope needs triage", What: "scope needs triage"}})
 		f.replanStep(actTriage)
 		f.replanStep(actUnblock)
 		f.edit(func(st *ghState) {
