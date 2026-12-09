@@ -808,13 +808,23 @@ func renderLedger(l Ledger) string {
 
 // Review is one review round of a pull request head.
 type Review struct {
-	PlanStarted time.Time `json:"plan_started,omitzero"`
-	Head        string    `json:"head"`
-	Verdict     string    `json:"verdict"` // approve or changes
-	Summary     string    `json:"summary"`
-	Findings    []Finding `json:"findings"`
-	Profile     string    `json:"profile"`
-	Risky       bool      `json:"risky,omitempty"`
+	PlanStarted time.Time      `json:"plan_started,omitzero"`
+	Head        string         `json:"head"`
+	Verdict     string         `json:"verdict"` // approve or changes
+	Summary     string         `json:"summary"`
+	Findings    []Finding      `json:"findings"`
+	Profile     string         `json:"profile"`
+	Risky       bool           `json:"risky,omitempty"`
+	Carried     *carriedReview `json:"carried,omitempty"`
+}
+
+// carriedReview marks a review carried to a later head. Its comment links to
+// the comment holding the full text.
+type carriedReview struct {
+	From   string `json:"from"`          // the head it was carried from
+	Note   string `json:"note"`          // why it still holds
+	Origin string `json:"origin"`        // the head whose comment holds the full review
+	URL    string `json:"url,omitempty"` // that comment, when it was published
 }
 
 type Finding struct {
@@ -834,7 +844,17 @@ func renderReview(r Review) string {
 	if r.Risky {
 		title = "Kindling risky-change review"
 	}
-	fmt.Fprintf(&b, "**%s** of %s by `%s`: **%s**\n\n%s\n", title, shortSHA(r.Head), r.Profile, r.Verdict, neutralise(r.Summary))
+	fmt.Fprintf(&b, "**%s** of %s by `%s`: **%s**\n\n", title, shortSHA(r.Head), r.Profile, r.Verdict)
+	if c := r.Carried; c != nil {
+		fmt.Fprintf(&b, "Carried over from %s: %s\n\n", shortSHA(c.From), neutralise(c.Note))
+		if c.URL != "" {
+			fmt.Fprintf(&b, "The [review of %s](%s) still holds.\n", shortSHA(c.Origin), c.URL)
+		} else {
+			fmt.Fprintf(&b, "The review of %s above still holds.\n", shortSHA(c.Origin))
+		}
+		return b.String()
+	}
+	fmt.Fprintln(&b, neutralise(r.Summary))
 	writeFindings(&b, r.Findings)
 	if n := countDemoted(r.Findings); n > 0 {
 		fmt.Fprintf(&b, "\n\nKindling recorded %d blocking finding(s) as nits, because each lies in code unchanged since the earlier review and carries no earlier finding. The verdict is derived from the findings that remain.", n)

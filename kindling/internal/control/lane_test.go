@@ -309,7 +309,7 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		if last.Outcome != outcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
 			t.Errorf("attempt = %+v, want holds without a model", last)
 		}
-		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || !strings.Contains(reviews[0].Summary, "interdiff was empty") {
+		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || reviews[0].Carried == nil || !strings.Contains(reviews[0].Carried.Note, "interdiff was empty") {
 			t.Errorf("reviews = %+v, want the review carried over to the head", reviews)
 		}
 	})

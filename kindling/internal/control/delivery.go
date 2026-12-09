@@ -975,10 +975,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	if !clean || head != rebased || o.review == nil || o.review.Head != from {
 		return nil
 	}
-	r := *o.review
-	r.Head = head
-	r.Summary = fmt.Sprintf("Carried over from %s, which kindling rebased onto the base without conflicts.\n\n%s", shortSHA(from), r.Summary)
-	return s.recordReview(ctx, n, o.pr.Number, r)
+	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, "kindling rebased it onto the base without conflicts.")
 }
 
 // mechanical runs a cheap role once on work and then check, and returns its
@@ -1683,10 +1680,8 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	}
-	r := *o.review
-	r.Head = head
-	r.Summary = fmt.Sprintf("Carried over from %s: %s %s\n\n%s", shortSHA(reviewed), finding, result.Summary, r.Summary)
-	return s.recordReview(ctx, n, o.pr.Number, r)
+	note := fmt.Sprintf("%s %s", finding, result.Summary)
+	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, note)
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads
