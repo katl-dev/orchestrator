@@ -32,7 +32,7 @@ func (u unworked) reason() string {
 	case unworkedExcluded:
 		return "carries `" + u.label + "`"
 	case unworkedUnadmitted:
-		return "was opened by @" + u.login + ", who is not in `issues.authors`"
+		return "was opened by @" + u.login + ", whose login is outside the admitted set (kindling, the maintainer and `issues.authors`)"
 	case unworkedHeld:
 		return "is Action needed"
 	case unworkedDesign:

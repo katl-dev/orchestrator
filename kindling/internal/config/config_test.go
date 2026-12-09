@@ -21,6 +21,9 @@ func TestExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.GitHub.Maintainer != "<your login>" {
+		t.Errorf("github.maintainer = %q, want the example login", c.GitHub.Maintainer)
+	}
 	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" || c.Instructions[RoleInvestigator] == "" {
 		t.Error("role instructions not read")
 	}
@@ -200,6 +203,8 @@ func TestValidateSettings(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
+		{"omitted maintainer", `maintainer = "<your login>"`, "", "github.maintainer is required"},
+		{"blank maintainer", `maintainer = "<your login>"`, `maintainer = " "`, "github.maintainer is required"},
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
 		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
 		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},

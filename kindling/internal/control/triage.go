@@ -143,7 +143,7 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	}
 	b.WriteString("\n## Other open issues\n\n")
 	for _, i := range open {
-		if i.Number != o.issue.Number && slices.Contains(s.authors, i.User.Login) {
+		if i.Number != o.issue.Number && s.trusts(i.User.Login) {
 			fmt.Fprintf(&b, "- #%d: %s\n", i.Number, i.Title)
 		}
 	}

@@ -452,6 +452,9 @@ func TestPendingDisplayRecoversLostPostAndKeepsFullLedger(t *testing.T) {
 		t.Fatalf("comments after lost response = %+v", st.Comments[7])
 	}
 	posted := st.Comments[7][0]
+	// Recover the maintainer's display when kindling now acts as a different login.
+	f.s.self, f.s.maintainer = "kindling-bot", posted.User.Login
+	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
 	f.reopenStore()
 	f.must()
 	f.reopenStore()

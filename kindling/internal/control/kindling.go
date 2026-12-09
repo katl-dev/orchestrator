@@ -45,6 +45,7 @@ type Kindling struct {
 	shells          sync.Map // Git tree to *shellRealization
 
 	self          string   // the gh user kindling acts as
+	maintainer    string   // the configured maintainer login
 	authors       []string // whose text may reach a model
 	defaultBranch string
 	// mainHandled is the default-branch head whose failure has an issue. Only
@@ -208,8 +209,8 @@ func (s *Kindling) config() *config.Config {
 
 // Reload replaces the configuration with what its file now says. The next
 // decision of every loop and job reads it; a running harness attempt keeps the
-// profile, instructions and timeout it started with. The repository, the state
-// directory and the harnesses were fixed when kindling started, so a file that
+// profile, instructions and timeout it started with. The repository, state
+// directory, maintainer login and harnesses are fixed at startup. A file that
 // changes them is refused and the configuration in force stays.
 func (s *Kindling) Reload() error {
 	cur := s.config()
@@ -217,8 +218,8 @@ func (s *Kindling) Reload() error {
 	if err != nil {
 		return err
 	}
-	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || !maps.Equal(next.Harnesses, cur.Harnesses) {
-		return errors.New("repo, state_dir and harnesses change only with a restart")
+	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || next.GitHub.Maintainer != cur.GitHub.Maintainer || !maps.Equal(next.Harnesses, cur.Harnesses) {
+		return errors.New("repo, state_dir, github.maintainer and harnesses change only with a restart")
 	}
 	for _, h := range next.UsedHarnesses() {
 		if s.harnesses[h] == nil {
@@ -354,6 +355,21 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	return lock, pending, nil
 }
 
+func admittedAuthors(self, maintainer string, extra []string) []string {
+	authors := make([]string, 0, 2+len(extra))
+	for _, login := range slices.Concat([]string{self, maintainer}, extra) {
+		if !slices.Contains(authors, login) {
+			authors = append(authors, login)
+		}
+	}
+	return authors
+}
+
+// ownMarkerAuthor recognises writes made under kindling's login or the maintainer's.
+func (s *Kindling) ownMarkerAuthor(login string) bool {
+	return login == s.self || login == s.maintainer
+}
+
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
 // stop: it is the context of every job, so cancelling it kills them. Drain lets
 // them finish. One kindling per state directory: the
@@ -374,11 +390,10 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if s.self, err = s.gh.Self(ctx); err != nil {
 		return err
 	}
+	cfg := s.config()
+	s.maintainer = cfg.GitHub.Maintainer
+	s.authors = admittedAuthors(s.self, s.maintainer, cfg.Issues.Authors)
 	s.publishInterruptedLedgers(ctx, pending)
-	s.authors = s.config().Issues.Authors
-	if len(s.authors) == 0 {
-		s.authors = []string{s.self}
-	}
 	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
 	}
@@ -1437,7 +1452,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	case planned != nil:
 		o.plan = doc.latestPlan(planned.Started)
 	}
-	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	o.spawned = s.ownMarkerAuthor(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	pr := v.PR
 	if o.spike() && pr != nil && pr.Merged {
 		o.investigation = doc.Ledger.mergedInvestigation(pr.Head.SHA)
@@ -1731,7 +1746,7 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 				_, published := s.store.published.Load(c.ID)
 				return published
 			})
-			closing, err = findMarker[Closing](comments, s.self, kindClosing)
+			closing, err = findMarker[Closing](comments, func(login string) bool { return login == s.maintainer }, kindClosing)
 			if err != nil {
 				return err
 			}

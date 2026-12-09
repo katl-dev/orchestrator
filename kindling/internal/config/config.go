@@ -22,6 +22,7 @@ type Config struct {
 	PollInterval Duration `toml:"poll_interval"`
 	Slots        int      `toml:"slots"`
 
+	GitHub       GitHub              `toml:"github"`
 	Architecture Architecture        `toml:"architecture"`
 	Issues       Issues              `toml:"issues"`
 	Limits       Limits              `toml:"limits"`
@@ -48,6 +49,10 @@ type Config struct {
 	Path string `toml:"-"`
 }
 
+type GitHub struct {
+	Maintainer string `toml:"maintainer"`
+}
+
 // Scratch describes an optional private repository for investigation experiments.
 type Scratch struct {
 	Repo   string            `toml:"repo"`   // owner/name of a private, empty repository
@@ -65,8 +70,8 @@ type Issues struct {
 	// Labels that keep an issue from being worked on, even when it carries
 	// every label in Labels.
 	Exclude []string `toml:"exclude"`
-	// Authors whose issues and comments may reach a model. Empty means only
-	// the gh user kindling runs as.
+	// Authors adds logins whose text may reach a model alongside kindling
+	// and the maintainer.
 	Authors []string `toml:"authors"`
 	// PriorityLabels supplies the first label for new check-breaking defects.
 	// Scheduling uses the fixed priority/p0, priority/p1 and priority/p2 labels.
@@ -293,6 +298,9 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData) error {
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
+	}
+	if strings.TrimSpace(c.GitHub.Maintainer) == "" {
+		return fmt.Errorf("github.maintainer is required")
 	}
 	if c.Scratch.Repo == "" && len(c.Scratch.Tokens) > 0 {
 		return fmt.Errorf("scratch.repo is required when scratch.tokens is set")

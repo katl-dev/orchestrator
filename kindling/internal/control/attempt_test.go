@@ -297,6 +297,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 			f.s.CA = old.CA
 			f.s.tracker = old.tracker
 			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
+			f.s.maintainer = old.maintainer
 			f.reopenStore()
 			t.Cleanup(f.s.jobs.Wait)
 		}
