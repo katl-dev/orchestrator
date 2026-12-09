@@ -33,7 +33,7 @@ func reviewer(t *testing.T) *roles.Template {
 }
 
 // A post-exit spend check hangs against the paused fake. A decoder that accepts
-// a result without validation incorrectly succeeds on a fake that cannot resume.
+// a result without validation incorrectly succeeds on a fake whose end gives no continuation.
 func TestRunFake(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "fake-harness")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../fake/cmd/fake-harness")
