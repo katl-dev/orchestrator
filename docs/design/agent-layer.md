@@ -237,6 +237,7 @@ Every attempt of this harness on a runner shares the one configuration directory
 The adapter prepares `codex exec` in the role's launch directory with an explicit model and reasoning effort, no approvals, and the role's sandbox mode. The runner supplies the clean attempt environment, and the adapter adds `CODEX_HOME`. The runner's mounts and network policy enforce the attempt boundary. The adapter accepts `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The selected model determines which efforts are available. [Codex CLI reference](https://developers.openai.com/codex/cli/reference) · [Configuration reference](https://developers.openai.com/codex/config-reference)
 
 The adapter passes `-c 'web_search="disabled"'` on fresh and resumed attempts, which disables the provider-side web search tool, including its page retrieval actions, and `-c 'web_search="live"'` instead when `Spec.Web` is set ([delivery.md](delivery.md#equipped-attempts)).
+Every launch also passes `-c features.hosted_search_policy=false` to guard against a change to the built-in default, because enabling the feature in Codex 0.172.0 lets `disabled` defer to the search mode the host supplies ([spike #178](../spikes/178-codex-resume-web-search.md#3-the-hosted_search_policy-feature-can-make-disabled-defer-to-the-host)).
 
 | Capability | Codex adapter |
 | --- | --- |

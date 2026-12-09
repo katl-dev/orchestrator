@@ -125,10 +125,17 @@ func checkCodexWebSearch(t *testing.T, argv []string, web bool) {
 		t.Fatal("launch uses the --search override")
 	}
 
-	var settings []string
+	var settings, hostedSearchPolicies []string
 	for i, arg := range argv {
-		if arg == "-c" && i+1 < len(argv) && strings.HasPrefix(argv[i+1], "web_search=") {
-			settings = append(settings, argv[i+1])
+		if arg != "-c" || i+1 >= len(argv) {
+			continue
+		}
+		value := argv[i+1]
+		switch {
+		case strings.HasPrefix(value, "web_search="):
+			settings = append(settings, value)
+		case strings.HasPrefix(value, "features.hosted_search_policy="):
+			hostedSearchPolicies = append(hostedSearchPolicies, value)
 		}
 	}
 	want := `web_search="disabled"`
@@ -137,5 +144,9 @@ func checkCodexWebSearch(t *testing.T, argv []string, web bool) {
 	}
 	if len(settings) != 1 || settings[0] != want {
 		t.Errorf("launch web search settings = %q, want exactly [%q]", settings, want)
+	}
+	const wantPolicy = "features.hosted_search_policy=false"
+	if len(hostedSearchPolicies) != 1 || hostedSearchPolicies[0] != wantPolicy {
+		t.Errorf("launch hosted search policies = %q, want exactly [%q]", hostedSearchPolicies, wantPolicy)
 	}
 }

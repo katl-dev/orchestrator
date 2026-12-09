@@ -210,6 +210,11 @@ func TestWebToolsFollowSpec(t *testing.T) {
 			if !slices.Contains(codex.Argv, want) {
 				t.Errorf("codex web=%v resume=%q: %q", web, resume, codex.Argv)
 			}
+			const wantPolicy = "features.hosted_search_policy=false"
+			policy := slices.Index(codex.Argv, wantPolicy)
+			if policy < 1 || codex.Argv[policy-1] != "-c" {
+				t.Errorf("codex web=%v resume=%q: missing -c %s in %q", web, resume, wantPolicy, codex.Argv)
+			}
 		}
 	}
 }
