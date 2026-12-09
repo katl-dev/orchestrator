@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -695,7 +696,8 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	// Whatever a test does, kindling never removes the maintainer's label.
 	t.Cleanup(func() {
 		for _, w := range f.state().Writes {
-			if strings.HasPrefix(w, "DELETE") && strings.HasSuffix(w, labelActionNeeded) {
+			request, _ := url.PathUnescape(w)
+			if strings.HasPrefix(request, "DELETE ") && strings.HasSuffix(request, "/labels/"+labelActionNeeded) {
 				t.Errorf("kindling removed %s: %s", labelActionNeeded, w)
 			}
 		}
@@ -773,6 +775,39 @@ func (f *fixture) labels() []string {
 		ls = append(ls, l.Name)
 	}
 	return ls
+}
+
+func (f *fixture) prLabels() []string {
+	var ls []string
+	for _, l := range f.state().PR.Labels {
+		ls = append(ls, l.Name)
+	}
+	return ls
+}
+
+func (f *fixture) pointers() []github.Comment {
+	return slices.DeleteFunc(f.state().Comments[70], func(c github.Comment) bool {
+		return !strings.Contains(c.Body, markerPrefix(kindPointer))
+	})
+}
+
+func (f *fixture) removePRLabel(name string) {
+	f.edit(func(st *ghState) {
+		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
+	})
+}
+
+func (f *fixture) addOpenPR() {
+	f.t.Helper()
+	head := f.repo.run(f.repo.origin, "rev-parse", "main")
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.Head.Ref = branchName(7)
+	})
+}
+
+func (f *fixture) closePR() {
+	f.edit(func(st *ghState) { st.PR.State = "closed" })
 }
 
 func (f *fixture) removeLabel(name string) {
@@ -1022,54 +1057,127 @@ func TestAskingToMergeRepeats(t *testing.T) {
 	}
 }
 
-// An interrupted handoff must resume the recorded statement. Treating it as
-// already held would skip the label, while retrying writes after their lost
-// responses would duplicate the statement or the label request.
+// Reject posting a pointer before the statement has a URL, reposting comments
+// after a lost response, or skipping the PR label once the issue has it.
 func TestHandOverRepeats(t *testing.T) {
-	for at := 1; at <= 3; at++ {
+	writes := []string{
+		"POST issues/7/comments",
+		"POST issues/70/comments",
+		"POST issues/7/labels",
+		"POST issues/70/labels",
+		"POST issues/7/comments", // ledger display
+	}
+	for at := 1; at <= len(writes); at++ {
 		for _, lost := range []bool{false, true} {
 			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
 				f := newFixture(t)
 				f.initStore()
+				f.addOpenPR()
 				f.record(impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1))
 				f.edit(func(st *ghState) { st.FailAt, st.Lost = at, lost })
 				if err := f.reconcile(); err == nil {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
 				}
 				doc := f.document()
-				if at < 3 && !doc.Ledger.raised() {
-					t.Fatalf("unacknowledged handoff has state %q, want raised", f.outcomes())
+				if at < len(writes) && (!doc.Ledger.raised() || doc.Ledger.last().PR != 70) {
+					t.Fatalf("interrupted handoff has last entry %+v, want raised with PR #70", doc.Ledger.last())
 				}
 				if len(doc.Statements) != 1 {
 					t.Fatalf("interrupted handoff stored %d statements", len(doc.Statements))
 				}
 				original := doc.Statements[0].Display.text()
-				if at == 1 && !lost && (len(f.statements()) != 0 || len(f.labels()) != 0) {
-					t.Fatalf("statement or label is visible before recovery: %q", f.state().Writes)
+				if got := f.state().Writes; !slices.Equal(got, writes[:at]) {
+					t.Fatalf("writes before recovery = %q, want %q", got, writes[:at])
 				}
 
 				f.reopenStore()
 				f.must()
 				f.must()
-				if !slices.Equal(f.statements(), []string{original}) || !slices.Equal(f.labels(), []string{labelActionNeeded}) || f.outcomes() != "failed failed escalated" {
-					t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
+				if !slices.Equal(f.statements(), []string{original}) ||
+					!strings.Contains(original, "**Then** remove the `kindling/action-needed` label from this issue and from #70.") ||
+					!slices.Equal(f.labels(), []string{labelActionNeeded}) ||
+					!slices.Equal(f.prLabels(), []string{labelActionNeeded}) || f.outcomes() != "failed failed escalated" {
+					t.Fatalf("statements %q, issue labels %q, PR labels %q, ledger %q", f.statements(), f.labels(), f.prLabels(), f.outcomes())
 				}
-				if st := f.ledger()[2].Statement; st.Cause != causeHarness || st.URL == "" {
-					t.Errorf("recorded statement %+v", st)
+				hold := f.ledger()[2]
+				statement := f.state().Comments[7][0]
+				if hold.PR != 70 || hold.Statement.Cause != causeHarness || hold.Statement.URL != statement.HTMLURL {
+					t.Errorf("recorded hold for PR %d with statement %+v, want PR #70 and %s", hold.PR, hold.Statement, statement.HTMLURL)
 				}
-				labelPosts := 1
-				if at == 2 && !lost {
-					labelPosts++ // The first request never added the label.
+				pointers := f.pointers()
+				if len(pointers) != 1 || !strings.HasPrefix(pointers[0].Body, "## Action needed on #7: the harness keeps failing\n") ||
+					!strings.Contains(pointers[0].Body, "[the statement on #7]("+statement.HTMLURL+")") ||
+					!strings.Contains(pointers[0].Body, keyMarker(kindPointer, timeKey(hold.Statement.Raised))) {
+					t.Errorf("pointers = %+v, want one pointing to %s", pointers, statement.HTMLURL)
 				}
-				f.removeLabel(labelActionNeeded)
-				f.must()
-				f.must()
-				if f.outcomes() != "failed failed escalated released" || f.state().Issue.HasLabel(labelActionNeeded) ||
-					f.writes("POST issues/7/labels") != labelPosts || f.next().kind != actPlan {
-					t.Fatalf("release did not grant a fresh allowance: ledger %q, writes %q", f.outcomes(), f.state().Writes)
+				expected := slices.Clone(writes)
+				if !lost {
+					expected = slices.Insert(expected, at, writes[at-1])
+				}
+				if got := f.state().Writes; !slices.Equal(got, expected) {
+					t.Errorf("completed writes = %q, want %q", got, expected)
 				}
 			})
 		}
+	}
+}
+
+// Reject releasing the hold while either object still carries the label.
+func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
+	for _, issueFirst := range []bool{true, false} {
+		t.Run("issue first="+strconv.FormatBool(issueFirst), func(t *testing.T) {
+			f := newFixture(t)
+			f.addOpenPR()
+			f.record(impl(outcomeFailed, "", 1), impl(outcomeFailed, "", 1))
+			f.must()
+
+			removeIssue := func() { f.removeLabel(labelActionNeeded) }
+			removePR := func() { f.removePRLabel(labelActionNeeded) }
+			first, second := removeIssue, removePR
+			if !issueFirst {
+				first, second = second, first
+			}
+			first()
+			f.must()
+			if f.outcomes() != "failed failed escalated" || f.next().kind != actNone {
+				t.Fatalf("removing one label changed the hold: %q", f.outcomes())
+			}
+			second()
+			f.must()
+			if f.outcomes() != "failed failed escalated released" || f.document().Ledger.trailingHarnessFailures() != 0 {
+				t.Errorf("removing both labels did not grant a fresh allowance: %q", f.outcomes())
+			}
+		})
+	}
+}
+
+// Reject copying a manual hold onto the issue or holding on a closed PR.
+func TestHandAppliedPullRequestHold(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run("closed="+strconv.FormatBool(closed), func(t *testing.T) {
+			f := newFixture(t)
+			f.addOpenPR()
+			f.edit(func(st *ghState) { st.PR.Labels = []github.Label{{Name: labelActionNeeded}} })
+			if closed {
+				f.closePR()
+				if act := f.next(); act.kind != actPlan {
+					t.Fatalf("closed PR yielded %v, want plan", act.kind)
+				}
+				f.must()
+				if f.outcomes() != "" {
+					t.Errorf("closed PR produced ledger %q", f.outcomes())
+				}
+			} else {
+				f.must()
+				if f.outcomes() != "escalated" || f.ledger()[0].Statement.Cause != causeManual || f.next().kind != actNone {
+					t.Errorf("open PR did not record a manual hold: ledger %q", f.outcomes())
+				}
+			}
+			if len(f.statements()) != 0 || len(f.pointers()) != 0 || len(f.labels()) != 0 ||
+				f.writes("POST issues/7/labels") != 0 || f.writes("POST issues/70/labels") != 0 {
+				t.Errorf("manual label produced writes %q", f.state().Writes)
+			}
+		})
 	}
 }
 
@@ -1140,7 +1248,7 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 func TestStatementKeepsEveryPart(t *testing.T) {
 	long := func(c string) string { return strings.Repeat(c, 3000) + "end" + c }
 	st := Statement{Summary: long("s"), Blocks: long("b"), Why: long("w"), Do: long("d"), Cause: causeNeed, Category: "access"}
-	body := renderStatement(st, Attempt{}, nil, long("e"))
+	body := renderStatement(st, Attempt{}, nil, 0, long("e"))
 	for _, c := range []string{"s", "b", "w", "d", "e"} {
 		if !strings.Contains(body, long(c)) {
 			t.Errorf("part %q was cut", c)

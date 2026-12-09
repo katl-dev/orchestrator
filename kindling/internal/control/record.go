@@ -30,6 +30,7 @@ const (
 	kindOrigin         = "origin"    // in the body of an issue kindling filed from a draft
 	kindDraft          = "draft"     // in the comment on an issue that a draft repeats
 	kindStatement      = "statement" // each comment saying what the maintainer must do
+	kindPointer        = "pointer"   // points from a pull request to the hold statement
 	kindReady          = "ready"     // a pull request comment asking the maintainer to merge
 	// kindClosing marks the comment with which kindling closes an issue it
 	// accounts for. On a sub-issue closed as not planned it says the work was
@@ -250,6 +251,7 @@ type Attempt struct {
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
+	PR        int        `json:"pr,omitempty"`        // raised/escalated: the open pull request the hold also labels
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {

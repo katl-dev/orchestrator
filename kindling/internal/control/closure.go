@@ -506,7 +506,11 @@ func (s *Kindling) finishClosure(ctx context.Context, n int, target *triageTarge
 
 func (s *Kindling) closureSourceOpen(ctx context.Context, n int, target *triageTarget) (bool, error) {
 	i, err := s.gh.Issue(ctx, n)
-	if err != nil || i.State != "open" || i.HasLabel(labelActionNeeded) {
+	if err != nil || i.State != "open" {
+		return false, err
+	}
+	pr, err := s.gh.PRForBranch(ctx, branchName(n))
+	if err != nil || held(i, pr) {
 		return false, err
 	}
 	i.Parent = s.gh.ParentOf(i)

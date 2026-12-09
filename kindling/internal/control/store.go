@@ -71,6 +71,7 @@ type pullRequestRecords struct {
 	Reviews        []displayRecord[Review]      `json:"reviews,omitempty"`
 	MergeRequests  []displayRecord[ready]       `json:"merge_requests,omitempty"`
 	ReplanClosures []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
+	HoldPointers   []displayRecord[time.Time]   `json:"hold_pointers,omitempty"`
 }
 
 // latestPlan finds the most recent plan, or the plan written by a particular
@@ -129,6 +130,7 @@ func (d *issueDocument) displays(visit func(*display)) {
 		eachDisplay(pr.Architectures, visit)
 		eachDisplay(pr.MergeRequests, visit)
 		eachDisplay(pr.ReplanClosures, visit)
+		eachDisplay(pr.HoldPointers, visit)
 	}
 	for i := range d.Duplicates {
 		visit(&d.Duplicates[i])

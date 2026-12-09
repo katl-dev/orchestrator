@@ -8,17 +8,21 @@ import (
 )
 
 // renderStatement tells the maintainer how to release a hold.
-func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence string) string {
+func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, holdPR int, evidence string) string {
 	why := neutralise(st.Why)
 	if st.Category != "" {
 		why = strings.ToUpper(st.Category[:1]) + st.Category[1:] + ": " + why
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Action needed: %s\n\n", neutralise(strings.Join(strings.Fields(st.Summary), " ")))
+	fmt.Fprintf(&b, "## Action needed: %s\n\n", statementHeading(st))
 	fmt.Fprintf(&b, "**What blocks this issue.** %s\n\n", neutralise(st.Blocks))
 	fmt.Fprintf(&b, "**Why the orchestrator cannot resolve it.** %s\n\n", why)
 	fmt.Fprintf(&b, "**What to do.** %s\n\n", neutralise(st.Do))
-	fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with a fresh attempt allowance, and any comment you add here goes into the next brief.\n\n", labelActionNeeded)
+	if holdPR == 0 {
+		fmt.Fprintf(&b, "**Then** remove the `%s` label. Work continues with a fresh attempt allowance, and any comment you add here goes into the next brief.\n\n", labelActionNeeded)
+	} else {
+		fmt.Fprintf(&b, "**Then** remove the `%s` label from this issue and from #%d. Work continues once neither carries it, with a fresh attempt allowance, and any comment you add here goes into the next brief.\n\n", labelActionNeeded, holdPR)
+	}
 	switch {
 	case raisedBy.Profile != "":
 		fmt.Fprintf(&b, "Raised by the %s attempt of %s (`%s`).", raisedBy.Role, raisedBy.Started.UTC().Format("2006-01-02 15:04"), raisedBy.Profile)
@@ -34,6 +38,19 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 		fmt.Fprintf(&b, "\n\n<details><summary>Evidence</summary>\n\n%s\n\n</details>", neutralise(evidence))
 	}
 	return b.String()
+}
+
+func statementHeading(st Statement) string {
+	return neutralise(strings.Join(strings.Fields(st.Summary), " "))
+}
+
+func renderHoldPointer(issue int, st Statement) string {
+	return fmt.Sprintf(`## Action needed on #%d: %s
+
+Work on this pull request has stopped until the maintainer acts: it is not rebased, fixed, reviewed or merged. What blocks it, why, and what to do are in [the statement on #%d](%s). Answer there: comments on the issue go into the next brief.
+
+`+"**Then** remove the `%s` label from this pull request and from #%d. Work continues once neither carries it.",
+		issue, statementHeading(st), issue, st.URL, labelActionNeeded, issue)
 }
 
 // fixedStatement fills the template for a cause from facts kindling holds. The

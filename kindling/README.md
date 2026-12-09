@@ -561,13 +561,18 @@ triager.
 
 ## Action needed
 
-When only you can move an issue, Kindling records a raised hold with its
-statement, posts that statement, and adds `kindling/action-needed`. A later pass
-resumes those writes if needed. Once GitHub shows the label, Kindling records the
-issue as held and pauses work. Only you remove the label. When you do, work
-continues with a fresh attempt and triage allowance, and your comments on the
-issue go into the next brief. You can also add the label yourself to hold an
-issue. A job already running when you add it can finish.
+When only you can move an issue, Kindling records a hold and posts a statement
+on the issue. If the issue has an open pull request when the hold is raised,
+Kindling posts a comment there linking to the statement. It then adds
+`kindling/action-needed` to the issue and that pull request. A later pass resumes
+any unfinished writes.
+
+The issue stays held while either it or its open pull request carries the label.
+Only you remove the labels. Once neither carries it, work continues with a fresh
+attempt and triage allowance. Reply on the issue so your comments go into the next
+brief. You can also apply the label yourself to either the issue or its open pull
+request. Kindling records the hold where you put it. A job already running when
+you add the label can finish.
 
 After an implementer reports `done`, kindling reloads the worktree's development shell
 and runs `commands.refresh` with network, so a tool added to `flake.nix` or a

@@ -191,6 +191,13 @@ func (o observed) reviewRole() string {
 // maintainer although kindling does nothing with it.
 const reasonActionNeeded = "action needed: remove the " + labelActionNeeded + " label to continue"
 
+func held(issue github.Issue, pr *github.PR) bool {
+	return issue.HasLabel(labelActionNeeded) ||
+		pr != nil && pr.State == "open" && !pr.Merged && pr.HasLabel(labelActionNeeded)
+}
+
+func (o observed) held() bool { return held(o.issue, o.pr) }
+
 func escalation(cause, reason string, facts ...string) action {
 	st := fixedStatement(cause, facts...)
 	return action{kind: actEscalate, reason: reason, statement: &st}
@@ -216,11 +223,10 @@ func derive(o observed, limits config.Limits) action {
 	switch {
 	case o.issue.State != "open":
 		return action{kind: actNone, reason: "issue closed"}
-	// Nothing below may come before these: while the label is set kindling
-	// does nothing but complete the record of the hold.
-	case o.issue.HasLabel(labelActionNeeded) && !o.ledger.escalated():
+	// While either label is set, kindling only completes the hold record.
+	case o.held() && !o.ledger.escalated():
 		return action{kind: actRecordHold, reason: "labelled " + labelActionNeeded}
-	case o.issue.HasLabel(labelActionNeeded):
+	case o.held():
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}

@@ -76,7 +76,7 @@ func (s *Kindling) inadmissible(i github.Issue) (unworked, bool) {
 }
 
 // classify reports why a blocker cannot be worked, if it cannot.
-func (s *Kindling) classify(b github.Issue, local, selected, inFlight bool) (unworked, bool) {
+func (s *Kindling) classify(b github.Issue, local, selected, inFlight, held bool) (unworked, bool) {
 	if inFlight {
 		return unworked{}, false
 	}
@@ -88,7 +88,7 @@ func (s *Kindling) classify(b github.Issue, local, selected, inFlight bool) (unw
 	}
 	cfg := s.config().Issues
 	switch {
-	case b.HasLabel(labelActionNeeded):
+	case held:
 		return unworked{kind: unworkedHeld}, true
 	case selected:
 		return unworked{}, false
@@ -140,7 +140,7 @@ func (r stallReport) stalled(running int) bool {
 // stallsOf uses the graph read by resync. The edges are keyed by issue ID so
 // an external blocker cannot be confused with a local issue of the same number.
 func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, blockersOf map[int][]github.Issue,
-	selected, withPR, running map[int]bool,
+	selected map[int]bool, openPR map[int]*github.PR, running map[int]bool,
 ) stallReport {
 	r := stallReport{reasons: map[int64]string{}}
 	var roots []int64
@@ -157,17 +157,20 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 		roots = append(roots, i.ID)
 		nodes[i.ID] = i
 		blockers := blockersOf[n]
-		// In-flight work can make progress irrespective of its own blockers.
-		inProgress := withPR[n] || running[n]
-		if i.SubIssues.Total == 0 && !i.HasLabel(labelActionNeeded) &&
-			(withPR[n] || len(blockers) == 0) {
+		pr := openPR[n]
+		onHold := held(i, pr)
+		// A running job or an unheld open PR can progress despite its blockers.
+		inProgress := running[n] || (pr != nil && !onHold)
+		if i.SubIssues.Total == 0 && !onHold && (pr != nil || len(blockers) == 0) {
 			r.ready = true
 		}
 		for _, b := range blockers {
 			bLocal, found := local[b.Number]
 			isLocal := found && bLocal.ID == b.ID
-			inFlight := isLocal && (withPR[b.Number] || running[b.Number])
-			why, out := s.classify(b, isLocal, selected[b.Number], inFlight)
+			pr := openPR[b.Number]
+			onHold := held(b, pr)
+			inFlight := isLocal && (running[b.Number] || (pr != nil && !onHold))
+			why, out := s.classify(b, isLocal, selected[b.Number], inFlight, onHold)
 			if out {
 				unworkedByID[b.ID] = why
 				r.reasons[b.ID] = why.reason()
