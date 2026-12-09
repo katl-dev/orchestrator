@@ -6,12 +6,79 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// Neither an empty nor a populated extra list may displace either fixed login.
+func TestAdmittedAuthors(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		self        string
+		extra, want []string
+	}{
+		{"default", "kindling-bot", nil, []string{"kindling-bot", "maint"}},
+		{"additional", "kindling-bot", []string{"friend"}, []string{"kindling-bot", "maint", "friend"}},
+		{"duplicates", "kindling-bot", []string{"friend", "maint", "friend", "kindling-bot"}, []string{"kindling-bot", "maint", "friend"}},
+		{"shared login", "maint", nil, []string{"maint"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := admittedAuthors(tc.self, "maint", tc.extra)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("admitted authors = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A self-only admission rule drops the maintainer's issue before briefing.
+func TestAdmittedIssuesReachBriefs(t *testing.T) {
+	f := newFixture(t, labelTask)
+	f.s.self = "kindling-bot"
+	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
+	f.s.config().Issues.Labels = []string{labelTask}
+	f.edit(func(st *ghState) { st.ListGraph = true })
+	for n, login := range map[int]string{8: "kindling-bot", 9: "maint", 10: "other"} {
+		i := stallIssue(n, labelTask)
+		i.User.Login = login
+		i.Body = "Body written by " + login
+		f.add(i)
+		f.edit(func(st *ghState) { st.comment(n, "other", "Outsider comment") })
+	}
+
+	ctx := context.Background()
+	f.s.resync(ctx)
+	var briefs strings.Builder
+	for _, n := range []int{8, 9, 10} {
+		if f.s.selected[n] != (n != 10) {
+			t.Errorf("selected issue #%d = %t", n, f.s.selected[n])
+		}
+		if !f.s.selected[n] {
+			continue
+		}
+		o, err := f.s.observe(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		brief, err := f.s.implementBrief(ctx, o, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		briefs.WriteString(brief)
+	}
+	for _, login := range []string{"kindling-bot", "maint", "other"} {
+		if shown := strings.Contains(briefs.String(), "Body written by "+login); shown != (login != "other") {
+			t.Errorf("brief shows issue body by %q = %t", login, shown)
+		}
+	}
+	if strings.Contains(briefs.String(), "Outsider comment") {
+		t.Error("brief shows an unadmitted comment")
+	}
+}
 
 func TestSelects(t *testing.T) {
 	s := &Kindling{cfg: holding(&config.Config{Issues: config.Issues{Exclude: []string{"kindling/skip"}}}), authors: []string{"me"}}

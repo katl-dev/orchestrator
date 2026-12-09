@@ -15,6 +15,10 @@ slots = 2 # agent jobs running at once
 # [references]
 # katl = "~/src/katl"
 
+[github]
+# Required GitHub login for author admission, kindling markers, and maintainer closing markers.
+maintainer = "<your login>"
+
 [issues]
 # Kindling works on open issues that carry every one of these labels and none
 # of the excluded ones. Issues blocked by an open issue wait for it, so
@@ -28,8 +32,8 @@ exclude = ["kindling/skip"]
 # design_kind = "kind/design"
 # Selects spikes for the investigator and labels filed spike drafts.
 # spike_label = "kind/spike"
-# Whose issues and comments may reach a model. Empty means only the gh user the
-# kindling runs as.
+# Additional logins whose issues and comments may reach a model. Kindling
+# always admits its own login and the maintainer.
 authors = []
 # Scheduling uses priority/p0, priority/p1 and priority/p2. Open waiters pass
 # their priority to blockers. Ready p0 can take a slot from lower-priority work.

@@ -58,6 +58,11 @@ reads the configuration from `$KINDLING_CONFIG`, by default
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
 
+Set `maintainer = "<your login>"` under `[github]` before starting Kindling.
+The required setting names the GitHub login whose text is always admitted,
+whose issue and display markers Kindling recognises as its own, and whose
+comments can supply a `closing` marker. Restart Kindling to change the login.
+
 `run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
 probes the store at startup and uses its local builder for shell realisation.
@@ -466,9 +471,10 @@ it at most once a minute.
   up to 3000 changed files and provides text content through this tool for
   files up to 1 MB.
 
-Admission applies to what they return. Text by an author outside
-`issues.authors` is replaced by a line saying it was withheld, and kindling's own
-marker comments are shown with the markers stripped. The tools return diffs and
+Admission applies to what they return. Kindling admits its own signed-in
+login, the configured maintainer and any additional logins in `issues.authors`.
+The tools show a placeholder for text by other authors and strip Kindling's
+markers from admitted comments. The tools return diffs and
 file content unaltered when admission allows the pull request's author and
 withhold the result whole otherwise. See [Tracker
 context](../docs/design/delivery.md#tracker-context).

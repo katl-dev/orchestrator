@@ -118,8 +118,10 @@ func TestDroppedSubIssueMakesParentActionNeeded(t *testing.T) {
 
 func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
 	f := newFixture(t, "kind/task")
+	f.s.self = "kindling-bot"
+	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
 	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "not_planned"))
-	f.closingComment(9, "me", 12)
+	f.closingComment(9, "maint", 12)
 	f.other(subIssue(12, "open", ""), 0)
 
 	act := f.next()
@@ -138,16 +140,24 @@ func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
 	}
 }
 
-func TestMarkerOfAnotherLoginDoesNotAccountForASubIssue(t *testing.T) {
-	f := newFixture(t, "kind/task")
-	f.subIssues(subIssue(9, "closed", "not_planned"))
-	f.closingComment(9, "someone", 12)
-	f.other(subIssue(12, "closed", "completed"), 0)
+// Treating the closing marker like a display would let kindling's own comment
+// supply the maintainer's account of moved requirements.
+func TestClosingMarkerRequiresMaintainer(t *testing.T) {
+	for _, login := range []string{"kindling-bot", "other"} {
+		t.Run(login, func(t *testing.T) {
+			f := newFixture(t, "kind/task")
+			f.s.self = "kindling-bot"
+			f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
+			f.subIssues(subIssue(9, "closed", "not_planned"))
+			f.closingComment(9, login, 12)
+			f.other(subIssue(12, "closed", "completed"), 0)
 
-	f.must()
+			f.must()
 
-	if !slices.Contains(f.labels(), labelActionNeeded) || f.state().Issue.State == "closed" {
-		t.Errorf("a marker kindling did not write was trusted; labels %v", f.labels())
+			if !slices.Contains(f.labels(), labelActionNeeded) || f.state().Issue.State == "closed" {
+				t.Errorf("a closing marker by %s was trusted; labels %v", login, f.labels())
+			}
+		})
 	}
 }
 

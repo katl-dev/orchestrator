@@ -121,7 +121,7 @@ func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue
 
 // originOf returns the origin of an issue kindling opened, or nil.
 func (s *Kindling) originOf(i github.Issue) (*origin, error) {
-	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.self, kindOrigin)
+	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.ownMarkerAuthor, kindOrigin)
 }
 
 // fileDrafts files the drafts of source, and returns in draft order the issue
@@ -395,14 +395,10 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) 
 type acceptor struct{ issue, draft int }
 
 // filedFor returns the issue kindling opened for each draft key of source, open
-// or closed. A marker only counts in an issue kindling itself authored. When a
-// race left two, the earlier one stands.
+// or closed. When a race left two, the earlier one stands.
 func (s *Kindling) filedFor(source int, known map[int]github.Issue) map[string]github.Issue {
 	found := map[string]github.Issue{}
 	for _, i := range known {
-		if i.User.Login != s.self {
-			continue
-		}
 		// An unreadable marker cannot be one kindling wrote, and must not stop
 		// every other filing.
 		o, err := s.originOf(i)
@@ -423,7 +419,7 @@ func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent in
 	switch {
 	case i.PullRequest != nil, i.Number == source, i.Number == home, i.Number == parent:
 		return false
-	case i.User.Login != s.self && !slices.Contains(s.authors, i.User.Login):
+	case !s.trusts(i.User.Login):
 		return false
 	case i.State != "open" && (i.ClosedAt == nil || now.Sub(*i.ClosedAt) > recentlyClosed):
 		return false
@@ -435,9 +431,6 @@ func (s *Kindling) comparableTo(i github.Issue, d draft, source, home, parent in
 // those out gives a repeated pass the corpus each draft had the first time,
 // and keeps the drafts of a batch from being compared with one another.
 func (s *Kindling) ownedByBatch(i github.Issue, source int, batch map[string]bool) bool {
-	if i.User.Login != s.self {
-		return false
-	}
 	o, err := s.originOf(i)
 	return err == nil && o != nil && o.For == source && batch[o.key()]
 }

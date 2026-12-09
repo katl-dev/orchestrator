@@ -94,9 +94,9 @@ func encodeMarker(kind string, v any) (string, error) {
 }
 
 // trustedMarkers returns the marker and its address in comment order.
-func trustedMarkers(comments []github.Comment, author, kind string, visit func(string, github.Comment)) {
+func trustedMarkers(comments []github.Comment, trusted func(login string) bool, kind string, visit func(string, github.Comment)) {
 	for _, c := range comments {
-		if c.User.Login != author {
+		if !trusted(c.User.Login) {
 			continue
 		}
 		for _, m := range markerRE.FindAllStringSubmatch(c.Body, -1) {
@@ -120,10 +120,10 @@ func decodeMarker[T any](token string, c github.Comment) (T, error) {
 }
 
 // findMarker decodes a maintainer's closing input or a filed issue's origin.
-func findMarker[T any](comments []github.Comment, author, kind string) (*T, error) {
+func findMarker[T any](comments []github.Comment, trusted func(login string) bool, kind string) (*T, error) {
 	var result *T
 	var resultErr error
-	trustedMarkers(comments, author, kind, func(token string, c github.Comment) {
+	trustedMarkers(comments, trusted, kind, func(token string, c github.Comment) {
 		if strings.HasPrefix(token, "key:") {
 			return
 		}

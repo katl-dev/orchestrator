@@ -514,8 +514,8 @@ func TestTaskIsNotMatchedToItsEpic(t *testing.T) {
 }
 
 // A draft whose key is on an issue kindling opened files nothing, whatever the
-// issue's state: an implementation that reads only open issues files it again,
-// and one that trusts any author's marker lets an outsider suppress filing.
+// issue's state. Reading only open issues or accepting only the current
+// login would repeat a filing. Trusting every author lets outsiders suppress it.
 func TestKeyAlreadyFiled(t *testing.T) {
 	marker, err := encodeMarker(kindOrigin, origin{For: 7, Key: "lease-parser"})
 	if err != nil {
@@ -527,13 +527,16 @@ func TestKeyAlreadyFiled(t *testing.T) {
 		state  string
 		filed  bool
 	}{
-		"closed":                  {"me", "closed", false},
-		"open":                    {"me", "open", false},
-		"by another login":        {"someone", "open", true},
-		"by another login closed": {"someone", "closed", true},
+		"closed":                  {"kindling-bot", "closed", false},
+		"open":                    {"kindling-bot", "open", false},
+		"by maintainer":           {"maint", "open", false},
+		"by another login":        {"other", "open", true},
+		"by another login closed": {"other", "closed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
+			f.s.self = "kindling-bot"
+			f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, []string{"other"})
 			f.add(github.Issue{Number: 60, Title: "Something else", Body: "Different words entirely.\n\n" + marker, State: tt.state, User: github.User{Login: tt.author}})
 
 			got := f.mustFile(d)

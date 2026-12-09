@@ -678,13 +678,18 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 		t.Fatal(err)
 	}
 
-	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
+	cfg := &config.Config{
+		Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits,
+		GitHub: config.GitHub{Maintainer: "maint"},
+		Self:   config.Self{Paths: []string{"kindling/"}},
+	}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, _, err := f.s.store.create("o/r"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.s.store.close() })
-	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
+	f.s.ws, f.s.self, f.s.maintainer, f.s.defaultBranch = repo.ws, "me", cfg.GitHub.Maintainer, "main"
+	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, cfg.Issues.Authors)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 
 	// Whatever a test does, kindling never removes the maintainer's label.

@@ -68,6 +68,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"repo", strings.Replace(withSlots("7"), `repo = "katl-dev/orchestrator"`, `repo = "katl-dev/katl"`, 1), "restart"},
 		{"state dir", strings.Replace(withSlots("7"), `state_dir = "~/.local/share/kindling"`, `state_dir = "/elsewhere"`, 1), "restart"},
+		{"maintainer", strings.Replace(withSlots("7"), `maintainer = "<your login>"`, `maintainer = "someone"`, 1), "github.maintainer"},
 		{"invalid", withSlots("0"), "positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
