@@ -1470,6 +1470,22 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				}
 			}
 		}
+		// The dependency read can lag triage's links. Check the state of
+		// each recorded prerequisite that GitHub did not list as open.
+		if grant := o.ledger.lastGrant(); grant != nil {
+			for _, n := range grant.recordedBlockers() {
+				if slices.Contains(o.blockedBy, n) {
+					continue
+				}
+				b, err := s.gh.Issue(ctx, n)
+				if err != nil {
+					return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
+				}
+				if b.State == "open" {
+					o.blockedBy = append(o.blockedBy, n)
+				}
+			}
+		}
 		if o.issue.State == "open" && !o.issue.HasLabel(labelActionNeeded) {
 			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
 				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
@@ -1580,33 +1596,40 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 	if built == "" || len(self.Sources) == 0 || grant == nil {
 		return nil, nil
 	}
-	var blocker int
-	switch {
-	case grant.Outcome == outcomeDeferred:
-		blocker = grant.Blocker
-	case grant.Outcome == outcomeReplanned && grant.Replan != nil:
-		blocker = grant.Replan.Blocker
-	}
-	if blocker == 0 || slices.Contains(o.blockedBy, blocker) {
+	blockers := slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
+		return slices.Contains(o.blockedBy, n)
+	})
+	if len(blockers) == 0 {
 		return nil, nil
 	}
 	if err := s.ws.sync(ctx); err != nil {
 		return nil, err
 	}
-	v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
-	if err != nil || v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" {
-		return nil, err
+	for _, blocker := range blockers {
+		v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+		if err != nil {
+			return nil, err
+		}
+		if v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" {
+			continue
+		}
+		merged := v.PR.MergeCommitSHA
+		touches, err := s.ws.touches(ctx, merged, self.Sources)
+		if err != nil {
+			return nil, err
+		}
+		if !touches {
+			continue
+		}
+		contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+		if err != nil {
+			return nil, err
+		}
+		if !contains {
+			return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
+		}
 	}
-	merged := v.PR.MergeCommitSHA
-	touches, err := s.ws.touches(ctx, merged, self.Sources)
-	if err != nil || !touches {
-		return nil, err
-	}
-	contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
-	if err != nil || contains {
-		return nil, err
-	}
-	return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
+	return nil, nil
 }
 
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {

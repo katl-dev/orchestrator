@@ -245,7 +245,8 @@ type Attempt struct {
 	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
 	ClosureFor    time.Time         `json:"closure_for,omitzero"`
 	Replan        *replanCompletion `json:"replan,omitempty"`
-	Blocker       int               `json:"blocker,omitempty"` // issue linked by a deferral
+	Blocker       int               `json:"blocker,omitempty"` // legacy deferrals
+	Blockers      []int             `json:"blockers,omitempty"`
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
@@ -334,13 +335,13 @@ type Triage struct {
 	Why      string `json:"why,omitempty"`
 	Do       string `json:"do,omitempty"`
 	Category string `json:"category,omitempty"`
-	Issue    int    `json:"issue"` // triageExisting: the open issue that blocks it
+	Issue    int    `json:"issue"` // legacy existing decisions
 	Title    string `json:"title"` // filing decisions: the issue to open
 	Body     string `json:"body"`
 	// Defect applies to filing decisions. An empty value in an older entry
 	// counts as defectNone.
 	Defect          string `json:"defect"`
-	BlockedBy       []int  `json:"blocked_by,omitempty"` // filing decisions: open issues the filed issue waits on
+	BlockedBy       []int  `json:"blocked_by,omitempty"` // open prerequisites of the source or the filed issue
 	Guidance        string `json:"guidance,omitempty"`
 	ReplacementBody string `json:"replacement_body,omitempty"`
 	PRDisposition   string `json:"pr_disposition,omitempty"`
@@ -361,7 +362,7 @@ const (
 	prKeep           = "keep"
 	prClose          = "close"
 	triageRetry      = "retry"      // nothing blocks it any more
-	triageExisting   = "existing"   // an open issue resolves it
+	triageExisting   = "existing"   // open issues resolve it
 	triageTask       = "task"       // a new task resolves it
 	triageDesign     = "design"     // a new design issue resolves it
 	triageMaintainer = "maintainer" // only the maintainer can
@@ -369,6 +370,27 @@ const (
 
 func (t Triage) replans() bool {
 	return t.Action == triageChange || t.Action == triageRedo || t.Action == triageSplit
+}
+
+func (t Triage) existingBlockers() []int {
+	return mergeBlockers(t.BlockedBy, t.Issue)
+}
+
+// mergeBlockers combines the list with any legacy singular fields, preserving
+// order and treating zero as unset only for the singular fields.
+func mergeBlockers(list []int, legacy ...int) []int {
+	var blockers []int
+	for _, n := range legacy {
+		if n != 0 && !slices.Contains(blockers, n) {
+			blockers = append(blockers, n)
+		}
+	}
+	for _, n := range list {
+		if !slices.Contains(blockers, n) {
+			blockers = append(blockers, n)
+		}
+	}
+	return blockers
 }
 
 // triageTarget identifies the evidence shown to the triager. The controller
@@ -384,6 +406,21 @@ type triageTarget struct {
 type replanCompletion struct {
 	TriageStarted time.Time `json:"triage_started"`
 	Blocker       int       `json:"blocker,omitempty"`
+	Blockers      []int     `json:"blockers,omitempty"`
+}
+
+func (a *Attempt) recordedBlockers() []int {
+	switch a.Outcome {
+	case outcomeDeferred:
+		return mergeBlockers(a.Blockers, a.Blocker)
+	case outcomeReplanned:
+		if a.Replan != nil {
+			return mergeBlockers(slices.Concat(a.Blockers, a.Replan.Blockers), a.Blocker, a.Replan.Blocker)
+		}
+		return mergeBlockers(a.Blockers, a.Blocker)
+	default:
+		return nil
+	}
 }
 
 // replan finds the decision behind the most recent completion, including
@@ -424,10 +461,11 @@ func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int 
 	credited := map[time.Time]bool{}
 	for _, a := range l.sinceRelease() {
 		if a.Outcome == outcomeDeferred && role != config.RolePlanner {
+			blockers := a.recordedBlockers()
 			switch {
-			case a.Blocker == 0:
+			case len(blockers) == 0:
 				base++
-			case !slices.Contains(openBlockers, a.Blocker):
+			case !slices.ContainsFunc(blockers, func(n int) bool { return slices.Contains(openBlockers, n) }):
 				base += 2
 			}
 		}
@@ -440,7 +478,7 @@ func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int 
 			base++
 		case config.RoleImplementer:
 			base++
-			if a.Replan.Blocker != 0 {
+			if len(a.recordedBlockers()) > 0 {
 				base++
 			}
 		}

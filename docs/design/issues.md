@@ -121,7 +121,7 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Working to Grooming | The control loop, by merging a spike's report | The merged pull request, which names the spike without closing it |
 | Grooming to Done | The control loop, once every dependant waits on what the report says it needs | A `groomed` history entry, a closing comment and the closed issue |
 
-**GitHub dependencies** are the only record of what an issue waits for. The control loop adds a blocked-by link when it carries out a triage decision or grooms a spike, and never removes one. Before adding a link it walks the blocker's own open blockers, and it refuses a link that would close a cycle; the decision that asked for it is then invalid. On every resync it also looks for cycles among open issues, which only hand-made links can now produce, and the lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move.
+**GitHub dependencies** record what an issue waits for. The control loop adds a blocked-by link when it carries out a triage decision or grooms a spike, and never removes one. A triage deferral also records the blockers it linked in the store. The issue waits while any of those blockers is open, even when GitHub's dependency read does not yet show the link. Before adding a link the control loop walks the blocker's own open blockers, and it refuses a link that would close a cycle; the decision that asked for it is then invalid. On every resync it also looks for cycles among open issues, which only hand-made links can now produce, and the lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move.
 
 **Order.** When more issues are ready than can be worked at once, they are taken in rank order: an issue whose work has started before one whose work has not; then by priority, highest first, an issue with none after any with one; then by the number of open selected issues that wait on it, directly or through other issues; then the lower issue number.
 
@@ -232,7 +232,7 @@ The brief also lists the current state of direct blockers, dependants, outbound 
 | Action | Means | The control loop then |
 | --- | --- | --- |
 | `retry` | Nothing blocks the issue, or what did is fixed. Carries guidance for the next attempt | Grants one attempt, with the guidance in its brief |
-| `existing` | An open issue provides what is needed | Links it as a blocker, after the cycle check |
+| `existing` | Open issues provide what is needed | Links each as a blocker, after the cycle check |
 | `task` | A separate prerequisite change must land first. Carries a draft and guidance for when that work is complete | Files it through [intake](#filing-an-issue), links it, and puts the guidance in the next brief |
 | `design` | A decision must be made first, and it can be made within the north star. Carries a draft | Files a `kind/design` issue through intake and links it |
 | `change` | The plan's approach still holds, with a stated change. Carries guidance describing that change | Rewrites the issue and asks the planner to revise the identified plan with the guidance and the latest review of the recorded pull request |
