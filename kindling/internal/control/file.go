@@ -69,7 +69,7 @@ type draft struct {
 	ParentDraft    int      `json:"parent_draft,omitempty"` // one-based index of an earlier draft of kind epic, or 0; not with Parent
 	Accepts        bool     `json:"accepts"`                // the task that accepts its parent epic; kindling writes the Accepts line
 	After          []int    `json:"after"`                  // one-based indexes of earlier drafts it waits on
-	BlockedBy      []int    `json:"blocked_by"`             // open issues it waits on
+	BlockedBy      []int    `json:"blocked_by"`             // prerequisites, open or closed as completed
 	Blocks         []int    `json:"blocks"`                 // open issues that wait on it
 	KindlingChange bool     `json:"kindling_change"`        // the draft describes a change that touches kindling/
 	// Defect is one of the defect constants, set only by triage. The json:"-"
@@ -281,23 +281,34 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 }
 
 // checkDrafts refuses a batch that cannot be filed, before any write. It returns
-// the open issues the drafts name.
+// the external issues the drafts name, including completed prerequisites.
 func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error) {
 	if len(drafts) > s.config().Limits.FiledDrafts {
 		return nil, refusal(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), s.config().Limits.FiledDrafts))
 	}
 	external := map[int]github.Issue{}
-	read := func(what string, n int, epic bool) error {
+	read := func(what string, n int, epic, completedOK bool) error {
 		i, ok := external[n]
 		if !ok {
 			var problem string
 			var err error
 			if i, problem, err = s.openIssueByNumber(ctx, n); err != nil {
 				return err
-			} else if problem != "" {
-				return refusal(what + ": " + problem)
+			}
+			if problem != "" {
+				if !completedOK {
+					return refusal(what + ": " + problem)
+				}
+				if i.State != "closed" || i.StateReason != "completed" || i.PullRequest != nil {
+					return refusal(fmt.Sprintf("%s: #%d is not an open issue or one closed as completed", what, n))
+				}
 			}
 			external[n] = i
+		}
+		// A completed prerequisite in the cache still needs to be open when
+		// another reference uses it as a parent or dependant.
+		if !completedOK && i.State != "open" {
+			return refusal(fmt.Sprintf("%s: #%d must be an open issue.", what, n))
 		}
 		if epic && !isEpic(i) {
 			return refusal(fmt.Sprintf("%s: #%d is not an epic.", what, n))
@@ -354,17 +365,17 @@ func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) 
 			}
 		}
 		if d.Parent != 0 {
-			if err := read(what("parent"), d.Parent, true); err != nil {
+			if err := read(what("parent"), d.Parent, true, false); err != nil {
 				return nil, err
 			}
 		}
 		for _, n := range d.BlockedBy {
-			if err := read(what("blocked_by"), n, false); err != nil {
+			if err := read(what("blocked_by"), n, false, true); err != nil {
 				return nil, err
 			}
 		}
 		for _, n := range d.Blocks {
-			if err := read(what("blocks"), n, false); err != nil {
+			if err := read(what("blocks"), n, false, false); err != nil {
 				return nil, err
 			}
 		}
