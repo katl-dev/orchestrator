@@ -82,11 +82,7 @@ func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 // Read directly from disk, including before a second process opens the store.
 func (f *fixture) readAttemptDocument(n int) issueDocument {
 	f.t.Helper()
-	var d issueDocument
-	if err := readStoreJSON(f.s.store.issuePath(n), &d); err != nil {
-		f.t.Fatal(err)
-	}
-	return d
+	return readDocumentAt(f.t, f.s.store.path, n)
 }
 
 func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck bool) string {
@@ -278,9 +274,13 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		}
 		if i == 0 {
 			old := f.s
+			if err := old.store.close(); err != nil {
+				t.Fatal(err)
+			}
 			f.s = New(old.config(), old.gh, old.harnesses, old.log)
 			f.s.tracker = old.tracker
 			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
+			f.reopenStore()
 			t.Cleanup(f.s.jobs.Wait)
 		}
 	}

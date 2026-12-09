@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -48,19 +47,18 @@ func TestRejectionsCountBothReviewers(t *testing.T) {
 	}
 }
 
+const legacyLedgerDocument = `{"ledger":{"attempts":[{
+		"role":"implementer","profile":"one/a/low","session":"s1","outcome":"done",
+		"cost":12.5,"started":"2026-12-06T00:00:00Z",
+		"session_usage":[{"model":"m","input":90,"output":4,"cache_read":5,"cache_write":6}]
+	}]}}`
+
 // A legacy row has a baseline and a charge, but no attempt token or rate
 // snapshot. Rewriting it must preserve that distinction.
 func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	f := newFixture(t)
 	f.initStore()
-	document := `{"ledger":{"attempts":[{
-		"role":"implementer","profile":"one/a/low","session":"s1","outcome":"done",
-		"cost":12.5,"started":"2026-12-06T00:00:00Z",
-		"session_usage":[{"model":"m","input":90,"output":4,"cache_read":5,"cache_write":6}]
-	}]}}`
-	if err := os.WriteFile(f.s.store.issuePath(7), []byte(document), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.writeRawDocument(7, legacyLedgerDocument)
 	f.reopenStore()
 
 	l := f.document().Ledger
@@ -81,7 +79,8 @@ func TestLegacyLedgerKeepsChargeAndBaseline(t *testing.T) {
 	var raw struct {
 		Ledger rawLedger
 	}
-	if err := readStoreJSON(f.s.store.issuePath(7), &raw); err != nil || len(raw.Ledger.Attempts) != 1 {
+	data, _ := f.rawDocument(7)
+	if err := json.Unmarshal(data, &raw); err != nil || len(raw.Ledger.Attempts) != 1 {
 		t.Fatalf("rewritten ledger = %+v, err = %v", raw, err)
 	}
 	if _, present := raw.Ledger.Attempts[0]["usage"]; present {

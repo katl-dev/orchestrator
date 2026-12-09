@@ -92,16 +92,26 @@ follow the backup and restore procedure below.
 
 ### Back up, restore, and move the store
 
-Back up the entire `<state_dir>/store/` directory after Kindling stops. To
-restore a backup, stop Kindling, replace the entire store directory with the
-backup, and run Kindling with the same repository configuration. A restored
-backup loses every record written since the backup, including attempt counts,
-spend, and authorship records.
+Stop Kindling before backing up `<state_dir>/kindling.db` and
+`<state_dir>/kindling.db-wal` if it exists. To restore a backup, stop Kindling,
+set aside the existing database and its sidecars, and copy the backed-up
+files into the state directory. Run Kindling with the same repository
+configuration. A restored backup loses every record written since the
+backup, including attempt counts, spend, and authorship records.
 
-To move Kindling to another machine, stop Kindling on the old machine and copy
-`store/` into the configured state directory on the new one before running
-Kindling there.
+To move Kindling to another machine, stop it on the old machine and copy
+the same files into the configured state directory on the new one before
+starting it there. You can remove `store.imported/` once you have verified
+that the legacy records were imported.
 
+To inspect the document for issue 7, run the following from the state
+directory with the development shell's tools.
+
+```sh
+sqlite3 -readonly kindling.db 'SELECT document FROM issues WHERE number = 7' | jq .
+```
+
+If Kindling reports a failed integrity check, restore the database from backup.
 If you have no backup, run Kindling against a fresh state directory.
 Every issue gets fresh attempt and triage allowances. Kindling plans open
 issues without a pull request again and repeats reviews. Holds survive

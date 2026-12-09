@@ -609,9 +609,10 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 
 	cfg := &config.Config{Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits, Self: config.Self{Paths: []string{"kindling/"}}}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err := os.MkdirAll(f.s.store.issuesPath(), 0o700); err != nil {
+	if _, _, err := f.s.store.create("o/r"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = f.s.store.close() })
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = repo.ws, "me", []string{"me"}, "main"
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 

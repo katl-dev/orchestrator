@@ -3,14 +3,21 @@ package control
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -26,6 +33,9 @@ func (f *fixture) initStore() {
 
 func (f *fixture) reopenStore() {
 	f.t.Helper()
+	if err := f.s.store.close(); err != nil {
+		f.t.Fatal(err)
+	}
 	f.s.store = newIssueStore(f.s.config().StateDir)
 	lock, _, err := f.s.openStore()
 	if err != nil {
@@ -196,55 +206,215 @@ func TestInitIgnoresLegacyDecisions(t *testing.T) {
 		})
 		f.initStore()
 		requireNext(t, f, actPlan)
-		if _, err := os.Stat(f.s.store.issuePath(7)); !os.IsNotExist(err) {
-			t.Fatalf("stat key-only ledger's document = %v, want no file", err)
+		if data, found := f.rawDocument(7); found {
+			t.Fatalf("key-only ledger has a stored document: %s", data)
 		}
 	})
 }
 
-// Rejects a run that refuses a missing store, clears the documents it finds
-// while creating one, or rewrites an existing manifest.
-func TestRunCreatesMissingStore(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	path := f.s.store.manifestPath()
-	issuePath := f.s.store.issuePath(7)
-	document := `{"ledger":{"attempts":[{"cost":1}]}}`
-	if err := os.WriteFile(issuePath, []byte(document), 0o600); err != nil {
-		t.Fatal(err)
+func (f *fixture) rawDocument(n int) ([]byte, bool) {
+	f.t.Helper()
+	var data []byte
+	switch err := f.s.store.db.QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data); err {
+	case nil:
+		return data, true
+	case sql.ErrNoRows:
+		return nil, false
+	default:
+		f.t.Fatal(err)
+		return nil, false
 	}
-	// The fixture's GitHub has no repository, so run stops at its first request,
-	// with the store ready.
-	const stopped = "GET repos/o/r"
-	if err := f.s.Run(ctx); err == nil || !strings.Contains(err.Error(), stopped) {
-		t.Fatalf("run without a manifest = %v", err)
-	}
-	f.reopenStore()
-	if after, err := os.ReadFile(issuePath); err != nil || string(after) != document {
-		t.Fatalf("creating the store changed the document, read error = %v", err)
-	}
+}
 
-	manifest, err := os.ReadFile(path)
+func (f *fixture) writeRawDocument(n int, data string) {
+	f.t.Helper()
+	if _, err := f.s.store.db.Exec(`
+		INSERT INTO issues (number, document) VALUES (?, ?)
+		ON CONFLICT(number) DO UPDATE SET document = excluded.document
+	`, n, data); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func openTestDatabase(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Distinguish preserving the existing manifest from rewriting the same values.
-	manifest = append(manifest, '\n')
-	if err := os.WriteFile(path, manifest, 0o600); err != nil {
+	return db
+}
+
+func readDocumentAt(t *testing.T, dbPath string, n int) issueDocument {
+	t.Helper()
+	db := openTestDatabase(t, dbPath)
+	defer func() { _ = db.Close() }()
+	var data []byte
+	if err := db.QueryRow("SELECT document FROM issues WHERE number = ?", n).Scan(&data); err != nil {
+		t.Fatalf("%s issue %d: %v", dbPath, n, err)
+	}
+	var d issueDocument
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatalf("%s issue %d: %v", dbPath, n, err)
+	}
+	return d
+}
+
+func (f *fixture) runToRepositoryRequest() {
+	f.t.Helper()
+	// The fixture supplies no repository, so this request stops a healthy run.
+	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "GET repos/o/r") {
+		f.t.Fatalf("run = %v, want GET repos/o/r", err)
+	}
+}
+
+// Rejects a run that refuses a missing store, drops existing rows, or accepts
+// a store for another repository.
+func TestRunCreatesMissingStore(t *testing.T) {
+	f := newFixture(t)
+	path := f.s.store.path
+	if err := f.s.store.close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Run(ctx); err == nil || !strings.Contains(err.Error(), stopped) {
-		t.Fatalf("run with a manifest = %v", err)
-	}
-	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, manifest) {
-		t.Fatalf("run changed the manifest, read error = %v", err)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(path + suffix); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 
-	if err := os.WriteFile(path, []byte(`{"repository":"other/repo","version":1}`), 0o600); err != nil {
+	f.runToRepositoryRequest()
+	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Run(ctx); err == nil || !strings.Contains(err.Error(), "other/repo") {
+	f.reopenStore()
+	const document = `{"ledger":{"attempts":[{"cost":1}]}}`
+	f.writeRawDocument(7, document)
+
+	f.runToRepositoryRequest()
+	f.reopenStore()
+	if after, found := f.rawDocument(7); !found || string(after) != document {
+		t.Fatalf("run changed issue 7 to %s", after)
+	}
+
+	if _, err := f.s.store.db.Exec("UPDATE store SET repository = 'other/repo'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "other/repo") || !strings.Contains(err.Error(), path) {
 		t.Fatalf("run with wrong repository = %v", err)
+	}
+}
+
+// A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
+func TestStartupSettlementIsAllOrNothing(t *testing.T) {
+	f := newFixture(t)
+	f.seed(func(d *issueDocument) { d.Running = []Attempt{{Started: planStarted, Role: config.RoleImplementer}} })
+	f.writeRawDocument(8, `{"running":[{}],"ledger":{"attempts":{}}}`)
+	path := f.s.store.path
+	if err := f.s.store.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, _, err := f.s.openStore()
+	if lock != nil {
+		_ = lock.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "issue 8") {
+		t.Fatalf("open = %v, want error for issue 8", err)
+	}
+	d := readDocumentAt(t, path, 7)
+	if len(d.Running) != 1 || len(d.Ledger.Attempts) != 0 {
+		t.Fatalf("issue 7 changed after issue 8 failed: %+v", d)
+	}
+
+	if _, _, err := f.s.store.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	f.writeRawDocument(8, `{"running":[{"role":"implementer","started":"2026-01-02T03:04:00Z"}]}`)
+	f.reopenStore()
+	for _, n := range []int{7, 8} {
+		d := readDocumentAt(t, path, n)
+		if len(d.Running) != 0 || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Outcome != outcomeAbandoned {
+			t.Errorf("issue %d after settlement: %+v", n, d)
+		}
+	}
+}
+
+func writeLegacyStore(t *testing.T, dir string, documents map[int][]byte) {
+	t.Helper()
+	issues := filepath.Join(dir, "issues")
+	if err := os.MkdirAll(issues, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "store.json"), []byte(`{"repository":"o/r","version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for n, data := range documents {
+		if err := os.WriteFile(filepath.Join(issues, fmt.Sprintf("%d.json", n)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A per-file commit would leave issue 7 imported when issue 8 fails. Reimporting
+// the archive would later replace issue 7 with a different ledger.
+func TestImportIsAllOrNothing(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().StateDir = t.TempDir()
+	if err := f.s.store.close(); err != nil {
+		t.Fatal(err)
+	}
+	f.s.store = newIssueStore(f.s.config().StateDir)
+	s := f.s.store
+	documents := map[int][]byte{
+		7: []byte(`{"ledger":{"attempts":[{"cost":7}]}}`),
+		8: []byte("{"),
+	}
+	writeLegacyStore(t, s.legacy, documents)
+
+	invalid := filepath.Join(s.legacy, "issues", "8.json")
+	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), invalid) {
+		t.Fatalf("run = %v, want error naming %s", err, invalid)
+	}
+	db := openTestDatabase(t, s.path)
+	defer func() { _ = db.Close() }()
+	var version, tables int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("format after failed import = %d, error = %v", version, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 'issues'").Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("issue tables after failed import = %d, error = %v", tables, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(invalid); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(invalid, []byte(`{"ledger":{"attempts":[{"cost":8}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.runToRepositoryRequest()
+	archive := s.legacy + ".imported"
+	if _, err := os.Stat(s.legacy); !os.IsNotExist(err) {
+		t.Fatalf("stat legacy store after import = %v", err)
+	}
+	for _, n := range []int{7, 8} {
+		if d := readDocumentAt(t, s.path, n); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != float64(n) {
+			t.Fatalf("imported issue %d = %+v", n, d)
+		}
+		if _, err := os.Stat(filepath.Join(archive, "issues", fmt.Sprintf("%d.json", n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(archive, "issues", "7.json"), []byte(`{"ledger":{"attempts":[{"cost":99}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.runToRepositoryRequest()
+	if d := readDocumentAt(t, s.path, 7); len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
+		t.Fatalf("restart changed imported issue 7: %+v", d)
 	}
 }
 
@@ -323,4 +493,232 @@ func TestStoredStatementCompletesHold(t *testing.T) {
 		attempts[1].Statement.URL != posted.HTMLURL || len(f.statements()) != 1 {
 		t.Fatalf("stored statement did not complete hold: %+v, writes %q", attempts, f.state().Writes)
 	}
+}
+
+// Rejects dropping fields or legacy usage, and rebuilding the cache without
+// the addresses of displays on issues that have no startup work.
+func TestImportPreservesEveryDocumentState(t *testing.T) {
+	s := newIssueStore(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	pending := display{Destination: 7, Marker: "pending-key", Body: "Pending ledger", Pending: true}
+	published := func(id int64) display {
+		return display{
+			ID: id, Destination: 7, Marker: fmt.Sprintf("key-%d", id), Body: "Published record",
+			URL: fmt.Sprintf("https://example.invalid/comments/%d", id), CreatedAt: start,
+		}
+	}
+	ledgerDisplay := published(101)
+	statement := Statement{
+		Summary: "Need a decision", Blocks: "Delivery", Why: "Requirement changed", Do: "Confirm scope",
+		Category: "requirement", Cause: causeNeed, Raised: start, URL: "https://example.invalid/statement",
+	}
+	followUp := draft{
+		Key: "verify-restart", Title: "Verify restart", Body: "Restart after import.", Kind: "task",
+		Areas: []string{"area/control-plane"}, Parent: 41, ParentDraft: 1, Accepts: true,
+		After: []int{1}, BlockedBy: []int{45}, Blocks: []int{46}, KindlingChange: true,
+	}
+	tokens := agent.Usage{Model: "model", Input: 20, Output: 8, CacheRead: 6, CacheWrite: 4}
+	summary := "Implement the change"
+	attempt := Attempt{
+		Role: config.RoleImplementer, Profile: "one/a/low", Session: "s1", Outcome: outcomePushing,
+		Detail: "Checked", Rounds: 2, Plan: true, Head: "new", From: "old", EnvID: "flake", Cost: 3, Started: start,
+		Usage: []modelUsage{{
+			Tokens: tokens, Price: agent.Price{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}, FallbackModel: "fallback",
+		}},
+		SessionUsage: []agent.Usage{tokens}, OtherModels: []string{"fallback"},
+		Triage: &Triage{
+			Evidence: "Observed failure", Action: triageChange, Reason: "Scope changed", Issue: 41,
+			Title: "Follow-up", Body: "Track the work.", Defect: defectMerged, Guidance: "Preserve the plan.",
+			ReplacementBody: "Updated requirement", PRDisposition: "keep", KindlingChange: true,
+		},
+		Unchanged: true, KeptPRSummary: &summary, PlanStarted: start,
+		TriageTarget: &triageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
+		ClosureFor:   start, Replan: &replanCompletion{TriageStarted: start, Blocker: 41},
+		Final: true, Statement: &statement,
+	}
+	pr := pullRequestRecords{
+		Reviews: []displayRecord[Review]{{
+			Value: Review{
+				PlanStarted: start, Head: "new", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
+				Findings: []Finding{{
+					Path: "kindling/main.go", Line: 4, Severity: "follow-up", Body: "Verify restart.",
+					Ground: "Restart changed", Carries: 1, Demoted: true, Draft: &followUp,
+				}},
+			},
+			Display: published(102),
+		}},
+		MergeRequests:  []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
+		ReplanClosures: []displayRecord[time.Time]{{Value: start, Display: published(104)}},
+	}
+	docs := []issueDocument{
+		{
+			Push:              &pendingPush{Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone},
+			Ledger:            Ledger{Attempts: []Attempt{{Outcome: outcomePlanned, Started: start}, attempt}, Writers: map[string]string{"old": "one/a/low"}},
+			LedgerDisplay:     &ledgerDisplay,
+			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
+			Drafts:            []displayRecord[attemptDrafts]{{Value: attemptDrafts{Started: start, Drafts: []draft{followUp}}, Display: published(106)}},
+			Statements:        []displayRecord[Statement]{{Value: statement, Display: published(107)}},
+			PullRequests:      map[int]pullRequestRecords{70: pr},
+			Blocked:           new(published(108)),
+			Closing:           new(published(109)),
+			MovedRequirements: &Closing{Moved: []int{41}},
+			ClosureAssessments: []displayRecord[closureResult]{{
+				Value: closureResult{
+					Verdict: "close", Reason: "Moved", Drafts: []draft{followUp},
+					Account: []requirementDisposition{{
+						Quote: "Verify restart", Disposition: "moved", Evidence: "Tracked in 41", Issue: 41, Draft: followUp.Key,
+					}},
+					Replacements: []closureReplacement{{Issue: 41, Revision: "rev", Body: "Move the requirement."}},
+				},
+				Display: published(110),
+			}},
+			Duplicates: []display{published(111)},
+			Filed:      map[int]map[string]int{70: {followUp.Key: 41}},
+		},
+		{
+			Running: []Attempt{{
+				Role: config.RoleDesigner, Profile: "one/a/low", Started: start.Add(time.Minute),
+			}},
+			LedgerDisplay: &pending,
+		},
+	}
+	requirePopulatedFields(t, docs[0], docs[1])
+	requirePopulatedFields(t, docs[0].PullRequests[70])
+	requirePopulatedFields(t, *docs[0].LedgerDisplay, *docs[1].LedgerDisplay)
+	requirePopulatedFields(t, *docs[0].Push)
+
+	files := map[int][]byte{9: []byte(legacyLedgerDocument)}
+	for i, doc := range docs {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[7+i] = data
+	}
+	writeLegacyStore(t, s.legacy, files)
+
+	if created, count, err := s.create("o/r"); err != nil || !created || count != len(files) {
+		t.Fatalf("create = %t, %d documents, %v", created, count, err)
+	}
+	for n, original := range files {
+		var source issueDocument
+		if err := json.Unmarshal(original, &source); err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := s.load(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("issue %d imported as %s, want %s", n, got, want)
+		}
+	}
+	if _, err := s.open("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	for id := int64(101); id <= 111; id++ {
+		if _, found := s.published.Load(id); !found {
+			t.Errorf("published index is missing comment %d", id)
+		}
+	}
+	if _, found := s.published.Load(int64(0)); found {
+		t.Error("published index includes a pending comment without an ID")
+	}
+}
+
+func requirePopulatedFields[T any](t *testing.T, values ...T) {
+	t.Helper()
+	typ := reflect.TypeOf(values[0])
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		if field.IsExported() && !slices.ContainsFunc(values, func(v T) bool {
+			return !reflect.ValueOf(v).Field(i).IsZero()
+		}) {
+			t.Errorf("import fixture leaves %s.%s zero", typ.Name(), field.Name)
+		}
+	}
+}
+
+// Rejects replacing a corrupt database, opening without an integrity check,
+// and losing the durability settings when the database reconnects.
+func TestRunRefusesCorruptStore(t *testing.T) {
+	t.Run("garbage", func(t *testing.T) {
+		f := newFixture(t)
+		if err := f.s.store.close(); err != nil {
+			t.Fatal(err)
+		}
+		path := f.s.store.path
+		garbage := bytes.Repeat([]byte{'x'}, 4096)
+		if err := os.WriteFile(path, garbage, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), path) {
+			t.Fatalf("run with garbage store = %v, want error naming %s", err, path)
+		}
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, garbage) {
+			t.Fatalf("run changed the garbage file, read error = %v", err)
+		}
+	})
+
+	t.Run("truncated", func(t *testing.T) {
+		f := newFixture(t)
+		s := f.s.store
+		s.db.SetMaxIdleConns(0)
+		var mode string
+		if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+			t.Fatalf("journal mode = %q, error = %v", mode, err)
+		}
+		var synchronous int
+		if err := s.db.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil || synchronous != 2 {
+			t.Fatalf("synchronous = %d, error = %v", synchronous, err)
+		}
+		s.db.SetMaxIdleConns(1)
+
+		body := strings.Repeat("x", 2000)
+		for n := 1; n <= 300; n++ {
+			if err := s.edit(n, func(d *issueDocument) { d.Blocked = &display{Body: body} }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.close(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(s.path, info.Size()/2); err != nil {
+			t.Fatal(err)
+		}
+		checkRefusal := func(message string) {
+			t.Helper()
+			before, err := os.ReadFile(s.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), message) {
+				t.Fatalf("run with damaged store = %v, want %q and %s", err, message, s.path)
+			}
+			if after, err := os.ReadFile(s.path); err != nil || !bytes.Equal(after, before) {
+				t.Fatalf("run changed the damaged file, read error = %v", err)
+			}
+		}
+		checkRefusal("integrity check")
+
+		// A short file can be rejected by SQLite before quick_check runs.
+		// Restore its length with zeroes so metadata opens but pages remain damaged.
+		if err := os.Truncate(s.path, info.Size()); err != nil {
+			t.Fatal(err)
+		}
+		checkRefusal("failed its integrity check")
+	})
 }
