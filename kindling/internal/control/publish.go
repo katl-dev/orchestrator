@@ -124,7 +124,7 @@ func (s *Kindling) publish(ctx context.Context, d *display) error {
 		return err
 	}
 	i := slices.IndexFunc(comments, func(c github.Comment) bool {
-		return s.ownMarkerAuthor(c.User.Login) && strings.Contains(c.Body, d.Marker)
+		return s.trusts(c.User.Login) && strings.Contains(c.Body, d.Marker)
 	})
 	var posted github.Comment
 	if i >= 0 {
@@ -246,7 +246,7 @@ func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved
 	// dependants. The display's key recovers a post with a lost response.
 	comments, err := s.gh.Comments(ctx, n)
 	if err == nil && !slices.ContainsFunc(comments, func(c github.Comment) bool {
-		return s.ownMarkerAuthor(c.User.Login) && c.Body == expected
+		return s.trusts(c.User.Login) && c.Body == expected
 	}) {
 		return fmt.Errorf("closing account for #%d is not visible yet", n)
 	}

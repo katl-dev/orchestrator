@@ -119,9 +119,9 @@ func TestDroppedSubIssueMakesParentActionNeeded(t *testing.T) {
 func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	f.s.self = "kindling-bot"
-	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
+	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	f.subIssues(subIssue(8, "closed", "completed"), subIssue(9, "closed", "not_planned"))
-	f.closingComment(9, "maint", 12)
+	f.closingComment(9, "a", 12)
 	f.other(subIssue(12, "open", ""), 0)
 
 	act := f.next()
@@ -140,22 +140,37 @@ func TestAccountedSubIssueCountsAsCompleted(t *testing.T) {
 	}
 }
 
-// Treating the closing marker like a display would let kindling's own comment
-// supply the maintainer's account of moved requirements.
-func TestClosingMarkerRequiresMaintainer(t *testing.T) {
-	for _, login := range []string{"kindling-bot", "other"} {
-		t.Run(login, func(t *testing.T) {
+// Using the admission rule for closing would accept kindling's implicit login.
+func TestClosingMarkerRequiresTrustedLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, login string
+		listSelf    bool
+		want        bool
+	}{
+		{"first trusted login", "a", false, true},
+		{"second trusted login", "b", false, true},
+		{"implicit kindling login", "kindling-bot", false, false},
+		{"outsider", "other", false, false},
+		{"listed kindling login", "kindling-bot", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "kind/task")
 			f.s.self = "kindling-bot"
-			f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
+			if tc.listSelf {
+				f.s.trusted = append(f.s.trusted, f.s.self)
+			}
+			f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 			f.subIssues(subIssue(9, "closed", "not_planned"))
-			f.closingComment(9, login, 12)
+			f.closingComment(9, tc.login, 12)
 			f.other(subIssue(12, "closed", "completed"), 0)
 
 			f.must()
 
-			if !slices.Contains(f.labels(), labelActionNeeded) || f.state().Issue.State == "closed" {
-				t.Errorf("a closing marker by %s was trusted; labels %v", login, f.labels())
+			if closed := f.state().Issue.State == "closed"; closed != tc.want {
+				t.Errorf("parent closed = %t with a closing marker by %s, want %t", closed, tc.login, tc.want)
+			}
+			if held := slices.Contains(f.labels(), labelActionNeeded); held == tc.want {
+				t.Errorf("parent held = %t with a closing marker by %s, want %t", held, tc.login, !tc.want)
 			}
 		})
 	}

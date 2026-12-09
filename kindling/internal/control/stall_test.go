@@ -36,7 +36,7 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 		reason, action      string
 	}{
 		{"excluded", "me", "kindling/skip", "carries `kindling/skip`", "remove `kindling/skip` from #13"},
-		{"unadmitted", "stranger", labelTask, "was opened by @stranger, whose login is outside the admitted set (kindling, the maintainer and `issues.authors`)", "do #13 by hand"},
+		{"unadmitted", "stranger", labelTask, "was opened by @stranger, whose login is outside the admitted set (kindling and `github.trusted`)", "do #13 by hand"},
 		{"held", "me", labelActionNeeded, "is Action needed", "resolve the hold on #13"},
 		{"design", "me", "kind/design", "is a design issue without `kindling/design`", "add `kindling/design` to #13"},
 		{"unselected", "me", "other", "is not selected (it lacks `kind/task`)", "remove the blocked-by link to #13 from #25"},

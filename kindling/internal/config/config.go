@@ -50,9 +50,9 @@ type Config struct {
 }
 
 type GitHub struct {
-	Maintainer string `toml:"maintainer"`
-	AppID      int64  `toml:"app_id"`
-	PrivateKey string `toml:"private_key"`
+	Trusted    []string `toml:"trusted"`
+	AppID      int64    `toml:"app_id"`
+	PrivateKey string   `toml:"private_key"`
 }
 
 // Scratch describes an optional private repository for investigation experiments.
@@ -72,9 +72,6 @@ type Issues struct {
 	// Labels that keep an issue from being worked on, even when it carries
 	// every label in Labels.
 	Exclude []string `toml:"exclude"`
-	// Authors adds logins whose text may reach a model alongside kindling
-	// and the maintainer.
-	Authors []string `toml:"authors"`
 	// PriorityLabels supplies the first label for new check-breaking defects.
 	// Scheduling uses the fixed priority/p0, priority/p1 and priority/p2 labels.
 	PriorityLabels []string `toml:"priority_labels"`
@@ -243,6 +240,12 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	}
 	// A misspelt key would otherwise leave its setting at the default unseen.
 	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		for _, key := range unknown {
+			switch key.String() {
+			case "github.maintainer", "issues.authors":
+				return nil, fmt.Errorf("%s: github.maintainer and issues.authors were replaced by github.trusted", path)
+			}
+		}
 		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
 	}
 	c.StateDir = expandHome(c.StateDir)
@@ -299,8 +302,13 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	if !strings.Contains(c.Repo, "/") {
 		return fmt.Errorf("repo must be owner/name, got %q", c.Repo)
 	}
-	if strings.TrimSpace(c.GitHub.Maintainer) == "" {
-		return fmt.Errorf("github.maintainer is required")
+	if len(c.GitHub.Trusted) == 0 {
+		return fmt.Errorf("github.trusted must contain at least one login")
+	}
+	for _, login := range c.GitHub.Trusted {
+		if strings.TrimSpace(login) == "" {
+			return fmt.Errorf("github.trusted must not contain blank logins")
+		}
 	}
 	if c.GitHub.AppID <= 0 {
 		return fmt.Errorf("github.app_id must be positive")
