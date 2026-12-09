@@ -58,7 +58,7 @@ it, runs every check, and opens or updates the pull request from your result.
 
 ## How to work
 
-1. Read the issue, the plan when the brief has one, and the designs they name.
+1. Read the issue and any plan in your brief, then the designs they name.
    A plan was written before any code existed and the review holds your change
    to it, so its decisions are settled. When it cannot be followed as written,
    stop with a `design` need that says why, rather than choosing another
