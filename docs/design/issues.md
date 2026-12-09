@@ -27,7 +27,7 @@ The requirement is stated independently of the current code.
 
 A label the orchestrator applies about its own handling of an issue or pull request carries a tool prefix, and labels that describe the work, such as `kind/*` and `area/*`, do not. The prefix is configuration. The designs write `kindling/`, the prefix on this repository, where kindling applies the same labels to the same states.
 
-Labels are inputs the maintainer sets, with two exceptions. `kindling/action-needed` is state, because the maintainer removing it is the event the orchestrator waits for; it is the only label whose presence the control loop reads as state. `kindling/maintainer-merge` is output only: the control loop writes it to show something it derived and never reads it back. Every other state is derived from GitHub's dependency links, the pull request and the issue's history in the store, so that no label can drift from what it describes.
+Labels are inputs the maintainer sets, with two exceptions. `kindling/action-needed` is state, because the maintainer removing it is the event the orchestrator waits for; it is the only label whose presence the control loop reads as state. It is read on an issue and on the issue's open pull request, and either one holds the issue ([On the pull request](#on-the-pull-request)). `kindling/maintainer-merge` is output only: the control loop writes it to show something it derived and never reads it back. Every other state is derived from GitHub's dependency links, the pull request and the issue's history in the store, so that no label can drift from what it describes.
 
 | Label | Means | Added by | Removed by | The orchestrator reads it as |
 | --- | --- | --- | --- | --- |
@@ -40,7 +40,7 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `bug` | A defect in merged code | The maintainer; the control loop on an issue triage files for one | The maintainer | Not read |
 | `kindling/no-plan` | The issue goes to the implementer without a plan | The control loop, on a task draft its drafter marked `direct` and on every task draft of a design; the maintainer | The maintainer | Skips the Planner before the first implementer attempt, unless the risk label is also set ([delivery.md](delivery.md#which-issues-are-planned)) |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
-| `kindling/action-needed` | The maintainer must act before anything else happens | The control loop; the maintainer, as a hold | The maintainer only | Terminal: nothing is done with the issue while it is set |
+| `kindling/action-needed` | The maintainer must act before anything else happens | The control loop, on the issue and on its open pull request; the maintainer, as a hold on either | The maintainer only | Terminal: nothing is done with the issue while the issue or its open pull request carries it |
 | `kindling/maintainer-merge` | On a pull request: it changes the orchestrator's own paths, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([The maintainer merges them](#the-maintainer-merges-them)) |
 
 GitHub's other default labels (`duplicate`, `question` and the rest) are not read.
@@ -60,7 +60,7 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | --- | --- | --- |
 | Done | The issue is closed | Nothing |
 | Unselected | It lacks a selecting label, carries `kindling/skip`, or its text is not admitted | Nothing |
-| Action needed | It carries `kindling/action-needed` | Waits for the maintainer: no attempt, no rebase, no merge, no label, link or comment. The one write allowed is completing the history entry that records the hold, and clearing the temporary marker of a refused split |
+| Action needed | It or its open pull request carries `kindling/action-needed` | Waits for the maintainer: no attempt, no rebase, no merge, no label, link or comment. The writes allowed are finishing the escalation the control loop recorded, up to the history entry that records the hold, and clearing the temporary marker of a refused split |
 | Assessing closure | Triage recommends closing a stopped issue | Runs a read-only designer and records its assessment before applying any transfers |
 | Transferring work | The designer confirms the issue should close | Verifies the account and transfers, disposes of the recorded pull request, and closes the source as not planned |
 | Filing | An issue whose pull request merged | Files the drafts in force (a design's, or the follow-ups of the implementer and the fixer), reads them back, then closes the issue, also when there are none ([Design issues](#design-issues), [Filing an issue](#filing-an-issue)) |
@@ -113,8 +113,8 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Triage to Assessing closure | The control loop, when triage recommends closure | The triage decision and the source scope and pull request it saw |
 | Assessing closure to Triage or Transferring work | The control loop, according to the designer's assessment | The assessment and its history entry |
 | Transferring work to Done | The control loop, after verifying the transfers and pull request disposal | The record of moved requirements, the closing comment and the issue closed as not planned |
-| Into Action needed | The control loop, from a `maintainer` need, a triage decision, a mechanical cause or a spent triage budget; the maintainer, by adding the label | A statement comment, the label, an `escalated` history entry |
-| Out of Action needed | The maintainer only, by removing the label | A `released` history entry the control loop writes when it next sees the label gone |
+| Into Action needed | The control loop, from a `maintainer` need, a triage decision, a mechanical cause or a spent triage budget; the maintainer, by adding the label to the issue or its open pull request | A statement comment, the label, an `escalated` history entry; with an open pull request, also a pointer comment and the label on it ([On the pull request](#on-the-pull-request)) |
+| Out of Action needed | The maintainer only, by removing the label from the issue and from its open pull request | A `released` history entry the control loop writes when it next sees neither carrying the label |
 | Filing to Done | The control loop, once every draft is filed and read back | A closing comment listing what stands for each draft, and the issue closed as completed |
 | Parent to Done | The control loop, once every sub-issue is done | A closing comment listing the sub-issues, and the issue closed as completed |
 | Parent to Action needed | The control loop, when a sub-issue was closed as a duplicate or as not planned without a record of moved requirements | A statement comment, the label, an `escalated` history entry |
@@ -279,7 +279,7 @@ Repeated harness failures never reach the triager, which would meet the same fai
 
 ## Action needed
 
-`kindling/action-needed` is terminal. While an issue carries it the orchestrator starts no attempt, does not rebase or merge its pull request, and changes none of its labels, links or comments. It never removes the label.
+`kindling/action-needed` is terminal. While an issue or its open pull request carries it the orchestrator starts no attempt, does not rebase or merge the pull request, and changes none of the issue's or the pull request's labels, links or comments beyond completing the escalation it started. It never removes the label from either.
 
 **What the maintainer sees.** Entering the state posts a new comment, because GitHub notifies on a new comment and not on an edit. The comment is the whole statement, and nothing in it is cut:
 
@@ -292,7 +292,7 @@ Repeated harness failures never reach the triager, which would meet the same fai
 
 **What to do.** <the steps, concrete enough to follow without reading a log>
 
-**Then** remove the `kindling/action-needed` label. Work continues with a fresh attempt allowance, and any comment you add here goes into the next brief.
+**Then** remove the `kindling/action-needed` label <from this issue and from pull request #<number>, when the hold has one>. Work continues with a fresh attempt allowance, and any comment you add here goes into the next brief.
 
 Raised by the <role> attempt of <time> (`<profile>`). <a link to the pull request, when there is one>
 
@@ -301,11 +301,36 @@ Raised by the <role> attempt of <time> (`<profile>`). <a link to the pull reques
 
 The heading is the need's Line and the three middle parts are Prose fields of the result that raised it, each within the type's limit. A value over the limit is invalid and gets the agent layer's repair turn; it is never truncated. A mechanical cause (a cycle, harness failures, a protected section, a running build that lacks a merged fix, a spike with nothing to hand its dependants to, a filed issue or a release issue whose create's outcome stayed unknown through its lookups, the latter held on the release lane's issue ([releases.md](releases.md#an-unconfirmed-release-issue))) uses a fixed template that the control loop fills from facts it holds.
 
-**Order and repeats.** The control loop posts the statement, then adds the label, then writes the `escalated` history entry. The statement carries a marker keyed by the history entry that raised it and is found as [control-plane.md](control-plane.md#repeated-github-writes) states, the label has already-set semantics, and the history entry is written only if the history does not end with it. A crash after the label and before the entry leaves a labelled issue with an incomplete history; completing that entry is the one write made in this state, and without it the removal of the label could not be told from the label never having been added. A restore that lost the entry leaves the same state, and the label then reads as a hold the maintainer added.
+**Order and repeats.** The control loop first records the history entry that raises the hold, naming the pull request that is open at that moment, if any. It then posts the statement on the issue, posts the pointer on that pull request, adds the label to the issue, adds it to that pull request, and writes the `escalated` history entry. The statement and the pointer each carry a marker keyed by the history entry that raised the hold and are found as [control-plane.md](control-plane.md#repeated-github-writes) states, each label has already-set semantics, and the `escalated` entry is written only if the history does not end with it. A crash part-way through leaves a labelled issue or pull request with an incomplete escalation. Finishing the remaining writes of that recorded escalation is the only work done in this state, and without the `escalated` entry the removal of the labels could not be told from their never having been added. A restore that lost the raising entry leaves a labelled item with no record of it, and the labels then read as a hold the maintainer added.
 
-**Leaving.** When the label is gone and the history ends with `escalated`, the maintainer has released the issue. The control loop writes `released`, which resets the attempt and triage counts, and the issue is derived afresh. A label the maintainer adds by hand is recorded the same way, without a statement, and released the same way.
+**Leaving.** When neither the issue nor its open pull request carries the label and the history ends with `escalated`, the maintainer has released the issue. The control loop writes `released`, which resets the attempt and triage counts, and the issue is derived afresh. A label the maintainer adds by hand, to the issue or to its open pull request, is recorded the same way, without a statement, and released the same way. The control loop copies a hand-added label nowhere, so the maintainer removes only what they added.
 
-This state is how an Approval or any other escalation of [releases.md](releases.md#the-escalation-set) appears on its issue, and entering it is what [human-interface.md](human-interface.md) notifies on. A Decision does not escalate at its deadline; it takes its default ([control-plane.md](control-plane.md#controllers)). The App adds the label, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the history.
+This state is how an Approval or any other escalation of [releases.md](releases.md#the-escalation-set) appears on its issue and its open pull request, and entering it is what [human-interface.md](human-interface.md) notifies on. A Decision does not escalate at its deadline; it takes its default ([control-plane.md](control-plane.md#controllers)). The App adds the label, so GitHub's record of who added a label tells a hold of the maintainer's from the orchestrator's own without the history.
+
+### On the pull request
+
+The maintainer often meets stuck work from the pull-request list, where the failing checks are. Kindling showed the gap: on 2026-12-08 pull requests [#276](https://github.com/katl-dev/orchestrator/pull/276), [#275](https://github.com/katl-dev/orchestrator/pull/275) and [#266](https://github.com/katl-dev/orchestrator/pull/266) showed only red checks, while the reason they had stopped, that the attempts were spent, was only on their issues. katl's queue meets the same need with `blocked/maintainer` on the pull request. So when the control loop raises a hold on an issue that has an open pull request, the pull request carries the label too and says where the statement is.
+
+**The label on both, and both read.** The issue is held while the issue or its open pull request carries `kindling/action-needed`, and released when neither does. The open pull request is the WorkItem's, found by its branch ([control-plane.md](control-plane.md#fields-and-where-they-live)). A label on a pull request that is closed or merged holds nothing. Nothing has to keep the two labels consistent: each is the maintainer's to remove, no code path removes either, and the hold is the union of the two, so a label left on one is still a hold and never a stale display. The control loop adds the label to a pull request only as a step of a hold it raises and records, never by copying a label the maintainer added.
+
+**A pointer, not a copy.** The statement stays whole on the issue, because the issue's comments go into the next brief and the issue outlives its pull request. The pull request gets a new comment, which notifies, rendered by the control loop from the statement's heading and its link:
+
+```markdown
+## Action needed on #<issue>: <the statement's heading line>
+
+Work on this pull request has stopped until the maintainer acts: it is not rebased, fixed, reviewed or merged. What blocks it, why, and what to do are in [the statement on #<issue>](<link to the statement>). Answer there: comments on the issue go into the next brief.
+
+**Then** remove the `kindling/action-needed` label from this pull request and from #<issue>. Work continues once neither carries it.
+```
+
+| Considered | Outcome |
+| --- | --- |
+| The pull request's label a display that the control loop writes and never reads, as `kindling/maintainer-merge` is | Rejected. Releasing the issue would leave it on the pull request unless code removed it, and no code path may remove this label. A maintainer who removed it from the pull request, where they met it, would release nothing. It would also take away the hold the maintainer can put on a pull request by hand ([releases.md](releases.md#steering)). |
+| Removing the label from either releases the hold, and the control loop removes the other | Rejected. Code would remove `kindling/action-needed`. |
+| Removing it from either releases the hold, and the other is left | Rejected. A label that holds nothing would stay on the other object, and a later hold the maintainer adds there could not be told from it. |
+| Label and statement on the pull request only | Rejected. The issue list could no longer be filtered for held work, the maintainer's answer would land where no brief reads it, and the hold would vanish if the pull request were closed. |
+| A full copy of the statement on the pull request | Rejected. Two copies of a long statement with its evidence, and two places to answer it. |
+| The label on both, the hold while either carries it, and a pointer comment on the pull request | Chosen. It costs the maintainer a second label removal when a held item has a pull request. |
 
 ## The status comment
 
@@ -338,7 +363,7 @@ The Planner, which plans an issue before its first implementer attempt, does not
 
 **A design issue with nothing to change.** The designer may return `settled` with Prose naming where the designs already decide the question. The control loop posts the answer on the issue under its own marker and closes it; both are found before they are repeated.
 
-**When the maintainer is needed.** The designer returns a `maintainer` need when the best choice changes a goal, a non-goal or a principle of the north star or a requirement the issue states. The designer still writes its recommendation and the options, which become the statement. One mechanical guard backs the judgment: configuration lists protected sections, initially the north star's Goals, Non-goals and Principles, and a pull request whose diff changes one is never merged by the control loop. Once it is green the issue becomes Action needed with the changed text quoted, and removing the label approves that head; a later head that changes a protected section asks again. Protecting the whole file was rejected because every new design adds a row to the north star's tables.
+**When the maintainer is needed.** The designer returns a `maintainer` need when the best choice changes a goal, a non-goal or a principle of the north star or a requirement the issue states. The designer still writes its recommendation and the options, which become the statement. One mechanical guard backs the judgment: configuration lists protected sections, initially the north star's Goals, Non-goals and Principles, and a pull request whose diff changes one is never merged by the control loop. Once it is green the issue becomes Action needed with the changed text quoted, which puts the label and a pointer on the pull request too ([On the pull request](#on-the-pull-request)), and removing the label from both approves that head; a later head that changes a protected section asks again. Protecting the whole file was rejected because every new design adds a row to the north star's tables.
 
 ## Spikes
 
