@@ -28,6 +28,27 @@ Each harness account is its own pool with its own allowance and reset, and the c
 
 **Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead, the part that is not useful work: startup tokens, reload tokens and failed attempts, each as a share of spend. These replace the hand-built cost reports. [Measures](#measures) defines how the first three and the overhead shares are computed and who reports their inputs.
 
+## Plan terms
+
+Read on 2026-12-09. The vendors' passages, quoted with their sources, are in [the spike report](../spikes/2-harness-plan-terms-headless-fleet.md).
+
+| Account | Is the unattended headless fleet covered? | Conditions the vendor states |
+| --- | --- | --- |
+| Claude, Ultra plan, Consumer Terms | The scripted use is permitted. The Consumer Terms bar automated access except where Anthropic "explicitly permit[s] it". Claude Code's documentation gives that permission: a subscription token is meant for "CI pipelines, scripts", and `claude -p` signed in with the plan draws from the plan's limits. Which terms govern the runners is not confirmed. Anthropic requires its Commercial Terms for running Claude Code "in your products or services (e.g. in hosted sandboxes or other agent infrastructure)", and does not say whether one maintainer's own runners count | The `claude` binary runs unmodified. Sign-in completes through Anthropic's own flow. The account serves only its holder. Advertised limits "assume ordinary, individual usage", and Anthropic may cap usage further at its discretion. A change that would move `claude -p` onto a separate monthly credit is paused "for now" |
+| Codex, ChatGPT Pro plan, OpenAI Terms of Use | Not confirmed. Pro includes "Codex SDK, `codex exec`, and scriptable workflows". However, OpenAI recommends API keys for automation. Its guide for running a ChatGPT sign-in in automation says not to use that workflow "for public or open-source repositories", and the repositories seter works on are public | One machine or serialised job stream per `auth.json` copy. The runner is trusted private infrastructure. Pro's allowance is "subject to abuse guardrails" |
+
+Neither vendor has confirmed coverage in writing. A subscription pool's allowance is therefore capacity the vendor can reduce or withdraw, as the plan usage bars already treat it, and never a number the cost case relies on. A pool that is cut or withdrawn has no headroom, so work steps to another pool as in step 1 of [Pacing](#budget-and-caching).
+
+The fallbacks, as each vendor documents them, are listed below. The table records how each one is billed, what reading a runner can get of it, and when it renews.
+
+| Fallback | Billing | Reading a runner can get | Renewal |
+| --- | --- | --- | --- |
+| The other harness's subscription pool | That plan's allowance | That pool's [plan usage](#plan-usage) | That pool's windows |
+| Claude usage credits on the Ultra plan | Standard API rates once the plan's limits are reached, up to a monthly spend limit the account sets | `extra_usage` in the same usage report as the plan's bars: whether credits are on, the monthly limit, and the credits used in the billing period | The spend limit is per billing period. Credits bought from 2026-12-07 expire 12 months after purchase |
+| Claude Code with an API key from the Console organisation linked to the plan, which Ultra's $200 monthly API credit covers | The monthly credit first, then purchased Console credits. Without purchased credits, requests stop until the next grant | None. An API-key session gets no usage report, and the balance is shown on the Console billing page | The grant refreshes each billing cycle and does not roll over |
+| Codex credits bought on Pro | Spent after the plan's limits are reached | `credits` in the same `account/rateLimits/read` response as the plan's windows: `hasCredits`, `unlimited`, `balance` | Not stated in the sources read |
+| Codex with an API key | Standard API rates | None. `account/rateLimits/read` refuses an API key | None |
+
 ## Plan usage
 
 The sources below come from each vendor's published documentation and source code, read on 2026-12-05, and each is marked unstable or experimental there.

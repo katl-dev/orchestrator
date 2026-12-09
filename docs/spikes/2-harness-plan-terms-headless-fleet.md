@@ -6,9 +6,11 @@ seter runs many unattended, headless harness sessions on several runners, all si
 
 ## Answer
 
-All sources were read on 2026-12-09.
+All sources were read on 2026-12-09. The dated findings for each account are recorded in [budget.md](../design/budget.md#plan-terms).
 
-**Claude Code on the Claude Ultra plan: covered, with one condition that only Anthropic interprets.** The Consumer Terms forbid automated access to the Services, "except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it". Anthropic's own documentation gives that explicit permission for this use:
+**Claude Code on the Claude Ultra plan: the scripted use is permitted, but which terms govern the runners is not established.**
+
+The Consumer Terms forbid automated access to the Services, "except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it". Anthropic's own documentation gives that explicit permission for scripted use of Claude Code on a subscription:
 
 - the subscription token exists "for CI pipelines, scripts, or other environments where interactive browser login isn't available";
 - signed in with the plan, "`claude -p` still draw[s] from your subscription limits";
@@ -16,28 +18,39 @@ All sources were read on 2026-12-09.
 
 seter meets the conditions those passages set. It runs the unmodified `claude` binary, sign-in goes through Anthropic's own flow, and it serves the one maintainer on their own account. It does not offer Claude to anyone else or route anyone else's requests through the account.
 
-The condition is that "advertised usage limits for Pro, Max, and Ultra plans assume ordinary, individual usage of Claude Code and the Agent SDK". Anthropic may also "limit your usage in other ways, such as weekly and monthly caps or model and feature usage, at our discretion". Nothing published says whether a continuous fleet of one person's sessions counts as "ordinary". So the use is permitted, but the allowance a fleet actually gets is the vendor's to set and may shrink without notice. Anthropic also announced a change that would move `claude -p` off the subscription limits onto a separate monthly credit. That change is paused "for now", not withdrawn.
+The same page also says that "preinstalling or running Claude Code in your products or services (e.g. in hosted sandboxes or other agent infrastructure) requires agreeing to our Commercial Terms of Service". The passage states no exception for infrastructure that serves only its operator, and the end-user sign-in passage refers back to these hosting conditions. seter's runners run Claude Code in sandboxes, as agent infrastructure the maintainer operates. No source read says whether infrastructure that one person runs for their own account counts as "your products or services". So it is **not established** whether the fleet falls under this requirement.
 
-**Fallback for the Claude account:**
+If it does, the maintainer must agree to the Commercial Terms as the operator of the runners. As the passage reads, the sign-in itself would still be the maintainer's own Ultra subscription ("Each end user must authenticate with their own … Claude subscription plan credentials"). This reading has not been confirmed by Anthropic.
 
-1. Move work to the Codex pool.
-2. Turn on usage credits on the plan, billed "at standard API rates".
-3. Run Claude Code with an API key from the Claude Console organisation linked to the plan. Ultra includes a $200 monthly API credit that covers `claude -p` run this way.
+The size of the allowance is a separate question. Anthropic says "advertised usage limits for Pro, Max, and Ultra plans assume ordinary, individual usage of Claude Code and the Agent SDK". It may also "limit your usage in other ways … at our discretion". It also announced a change that would move `claude -p` off the subscription limits onto a separate monthly credit; that change is paused "for now", not withdrawn.
 
-Under fallbacks 2 and 3 the pool is billed by usage. [budget.md](../design/budget.md#plan-usage) already records that Claude Code's plan usage reading is attached only "on an account not billed by usage", so such a pool has no plan usage bars. It would be paced on priced usage against a dollar limit.
+**Codex on the ChatGPT Pro plan: not confirmed for this use.**
 
-**Codex on the ChatGPT Pro plan: covered by the product documentation, though OpenAI advises against it for automation.** Codex's pricing page lists "Codex SDK, `codex exec`, and scriptable workflows" as available on Pro. That is the surface the adapter runs. The general Terms of Use forbid "automatically or programmatically extracting data or Output" and "circumventing any rate limits or restrictions". A scripted `codex exec` run that a plan explicitly includes is not, on its face, extraction or circumvention. However, no OpenAI document reconciles the two passages in so many words.
+Codex's pricing page lists "Codex SDK, `codex exec`, and scriptable workflows" as available on Pro. That establishes that scripted Codex is a plan feature. It does not establish that unattended automation on public repositories under a ChatGPT sign-in is covered:
 
-OpenAI also says what it prefers. "Use API key authentication for programmatic Codex CLI workflows, such as CI/CD jobs", and "API keys are still the recommended default for automation". Running a ChatGPT sign-in in automation is documented as "an advanced workflow for enterprise and other trusted private automation", with conditions. One of them applies directly to seter: "only one machine or serialized job stream will use a given `auth.json` copy". Pro's allowance "is subject to abuse guardrails". So the use is allowed and documented but not recommended, and the vendor may restrict it.
+- OpenAI says "Use API key authentication for programmatic Codex CLI workflows, such as CI/CD jobs", and "API keys are still the recommended default for automation".
+- Its guide for running a ChatGPT sign-in in automation calls it "an advanced workflow for enterprise and other trusted private automation". It sets conditions, including "only one machine or serialized job stream will use a given `auth.json` copy", and says "Do not use this workflow for public or open-source repositories".
+- The repositories seter works on are public. [runner.md](../design/runner.md#the-model-credential) treats what an attempt pushes as public text.
 
-**Fallback for the Codex account:**
+seter's runners are private machines that hold the sign-in outside any repository or CI job. Even so, no source read says whether the public-repository exclusion covers that setup. Beyond that, the Terms of Use forbid "automatically or programmatically extracting data or Output", and no OpenAI page reconciles that clause with the plan's scripted features. Pro's allowance is also "subject to abuse guardrails".
 
-1. Move work to the Claude pool.
-2. Buy credits on Pro, which "continue working without needing to upgrade".
-3. Sign Codex in with an API key, "with usage charged at standard API rates". [budget.md](../design/budget.md#plan-usage) records that `account/rateLimits/read` refuses an API key, so this pool would also have no plan usage reading.
-4. A further option, outside the current plan: "Codex access tokens for trusted automation" are offered on Business and Enterprise and not on Pro.
+**Fallbacks.** Each fallback is billed and read differently, so they are listed separately.
 
-**What the answer changes.** Neither plan rules the fleet out, so the cost case keeps subscription pools as the primary source of capacity. Each pool's real allowance is set at the vendor's discretion. That fits the design's existing choice to calibrate against the vendor's bars rather than a published number. The fallbacks add one kind of pool the Budget design does not yet have: one billed by usage, with a dollar limit and no plan usage reading. For seter itself, each runner must hold a sign-in made on that machine, never a credential file copied from another.
+| Fallback | Billing | Reading a runner can get | Renewal |
+| --- | --- | --- | --- |
+| The other harness's subscription pool | That plan | That pool's plan usage | That pool's windows |
+| Claude usage credits on the plan | Standard API rates after the plan's limits, up to a monthly spend limit | `extra_usage` in Claude Code's usage report: `is_enabled`, `monthly_limit`, `used_credits`, `utilization` for the billing period | The spend limit is per billing period. Credits bought from 2026-12-07 expire 12 months after purchase |
+| Claude Code with an API key from the linked Console organisation, covered first by Ultra's $200 monthly API credit | The monthly credit, then purchased Console credits. Without purchased credits, requests stop until the next grant | None from the harness. An API-key session gets no `usage_report`. The balance is shown on the Console billing page | The grant refreshes each billing cycle and does not roll over |
+| Codex credits bought on Pro | Spent after the plan's limits | `credits` in the `account/rateLimits/read` response: `hasCredits`, `unlimited`, `balance` | Not found in the sources read |
+| Codex with an API key | Standard API rates | None. The probe refuses an API key | None |
+
+A further option, outside the current plan, is a ChatGPT Business or Enterprise workspace. "Codex access tokens for trusted automation" are offered there and not on Pro.
+
+**What the answer changes.** Neither plan's terms rule the fleet out, and neither vendor confirms it. The Budget design therefore treats each subscription pool's allowance as capacity the vendor can reduce or withdraw, and never as a figure the cost case relies on. A pool that loses its allowance has no headroom, and work steps to another pool.
+
+The fallbacks differ in what a runner can read. Claude usage credits and Codex purchased credits come with a reading in the same response as the plan's bars. API-key routes have no harness reading.
+
+For seter itself, each runner must hold a sign-in made on that machine, never a credential file copied from another.
 
 ## Evidence
 
@@ -58,7 +71,7 @@ Each source below was fetched on 2026-12-09 and quoted from the page as fetched.
 - What developers may not do: "Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users. Moreover, developers may not collect, store, or intermediate Claude.ai credentials or session tokens — sign-in to a Claude account must complete through Anthropic's own flow."
 - What that does not prevent: "Nor does it prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code as described under *Can customers offer Claude Code in their products?* above."
 - Enforcement: "Anthropic reserves the right to take measures to enforce these restrictions and may do so without prior notice."
-- Offering Claude Code inside a product: "preinstalling or running Claude Code in your products or services (e.g. in hosted sandboxes or other agent infrastructure) requires agreeing to our [Commercial Terms of Service]…". This applies only if seter ran Claude Code for someone other than the account holder. It does not: the project has one maintainer and one target repository.
+- Running Claude Code in agent infrastructure, under the heading "Can customers offer Claude Code in their products?": "Unless we've mutually agreed otherwise, preinstalling or running Claude Code in your products or services (e.g. in hosted sandboxes or other agent infrastructure) requires agreeing to our [Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms) and complying with the conditions below". The conditions include "The Claude Code binary must not be modified" and "Each end user must authenticate with their own Anthropic API key, Claude subscription plan credentials, or 3P inference provider credential". The passage does not define "your products or services", and it gives no exception for infrastructure that serves only its operator. The end-user sign-in passage quoted below refers back to this heading. A web search on 2026-12-09 for an Anthropic statement on self-operated agent infrastructure found none.
 
 **Consumer Terms of Service**, <https://www.anthropic.com/legal/consumer-terms>, effective date "Oct 8, 2025". The copy served to this sandbox names the United Kingdom in its export clause, so it may be a regional version.
 
@@ -81,6 +94,28 @@ Each source below was fetched on 2026-12-09 and quoted from the page as fetched.
 
 - "Ultra gives you 10x the weekly usage of Pro, with no 5-hour limit for verified accounts. Both plans include Fable, our top model, for up to half your weekly limit, and a monthly API credit to build on the Claude Platform: $100 on Max, $200 on Ultra."
 - "To manage capacity and make sure all users have fair access, we may limit your usage in other ways, such as weekly and monthly caps or model and feature usage, at our discretion. When you reach a limit, you can wait for it to reset, move to a higher plan, or, on paid plans, turn on usage credits to keep working at standard API rates."
+
+**Help centre, "Usage credits for paid Claude plans"**, <https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans>:
+
+- "Your subsequent usage will be billed at standard API pricing rates."
+- "Your usage continues until you reach your monthly spend limit, or your balance runs out with auto-reload off."
+- "Usage credits are separate from the monthly API credits included with Max and Ultra plans."
+- "Generally, usage credits purchased on or after December 7, 2026 expire 12 months after the purchase date."
+
+**Help centre, "Monthly API credits for Max, Ultra, and Team plans"**, <https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans>, `dateModified` "2026-11-17T17:25:39Z":
+
+- The plan table gives Ultra "$200".
+- The credits cover "The Claude Agent SDK" and do not apply to "Interactive Claude Code in the terminal, IDE, desktop, or web". The Agent SDK article above says they cover "`claude -p` when you run them with an API key from your linked Claude Console organization".
+- "Refreshes each billing cycle." "Doesn't roll over. Unused credits expire at the end of each billing cycle."
+- "Visible in the Console. All credits appear on the Billing page (platform.claude.com/settings/billing) in the Claude Console with their amount and expiry date."
+- "If the organization has no other credits, API requests stop until your next monthly credits arrive. Usage is never charged to your Claude plan."
+
+**Agent SDK TypeScript reference**, <https://code.claude.com/docs/en/agent-sdk/typescript.md>. This is the source the plan usage reading already uses ([budget.md](../design/budget.md#plan-usage)):
+
+- `usage_report` is attached only when "The session authenticates with a claude.ai credential", "The credential shows a known plan type or carries the `user:profile` scope" and "The account isn't on usage-based billing". Also: "Other sessions, such as API-key sessions, deliver the text without the field".
+- `rate_limits` carries "the plan's usage rows in `limits` and usage-credits spend in `extra_usage`".
+- The type declares `extra_usage?: { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency?: string | null; }`.
+- "`extra_usage` is the usage credits spend and cap for the billing period as the server reports them, present when the plan has usage credits."
 
 **Usage Policy**, <https://www.anthropic.com/legal/aup>:
 
@@ -128,7 +163,7 @@ name: "Codex access tokens for trusted automation",
 - It applies only when "the runner is trusted private infrastructure" and "only one machine or serialized job stream will use a given `auth.json` copy".
 - "Do not use this workflow for public or open-source repositories."
 
-  This guide is about copying `auth.json` into CI jobs, which is where a public repository's workflows could expose the file. seter's runners are the maintainer's own machines, and the file never enters a repository or a CI job. However, the repositories seter works on are public. No source says whether OpenAI means this sentence to cover a private machine working on a public repository.
+  The guide is written for copying `auth.json` onto CI runners. seter's runners are the maintainer's own machines, and the file never enters a repository or a CI job. However, the repositories seter works on are public, and the guide's sentence has no qualification. No source read says whether it covers a private machine doing unattended work on a public repository. This report therefore does not treat the Codex use as covered.
 
 **About ChatGPT Pro**, <https://help.openai.com/en/articles/9793128-about-chatgpt-pro-plans>, showing "Updated: 2 days ago":
 
@@ -164,21 +199,50 @@ $ for k in id_token access_token; do jq -r ".tokens.$k // empty" /home/agent/.co
 200 https://learn.chatgpt.com/docs/auth.md 17334
 200 https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers 81667
 200 https://claude.com/pricing 1464175
+200 https://code.claude.com/docs/en/agent-sdk/typescript.md 342781
+200 https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans 239851
+200 https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans (size not recorded)
 ```
+
+**3. What Codex's usage response carries about credits.** This generates the app-server protocol schema from the pinned Codex binary, offline, and lists the fields of the rate-limit snapshot:
+
+```
+$ codex app-server generate-json-schema --out /tmp/schema
+$ jq -c '.definitions.RateLimitSnapshot.properties | keys' /tmp/schema/v2/GetAccountRateLimitsResponse.json
+["credits","individualLimit","limitId","limitName","normalModelSlug","planType","primary","rateLimitReachedType","secondary","spendControlReached"]
+$ jq -c '.definitions.CreditsSnapshot.properties' /tmp/schema/v2/GetAccountRateLimitsResponse.json
+{"balance":{"type":["string","null"]},"hasCredits":{"type":"boolean"},"unlimited":{"type":"boolean"}}
+```
+
+`CreditsSnapshot` has no expiry or reset field. The schema's separate `RateLimitResetCredit`, with `grantedAt` and `expiresAt`, describes credits that reset a rate limit, not purchased usage credits. The schema shows what the response can carry; no live call was made, so the values an account returns were not observed.
 
 ## Not established
 
-- **What "ordinary, individual usage" allows.** Anthropic does not define it, so it is unknown whether a continuous fleet of one maintainer's sessions on several runners counts. The answer affects the size of the allowance, not whether the use is permitted. A written answer from Anthropic support or sales would establish it. So would observation: the design's weekly calibration against the plan usage bars ([budget.md](../design/budget.md#plan-usage)) shows any discretionary cut as an allowance that shrinks.
-- **Whether the paused Agent SDK change returns.** The help centre says the change is paused "for now". If it returns, `claude -p` would draw on a separate monthly credit instead of the plan's limits, and the Claude pool would become two pools. Only Anthropic's announcement would settle this.
+- **Whether Anthropic's Commercial Terms requirement for running Claude Code "in hosted sandboxes or other agent infrastructure" applies to runners one maintainer operates for their own account.** If it applies, the maintainer must agree to the Commercial Terms as the operator. It would also mean Consumer Terms are not the only terms governing the fleet. A written answer from Anthropic would establish it; the legal page points such questions to its sales contact.
+- **Whether OpenAI's "Do not use this workflow for public or open-source repositories" covers private runners doing unattended work on public repositories under a ChatGPT sign-in.** A written answer from OpenAI support would establish it.
 - **Whether OpenAI reads "programmatically extracting … Output" as covering `codex exec` on a plan that lists it as available.** No OpenAI page addresses the two passages together. A written answer from OpenAI support would establish it.
+- **What "ordinary, individual usage" allows.** Anthropic does not define it, so it is unknown whether a continuous fleet of one maintainer's sessions on several runners counts. A written answer from Anthropic would establish it. So would observation: the weekly calibration against the plan usage bars ([budget.md](../design/budget.md#plan-usage)) would show a discretionary cut as a shrinking allowance.
 - **Where the "abuse guardrails" on Pro sit.** They are unpublished. Only a restriction observed on the account, or OpenAI's statement, would show them.
-- **Whether the CI guide's "public or open-source repositories" sentence covers a private runner working on a public repository.** A written answer from OpenAI would establish it.
+- **Whether the paused Agent SDK change returns.** If it does, `claude -p` would draw on a separate monthly credit instead of the plan's limits. Only Anthropic's announcement would settle this.
+- **How the readings of the fallbacks behave in practice.** The `extra_usage` block and Codex's `credits` snapshot are documented fields. Neither was observed on a live account, because no probe was run. How long Codex purchased credits last was not found in the sources read.
 - **The Claude plan was taken from the design, not read from a sign-in**, because no Claude credential was available in this sandbox.
 
 Every answer here is as of 2026-12-09. All of these documents change without notice, several of them within the last few months.
 
 ## Follow-ups
 
-1. **Record the plan-terms finding in the Budget design** (task). The issue's "done when" asks for the answer in [budget.md](../design/budget.md), and an investigator writes only this report. The task adds one short passage: per harness account, whether the use is covered, the conditions found above, the fallbacks and the date the terms were read, linking to this report. It blocks #23, whose pool design must start from which accounts are usable and which fallbacks exist. Nothing must land first.
-2. **Decide whether and how pacing may spend beyond the subscriptions** (design). Both vendors' fallbacks are billed by usage: plan usage credits and API keys. A pool billed by usage has no plan usage reading and no reset, only a dollar limit. Whether seter may ever turn such a pool on is a spend decision for the maintainer. So is what limits it and where it sits in the step-down order. #23 defines pools and the step-down order across them. This decision refines #23's result rather than gating it, so it blocks no listed issue. It should follow #23 and does not wait on the other follow-ups.
-3. **Require each runner to hold a sign-in made on that machine** (task). OpenAI's guide for ChatGPT sign-ins in automation requires that "only one machine or serialized job stream will use a given `auth.json` copy". Anthropic requires that "sign-in to a Claude account must complete through Anthropic's own flow". [runner.md](../design/runner.md#the-model-credential) says that "a runner holds one sign-in per harness" and shares it among that runner's sandboxes, but not that each runner signs in by itself. The task states that rule in the runner design and in the runner's setup instructions. It blocks no listed issue and needs nothing to land first.
+The Budget design records the dated findings for each account in this same change ([budget.md](../design/budget.md#plan-terms)). The earlier follow-up that would have recorded them, `record-plan-terms-in-budget-design`, is therefore dropped, and #23 no longer waits on any follow-up of this spike.
+
+1. **Decide whether and how pacing may spend beyond the subscriptions** (design, `pacing-beyond-subscription-usage-billed-pools`). The fallbacks are billed in three different ways, and what is known differs for each:
+   - **Plan top-ups.** These are Claude usage credits and Codex purchased credits. Each has a reading in the same response as its plan's bars: Claude's `extra_usage` gives the monthly limit and the credits used in the billing period, and Codex's `credits` gives the balance. Claude's spend limit renews per billing period. Renewal or expiry of Codex credits is not established.
+   - **The Ultra monthly API credit.** It is used through a Console API key, refreshes each billing cycle, does not roll over, and stops requests when spent unless purchased credits exist. The harness gives no reading for it.
+   - **API keys at standard rates.** There is no harness reading and no renewal.
+
+   Whether seter may draw on any of these is a spend decision for the maintainer. So is how each is limited and paced, and where each sits in the step-down order. That decision builds on the pool model #23 defines, so it blocks no listed issue and waits on no other follow-up.
+2. **Require each runner to hold a sign-in made on that machine** (task, `runner-signs-in-on-its-own-machine`). OpenAI's guide for ChatGPT sign-ins in automation requires that "only one machine or serialized job stream will use a given `auth.json` copy". Anthropic requires that "sign-in to a Claude account must complete through Anthropic's own flow". [runner.md](../design/runner.md#the-model-credential) says that "a runner holds one sign-in per harness" and shares it among that runner's sandboxes, but not that each runner signs in by itself. The task states the rule in the runner design and the runner's setup instructions. It blocks no listed issue and needs nothing to land first.
+3. **Settle the open terms questions with each vendor, or decide to run without confirmation** (design, `confirm-fleet-terms-with-vendors`). Three questions in Not established decide which terms govern the fleet, not just how much allowance it gets:
+   - Anthropic's Commercial Terms requirement for agent infrastructure;
+   - OpenAI's public-repository exclusion;
+   - OpenAI's programmatic-extraction clause.
+
+   Only the maintainer can ask the vendors, and only the maintainer can accept the risk of running without an answer. The decision, and any vendor reply, is recorded in the Plan terms section of the Budget design. Pools are defined independently of whether a given account is confirmed, so this blocks no listed issue and waits on no other follow-up.
