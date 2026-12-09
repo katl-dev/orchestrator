@@ -1,6 +1,7 @@
 package roles
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "noninteger location", result: strings.Replace(approve, `"line":2`, `"line":2.0`, 1), paths: []string{"findings[0].at.line"}},
 		{name: "multiple findings in one refusal", result: reviewResult("changes", strings.Replace(nit, `"ground":null`, `"ground":"rule"`, 1)), paths: []string{"findings[0].ground", "verdict"}},
 		{name: "multiple documents", result: approve + " {}", paths: []string{"$"}},
+		{name: "malformed UTF-8", result: strings.Replace(approve, "The review.", "\xff", 1), paths: []string{"$"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +70,10 @@ func TestValidateImplementer(t *testing.T) {
 		paths  []string
 	}{
 		{name: "complete done result", result: done},
+		{name: "prose exceeds declared cap", result: strings.Replace(done, "The change.", strings.Repeat("é", 2001), 1), paths: []string{"summary"}},
+		{name: "line contains a tab", result: strings.Replace(done, `"risks":[]`, `"risks":["has\ta tab"]`, 1), paths: []string{"risks[0]"}},
+		{name: "commit contains a directive", result: strings.Replace(done, "The old input fails.", "The old input fails. [skip ci]", 1), paths: []string{"commit"}},
+		{name: "commit missing subject", result: strings.Replace(done, `"subject":"Fix the input",`, "", 1), paths: []string{"commit.subject"}},
 		{name: "done with need", result: withNeed(done, environment), paths: []string{"need"}},
 		{name: "stopped without need", result: stopped, paths: []string{"need"}},
 		{name: "environment with commands", result: withNeed(stopped, environment)},
@@ -79,6 +85,24 @@ func TestValidateImplementer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertProblems(t, role.Validate([]byte(tc.result), Context{}), tc.paths...)
 		})
+	}
+}
+
+func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
+	role := loadRole(t, "implementer")
+	result := document{
+		"status": "done", "summary": "The change.",
+		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
+		"risks":  []any{}, "follow_ups": []any{}, "need": nil,
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = role.Validate(data, Context{})
+	assertProblems(t, err, "commit")
+	if err == nil || !strings.Contains(err.Error(), "co-author directive") {
+		t.Errorf("repair should explain the commit refusal, got %v", err)
 	}
 }
 
