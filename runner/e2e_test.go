@@ -2,10 +2,7 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +17,8 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const testProfile = "test/m/default"
@@ -155,29 +151,11 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 	})
 
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
-		func() error { return nil }, func() *controlplane.Leases { return sys.leases })
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return sys.leases })
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	t.Cleanup(func() {
-		server.GracefulStop()
-		if err := waitFor(t, served); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			t.Errorf("serve API: %v", err)
-		}
-	})
-	conn, err := grpc.NewClient("passthrough:///"+listener.Addr().String(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	sys.client = apiv1.NewAPIClient(conn)
+	sys.client = apiv1.NewAPIClient(apitest.Connect(t, server))
 	return sys
 }
 

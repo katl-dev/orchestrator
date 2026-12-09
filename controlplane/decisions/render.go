@@ -9,7 +9,7 @@ import (
 func renderDecision(record decisionRecord) string {
 	q := record.Question
 	body := fmt.Sprintf("## Decision (%s)\n\n%s\n\nOptions: %s\n\nDefault: %s\n\nDeadline: %s",
-		codeSpan(q.Rule), q.Text, renderOptions(q.Options), codeSpan(q.Default), record.AskedAt.Add(q.Deadline).UTC().Format(time.RFC3339Nano))
+		codeSpan(q.Rule), q.Text, renderOptions(q.Options), codeSpan(q.Default), record.deadline().UTC().Format(time.RFC3339Nano))
 	if len(q.Links) > 0 {
 		var links []string
 		for _, link := range q.Links {
@@ -31,6 +31,8 @@ func renderOptions(options []string) string {
 func renderAnswer(record decisionRecord) string {
 	choice := codeSpan(record.Answer)
 	switch record.AnswerCause {
+	case "maintainer":
+		return "The maintainer answered " + choice + "."
 	case "deadline":
 		return "There was no usable answer by the deadline. The default is " + choice + "."
 	case "unusable":
@@ -38,6 +40,10 @@ func renderAnswer(record decisionRecord) string {
 	default:
 		return "The decision attempt answered " + choice + ".\n\n" + codeBlock(record.Reason)
 	}
+}
+
+func renderChoice(record decisionRecord) string {
+	return "The maintainer chose " + codeSpan(record.Choice) + "."
 }
 
 func (d *Decisions) renderEscalation(record decisionRecord) string {
@@ -61,6 +67,15 @@ func (d *Decisions) renderApproval(r ApprovalRequest) string {
 		"**What to do.** Review the quoted change on this pull request.\n\n"+
 		"**Then** remove the %s label to approve this head.",
 		codeSpan(r.Requester), codeSpan(r.Head), codeBlock(r.Quote), codeSpan(d.label()))
+}
+
+func authorises(r ApprovalRequest) string {
+	switch r.Action {
+	case ActionMergeProtectedSection:
+		return fmt.Sprintf("merging head %s of #%d, which changes a protected section of the north star", r.Head, r.Number)
+	default:
+		return ""
+	}
 }
 
 func codeSpan(value string) string {

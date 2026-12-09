@@ -1,0 +1,190 @@
+package decisions
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+)
+
+var (
+	ErrNotFound      = errors.New("no such record")
+	ErrNotOpen       = errors.New("not open to this write")
+	ErrInvalidChoice = errors.New("choice is not one the statement offers")
+)
+
+type DecisionView struct {
+	ID, Phase                          string
+	Target                             int
+	Rule, Kind, Text                   string
+	Options                            []string
+	Default                            string
+	Deadline                           time.Time
+	Escalation                         Escalation
+	Answer, AnsweredBy, Reason, Choice string
+}
+
+func (v DecisionView) Answerable(now time.Time) bool {
+	return awaitingAnswer(v.Phase) && now.Before(v.Deadline)
+}
+
+func (v DecisionView) Escalated() bool { return v.Phase == string(Escalated) }
+
+type ApprovalView struct {
+	ID, Phase              string
+	Action                 Action
+	Number                 int
+	Head, Requester, Quote string
+	Authorises             string
+}
+
+func (v ApprovalView) Open() bool { return v.Phase == "requested" || v.Phase == "open" }
+
+func decisionView(id, phase string, record decisionRecord) DecisionView {
+	q := record.Question
+	return DecisionView{
+		ID: id, Phase: phase, Target: q.Target, Rule: q.Rule, Kind: q.Kind, Text: q.Text,
+		Options: q.Options, Default: q.Default, Deadline: record.deadline(), Escalation: q.Escalation,
+		Answer: record.Answer, AnsweredBy: record.AnsweredBy, Reason: record.Reason, Choice: record.Choice,
+	}
+}
+
+func ListDecisions(ctx context.Context, store *controlplane.Store) ([]DecisionView, error) {
+	keys, err := store.List(ctx, controlplane.Decision)
+	if err != nil {
+		return nil, err
+	}
+	var views []DecisionView
+	for _, key := range keys {
+		if strings.HasPrefix(key.ID, batchPrefix) {
+			continue
+		}
+		view, err := GetDecision(ctx, store, key.ID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, view)
+	}
+	slices.SortFunc(views, func(a, b DecisionView) int {
+		return cmp.Or(a.Deadline.Compare(b.Deadline), cmp.Compare(a.ID, b.ID))
+	})
+	return views, nil
+}
+
+func loadDecision(ctx context.Context, store *controlplane.Store, key controlplane.Key) (decisionRecord, controlplane.Resource, error) {
+	var record decisionRecord
+	row, err := loadPublicRecord(ctx, store, key, &record)
+	return record, row, err
+}
+
+func loadPublicRecord(ctx context.Context, store *controlplane.Store, key controlplane.Key, data any) (controlplane.Resource, error) {
+	if strings.HasPrefix(key.ID, batchPrefix) {
+		return controlplane.Resource{}, ErrNotFound
+	}
+	row, err := load(ctx, store, key, data)
+	if err == nil && row.Revision == 0 {
+		err = ErrNotFound
+	}
+	return row, err
+}
+
+func GetDecision(ctx context.Context, store *controlplane.Store, id string) (DecisionView, error) {
+	record, row, err := loadDecision(ctx, store, controlplane.Key{Kind: controlplane.Decision, ID: id})
+	if err != nil {
+		return DecisionView{}, err
+	}
+	return decisionView(id, row.Phase, record), nil
+}
+
+// AnswerDecision records the answer for Settle to publish. A replay of the
+// same maintainer answer is a no-op, even after it has been posted.
+func AnswerDecision(ctx context.Context, store *controlplane.Store, id, choice string) (DecisionView, error) {
+	key := controlplane.Key{Kind: controlplane.Decision, ID: id}
+	record, row, err := loadDecision(ctx, store, key)
+	if err != nil {
+		return DecisionView{}, err
+	}
+	view := decisionView(id, row.Phase, record)
+	if record.AnsweredBy == "maintainer" && record.Answer == choice {
+		return view, nil
+	}
+	if !view.Answerable(time.Now()) {
+		return DecisionView{}, ErrNotOpen
+	}
+	if !slices.Contains(record.Question.Options, choice) {
+		return DecisionView{}, ErrInvalidChoice
+	}
+
+	record.Answer = choice
+	record.AnsweredBy = "maintainer"
+	record.AnswerCause = "maintainer"
+	record.Reason = ""
+	const phase = "answering"
+	if err := write(ctx, store, key, row, phase, "maintainer answer", "", &record); err != nil {
+		return DecisionView{}, err
+	}
+	return decisionView(id, phase, record), nil
+}
+
+// ChooseDecision records the first maintainer choice for Settle to publish.
+// A replay of that choice leaves the escalation unchanged.
+func ChooseDecision(ctx context.Context, store *controlplane.Store, id, choice string) (DecisionView, error) {
+	key := controlplane.Key{Kind: controlplane.Decision, ID: id}
+	record, row, err := loadDecision(ctx, store, key)
+	if err != nil {
+		return DecisionView{}, err
+	}
+	view := decisionView(id, row.Phase, record)
+	if !view.Escalated() {
+		return DecisionView{}, ErrNotOpen
+	}
+	if record.Choice != "" {
+		if record.Choice == choice {
+			return view, nil
+		}
+		return DecisionView{}, ErrNotOpen
+	}
+	if !slices.Contains(record.Question.Options, choice) {
+		return DecisionView{}, ErrInvalidChoice
+	}
+
+	record.Choice = choice
+	if err := write(ctx, store, key, row, row.Phase, "maintainer choice", "", &record); err != nil {
+		return DecisionView{}, err
+	}
+	return decisionView(id, row.Phase, record), nil
+}
+
+func ListApprovals(ctx context.Context, store *controlplane.Store) ([]ApprovalView, error) {
+	keys, err := store.List(ctx, controlplane.Approval)
+	if err != nil {
+		return nil, err
+	}
+	var views []ApprovalView
+	for _, key := range keys {
+		view, err := GetApproval(ctx, store, key.ID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, view)
+	}
+	slices.SortFunc(views, func(a, b ApprovalView) int { return cmp.Compare(a.ID, b.ID) })
+	return views, nil
+}
+
+func GetApproval(ctx context.Context, store *controlplane.Store, id string) (ApprovalView, error) {
+	var record approvalRecord
+	row, err := loadPublicRecord(ctx, store, controlplane.Key{Kind: controlplane.Approval, ID: id}, &record)
+	if err != nil {
+		return ApprovalView{}, err
+	}
+	r := record.Request
+	return ApprovalView{
+		ID: id, Phase: row.Phase, Action: r.Action, Number: r.Number, Head: r.Head,
+		Requester: r.Requester, Quote: r.Quote, Authorises: authorises(r),
+	}, nil
+}

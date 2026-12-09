@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 )
 
@@ -46,7 +47,7 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 				last = fmt.Sprintf("%s (%s ago)", truncate(is.Last, 60), age(now, is.LastAt))
 			}
 			_, _ = fmt.Fprintf(w, "#%d\t%s\t%s\t%s\t$%.2f\t%s\t%s\n", is.Number, j.Kind, role,
-				age(now, j.Started), is.Spend, last, issueURL(st.Repo, is.Number))
+				age(now, j.Started), is.Spend, last, issues.URL(st.Repo, is.Number))
 		}
 		if err := w.Flush(); err != nil {
 			return err
@@ -148,10 +149,6 @@ func printMeasures(out io.Writer, m control.Measures) error {
 	_, err := fmt.Fprintf(out, "merged since start: %d PRs; $%.2f per PR; first check passed in %d of %d implementer attempts that reached one; %.2f rounds per PR; %.2f fresh starts per PR\n",
 		m.Merged, m.Cost/n, m.PassedFirst, m.ReachedCheck, float64(m.Rounds)/n, float64(m.FreshStarts)/n)
 	return err
-}
-
-func issueURL(repo string, n int) string {
-	return fmt.Sprintf("https://github.com/%s/issues/%d", repo, n)
 }
 
 func age(now, t time.Time) string {

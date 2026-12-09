@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
+	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -16,9 +19,37 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "decide", "approve", "logs":
+			address, token := os.Getenv("SETER_ADDRESS"), os.Getenv("SETER_TOKEN")
+			if address == "" || token == "" {
+				_, _ = fmt.Fprintln(stderr, "seter: SETER_ADDRESS and SETER_TOKEN must be set")
+				return 2
+			}
+			conn, err := cli.Dial(address, token)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "seter:", err)
+				return 1
+			}
+			defer func() { _ = conn.Close() }()
+
+			callCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return cli.New(conn, token, stdout, stderr).Run(callCtx, args)
+		case "issue":
+			return runIssue(args, stdout, stderr)
+		}
+	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	if len(args) < 2 || args[0] != "issue" || args[1] != "decide" {
+	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE]")
+	return 2
+}
+
+func runIssue(args []string, stdout, stderr io.Writer) int {
+	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
+	if len(args) < 2 || args[1] != "decide" {
 		_, _ = fmt.Fprintln(stderr, "usage: seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE]")
 		return 2
 	}

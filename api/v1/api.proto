@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package orchestrator.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/katl-dev/orchestrator/api/v1;apiv1";
 
 service API {
@@ -13,6 +15,17 @@ service API {
 
   // Upload records a replayable part of an attempt stream.
   rpc Upload(UploadRequest) returns (UploadResponse);
+
+  // The remaining methods require the maintainer token.
+  rpc ListDecisions(ListDecisionsRequest) returns (ListDecisionsResponse);
+  rpc GetDecision(GetDecisionRequest) returns (Decision);
+  rpc AnswerDecision(AnswerDecisionRequest) returns (Decision);
+  rpc RecordChoice(RecordChoiceRequest) returns (Decision);
+  rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsResponse);
+  rpc GetApproval(GetApprovalRequest) returns (Approval);
+  rpc ListAttempts(ListAttemptsRequest) returns (ListAttemptsResponse);
+  rpc GetAttempt(GetAttemptRequest) returns (Attempt);
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
 }
 
 message PingRequest {}
@@ -125,4 +138,119 @@ message UploadResponse {
   int64 events_end = 1;
   int64 log_end = 2;
   int64 usage_sequence = 3;
+}
+
+message ListDecisionsRequest {}
+
+message ListDecisionsResponse {
+  repeated Decision decisions = 1;
+}
+
+message GetDecisionRequest {
+  string id = 1;
+}
+
+message AnswerDecisionRequest {
+  string id = 1;
+  string choice = 2;
+}
+
+message RecordChoiceRequest {
+  string decision_id = 1;
+  string choice = 2;
+}
+
+message Decision {
+  string id = 1;
+  string phase = 2;
+  int64 target = 3;
+  string rule = 4;
+  string kind = 5;
+  string text = 6;
+  repeated string options = 7;
+  string default_option = 8;
+  google.protobuf.Timestamp deadline = 9;
+  string escalation = 10;
+  string answer = 11;
+  string answered_by = 12;
+  string reason = 13;
+  string choice = 14;
+  bool answerable = 15;
+  bool escalated = 16;
+  string url = 17;
+}
+
+message ListApprovalsRequest {}
+
+message ListApprovalsResponse {
+  repeated Approval approvals = 1;
+}
+
+message GetApprovalRequest {
+  string id = 1;
+}
+
+message Approval {
+  string id = 1;
+  string phase = 2;
+  string action = 3;
+  int64 number = 4;
+  string head = 5;
+  string requester = 6;
+  string quote = 7;
+  string authorises = 8;
+  bool open = 9;
+  string url = 10;
+}
+
+message ListAttemptsRequest {
+  int32 limit = 1;
+}
+
+message ListAttemptsResponse {
+  repeated Attempt attempts = 1;
+}
+
+message GetAttemptRequest {
+  string id = 1;
+}
+
+message Attempt {
+  string id = 1;
+  string work_item = 2;
+  string role = 3;
+  string profile = 4;
+  string lane = 5;
+  int64 generation = 6;
+  string state = 7;
+  string settlement = 8;
+  string outcome = 9;
+  string need = 10;
+  string verdict = 11;
+  string stop = 12;
+  google.protobuf.Timestamp granted = 13;
+  google.protobuf.Timestamp ended = 14;
+}
+
+message ListEventsRequest {
+  string kind = 1;
+  string resource_id = 2;
+  int64 after = 3;
+  int32 limit = 4;
+}
+
+message ListEventsResponse {
+  repeated Event events = 1;
+  // The last returned sequence, or the request cursor if the page is empty.
+  int64 next_after = 2;
+}
+
+message Event {
+  int64 sequence = 1;
+  string kind = 2;
+  string resource_id = 3;
+  string from = 4;
+  string to = 5;
+  string cause = 6;
+  google.protobuf.Timestamp recorded_at = 7;
 }
