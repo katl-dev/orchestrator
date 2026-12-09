@@ -205,6 +205,16 @@ The target's release tooling decides the steps within a candidate or a final, re
 
 **The target's own approval step.** katl's final publication waits for a reviewer in its `release` environment. That is the target's gate, and the orchestrator neither works around it nor treats it as its own Approval. For katl's cycle to run unattended, that environment's required reviewer gives way to a [custom deployment protection rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules) that the App answers from the evidence the store recorded, a change in `katl-dev/katl` ([#191](https://github.com/katl-dev/orchestrator/issues/191)). Until that rule is in place a katl final waits there, and the release issue's status comment says so.
 
+**The App's permissions for the rule.** The rule can be the environment's only protection, and the App holds these grants to answer it, as GitHub documents and a trial on a public repository confirmed ([the #191 report](../spikes/191-release-environment-app-protection-rule.md)):
+
+| Grant | What it is for |
+| --- | --- |
+| Deployments: read and write | Write is the only permission the answer itself needs, `POST /repos/{owner}/{repo}/actions/runs/{run_id}/deployment_protection_rule`. Read is the least an App needs to subscribe to the event below |
+| Actions: read | Part of GitHub's documented setup for an App that provides a rule. It is also what the App needs to read a request's workflow run, its pending deployments and its approvals |
+| The `deployment_protection_rule` webhook event | Part of GitHub's documented setup. GitHub delivers each request, with the run to answer, through this event, which only an App can receive. A request whose delivery failed can still be answered |
+
+The App needs no Administration write: the maintainer enables the rule once in the environment's settings.
+
 ### What a failure causes
 
 | Failure | What follows |
