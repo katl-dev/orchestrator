@@ -289,7 +289,7 @@ The scout names ranges and code reads them. Code validates that every path exist
 
 ### The architecture reviewer
 
-**Profile.** The first in its list ([roles.md](roles.md#profiles)) whose family differs from the author's, chosen and kept as the correctness reviewer is ([roles.md](roles.md#independence)): an author's own family tends to find its own choice reasonable. Its error in either direction is cheap to correct: a missed duplicate is met again at the next instance, and a wrong consolidation request goes to triage when it does not converge.
+**Profile.** The first in its list ([roles.md](roles.md#profiles)) whose family differs from the author's, when one can run, chosen and kept as the correctness reviewer is ([roles.md](roles.md#independence)): an author's own family tends to find its own choice reasonable. Its error in either direction is cheap to correct: a missed duplicate is met again at the next instance, and a wrong consolidation request goes to triage when it does not converge.
 
 **Brief.** The issue; the plan when there is one; the diff; the scout's report with the excerpts and records code attached; and its own earlier result on this pull request, if any. It is told to judge from these, to open a cited place only when an excerpt is not enough to answer, and not to search the repository. Code backs the instruction where it can: an instance is valid only when each of its Existing locations lies within a site the scout reported, so nothing is gained by looking elsewhere. A reviewer that finds the report insufficient to decide says so with a Choice of `more` and a Line naming what to look for, and code runs the scout once more on its next profile with that line in its brief.
 

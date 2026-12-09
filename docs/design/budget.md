@@ -10,7 +10,7 @@ Each harness account is its own pool with its own allowance and reset, and the c
 
 **Pacing.** Target: each pool's limit, and any separate model limit inside it, reaches about 90% at its reset. When either runs ahead, the controller steps down in this order:
 
-1. Proposed: move a role to the next profile in its list that draws on a pool with headroom ([roles.md](roles.md#profiles)). A role that must differ in family from the author steps only to a profile of another family, and otherwise waits ([roles.md](roles.md#reading-a-list)).
+1. Proposed: move a role to the next profile in its list that draws on a pool with headroom ([roles.md](roles.md#profiles)). A role with the family preference steps first to a profile of another family with headroom. If none has headroom, it steps to a profile of the author's family with headroom. If no entry has headroom, the role waits ([roles.md](roles.md#reading-a-list)).
 2. Lower lane concurrency.
 3. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
 4. Hold new unplanned work; finish work already in flight.
@@ -139,7 +139,7 @@ The function reads four kinds of record. Each has one producer and one place it 
 | `unpriced` | A model ID in the attempt's usage had no entry in the price table when the attempt took its rates | That model's tokens are left out, a lower bound; they are never priced at zero as if that were their price |
 | `retention` | The attempt has cache writes whose retention the harness did not state | Those tokens are priced at the higher of the model's two write rates, an upper bound |
 
-Every dollar figure is published with the number of inexact attempts among exactly the attempts it summed, by reason. A figure whose count is zero is exact at list price.
+Every dollar figure is published with the number of inexact attempts among exactly the attempts it summed. The figure can report a single count, because each attempt's record carries its reasons. A figure whose count is zero is exact at list price.
 
 ### Classes and charges
 

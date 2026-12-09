@@ -4,7 +4,7 @@ Status: draft · Part of [seter](../north-star.md)
 
 A role is the kind of job an attempt does; a worker is one attempt in a role.
 
-A worker is one attempt with a brief in and a structured result out. Role templates replace `policy.toml` tiers and the spawn hook: the template fixes the access, the result schema and whether the role must come from another model family than the work it judges, and configuration binds the role to an ordered list of profiles, so a worker cannot start on the wrong settings. [Profiles](#profiles) gives every role's list; the lists are values in a file, and any entry can name another harness ([agent-layer.md](agent-layer.md#configuration)).
+A worker is one attempt with a brief in and a structured result out. Role templates replace `policy.toml` tiers and the spawn hook. The template fixes the access, the result schema and whether the role prefers another model family than the work it judges. Configuration binds the role to an ordered list of profiles, so a worker cannot start on the wrong settings. [Profiles](#profiles) gives every role's list. Any entry in the configuration can name another harness ([agent-layer.md](agent-layer.md#configuration)).
 
 | Role | Started by | Returns |
 | --- | --- | --- |
@@ -43,17 +43,17 @@ The resolver and fixer of [delivery.md](delivery.md#rebases) and the roles of [F
 - the result, each field by one of the seven types of [delivery.md](delivery.md#what-a-result-may-cause), so nothing a model returns reaches GitHub or git except through its type's constructor;
 - the files the role may return ([Results and files](#results-and-files));
 - the access: whether the worktree is writable, whether the harness's web tools are on, the paths a change may touch, and any credential beyond the harness's own sign-in;
-- whether the role must differ in family from the author of the head it judges ([Independence](#independence));
+- whether the role prefers a model family other than the author's when judging a head ([Independence](#independence));
 - the role's starting limits.
 
-The access, the independence and the result carry authority or the check on it. A confused or steered agent must not be able to change them, and neither may configuration ([Independence](#independence)). That decides where a template lives.
+The access, the family preference and the result carry authority or the check on it. The template fixes them so that neither an agent nor configuration can change them ([Independence](#independence)).
 
 ### Where a template lives
 
 In this repository, under `roles/`: one Markdown file per role, and `roles/common.md` for what every role shares. They are built into the control plane's image, and a lease carries its role's template ([What code derives from it](#what-code-derives-from-it)).
 
 - *Not in the target repository*, where [agent-layer.md](agent-layer.md#instructions) had put role instructions, as katl keeps `dev/agents/roles/*.md`. An attempt writes the target repository, so its change could rewrite the template of the role that judges it. The target repository contributes what is its own: its agent guidance file, which the target configuration names ([target-repository.md](target-repository.md#the-file)) and every template tells the agent to read, and the commands that configuration names. The one an agent runs itself is the focused check, which the brief names from the configuration and the templates call the focused check, never by a target's name ([target-repository.md](target-repository.md#the-focused-check)).
-- *Not in configuration*, which chooses profiles and may override limits and nothing else, so an edit to a file in the cluster repository cannot widen an attempt's access or turn independence off.
+- *Not in configuration*, which chooses profiles and may override limits and nothing else, so an edit to a file in the cluster repository cannot widen an attempt's access or turn the preference off.
 
 Harness-neutral means that a template names no harness, no harness's tool or file and no host path. It says "your harness's web search", and speaks of the worktree, the output folder and the scratch folder, whose paths the package renders ([What code derives from it](#what-code-derives-from-it)). The templates' test refuses a template whose text names a harness registered with the agent layer.
 
@@ -66,7 +66,7 @@ A template is Markdown with TOML front matter between `+++` lines, the conventio
 | `role` | Name | The role, equal to the file's name |
 | `access` | `write` or `read` | Whether the worktree is writable, as `Spec.Access` ([agent-layer.md](agent-layer.md#interface)). A read role's worktree is mounted read-only whatever its harness supports |
 | `web` | Boolean | Whether the harness's web search and fetch are on, as `Spec.Web`: true for the roles that write a change and for the planner, false for the roles that judge one ([delivery.md](delivery.md#equipped-attempts)) |
-| `differ_from_author` | Boolean | Whether the role runs only on a model family other than that of the author of the head it judges ([Independence](#independence)). True requires `web = false` |
+| `differ_from_author` | Boolean | Whether the role prefers a model family other than the author's when judging a head ([Independence](#independence)). True requires `web = false` |
 | `paths` | Path classes, optional | The paths a change may touch, checked where the commit is made ([issues.md](issues.md#design-issues)). The target configuration's `[paths]` table maps each class to patterns ([target-repository.md](target-repository.md#the-file)), such as `documentation` to this repository's `docs/**`, `AGENTS.md` and `**/*.md`. Absent means any path; only a `write` role may have it |
 | `credentials` | List, optional | Credentials beyond the harness's own sign-in, from a fixed set: `other-sign-ins` and `scratch-tokens`. Only the Investigator's template has it ([issues.md](issues.md#what-this-accepts)) |
 | `[limits]` | `turn_runtime`, `handover_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values. Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#the-inner-loop)) |
@@ -186,7 +186,7 @@ A template change takes effect when an image of the control plane that holds it 
 
 **Established** as configuration: [agent/roles.toml](../../agent/roles.toml) binds every row, and a test holds it to this table.
 
-| Role | Profiles, in order | Must differ in family from | katl ran |
+| Role | Profiles, in order | Prefers another family than | katl ran |
 | --- | --- | --- | --- |
 | Planner | `claude/opus/medium`, `claude/opus/high`, `codex/sol/high` | — | Architect, `opus/medium` |
 | Implementer | `claude/sonnet/medium`, `claude/opus/medium`, `codex/sol/medium` | — | Engineer, `sonnet/medium` planned and `sonnet/high` unplanned; `codex/sol/medium` on request |
@@ -222,7 +222,7 @@ The first entry is the profile a role runs on. A list is read two ways, and both
 - **Escalation.** The design that starts a role says which event moves its next attempt to the next entry: an authoring role that did not converge with its context, or whose fresh session on the same profile also failed ([delivery.md](delivery.md#handing-over)); the debugger after two failed fixes or an attempt limit, the scout after a miss on the same pull request ([delivery.md](delivery.md#when-the-scout-misses)). A role whose design names no such event does not escalate, and a list of one never does.
 - **Pool step-down.** When the first entry's pool has no headroom, the Budget controller moves the role to the next entry that draws on a pool with headroom ([budget.md](budget.md)). Every list therefore ends on a profile from the other harness, so that the step-down has somewhere to go and one harness's outage or spent allowance does not stop a role. The design proposers are the exception, since their point is one attempt in each family.
 
-For a role that must differ in family, both readings consider only the entries whose family differs from the author's ([Independence](#independence)). When no such entry has headroom, the role waits for the pool to reset; it never steps into the author's family.
+For a role with the family preference, both readings try entries whose family differs from the author's first ([Independence](#independence)). When no other-family entry is configured or has headroom, the role uses an entry from the author's family if one can run. If no entry can run, the role waits.
 
 Entries past the first are not all stronger. The designer's second and third entries are for its pool alone: Fable has a weekly limit of its own ([budget.md](budget.md)), and a design waits for no failure to need them.
 
@@ -230,7 +230,7 @@ The planner starts on `claude/opus/medium`, as katl's Architect did, and escalat
 
 ### Where Codex comes first
 
-No list starts on Codex. Every authoring role starts on Claude, so every role that must differ in family runs on its Codex entry in practice, and Codex reviews each change that Claude wrote.
+No list starts on Codex. Every authoring role starts on Claude, so the family preference sends judges to their Codex entries when those can run.
 
 The evidence, from kindling's runs on this repository, does not support starting an authoring role on Codex, and it does not rule it out.
 
@@ -243,7 +243,7 @@ So the implementer's list starts where katl's policy and the current runs agree.
 
 ### The risky-change reviewer's strength
 
-**Proposed.** Since every authoring role starts on Claude, the risky-change reviewer runs on `codex/astra/high` in practice, and `claude/fable/medium`, which reviewed katl's risky changes, reviews one only when Codex wrote the head. Whether `codex/astra/high` is as strong is a measured question, and until the reading below says otherwise the list stays as it is.
+**Proposed.** Since every authoring role starts on Claude, the risky-change reviewer prefers `codex/astra/high` for those heads when it can run. The list starts with `claude/fable/medium`, which reviewed katl's risky changes, so that profile is preferred for heads Codex wrote. Whether `codex/astra/high` is as strong is a measured question, and until the reading below says otherwise the list stays as it is.
 
 **The measure: escaped defects per risky change, by the approving profile.** A risky change is a merged pull request whose merging head the Review controller classed risky ([control-plane.md](control-plane.md#risk-class)), and its approving profile is the profile of the review whose approval merged it. An escaped defect is a `bug` issue whose triage names that pull request as the one whose change carries the defect ([issues.md](issues.md#triage)), filed within 90 days of the merge. A profile's rate is its escaped defects divided by its risky changes, over the risky changes merged at least 90 days before the reading. It is computed from the store and GitHub by the same kind of pure function as the other measures ([budget.md](budget.md#measures)), and a maintainer can check it by hand from the pull requests and the issues it lists.
 
@@ -255,7 +255,7 @@ So the implementer's list starts where katl's policy and the current runs agree.
 
 ### Independence
 
-**The rule.** A role that must differ in family runs only on a profile whose model family differs from the family of the work it judges. A role is covered when its verdict is the check that lets another attempt's work merge or be filed:
+**The rule.** A covered role prefers a profile whose model family differs from the author's and uses the author's family when no profile of another family can run. A role is covered when its verdict is the check that lets another attempt's work merge or be filed:
 
 | Role | Judges | Why it is covered |
 | --- | --- | --- |
@@ -269,17 +269,17 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 
 **Family.** Each model in the configuration declares its family ([agent-layer.md](agent-layer.md#configuration)). The family is not derived from the harness, because one harness can drive models of several families.
 
-**The author.** The author is the attempt that wrote the head under review: the attempt one of whose pushes is the head, which names its profile ([control-plane.md](control-plane.md#fields-and-where-they-live)). Earlier commits on the pull request were judged at their own heads by a profile independent of whoever wrote them, and a later review checks the diff since that head ([delivery.md](delivery.md#review-convergence)). So a change that one family began and another finished is judged against the family that finished it, and the rule can always be met with two families. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
+**The author.** The author is the attempt that pushed the head under review, and that push names its profile ([control-plane.md](control-plane.md#fields-and-where-they-live)). Each earlier review applied the preference to the writer of its own head, and a later review checks the diff since that head ([delivery.md](delivery.md#review-convergence)). For a change that one family began and another finished, the preference therefore uses the family that finished it. A head that no attempt wrote, such as the maintainer's push, has no family, and the first entry reviews it.
 
-**Kept while it holds.** A pull request keeps its previous profile for a covered role while that profile's family still differs from the author's. Otherwise the first eligible entry takes over, with the earlier review in its brief. A new reviewer judges from the start and raises what the previous one had accepted, so changing reviewers on every dispatch keeps rounds from converging. `agent.SelectIndependent` implements this.
+**Kept while it holds.** A pull request keeps its previous profile for a covered role if that profile is still listed, can run and has a different family from the author's. Otherwise the first other-family entry that can run takes over, with the earlier review in its brief. If no other family can run, the role keeps the previous profile if it is still listed and resolves, or uses the first entry that resolves. If none resolves, it selects the first entry. A new reviewer judges from the start and raises what the previous one had accepted, so keeping the profile where possible helps rounds converge. `agent.SelectIndependent` implements the selection among configured profiles.
 
-**Where it is checked: both at start and at dispatch.**
+**Configuration and dispatch.** At start-up, every referenced model must declare a family. A role may list profiles from one family. At dispatch, the controller uses the preference above and selects the first entry if the author's family cannot be resolved. The published review names the author's profile when the judgment comes from that profile's family or when the family comparison is unknown.
 
-- *At start*, configuration validation refuses a covered role whose list holds profiles from only one family, and names the role and that family. Two families suffice: whatever the author's family, a list that spans two holds a profile of another. With it, the dispatch refusal is reached in a valid configuration only when the author's family cannot be resolved.
-- *At dispatch*, the controller that starts a covered role resolves the author's family and refuses to start a profile of that family. There is no fallback to the same family. If the author's family cannot be resolved, because the author's model alias is no longer configured, the role does not start either, and the item goes to Action needed with the category of the orchestrator's own installation ([issues.md](issues.md#the-maintainer-need)).
-- Start alone is not enough, because the author is known only at dispatch, and it changes with escalation and step-down. Dispatch alone is not enough, because it would find a bad list in the middle of a pull request instead of at start.
+The template fixes the family preference for `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`. Configuration chooses their profiles.
 
-The roles a template marks as covered are fixed by the template and not by configuration, so a change to the file cannot turn the rule off. Configuration chooses only the profiles. The covered roles are `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`.
+| Considered | Decision |
+| --- | --- |
+| Refuse at start and at dispatch rather than use the same family | Replaced by the maintainer's decision on #148: the preference keeps work moving when no other family can run, and the review says so. |
 
 ### The fixer's profile
 
@@ -300,7 +300,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 | Design proposer | [Profiles](#profiles) | WorkItem, for a design issue that blocks selected work | A short proposal and the unknowns that would change it |
 | Designer | [Profiles](#profiles) | WorkItem, once the proposals are in and their spikes have merged, or read-only when triage recommends closing an obsolete issue | For a design, a documentation change and the tracker changes it makes, or `settled` with where the designs already decide it. For closure, `close` with the requirement account, integrated replacement bodies and drafts, `stands` with the reason, or `unsure` with the gap |
 | Investigator | [Profiles](#profiles) | WorkItem, for a spike that blocks selected work | A report under `docs/spikes/`, `answered` or `inconclusive`, and up to five typed follow-ups that name which of the spike's dependants wait for each |
-| Spike reviewer | [Profiles](#profiles), from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
+| Spike reviewer | [Profiles](#profiles), preferably from another family than the Investigator's | Review, for an Investigator's report | Verdict against the spike criteria, on the report and its follow-ups together |
 | Triager | [Profiles](#profiles) | WorkItem, when an attempt stops on a `prerequisite` or `design` need or a limit is spent | Checks the issue against its linked work, the tracker and the current default branch, then returns `retry`, `existing`, `task`, `design`, `maintainer`, `change`, `redo`, `split` or `close_issue`. A close finding carries the reason and evidence. Replans carry guidance, a replacement issue body and a disposition when a pull request is open |
 
 A role template also declares the paths its change may touch ([The format](#the-format)), which the runner checks before it commits; the Designer's and the Investigator's are the documentation. The Designer writes no code and runs no tests or builds: its job is the decision and the work it leaves, and the checks are code's. A template also says whether the role has its harness's web tools: every role that writes a change does, and the roles that judge one do not ([delivery.md](delivery.md#equipped-attempts)). The Investigator's template is the only one that also asks for the other harnesses' sign-ins and the scratch tokens, which [issues.md](issues.md#what-this-accepts) states as an accepted risk and no containment. Designs are written on the strongest profile because a wrong design costs every change built on it, and nothing reviews them after it ([issues.md](issues.md#design-issues)), so the cheaper proposers do the wide exploration and the Designer runs once. The Triager is a Decision with a fixed answer set and its own brief, listed separately because it reads the repository.
@@ -316,7 +316,7 @@ Every role that can fail to finish returns `stopped` with a typed need in place 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
 | Scout | [Profiles](#profiles); the next after a miss on the same pull request | Review, for a head that adds code outside tests | Up to fifteen candidates: a part of the change, and the places that already do something like it, each with what it does, what it is used for, its callers and how it differs. No judgment |
-| Architecture reviewer | [Profiles](#profiles); the first whose family differs from the author's | Review, before the correctness review, when the scout reported a candidate | From the scout's report and the diff, up to ten instances of a similar or duplicate way of doing something, each with its risk of diverging, the cost of joining them now, and a decision of `leave`, `consolidate` or `issue` |
+| Architecture reviewer | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before the correctness review, when the scout reported a candidate | From the scout's report and the diff, up to ten instances of a similar or duplicate way of doing something, each with its risk of diverging, the cost of joining them now, and a decision of `leave`, `consolidate` or `issue` |
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
 

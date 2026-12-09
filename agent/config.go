@@ -60,7 +60,6 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 	}
 	for _, role := range slices.Sorted(maps.Keys(file.Roles)) {
 		binding := file.Roles[role]
-		families := make([]string, 0, len(binding.Profiles))
 		profiles := make([]Profile, 0, len(binding.Profiles))
 		for _, text := range binding.Profiles {
 			profile, err := ParseProfile(text)
@@ -90,11 +89,7 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			if strings.TrimSpace(family) == "" {
 				return nil, fmt.Errorf("%s: role %q profile %q: model %q has no family", path, role, text, id)
 			}
-			families = append(families, family)
 			profiles = append(profiles, profile)
-		}
-		if err := CheckIndependence(role, families); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		config.Roles[role] = profiles
 	}

@@ -1510,6 +1510,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 	review := settle(result, o.review, added)
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
+	review.Family, review.Author = s.familyRelation(o, profile)
 	rec.Outcome = review.Verdict
 
 	// The ledger is written first: a crash before the review is recorded costs a
@@ -1676,12 +1677,17 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if rec.Outcome != outcomeHolds {
 		return nil
 	}
+	// carryReview copies the source review, so the family relation of this
+	// head's author goes on the copy, not on the original review.
+	src := *o.review
 	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", profile)
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
+	} else {
+		src.Family, src.Author = s.familyRelation(o, profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, result.Summary)
-	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, note)
+	return s.carryReview(ctx, n, o.pr.Number, src, head, note)
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads

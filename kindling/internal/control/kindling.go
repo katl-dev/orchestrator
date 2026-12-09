@@ -957,7 +957,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		profile, err := s.independentProfile(o, role, previous)
 		if err != nil {
-			return s.refuse(ctx, o, role, err)
+			return err
 		}
 		kind := "review"
 		if risky {
@@ -971,7 +971,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actRecheck:
 		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
 		if err != nil {
-			return s.refuse(ctx, o, config.RoleRechecker, err)
+			return err
 		}
 		return start("recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
 	case actPlan:
@@ -981,15 +981,21 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 }
 
 // independentProfile picks the profile of a role that judges the pull request's
-// head and must differ in family from whoever wrote it.
+// head, preferring a family other than that of whoever wrote it.
 func (s *Kindling) independentProfile(o observed, role, previous string) (string, error) {
 	return shared.SelectIndependent(s.config().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
 }
 
-// refuse hands over an issue whose head role may not judge. A repeat is
-// detected by handOver, and the label it adds stops later reconciles.
-func (s *Kindling) refuse(ctx context.Context, o observed, role string, problem error) error {
-	return s.handOver(ctx, o, fixedStatement(causeIndependence, role, o.pr.Head.SHA, problem.Error()))
+func (s *Kindling) familyRelation(o observed, profile string) (relation, author string) {
+	writer := o.ledger.writer(o.pr.Head.SHA)
+	switch shared.RelateFamilies(writer, profile, s.family) {
+	case shared.SameFamily:
+		return "same", *writer
+	case shared.AuthorUnknown:
+		return "unknown", *writer
+	default:
+		return "", ""
+	}
 }
 
 // start runs a job once it can take a slot. Until then the controller

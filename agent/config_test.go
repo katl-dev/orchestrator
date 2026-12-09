@@ -103,32 +103,26 @@ func TestLoadConfigRequiresLongCacheWriteRate(t *testing.T) {
 	}
 }
 
-// Independence is judged by declared family, not by harness or model ID, and
-// only for the roles the rule covers.
 func TestLoadConfigIndependence(t *testing.T) {
 	const source = `
 [models]
 "one/a" = "id.a"
-"one/b" = "id.b"
 "two/c" = "id.c"
 
 [prices]
 "id.a" = { input = 1 }
-"id.b" = { input = 1 }
 "id.c" = { input = 1 }
 
 [families]
 "id.a" = "shared"
-"id.b" = "other"
 "id.c" = "shared"
 
 [roles.ROLE]
-profiles = [PROFILES]
+profiles = ["one/a/low", "two/c/low"]
 `
-	load := func(t *testing.T, role, profiles string) error {
+	load := func(t *testing.T, source string) error {
 		path := filepath.Join(t.TempDir(), "agent.toml")
-		text := strings.NewReplacer("ROLE", role, "PROFILES", profiles).Replace(source)
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		caps := agent.Capabilities{Efforts: []string{"low"}}
@@ -137,21 +131,17 @@ profiles = [PROFILES]
 	}
 	for _, role := range []string{"reviewer", "risky-change-reviewer", "architecture", "spike-reviewer", "rechecker"} {
 		t.Run(role, func(t *testing.T) {
-			err := load(t, role, `"one/a/low", "two/c/low"`)
-			if err == nil || !strings.Contains(err.Error(), role) || !strings.Contains(err.Error(), `"shared"`) {
-				t.Errorf("two harnesses of one family: err = %v, want the role and family named", err)
-			}
-			if err := load(t, role, `"one/a/low", "one/b/low"`); err != nil {
-				t.Errorf("one harness with two families: %v", err)
-			}
-			if err := load(t, role, ""); err == nil || !strings.Contains(err.Error(), role) || !strings.Contains(err.Error(), "no families") {
-				t.Errorf("empty binding: err = %v", err)
+			if err := load(t, strings.Replace(source, "ROLE", role, 1)); err != nil {
+				t.Errorf("one-family binding should load: %v", err)
 			}
 		})
 	}
-	if err := load(t, "implementer", `"one/a/low", "two/c/low"`); err != nil {
-		t.Errorf("uncovered role of one family: %v", err)
-	}
+	t.Run("missing family", func(t *testing.T) {
+		text := strings.NewReplacer("ROLE", "reviewer", `"id.c" = "shared"`, "").Replace(source)
+		if err := load(t, text); err == nil || !strings.Contains(err.Error(), `model "id.c" has no family`) {
+			t.Errorf("error = %v, want missing model family", err)
+		}
+	})
 }
 
 // The committed bindings are the table of docs/design/roles.md, and the

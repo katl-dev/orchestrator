@@ -12,7 +12,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 )
 
@@ -148,8 +147,8 @@ type RoleSpec struct {
 	Paths []string `toml:"paths"`
 }
 
-// The roles kindling runs. Both reviewers and the rechecker must be able to
-// differ in model family from whoever wrote the head.
+// The roles kindling runs. Both reviewers and the rechecker prefer a model
+// family other than that of whoever wrote the head.
 const (
 	RoleImplementer   = "implementer"
 	RoleReviewer      = "reviewer"
@@ -279,8 +278,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")
 	}
-	// A model has one family, whichever alias names it; otherwise it could
-	// judge its own work.
+	// Aliases for the same model must agree on its family so selection and
+	// review disclosures use the same identity.
 	aliasOf := map[string]string{} // the first alias seen for each model ID
 	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
 		m := c.Models[alias]
@@ -302,12 +301,6 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	for _, role := range roles {
 		r, ok := c.Roles[role]
-		if ok && len(r.Profiles) == 0 {
-			// A role the independence rule covers says so itself.
-			if err := shared.CheckIndependence(role, nil); err != nil {
-				return err
-			}
-		}
 		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
 			return fmt.Errorf("role %s needs instructions and at least one profile", role)
 		}
@@ -348,16 +341,6 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
 		if strings.TrimSpace(c.Models[alias].Family) == "" {
 			return fmt.Errorf("model %s needs a family", alias)
-		}
-	}
-	for _, role := range roles {
-		var families []string
-		for _, s := range c.Roles[role].Profiles {
-			_, m := c.Profile(s)
-			families = append(families, m.Family)
-		}
-		if err := shared.CheckIndependence(role, families); err != nil {
-			return err
 		}
 	}
 	return nil

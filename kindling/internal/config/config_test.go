@@ -145,7 +145,7 @@ func TestExplicitZeroPriceLoads(t *testing.T) {
 	}
 }
 
-func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
+func TestValidateSettings(t *testing.T) {
 	example, err := os.ReadFile("../../kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -165,10 +165,11 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
-		{"one reviewer family", `["claude/opus/medium", "codex/astra/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, "two model families"},
+		{"one reviewer family", `["claude/opus/medium", "codex/astra/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, ""},
+		{"empty reviewer list", `["claude/opus/medium", "codex/astra/medium"]`, "[]", "role reviewer needs instructions and at least one profile"},
 		{
 			"missing risky reviewer",
-			"[roles.risky-change-reviewer]\ninstructions = \"roles/reviewer.md\"\n# The list must span two model families.\nprofiles = [\"claude/fable/medium\", \"codex/astra/high\"]\n",
+			"[roles.risky-change-reviewer]\ninstructions = \"roles/reviewer.md\"\n# The list should span two model families. If it lists only the author's\n# family, the review marks the same-family judgment.\nprofiles = [\"claude/fable/medium\", \"codex/astra/high\"]\n",
 			"",
 			"role risky-change-reviewer needs instructions and at least one profile",
 		},
@@ -176,7 +177,7 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 			"one risky reviewer family",
 			`["claude/fable/medium", "codex/astra/high"]`,
 			`["claude/fable/medium", "claude/opus/medium"]`,
-			`role "risky-change-reviewer" must list profiles from at least two model families`,
+			"",
 		},
 		{"risk path excludes files", "[risk]\npaths = []", "[risk]\npaths = [\":(exclude)x\"]", "risk.paths"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
@@ -186,17 +187,17 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 		},
 		{
 			"empty rechecker list",
-			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"codex/sol/low\"]",
-			"so the list must span two families.\nprofiles = []",
-			`role "rechecker" must list profiles from at least two model families, and lists no families`,
+			"profiles = [\"claude/sonnet/low\", \"codex/sol/low\"]\n\n[roles.designer]",
+			"profiles = []\n\n[roles.designer]",
+			"role rechecker needs instructions and at least one profile",
 		},
 		// The fixer binds the same list, so the match starts at the rechecker's
-		// own comment.
+		// list and includes the next role header.
 		{
 			"one rechecker family",
-			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"codex/sol/low\"]",
-			"so the list must span two families.\nprofiles = [\"claude/sonnet/low\", \"claude/haiku/low\"]",
-			`role "rechecker"`,
+			"profiles = [\"claude/sonnet/low\", \"codex/sol/low\"]\n\n[roles.designer]",
+			"profiles = [\"claude/sonnet/low\", \"claude/haiku/low\"]\n\n[roles.designer]",
+			"",
 		},
 	}
 	for _, tt := range tests {
@@ -212,7 +213,12 @@ func TestRejectsSettingsAHarnessWouldIgnore(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Replace(string(example), tt.old, tt.new, 1)), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Load(path, caps); err == nil || !strings.Contains(err.Error(), tt.want) {
+			_, err := Load(path, caps)
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("configuration should load: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one mentioning %q", err, tt.want)
 			}
 		})
