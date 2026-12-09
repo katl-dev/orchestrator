@@ -384,6 +384,12 @@ func writes(role string) bool {
 	return false
 }
 
+// readsReferences reports which roles are instructed to read another repository.
+// Judging roles read the repository under review and their brief.
+func readsReferences(role string) bool {
+	return role == config.RolePlanner || role == config.RoleDesigner
+}
+
 // current returns the attempts since the issue's allowance was last granted
 // afresh: by a release, a deferral or an old hold.
 func (l Ledger) current() []Attempt {

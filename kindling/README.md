@@ -10,9 +10,10 @@ its own local store:
   what unblocks an issue and write a design that blocks one.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
-- Agents hold no authority. An attempt runs under bubblewrap and sees only its
-  worktree, its harness's sign-in and `/nix/store`. Kindling itself commits,
-  pushes, opens pull requests and posts findings.
+- Agents hold no authority. An attempt runs under bubblewrap with its worktree,
+  its harness's sign-in and `/nix/store`. Planner and designer attempts can
+  also read configured reference checkouts. Kindling itself commits, pushes,
+  opens pull requests and posts findings.
 - An attempt's environment comes from the commit's own development shell
   (`nix print-dev-env`), never from the host.
 - GitHub supplies issues, pull requests, CI, labels and links. The local store
@@ -31,6 +32,8 @@ nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling
 cp kindling/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
 kindling run -config kindling/kindling.toml
 ```
+
+When editing the copied config, see [Reference repositories](#reference-repositories) to give the planner and designer a local checkout of katl.
 
 The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
@@ -293,6 +296,21 @@ Admission applies to what they return. Text by an author outside
 `issues.authors` is replaced by a line saying it was withheld, and kindling's own
 marker comments are shown with the markers stripped. The design is [Tracker
 context](../docs/design/delivery.md#tracker-context).
+
+## Reference repositories
+
+Under `[references]`, name a checkout you maintain on the kindling machine,
+for example `katl = "~/src/katl"`. Kindling resolves relative paths against the
+configuration file's directory. Only planner and designer attempts see these
+checkouts, mounted read-only at `/references/<name>`. They can read the files
+without the network, and their instructions prohibit builds and tests in the
+checkout. Without a configured `katl` entry, the instructions fall back to
+GitHub.
+
+You control the checkout's freshness. Kindling leaves cloning, fetching and
+updating it to you. The bind mount is live, so an attempt sees what the
+checkout holds when it reads a file, including updates made during the
+attempt. The design is [Equipped attempts](../docs/design/delivery.md#equipped-attempts).
 
 ## Changes to kindling
 

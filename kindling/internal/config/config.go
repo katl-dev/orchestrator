@@ -31,6 +31,11 @@ type Config struct {
 	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
 	Roles     map[string]RoleSpec `toml:"roles"`
 
+	// References maps names to read-only checkouts of other repositories.
+	// Planner and designer attempts see them at /references/<name>.
+	// Kindling never updates them.
+	References map[string]string `toml:"references"`
+
 	// Instructions holds each role's instructions, read at load from the
 	// operator's files, never from a work item's commit.
 	Instructions map[string]string `toml:"-"`
@@ -190,6 +195,16 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		h.Auth = expandHome(h.Auth)
 		c.Harnesses[name] = h
 	}
+	for name, p := range c.References {
+		p = expandHome(p)
+		if p != "" && !filepath.IsAbs(p) {
+			p, err = filepath.Abs(filepath.Join(filepath.Dir(path), p))
+			if err != nil {
+				return nil, fmt.Errorf("%s: references.%q: %w", path, name, err)
+			}
+		}
+		c.References[name] = p
+	}
 	if err := c.validate(caps, meta); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -226,6 +241,19 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if err := checkPaths("risk.paths", c.Risk.Paths); err != nil {
 		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.References)) {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
+			return fmt.Errorf("references.%q: name must be a single path component", name)
+		}
+		p := c.References[name]
+		info, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("references.%q: %w", name, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("references.%q: %q is not a directory", name, p)
+		}
 	}
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")

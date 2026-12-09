@@ -19,9 +19,10 @@ import (
 // Fixed paths inside every sandbox. Prompts, sessions and outputs therefore
 // never carry a host path, so attempts on any machine share a cache prefix.
 const (
-	WorkDir   = "/work"   // the work item's worktree
-	LaunchDir = "/launch" // files an adapter writes for one attempt, read-only
-	HomeDir   = "/home/agent"
+	WorkDir       = "/work"   // the work item's worktree
+	LaunchDir     = "/launch" // files an adapter writes for one attempt, read-only
+	HomeDir       = "/home/agent"
+	ReferencesDir = "/references" // read-only reference checkouts, when configured for the role
 )
 
 // Profile selects how an attempt runs. Its text form is "harness/model/effort",

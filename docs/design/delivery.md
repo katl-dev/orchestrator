@@ -108,6 +108,7 @@ Everything between those two is open. The consequences follow.
 - *A module.* The agent adds it with the repository's own tool, such as `go get`, inside its turn. That records it in the repository's module files, which are part of the change, and the runner fetches what those files declare before the offline checks, as it already does.
 - *A tool.* The environment is still a function of the commit, so a tool the change needs is added to `flake.nix`. The shell is evaluated between turns and not inside one, so the agent ends its turn with an `environment` need that names the commands it expects, and is resumed with the shell reloaded ([issues.md](issues.md#the-environment-need)). For an experiment it will not commit, it may download and run a program in `/tmp` without any of that.
 - *Reading.* The agent reads what it finds useful. The admission rule of [What a model may read](#what-a-model-may-read) governs what the orchestrator puts into a brief and the context it hands over; it does not govern what an agent reads while working.
+- *Another repository.* A role that needs to read another repository, such as this repository's planner and designer reading katl, gets a read-only checkout at a fixed path in its sandbox. The operator configures the checkout and keeps it current. The attempt can read it without the network and must use it only for reading, without building it or running its checks. Judging roles are excluded from these mounts.
 
 **What this accepts.** The setup is not contained and the designs do not say it is.
 

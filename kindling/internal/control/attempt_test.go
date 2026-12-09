@@ -19,6 +19,55 @@ const (
 	holdChild          = ": > ready\nwhile [ ! -e release ]; do sleep 0.01; done"
 )
 
+// Rejects reference mounts that are writable, named after the host path, or
+// exposed to other roles or to the repository's checks.
+func TestReferenceCheckoutsInAttempts(t *testing.T) {
+	const mounted = `test "$KINDLING_TEST_REFERENCES" = "--ro-bind:$KINDLING_TEST_REFERENCE_HOST:/references/katl"`
+	const absent = `test -z "$KINDLING_TEST_REFERENCES"`
+	tests := []struct {
+		role, script string
+	}{
+		{config.RolePlanner, mounted},
+		{config.RoleDesigner, mounted},
+		{config.RoleReviewer, absent},
+		{config.RoleRiskyReviewer, absent},
+		{config.RoleRechecker, absent},
+		{config.RoleTriager, absent},
+		{config.RoleImplementer, absent},
+		{config.RoleResolver, absent},
+		{config.RoleFixer, absent},
+	}
+	var results, scripts []string
+	for _, tt := range tests {
+		results = append(results, `{}`)
+		scripts = append(scripts, tt.script)
+	}
+	f, _ := replanFixture(t, results, scripts...)
+	checkout := t.TempDir()
+	f.s.config().References = map[string]string{"katl": checkout}
+	f.s.config().Commands.Check = []string{"bash", "-ec", absent}
+	ctx := context.Background()
+	work := t.TempDir()
+	env, report, err := f.s.loadEnv(ctx, 7, work)
+	if err != nil || report != "" {
+		t.Fatalf("load test shell: %s, %v", report, err)
+	}
+	env.Vars["KINDLING_TEST_REFERENCE_HOST"] = checkout
+
+	for _, tt := range tests {
+		t.Run(tt.role, func(t *testing.T) {
+			rec := Attempt{Role: tt.role, Profile: "two/c/low", Started: time.Now()}
+			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{text: "brief"}, nil, nil)
+			if err != nil || string(run.result) != "{}" || run.outcome != "" {
+				t.Fatalf("attempt failed mount assertion: result %s, outcome %q (%s), error %v", run.result, run.outcome, run.detail, err)
+			}
+		})
+	}
+	if ok, report, err := f.s.checkWork(ctx, 7, env, work, nil); !ok || err != nil {
+		t.Fatalf("check failed mount assertion: %s, %v", report, err)
+	}
+}
+
 func interruptionFixture(t *testing.T, h *scriptedReviewer) *fixture {
 	t.Helper()
 	f := newFiling(t, "kind/design")
