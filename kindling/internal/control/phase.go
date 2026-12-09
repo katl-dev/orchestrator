@@ -217,7 +217,7 @@ func derive(o observed, limits config.Limits) action {
 	act := step(o, limits)
 	switch {
 	// The triager would meet the same broken harness.
-	case act.kind == actEscalate && act.statement.Cause != causeHarness && triageable(o, limits):
+	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeNeed && triageable(o, limits):
 		return action{kind: actTriage, reason: act.reason}
 	case act.kind == actMerge && len(o.own) > 0 && o.ready:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
@@ -318,8 +318,17 @@ func stopReason(o observed, limits config.Limits) string {
 
 // step is derive before triage: what the issue's own history calls for.
 func step(o observed, limits config.Limits) action {
-	if last := o.ledger.last(); last != nil && last.Outcome == outcomeBlocked {
-		return escalation(causeNeed, "the "+last.Role+" asks: "+last.Detail, "The "+last.Role+" asks: "+last.Detail)
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
+		n := last.Need
+		reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
+		switch {
+		case n.Kind == needMaintainer:
+			return action{kind: actEscalate, reason: reason, statement: &Statement{
+				Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed,
+			}}
+		case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needHandover && n.Suggest != "retry":
+			return escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+		}
 	}
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
 		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
@@ -360,6 +369,10 @@ func step(o observed, limits config.Limits) action {
 		}
 		if len(o.blockedBy) > 0 {
 			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+		if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped &&
+			last.Need != nil && last.Need.Kind == needHandover && authored(*last, o.authorRole()) {
+			return implement(o, limits, nil, "retry after the handover")
 		}
 		if needsPlan(o) {
 			return plan(o, limits)
@@ -534,13 +547,13 @@ func implement(o observed, limits config.Limits, fix *fixInput, reason string) a
 }
 
 // chooseAuthor picks the profile for the next attempt of the authoring role and
-// the session to resume, if any. Each failed attempt in a row escalates one step
-// along the role's profiles. A fix round after a successful attempt resumes
+// the session to resume, if any. Each unfinished attempt steps up once, with
+// one timeout grace per profile. A fix round after a successful attempt resumes
 // that attempt's session when its harness can, so its cache is still warm.
 func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profile string) bool) (profile, resume string) {
 	cur := l.current()
-	failures := 0
 	var last *Attempt
+	start := 0
 	for i := len(cur) - 1; i >= 0; i-- {
 		a := &cur[i]
 		if !authored(*a, role) {
@@ -549,15 +562,25 @@ func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profi
 		if last == nil {
 			last = a
 		}
-		if a.Outcome == outcomeStopped {
-			continue
-		}
 		if a.Outcome == outcomeDone {
+			start = i + 1
 			break
 		}
-		failures++
 	}
-	profile = profiles[min(failures, len(profiles)-1)]
+
+	steps := 0
+	timedOut := make(map[string]bool)
+	for _, a := range cur[start:] {
+		if !authored(a, role) || a.operatorStopped() {
+			continue
+		}
+		if a.Outcome == outcomeTimeout && !timedOut[a.Profile] {
+			timedOut[a.Profile] = true
+			continue
+		}
+		steps++
+	}
+	profile = profiles[min(steps, len(profiles)-1)]
 	if last != nil && last.Outcome == outcomeDone && last.Profile == profile && last.Session != "" && canResume(profile) {
 		resume = last.Session
 	}
@@ -570,7 +593,7 @@ func escalate(l Ledger, role string, profiles []string) string {
 	cur := l.current()
 	failures := 0
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role != role || cur[i].Outcome == outcomeStopped {
+		if cur[i].Role != role || cur[i].operatorStopped() {
 			continue
 		}
 		if !harnessFailure(cur[i].Outcome) {

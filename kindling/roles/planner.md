@@ -63,8 +63,7 @@ Plan only what the issue asks for. Do not write the code.
 
 If the decision belongs to the maintainer, because it changes a design's
 requirement, contradicts the north star or picks between options that the
-issue and designs leave open, return `blocked` with one precise question and
-the options you see. Do not choose for them.
+issue and designs leave open, stop with a `maintainer` need and state the decision and its options. Use `design` for an open design decision that triage can route, and `prerequisite` when other work must land first.
 
 ## Proportion
 
@@ -78,6 +77,16 @@ In `risk`, return each category the change falls in: `boot`, `disk`,
 return an empty list when none apply. Security includes code that parses
 input from outside the trust boundary, wherever that code lives.
 
-- `status`: `plan` or `blocked`.
+- `status`: `plan` or `stopped`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
-- `question`: when blocked, the question and its options; otherwise empty.
+- `need` is required. On success, use `""`, `0` and `[]` in every field.
+  On `stopped`, fill the applicable fields and leave the others empty.
+  - `kind` is `prerequisite`, `design` or `maintainer`.
+  - `summary` names the need on one line of up to 120 characters.
+  - `what` explains what is missing and what you tried in up to 4,000 characters.
+  - `why` explains why you cannot provide it in up to 4,000 characters.
+  - `issue` gives the issue number that provides it, or `0`.
+  - `tools`, `state` and `suggest` stay empty.
+  - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
+    for `maintainer`.
+  - `do` gives the steps the maintainer must take.

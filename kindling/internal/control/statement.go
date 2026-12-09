@@ -39,7 +39,7 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 // fixedStatement fills the template for a cause from facts kindling holds. The
 // facts of each cause are, in order:
 //
-//   - need: the question
+//   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
 //   - independence: the role, the head and the configuration problem
@@ -49,10 +49,10 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 func fixedStatement(cause string, facts ...string) Statement {
 	st := Statement{Cause: cause, Blocks: facts[0]}
 	switch cause {
-	case causeNeed:
-		st.Summary = "an answer to an agent's question"
-		st.Why = "The agent could not continue without an answer, and triage may not decide this one."
-		st.Do = "Answer the question in a comment here, or change what it asks about."
+	case causeStopped:
+		st.Summary = "an attempt needs help to continue"
+		st.Why = "Triage has no further attempts available."
+		st.Do = "Provide what the need names, or say in a comment here how to proceed."
 	case causeTriage:
 		st.Summary = "triage could not unblock this issue"
 		st.Why = "Triage found no step kindling can take."

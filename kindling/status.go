@@ -133,7 +133,18 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 			_, _ = fmt.Fprintln(out, c.Text)
 		}
 	}
-	return nil
+	return printMeasures(out, st.Measures)
+}
+
+func printMeasures(out io.Writer, m control.Measures) error {
+	if m.Merged == 0 {
+		_, err := fmt.Fprintln(out, "merged since start: none")
+		return err
+	}
+	n := float64(m.Merged)
+	_, err := fmt.Fprintf(out, "merged since start: %d PRs; $%.2f per PR; first check passed in %d of %d implementer attempts that reached one; %.2f rounds per PR; %.2f fresh starts per PR\n",
+		m.Merged, m.Cost/n, m.PassedFirst, m.ReachedCheck, float64(m.Rounds)/n, float64(m.FreshStarts)/n)
+	return err
 }
 
 func issueURL(repo string, n int) string {

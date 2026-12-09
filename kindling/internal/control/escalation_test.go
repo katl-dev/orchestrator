@@ -1033,7 +1033,7 @@ func TestStatementKeepsEveryPart(t *testing.T) {
 
 func TestLedgerShowsNoProse(t *testing.T) {
 	body := renderLedger(Ledger{Attempts: []Attempt{
-		{Role: config.RoleImplementer, Outcome: outcomeBlocked, Detail: "a long question"},
+		{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "a long question", Need: &Need{Kind: needPrerequisite, Summary: "a long question", What: "a long question"}},
 		{Role: "kindling", Outcome: outcomeEscalated, Statement: &Statement{URL: "https://gh.test/c/1"}},
 	}})
 	table, _, _ := strings.Cut(body, "<!--")

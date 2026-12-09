@@ -59,6 +59,7 @@ type Kindling struct {
 	draining bool               // set by Drain
 	running  map[int]*job       // runtime state: jobs in flight, lost on restart
 	status   map[int]IssueState // the last decision per issue, for the API
+	merged   map[int]Ledger     // issues observed merged during this process
 	waiting  map[int]bool       // fresh jobs that requested a slot and are waiting
 	selected map[int]bool       // the last successful resync
 	holders  map[int]*slotHolder
@@ -1618,6 +1619,14 @@ func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
 func (s *Kindling) setStatus(o observed, act action, j *job) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if o.pr != nil && o.pr.Merged {
+		if s.merged == nil {
+			s.merged = make(map[int]Ledger)
+		}
+		ledger := o.ledger
+		ledger.Attempts = slices.Clone(ledger.Attempts)
+		s.merged[o.issue.Number] = ledger
+	}
 	prev, seen := s.status[o.issue.Number]
 	var last string
 	var lastAt time.Time
@@ -1678,6 +1687,7 @@ func (s *Kindling) logIfIdle() {
 
 // Status is the API's view of kindling.
 type Status struct {
+	Measures  Measures       `json:"measures"`
 	Repo      string         `json:"repo"`
 	Slots     int            `json:"slots"`
 	SlotsUsed int            `json:"slots_used"`
@@ -1695,6 +1705,7 @@ func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Repo: s.config().Repo, Slots: s.config().Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	st.Measures = measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.stalled(len(s.running))
 	st.DeadEnds = slices.Clone(s.stalls.deadEnds)

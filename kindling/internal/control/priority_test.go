@@ -145,7 +145,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	const blocked = `printf '%s\n' '{"status":"blocked","question":"Waiting for maintainer input"}'`
+	const blocked = `printf '%s\n' '{"status":"stopped","need":{"kind":"prerequisite","summary":"Waiting for maintainer input","what":"Waiting for maintainer input","why":"This attempt cannot provide it."}}'`
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -300,7 +300,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	launched := make(chan int, 12)
 	f.fakeDelivery(priorityHarness{prepare: func(n int, _ agent.Spec) (string, error) {
 		launched <- n
-		return `printf '%s\n' '{"status":"blocked","question":"Decision needed"}'`, nil
+		return `printf '%s\n' '{"status":"stopped","need":{"kind":"prerequisite","summary":"Decision needed","what":"Decision needed","why":"This attempt cannot provide it."}}'`, nil
 	}})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

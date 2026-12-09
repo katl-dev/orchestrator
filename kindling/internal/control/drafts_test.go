@@ -71,7 +71,7 @@ func designResult(t *testing.T, drafts ...draft) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
 		"status": "done", "summary": "Designed it.", "commit_subject": "Design the leases",
-		"commit_body": "", "question": "", "drafts": append([]draft{}, drafts...),
+		"commit_body": "", "need": Need{}, "drafts": append([]draft{}, drafts...),
 	})
 	if err != nil {
 		t.Fatal(err)

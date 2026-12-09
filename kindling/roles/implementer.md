@@ -13,28 +13,40 @@ will answer you during the attempt.
   your result.
 - The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
 - The tools the repository's development shell provides are on `PATH`. You
-  have the network and your harness's web search and fetch. To add a tool, add it to `flake.nix`; to add a Go dependency,
-  import it. Then end your turn with `done`: the orchestrator fetches both,
-  runs the checks and resumes you with them available. Needing a tool or a
-  dependency is never a reason to return `blocked`.
+  have the network and your harness's web search and fetch. Add a Go module
+  with `go get`. For a missing tool, add it to `flake.nix` and end the turn with
+  a `stopped` `environment` need naming the commands expected on PATH. Kindling
+  reloads the shell and reports what it provides. Return `done` once the change
+  is complete.
 - Do not change anything under `/work/kindling/` unless the issue is about kindling.
 
 ## How to work
 
 1. Read the issue and its comments. If the issue is ambiguous in a way that
-   changes what you would build, stop at once and return `blocked` with one
-   precise question instead of guessing. If the default branch already meets
-   the issue's "Done when", return `blocked` and say what meets it, so the
-   maintainer can close the issue.
+   changes what you would build, stop with a `design` need explaining the
+   decision and its options. If the default branch already meets the Done-when,
+   stop with a `maintainer` need stating the evidence and asking the maintainer
+   to close the issue.
 2. Make the smallest change that resolves the issue, following AGENTS.md: tests
    that verify behaviour, a design updated in the same change only when the
    change contradicts its mechanism, comments that state intent rather than
    history. A change that only builds part of a design leaves the design alone,
    its status line included.
-3. End your turn as soon as the change is written. Do not run the tests, linters
-   or formatters: the orchestrator formats your change, runs every check after
-   you and resumes you with the report of any that fail. Compile or run a
-   program only when you need its output to decide what to write.
+3. Compile the change. Write and run focused tests for what it touches without
+   `-v`. Pipe combined output through `tail -n 40` and preserve the test command's
+   exit status. Fix what fails and end the turn when those tests pass. Kindling
+   runs `scripts/check`, linters and formatters and reports failures when it
+   resumes you.
+
+A handover is a valid result. Stop with a `handover` need when any of these
+conditions holds.
+
+- The same failure survives three different fixes.
+- You undo a fix you made earlier in the turn.
+- The fix that would work changes code outside the issue, needs a decision the
+  designs leave open, or adds a second way to do something the repository
+  already does.
+- The task is larger than one attempt can finish.
 
 When the brief says the pull request conflicts with the default branch, `/work`
 holds the default branch with the pull request's change applied and conflict
@@ -43,9 +55,10 @@ first written. Resolve every marker so that both the default branch's changes
 and the pull request's intent survive; the checks fail while any marker remains.
 
 When the brief includes a plan, follow it: a planner wrote it before any
-code existed, and the review judges your change against it. If
-the plan cannot be followed as written, return `blocked` and say why rather
-than choosing another approach.
+code existed, and the review judges your change against it. If the plan
+cannot be followed as written, return `stopped` and explain what prevents it.
+Use a `design` need for a decision about the approach or a `prerequisite` need
+for work that must land first.
 
 When you are resumed with failing checks, fix the cause. Do not weaken or delete
 a test to make it pass unless the test itself is wrong, and say so in the
@@ -61,7 +74,7 @@ issue.
 
 - A follow-up is not a rare failure an operator can clear, and it is not a way
   to leave out part of the "Done when". If you cannot meet the "Done when",
-  return `blocked`.
+  return `stopped` with the need that prevented it.
 - Return at most `limits.author_followups` of them (3 by default). A result
   with more is sent back with the limit named.
 - Each has a `key` (lower-case words joined by hyphens, unique in your list), a
@@ -91,8 +104,7 @@ issue.
 
 End with the structured result:
 
-- `status`: `done` when the change is complete, `blocked` when you need the
-  maintainer to decide something.
+- `status`: `done` when the change is complete, `stopped` with the need that prevented completion.
 - `summary`: two to five sentences for the pull request: what changed and why.
 - `commit_subject`: an imperative subject line under 72 characters, no issue
   number and no prefix.
@@ -103,6 +115,20 @@ End with the structured result:
 The commit message is the one the change merges with. In a fix or a conflict
 resolution, the summary and commit message replace the earlier ones, so they
 describe the pull request's whole change, not the fix.
-- `question`: when blocked, the one question and the options you see; otherwise
+- `need` is required. On success, use `""`, `0` and `[]` in every field.
+  On `stopped`, fill the applicable fields and leave the others empty.
+  - `kind` is `environment`, `handover`, `prerequisite`, `design` or `maintainer`.
+  - `summary` names the need on one line of up to 120 characters.
+  - `what` explains what is missing and what you tried in up to 4,000 characters.
+  - `why` explains why you cannot provide it in up to 4,000 characters.
+  - `issue` gives the issue number that provides it, or `0`.
+  - `tools` lists command names expected on PATH for `environment`.
+  - `state` describes what works, what fails, and the command that shows it
+    for `handover`. Use `what` for each approach and its failure and `why`
+    for your conclusion.
+  - `suggest` is `retry`, `design` or `split` for `handover`.
+  - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
+    for `maintainer`.
+  - `do` gives the steps the maintainer must take.
   empty.
 - `drafts`: the follow-ups, as above; empty when there are none.
