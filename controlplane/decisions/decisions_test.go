@@ -1,0 +1,640 @@
+package decisions_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/agent/fake"
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+const actionLabel = "seter/action-needed"
+
+var errWrite = errors.New("simulated GitHub write failure")
+
+type github struct {
+	comments   map[int][]decisions.Comment
+	labels     map[int][]string
+	writes     []string
+	loseCreate bool
+	failLabel  bool
+}
+
+func (g *github) Comments(_ context.Context, number int) ([]decisions.Comment, error) {
+	return g.comments[number], nil
+}
+
+func (g *github) CreateComment(_ context.Context, number int, body string) (int64, error) {
+	id := int64(len(g.comments[number]) + 1)
+	g.comments[number] = append(g.comments[number], decisions.Comment{ID: id, Body: body})
+	g.writes = append(g.writes, "comment")
+	if g.loseCreate {
+		g.loseCreate = false
+		return 0, errWrite
+	}
+	return id, nil
+}
+
+func (g *github) Labels(_ context.Context, number int) ([]string, error) {
+	return g.labels[number], nil
+}
+
+func (g *github) AddLabel(_ context.Context, number int, label string) error {
+	if g.failLabel {
+		g.failLabel = false
+		return errWrite
+	}
+	g.labels[number] = append(g.labels[number], label)
+	g.writes = append(g.writes, "label")
+	return nil
+}
+
+type asker struct {
+	sends   []decisions.Batch
+	batches map[string]decisions.Batch
+	script  func(decisions.Batch) []byte
+}
+
+func (a *asker) Send(_ context.Context, batch decisions.Batch) error {
+	a.sends = append(a.sends, batch)
+	a.batches[batch.ID] = batch
+	return nil
+}
+
+func (a *asker) Result(_ context.Context, id string) (json.RawMessage, bool, error) {
+	batch, ok := a.batches[id]
+	if !ok {
+		return nil, false, fmt.Errorf("asked for result of unsent batch %s", id)
+	}
+	script := a.script(batch)
+	var result json.RawMessage
+	var ended bool
+	err := fake.New("", script).Decode(nil, bytes.NewReader(script), func(event agent.Event) error {
+		switch event.Kind {
+		case agent.EventResult:
+			result = event.Result
+		case agent.EventEnd:
+			ended = true
+		}
+		return nil
+	})
+	return result, ended, err
+}
+
+const usable = `{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"The checks support it."}]}}
+{"Kind":"end","End":"done"}`
+
+type fixture struct {
+	t         *testing.T
+	path      string
+	now       time.Time
+	store     *controlplane.Store
+	decisions *decisions.Decisions
+	gh        *github
+	asker     *asker
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{
+		t:    t,
+		path: filepath.Join(t.TempDir(), "seter.db"),
+		now:  time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC),
+		gh:   &github{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)},
+		asker: &asker{
+			batches: make(map[string]decisions.Batch),
+			script:  func(decisions.Batch) []byte { return []byte(usable) },
+		},
+	}
+	if _, err := controlplane.Init(t.Context(), f.path, "o/r", false); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	return f
+}
+
+func (f *fixture) open() {
+	f.t.Helper()
+	store, err := controlplane.Open(f.t.Context(), f.path, "o/r")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = store.Close() })
+	f.store = store
+	f.decisions, err = decisions.New(store, f.gh, f.asker, decisions.Config{
+		Prefix: "seter", Now: func() time.Time { return f.now },
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func question(number int) decisions.Question {
+	return decisions.Question{
+		Target: number, Rule: "classify", Cause: "head", Kind: "classification", Context: "cut",
+		Text: "What should happen next?", Options: []string{"stop", "continue"}, Default: "stop",
+		Deadline: time.Hour, Links: []int{71},
+	}
+}
+
+func (f *fixture) step(q decisions.Question) decisions.Outcome {
+	f.t.Helper()
+	outcome, _, err := f.decisions.Settle(f.t.Context(), q)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return outcome
+}
+
+func (f *fixture) arrive(questions ...decisions.Question) {
+	f.t.Helper()
+	for _, q := range questions {
+		f.step(q)
+		f.step(q)
+	}
+}
+
+func (f *fixture) drive(questions ...decisions.Question) {
+	f.t.Helper()
+	for range 12 {
+		for _, q := range questions {
+			f.step(q)
+		}
+	}
+}
+
+func (f *fixture) expectOutcome(q decisions.Question, state decisions.State, choice string) {
+	f.t.Helper()
+	if got := f.step(q); got != (decisions.Outcome{State: state, Choice: choice}) {
+		f.t.Fatalf("decision on #%d = %+v, want %s %q", q.Target, got, state, choice)
+	}
+}
+
+func (f *fixture) expectBatch(index int, keys ...string) {
+	f.t.Helper()
+	if len(f.asker.sends) <= index {
+		f.t.Fatalf("sends = %+v, missing send %d", f.asker.sends, index)
+	}
+	batch := f.asker.sends[index]
+	var got []string
+	for i, item := range batch.Items {
+		got = append(got, item.Key)
+		if item.Position != i+1 {
+			f.t.Errorf("item %s position = %d, want %d", item.Key, item.Position, i+1)
+		}
+	}
+	if !slices.Equal(got, keys) {
+		f.t.Fatalf("batch %s members = %v, want %v", batch.ID, got, keys)
+	}
+}
+
+type phase struct{ to, cause string }
+
+func (f *fixture) expectEvents(key controlplane.Key, want ...phase) {
+	f.t.Helper()
+	got, err := f.store.Events(f.t.Context(), key)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		f.t.Fatalf("events on %s = %+v, want %+v", key.ID, got, want)
+	}
+	from := ""
+	for i, event := range got {
+		if event.From != from || event.To != want[i].to || event.Cause != want[i].cause {
+			f.t.Fatalf("event on %s = %+v, want %q → %+v", key.ID, event, from, want[i])
+		}
+		from = want[i].to
+	}
+}
+
+func (f *fixture) expectComment(number, index int, kind, key string, excerpts ...string) {
+	f.t.Helper()
+	comments := f.gh.comments[number]
+	if len(comments) <= index {
+		f.t.Fatalf("comments on #%d = %+v, missing comment %d", number, comments, index)
+	}
+	body := comments[index].Body
+	if got, ok := issues.MarkerKey(body, "seter", kind); !ok || got != key {
+		f.t.Fatalf("comment marker = %q, %t, want %s %q in %s", got, ok, kind, key, body)
+	}
+	for _, excerpt := range excerpts {
+		if !strings.Contains(body, excerpt) {
+			f.t.Errorf("comment missing %q: %s", excerpt, body)
+		}
+	}
+}
+
+// An in-flight ask must settle at the deadline, including an escalation question.
+func TestDeadlineTakesDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		escalation decisions.Escalation
+	}{{"ordinary", ""}, {"direction", decisions.EscalationDirection}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.asker.script = func(decisions.Batch) []byte { return nil }
+			q := question(1)
+			q.Urgent = true
+			q.Escalation = tc.escalation
+			f.drive(q)
+			f.expectOutcome(q, decisions.Pending, "")
+			f.expectBatch(0, "1/classify/head")
+
+			f.now = f.now.Add(time.Hour)
+			f.drive(q)
+			f.expectOutcome(q, decisions.Defaulted, "stop")
+			f.expectComment(1, 0, "decision", "1/classify/head", "`classify`", q.Text, "`stop`", "`continue`", "2026-12-08T22:00:00Z", "#71")
+			f.expectComment(1, 1, "decision-answer", "1/classify/head/default", "no usable answer by the deadline", "`stop`")
+			approvals, err := f.store.List(t.Context(), controlplane.Approval)
+			if err != nil || len(approvals) != 0 || len(f.gh.labels[1]) != 0 || len(f.gh.comments[1]) != 2 {
+				t.Fatalf("deadline effects: approvals=%v labels=%v comments=%v err=%v", approvals, f.gh.labels, f.gh.comments, err)
+			}
+			f.expectEvents(controlplane.Key{Kind: controlplane.Decision, ID: "1/classify/head"},
+				phase{"asked", "asked"}, phase{"waiting", "decision comment posted"}, phase{"sent", "batch batch/1/classify/head#1"},
+				phase{"answering", "deadline"}, phase{"defaulted", "answer comment posted"})
+		})
+	}
+}
+
+// Absent labels cannot grant an Approval before it opens, or carry its grant
+// forward to a different head.
+func TestControllerOpensApprovalForOneHead(t *testing.T) {
+	f := setup(t)
+	key := controlplane.Key{Kind: controlplane.WorkItem, ID: "7"}
+	if _, err := f.store.Write(t.Context(), key, controlplane.Change{Phase: "merge", Cause: "protected change"}); err != nil {
+		t.Fatal(err)
+	}
+	type pass struct {
+		state decisions.ApprovalState
+		err   error
+	}
+	requests := make(chan decisions.ApprovalRequest, 1)
+	passes := make(chan pass, 1)
+	controller, err := controlplane.NewController(f.store, controlplane.WorkItem, time.Hour, func(ctx context.Context, observed controlplane.Key) (time.Duration, error) {
+		if observed != key {
+			return 0, fmt.Errorf("unexpected work item %v", observed)
+		}
+		select {
+		case r := <-requests:
+			state, after, err := f.decisions.Approve(ctx, r)
+			passes <- pass{state, err}
+			return after, err
+		default:
+			return 0, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		controller.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	step := func(r decisions.ApprovalRequest, want decisions.ApprovalState, wantErr error) {
+		t.Helper()
+		requests <- r
+		controller.Enqueue(key)
+		select {
+		case got := <-passes:
+			if got.state != want || !errors.Is(got.err, wantErr) {
+				t.Fatalf("approval pass = %+v, want %s, %v", got, want, wantErr)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+
+	r := decisions.ApprovalRequest{Action: decisions.ActionMergeProtectedSection, Number: 7, Head: "h1", Requester: "merge", Quote: "Change the goal."}
+	step(r, decisions.Pending, nil)
+	step(r, decisions.Pending, nil)
+	f.expectComment(7, 0, "approval", "7/merge-protected-section/h1", "protected section", "`h1`", "Change the goal.")
+	if len(f.gh.labels[7]) != 0 {
+		t.Fatal("label was added in the same step as the statement")
+	}
+
+	f.gh.failLabel = true
+	step(r, decisions.Pending, errWrite)
+	first := controlplane.Key{Kind: controlplane.Approval, ID: "7/merge-protected-section/h1"}
+	f.expectEvents(first, phase{"requested", "requested"})
+	if len(f.gh.labels[7]) != 0 {
+		t.Fatal("failed AddLabel left a label")
+	}
+	step(r, decisions.Pending, nil)
+	step(r, decisions.Pending, nil)
+	if !slices.Equal(f.gh.labels[7], []string{actionLabel}) || !slices.Equal(f.gh.writes, []string{"comment", "label"}) {
+		t.Fatalf("approval writes = %v, labels = %v", f.gh.writes, f.gh.labels)
+	}
+	delete(f.gh.labels, 7)
+	step(r, decisions.Granted, nil)
+	f.expectEvents(first, phase{"requested", "requested"}, phase{"open", "action-needed label set"}, phase{"granted", "label removed"})
+
+	r.Head = "h2"
+	for range 4 {
+		step(r, decisions.Pending, nil)
+	}
+	f.expectComment(7, 1, "approval", "7/merge-protected-section/h2", "`h2`")
+	f.expectEvents(controlplane.Key{Kind: controlplane.Approval, ID: "7/merge-protected-section/h2"},
+		phase{"requested", "requested"}, phase{"open", "action-needed label set"})
+	if !slices.Equal(f.gh.labels[7], []string{actionLabel}) || !slices.Equal(f.gh.writes, []string{"comment", "label", "comment", "label"}) {
+		t.Fatalf("new head writes = %v, labels = %v", f.gh.writes, f.gh.labels)
+	}
+}
+
+// A maintainer answer is usable only for a question in the escalation set.
+func TestMaintainerAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		escalation decisions.Escalation
+	}{{"ordinary", ""}, {"access", decisions.EscalationAccess}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.asker.script = func(decisions.Batch) []byte {
+				return []byte("{\"Kind\":\"result\",\"Result\":{\"answers\":[{\"item\":1,\"answer\":\"maintainer\",\"reason\":\"Needs ```external access``` @owner/repo#1.\"}]}}\n{\"Kind\":\"end\",\"End\":\"done\"}")
+			}
+			q := question(1)
+			q.Urgent = true
+			q.Escalation = tc.escalation
+			f.drive(q)
+
+			key := controlplane.Key{Kind: controlplane.Decision, ID: "1/classify/head"}
+			history := []phase{{"asked", "asked"}, {"waiting", "decision comment posted"}, {"sent", "batch batch/1/classify/head#1"}}
+			if tc.escalation == "" {
+				f.expectOutcome(q, decisions.Defaulted, "stop")
+				f.expectComment(1, 1, "decision-answer", "1/classify/head/default", "answer was unusable", "`stop`")
+				if !slices.Equal(f.gh.writes, []string{"comment", "comment"}) || len(f.gh.labels[1]) != 0 {
+					t.Fatalf("ordinary question writes = %v, labels = %v", f.gh.writes, f.gh.labels)
+				}
+				f.expectEvents(key, append(history, phase{"answering", "unusable"}, phase{"defaulted", "answer comment posted"})...)
+				return
+			}
+			f.expectOutcome(q, decisions.Escalated, "maintainer")
+			f.expectComment(1, 1, "decision-answer", "1/classify/head/batch/1/classify/head#1", "The decision attempt", "````\nNeeds ```external access``` @owner/repo#1.\n````")
+			f.expectComment(1, 2, "action-needed", "1/classify/head", "requires a credential", actionLabel)
+			if !slices.Equal(f.gh.writes, []string{"comment", "comment", "comment", "label"}) || !slices.Equal(f.gh.labels[1], []string{actionLabel}) {
+				t.Fatalf("escalation writes = %v, labels = %v", f.gh.writes, f.gh.labels)
+			}
+			f.expectEvents(key, append(history, phase{"answering", "answer batch/1/classify/head#1"},
+				phase{"escalating", "maintainer"}, phase{"escalated", "action-needed label set"})...)
+		})
+	}
+}
+
+// Arrival alone must not dispatch an ask, and one context cannot fill another batch.
+func TestBatchWindowSeparatesKindAndContext(t *testing.T) {
+	f := setup(t)
+	f.asker.script = func(decisions.Batch) []byte { return nil }
+	a, b, c, other, otherKind := question(1), question(2), question(3), question(4), question(5)
+	other.Context = "next"
+	otherKind.Kind = "scope"
+	f.arrive(a)
+	f.now = f.now.Add(time.Minute)
+	f.arrive(b, c, other, otherKind)
+	f.now = f.now.Add(9*time.Minute - time.Nanosecond)
+	f.drive(a, b, c, other, otherKind)
+	if len(f.asker.sends) != 0 {
+		t.Fatalf("sent before the window elapsed: %+v", f.asker.sends)
+	}
+
+	f.now = f.now.Add(time.Nanosecond)
+	f.drive(a, b, c, other, otherKind)
+	if len(f.asker.sends) != 1 {
+		t.Fatalf("after the first window, sends = %+v", f.asker.sends)
+	}
+	f.expectBatch(0, "1/classify/head", "2/classify/head", "3/classify/head")
+
+	f.now = f.now.Add(time.Minute)
+	f.drive(a, b, c, other, otherKind)
+	if len(f.asker.sends) != 3 {
+		t.Fatalf("after all windows, sends = %+v", f.asker.sends)
+	}
+	f.expectBatch(1, "4/classify/head")
+	f.expectBatch(2, "5/classify/head")
+}
+
+// Eight members trigger a send inside the window and the ninth waits.
+func TestBatchSizeTriggersSend(t *testing.T) {
+	f := setup(t)
+	f.asker.script = func(decisions.Batch) []byte { return nil }
+	var group []decisions.Question
+	for i := 1; i <= 7; i++ {
+		group = append(group, question(i))
+	}
+	f.arrive(group...)
+	f.drive(group...)
+	if len(f.asker.sends) != 0 {
+		t.Fatalf("sent fewer than eight before the window elapsed: %+v", f.asker.sends)
+	}
+
+	group = append(group, question(8), question(9))
+	f.arrive(group[7:]...)
+	f.drive(group...)
+	if len(f.asker.sends) != 1 {
+		t.Fatalf("sends with nine waiting = %+v", f.asker.sends)
+	}
+	f.expectBatch(0, "1/classify/head", "2/classify/head", "3/classify/head", "4/classify/head",
+		"5/classify/head", "6/classify/head", "7/classify/head", "8/classify/head")
+}
+
+// An urgent question skips the window without drawing in its peers.
+func TestUrgentAskGoesAlone(t *testing.T) {
+	f := setup(t)
+	a, urgent := question(1), question(2)
+	urgent.Urgent = true
+	f.arrive(a, urgent)
+	f.drive(a, urgent)
+	if len(f.asker.sends) != 1 {
+		t.Fatalf("urgent sends = %+v", f.asker.sends)
+	}
+	f.expectBatch(0, "2/classify/head")
+	f.expectOutcome(a, decisions.Pending, "")
+	f.expectOutcome(urgent, decisions.Answered, "continue")
+}
+
+// An invalid or duplicated answer must re-ask only the affected item.
+func TestOnlyUnusableItemIsAskedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		middle string
+	}{
+		{"outside options", `{"item":2,"answer":"unknown","reason":"Wrong choice."}`},
+		{"duplicate item", `{"item":2,"answer":"stop","reason":"One."},{"item":2,"answer":"continue","reason":"Two."}`},
+		{"invalid reason", `{"item":2,"answer":"continue","reason":"First line\nSecond line"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.asker.script = func(b decisions.Batch) []byte {
+				if len(b.Items) == 1 {
+					return []byte(usable)
+				}
+				return []byte(`{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"One."},` +
+					tc.middle + `,{"item":3,"answer":"stop","reason":"Three."}]}}
+{"Kind":"end","End":"done"}`)
+			}
+			a, b, c := question(1), question(2), question(3)
+			f.arrive(a, b, c)
+			f.now = f.now.Add(10 * time.Minute)
+			f.drive(a, b, c)
+
+			if len(f.asker.sends) != 2 || len(f.asker.batches) != 2 {
+				t.Fatalf("sends = %+v", f.asker.sends)
+			}
+			f.expectBatch(0, "1/classify/head", "2/classify/head", "3/classify/head")
+			f.expectBatch(1, "2/classify/head")
+			f.expectOutcome(a, decisions.Answered, "continue")
+			f.expectOutcome(b, decisions.Answered, "continue")
+			f.expectOutcome(c, decisions.Answered, "stop")
+			f.expectComment(2, 1, "decision-answer", "2/classify/head/batch/2/classify/head#2", "The checks support it.")
+			f.expectEvents(controlplane.Key{Kind: controlplane.Decision, ID: "2/classify/head"},
+				phase{"asked", "asked"}, phase{"waiting", "decision comment posted"}, phase{"sent", "batch batch/1/classify/head#1"},
+				phase{"waiting", "unusable, re-asked alone"}, phase{"sent", "batch batch/2/classify/head#2"},
+				phase{"answering", "answer batch/2/classify/head#2"}, phase{"answered", "answer comment posted"})
+		})
+	}
+}
+
+// An ended attempt with no result re-asks its members, and a second failure
+// uses each member's default instead of opening another ask.
+func TestNoResultReasksEachMemberThenDefaults(t *testing.T) {
+	f := setup(t)
+	f.asker.script = func(decisions.Batch) []byte {
+		return []byte("{\"Kind\":\"session\",\"Session\":\"failed-session\"}\n{\"Kind\":\"end\",\"End\":\"failed\"}")
+	}
+	a, b := question(1), question(2)
+	f.arrive(a, b)
+	f.now = f.now.Add(10 * time.Minute)
+	f.drive(a, b)
+	if len(f.asker.sends) != 3 {
+		t.Fatalf("sends after resultless attempts = %+v", f.asker.sends)
+	}
+	f.expectBatch(0, "1/classify/head", "2/classify/head")
+	reasked := make(map[string]bool)
+	for _, batch := range f.asker.sends[1:] {
+		if len(batch.Items) != 1 || batch.Items[0].Position != 1 {
+			t.Fatalf("expected a lone retry, got %+v", batch)
+		}
+		reasked[batch.Items[0].Key] = true
+	}
+	if !reasked["1/classify/head"] || !reasked["2/classify/head"] {
+		t.Fatalf("retried items = %v", reasked)
+	}
+	for i, q := range []decisions.Question{a, b} {
+		f.expectOutcome(q, decisions.Defaulted, "stop")
+		key := fmt.Sprintf("%d/classify/head", i+1)
+		f.expectComment(q.Target, 1, "decision-answer", key+"/default", "answer was unusable", "`stop`")
+		f.expectEvents(controlplane.Key{Kind: controlplane.Decision, ID: key},
+			phase{"asked", "asked"}, phase{"waiting", "decision comment posted"}, phase{"sent", "batch batch/1/classify/head#1"},
+			phase{"waiting", "unusable, re-asked alone"}, phase{"sent", "batch batch/" + key + "#2"},
+			phase{"answering", "unusable"}, phase{"defaulted", "answer comment posted"})
+	}
+}
+
+// An intent without a checkpoint must find the earlier create, and terminal
+// reconciles must keep the same effects across a store reopen.
+func TestRepeatAfterLostResponseAndReopen(t *testing.T) {
+	f := setup(t)
+	a, b := question(1), question(2)
+	f.step(a)
+	f.gh.loseCreate = true
+	if _, _, err := f.decisions.Settle(t.Context(), a); !errors.Is(err, errWrite) {
+		t.Fatalf("lost create = %v, want %v", err, errWrite)
+	}
+	f.expectComment(1, 0, "decision", "1/classify/head")
+	f.step(a)
+	if len(f.gh.comments[1]) != 1 {
+		t.Fatalf("retry wrote another decision comment: %+v", f.gh.comments[1])
+	}
+
+	f.arrive(b)
+	f.now = f.now.Add(10 * time.Minute)
+	f.step(a) // seal both items
+	f.step(a) // associate the first item
+	f.step(b) // associate the second item
+	f.asker.script = func(decisions.Batch) []byte {
+		return []byte(`{"Kind":"result","Result":{"answers":[{"item":1,"answer":"continue","reason":"One."},{"item":2,"answer":"stop","reason":"Two."}]}}
+{"Kind":"end","End":"done"}`)
+	}
+	errs := make(chan error, 2)
+	for _, q := range []decisions.Question{a, b} {
+		go func() {
+			_, _, err := f.decisions.Settle(t.Context(), q)
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil && !errors.Is(err, controlplane.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	if len(f.asker.batches) != 1 {
+		t.Fatalf("competing passes dispatched different batches: %+v", f.asker.batches)
+	}
+	f.drive(a, b)
+	f.expectOutcome(a, decisions.Answered, "continue")
+	f.expectOutcome(b, decisions.Answered, "stop")
+	key := controlplane.Key{Kind: controlplane.Decision, ID: "1/classify/head"}
+	events, err := f.store.Events(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sends := len(f.asker.sends)
+	if len(f.gh.comments[1]) != 2 || len(f.gh.comments[2]) != 2 {
+		t.Fatalf("settled comments = %+v", f.gh.comments)
+	}
+
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	for range 10 {
+		f.expectOutcome(a, decisions.Answered, "continue")
+		f.expectOutcome(b, decisions.Answered, "stop")
+	}
+	after, err := f.store.Events(t.Context(), key)
+	if err != nil || !slices.Equal(events, after) || len(f.gh.comments[1]) != 2 || len(f.gh.comments[2]) != 2 || len(f.asker.sends) != sends {
+		t.Fatalf("after reopen: events=%+v comments=%+v sends=%+v err=%v", after, f.gh.comments, f.asker.sends, err)
+	}
+}
+
+// A caller cannot bypass the fixed answer set or omit the deadline.
+func TestSettleRejectsInvalidQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*decisions.Question)
+	}{
+		{"maintainer option", func(q *decisions.Question) { q.Options = append(q.Options, "maintainer") }},
+		{"default outside options", func(q *decisions.Question) { q.Default = "unknown" }},
+		{"zero deadline", func(q *decisions.Question) { q.Deadline = 0 }},
+		{"malformed rule", func(q *decisions.Question) { q.Rule = "not/a-rule" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			q := question(1)
+			tc.change(&q)
+			if _, _, err := f.decisions.Settle(t.Context(), q); err == nil {
+				t.Fatal("accepted invalid question")
+			}
+			keys, err := f.store.List(t.Context(), controlplane.Decision)
+			if err != nil || len(keys) != 0 || len(f.gh.writes) != 0 {
+				t.Fatalf("invalid question caused effects: keys=%v writes=%v err=%v", keys, f.gh.writes, err)
+			}
+		})
+	}
+}

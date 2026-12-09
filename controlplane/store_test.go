@@ -335,3 +335,59 @@ func TestStoreRollsBackPhaseAndCheckpointWhenEventFails(t *testing.T) {
 	}
 	assertPhases(t, store, key, []phaseEvent{{"", "ready", "admitted"}})
 }
+
+// A list that mixes resource kinds or drops a key leaves controllers with the wrong work.
+func TestListKeysOfOneKind(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "seter.db"))
+	a := Key{Kind: Decision, ID: "a"}
+	b := Key{Kind: Decision, ID: "b"}
+	for _, key := range []Key{a, b, {Kind: Approval, ID: a.ID}} {
+		writeChange(t, store, key, Change{Phase: "new", Cause: "created"})
+	}
+
+	keys, err := store.List(t.Context(), Decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(keys, func(a, b Key) int { return strings.Compare(a.ID, b.ID) })
+	if !slices.Equal(keys, []Key{a, b}) {
+		t.Fatalf("Decision keys = %v, want %v", keys, []Key{a, b})
+	}
+	keys, err = store.List(t.Context(), WorkItem)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("WorkItem keys = %v, %v", keys, err)
+	}
+}
+
+// A snapshot reader or an ID-only event query cannot recover this history.
+func TestEventsReadsOnlyOneResourceInOrder(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "seter.db"))
+	key := Key{Kind: Decision, ID: "same"}
+	writeChange(t, store, key, Change{Phase: "asked", Cause: "first"})
+	writeChange(t, store, Key{Kind: Approval, ID: key.ID}, Change{Phase: "open", Cause: "unrelated"})
+	writeChange(t, store, Key{Kind: Decision, ID: "other"}, Change{Phase: "asked", Cause: "unrelated"})
+	writeChange(t, store, key, Change{ExpectedRevision: 1, Phase: "asked", Step: "posted"})
+	writeChange(t, store, key, Change{ExpectedRevision: 2, Phase: "answered", Cause: "second"})
+
+	events, err := store.Events(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Event{{To: "asked", Cause: "first"}, {From: "asked", To: "answered", Cause: "second"}}
+	if len(events) != len(want) {
+		t.Fatalf("events = %+v, want %+v", events, want)
+	}
+	for i, event := range events {
+		if event.RecordedAt.IsZero() {
+			t.Fatalf("event has no time: %+v", event)
+		}
+		event.RecordedAt = time.Time{}
+		if event != want[i] {
+			t.Errorf("event %d = %+v, want %+v", i, event, want[i])
+		}
+	}
+	events, err = store.Events(t.Context(), Key{Kind: Decision, ID: "missing"})
+	if err != nil || len(events) != 0 {
+		t.Fatalf("missing key events = %v, %v", events, err)
+	}
+}
