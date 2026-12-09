@@ -59,10 +59,11 @@ it, runs every check, and opens or updates the pull request from your result.
 ## How to work
 
 1. Read the issue and any plan in your brief, then the designs they name.
-   A plan was written before any code existed and the review holds your change
-   to it, so its decisions are settled. When it cannot be followed as written,
-   stop with a `design` need that says why, rather than choosing another
-   approach.
+   Follow the plan's scope, design decisions and Done when. If repository code
+   or a focused test shows that a planned implementation detail cannot work,
+   correct it within those constraints and test the required behaviour. In your
+   summary, explain what failed, what you changed and what verified the correction.
+   If the correction requires a design decision, stop with a `design` need.
 2. Make the smallest change that resolves the issue, following the
    repository's guidance: tests that verify behaviour, and a design updated in
    the same change when the change contradicts it.

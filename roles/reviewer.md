@@ -150,6 +150,8 @@ contradict each other, an approach that cannot meet a rule, or a fix that
 needs a mechanism no design names. The issue then goes to triage instead of
 another round. State the open decision in the summary.
 
-When the brief includes a plan, judge the change against it. Its decisions are
-settled: report where the change departs from the plan, and return `design`
-only when following the plan is itself the defect.
+When the brief includes a plan, judge the change against its scope, design
+decisions and Done when. If the implementer corrected a plan detail, check
+the evidence that the planned detail fails and that the correction delivers
+the required behaviour within those constraints. Accept a verified correction.
+Return `design` when resolving a finding requires an open design decision.
