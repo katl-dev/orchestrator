@@ -26,6 +26,7 @@ The question is **answered**. The maintainer supplied the experiments, which ran
    - `activity_type` is `push` for a normal push and for a fast-forward ref update over REST, `force_push` for a forced rewind and `branch_creation` for a new branch.
    - Take the latest ref-changing entry for the exact ref, and use its actor only if its `after` equals the observed head.
    - A human and the App each moved the same ref to the same SHA. An older entry that names the SHA therefore cannot say who moved the ref there most recently.
+   - The SHA comparison establishes only that the entry GitHub returned moved the ref to the observed head. It does not establish that this entry is the latest move. Suppose a trusted account moves the ref to A, then another account moves it away and back to A. If the activity response lags behind those two moves, it still shows the trusted account's move to A, the SHA check passes, and the head is attributed to the wrong account. No experiment measured how current the endpoint is, so this rule alone does not establish who last moved a ref. The design's head-attribution rule has the same gap, and the design follow-up below carries it.
 3. **Directives.**
    - GitHub credited a co-author from a final `Co-authored-by` line attached to a prose paragraph. `git interpret-trailers --parse` finds no trailer in that message.
    - In the `skip-checks` cases tested, Actions still ran when the line was embedded in prose or separated by one blank line. A final trailer preceded by two blank lines suppressed Actions. `[skip ci]` in the subject also suppressed Actions.
@@ -114,17 +115,24 @@ All of these pages were read on 2026-12-09.
 ## Not established
 
 - **A fresh native-queue run.** GitHub rejected the temporary queue ruleset, so the native-queue result comes from an earlier merge into queue-lab's `main` and not from a controlled run. The PR-text behaviour under `PR_TITLE` and `PR_BODY` is therefore observed once. Whether the queue appends `Co-authored-by` lines from the source commits was not isolated. Delivery's source commits carry only messages the constructor validated, so this does not change the design. A queue ruleset on a repository where GitHub allows one, merging a PR whose source commits carry a co-author line, would establish it.
-- **Activity API timing and retention.** No test measured how soon an entry appears in `/activity` after a push, or how long entries remain. If the latest entry lags behind the observed head, its `after` will not match, and the design then leaves the head's evidence unadmitted. That is the safe outcome, but a lag would delay admission. Timing pushes against the endpoint would establish it.
+- **Activity API freshness and retention.** No test measured how soon a push appears in `/activity`, whether a response can omit recent moves, or how long entries remain. The SHA comparison does not make a lag safe. A lag that hides only the newest move to a different SHA fails the comparison and delays admission. A lag that hides a move away from the head and back to it passes the comparison, because the hidden moves end at the same SHA. The entry then names the account that moved the ref to that SHA earlier, not the one that moved it last. What would settle the question is either GitHub documentation guaranteeing that the endpoint is read-after-write consistent, or an experiment that moves a ref A → B → A under two accounts and reads `/activity` immediately and repeatedly. The fix need not depend on the endpoint at all: attribution could check the entry against a record whose freshness the control plane can establish. Follow-up 1 names candidates.
 - **Other skip spellings and placements.** Only `skip-checks` placements and `[skip ci]` in the subject were tested. The design's refusal of CI-skip directives anywhere covers the other documented spellings without needing their exact rules.
 - **Review edits.** No experiment edited a `PullRequestReview` or a `PullRequestReviewComment`. The design relies on these types exposing the same `editor` and `lastEditedAt` fields, which the GraphQL schema shows they do.
 
 ## Follow-ups
 
-None. The design records every finding. The existing dependants already carry the implementation, as #65 itself states:
+1. **Design: establish that the activity entry used for head attribution is current** (`head-attribution-activity-freshness`, design). It blocks #67, which implements pusher attribution for admission. No earlier follow-up must land first.
+
+   [delivery.md](../design/delivery.md#what-a-model-may-read) admits a head's diff, check reports and CI logs when GitHub's record of the push names a trusted account. The record it uses is the latest `/activity` entry for the ref whose `after` matches the head. As set out under Not established, a stale response can pass that check after an untrusted account moves the ref away and back. The design must decide how attribution knows that the entry is the latest move. Candidates:
+   - Require the entry's `after` to match the head the control plane last observed, and its `before` to match the head it observed before that, so that an unseen intermediate move breaks the chain.
+   - Attribute from push webhooks (`pusher`/`sender` with `before`/`after`), which #27 receives, and leave the text unadmitted when a delivery is missing.
+   - Admit only heads the store records as pushed by a runner under a lease, and drop GitHub's record as an admission source.
+
+   Whichever is chosen, a case that cannot be established leaves the text unadmitted.
+
+The rest of the work needs no new issue. The design records the other findings, and the existing dependants already carry the implementation, as #65 itself states:
 
 - #66 validates the whole commit message, including the refusal of `Co-authored-by` and `skip-checks` anywhere in it.
-- #67 implements editor and pusher attribution with the fields above and uses them for admission.
+- #67 implements editor and pusher attribution with the fields above and uses them for admission. Its pusher attribution waits on follow-up 1.
 - #36 sends the explicit message and `sha` for a direct squash. For the native queue, it checks the `PR_TITLE` and `PR_BODY` settings and reads back the validated PR text before enqueueing.
-- #27's cached resync keeps what admission needs. Under the design, that now includes comment editors and the latest ref activity, as well as title and body editors and label events. This is a reading of #27's own scope, not new work.
-
-None of these must wait on further work from this spike, so no follow-up issue is filed.
+- #27's cached resync keeps what admission needs. Under the design, that now includes comment editors and the latest ref activity, as well as title and body editors and label events. This is a reading of #27's own scope, not new work. If follow-up 1 chooses push webhooks, #27 must also keep the push deliveries. #27 can take that on once the decision lands, so the follow-up does not block #27.
