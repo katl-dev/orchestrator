@@ -140,6 +140,25 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 	}
 }
 
+func TestRenderReviewFamily(t *testing.T) {
+	const header = "**Kindling review** of h by `one/a/low`: **approve**\n\nThe change is sound.\n"
+	for _, tc := range []struct{ family, author, paragraph string }{
+		{"same", "two/c/low", "\n**Same model family.** This judgment comes from the model family of `two/c/low`, which wrote the head, because kindling's configuration lists no profile of another family for this role that can run.\n"},
+		{"unknown", "gone/e/low", "\n**Model family unknown.** The model family of `gone/e/low`, which wrote the head, is not in kindling's configuration, so this judgment may come from the same family.\n"},
+		{},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			review := Review{
+				Head: "h", Profile: "one/a/low", Verdict: outcomeApprove, Summary: "The change is sound.",
+				Family: tc.family, Author: tc.author,
+			}
+			if got, want := renderReview(review), header+tc.paragraph; got != want {
+				t.Errorf("rendered review = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNeutralise(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"thanks @octocat", "thanks @\u200boctocat"},

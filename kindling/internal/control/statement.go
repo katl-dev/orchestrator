@@ -42,7 +42,6 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
-//   - independence: the role, the head and the configuration problem
 //   - parent: the sub-issues closed without being done
 //   - drafts: what keeps the drafts from being filed
 //   - unassigned-drafts: the drafts that cannot be attributed to the merged head
@@ -66,13 +65,6 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Category = categoryInstallation
 		st.Why = "Another attempt, triage included, would meet the same harness."
 		st.Do = "Read the attempt's stream and stderr files in the issue's reports folder under kindling's state directory, and repair the harness or its sign-in."
-	case causeIndependence:
-		role, head := facts[0], facts[1]
-		st.Summary = "no profile may run the " + role
-		st.Category = categoryInstallation
-		st.Blocks = fmt.Sprintf("The %s cannot start on head %s: %s.", role, shortSHA(head), facts[2])
-		st.Why = "The " + role + " must differ in model family from whoever wrote the head, and kindling never falls back to the same family."
-		st.Do = "Repair kindling's configuration, such as by restoring the model alias of the author's profile, and restart kindling."
 	case causeParent:
 		st.Summary = "a sub-issue was closed without being done"
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."

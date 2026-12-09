@@ -272,8 +272,6 @@ const (
 	causeHarness = "harness"
 	causeBudget  = "budget"
 	causeManual  = "manual"
-	// causeIndependence: no profile may judge a head under the family rule.
-	causeIndependence = "independence"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
 	// causeDrafts: the drafts of a merged design cannot be filed.
@@ -815,6 +813,8 @@ type Review struct {
 	Findings    []Finding      `json:"findings"`
 	Profile     string         `json:"profile"`
 	Risky       bool           `json:"risky,omitempty"`
+	Family      string         `json:"family,omitempty"` // same or unknown relative to the author
+	Author      string         `json:"author,omitempty"`
 	Carried     *carriedReview `json:"carried,omitempty"`
 }
 
@@ -852,10 +852,18 @@ func renderReview(r Review) string {
 		} else {
 			fmt.Fprintf(&b, "The review of %s above still holds.\n", shortSHA(c.Origin))
 		}
-		return b.String()
+	} else {
+		fmt.Fprintln(&b, neutralise(r.Summary))
 	}
-	fmt.Fprintln(&b, neutralise(r.Summary))
-	writeFindings(&b, r.Findings)
+	switch r.Family {
+	case "same":
+		fmt.Fprintf(&b, "\n**Same model family.** This judgment comes from the model family of `%s`, which wrote the head, because kindling's configuration lists no profile of another family for this role that can run.\n", neutralise(r.Author))
+	case "unknown":
+		fmt.Fprintf(&b, "\n**Model family unknown.** The model family of `%s`, which wrote the head, is not in kindling's configuration, so this judgment may come from the same family.\n", neutralise(r.Author))
+	}
+	if r.Carried == nil {
+		writeFindings(&b, r.Findings)
+	}
 	if n := countDemoted(r.Findings); n > 0 {
 		fmt.Fprintf(&b, "\n\nKindling recorded %d blocking finding(s) as nits, because each lies in code unchanged since the earlier review and carries no earlier finding. The verdict is derived from the findings that remain.", n)
 	}

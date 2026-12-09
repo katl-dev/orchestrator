@@ -292,13 +292,15 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		h := &scriptedReviewer{}
 		f, head := reviewFixture(t, h, false, "")
+		f.s.config().Models, f.s.config().Roles = independenceConfig()
+		f.record(Attempt{Role: config.RoleImplementer, Profile: "one/a/low", Outcome: outcomeDone, Head: head})
 		o, err := f.s.observe(context.Background(), 7)
 		if err != nil {
 			t.Fatal(err)
 		}
-		o.review = &Review{Head: head, Verdict: outcomeApprove, Summary: "fine"}
+		o.review = &Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Summary: "fine", Family: "same", Author: "one/a/low"}
 
-		if err := f.s.recheckJob(context.Background(), o, "two/c/low"); err != nil {
+		if err := f.s.recheckJob(context.Background(), o, "two/d/low"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -311,6 +313,11 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 		}
 		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || reviews[0].Carried == nil || !strings.Contains(reviews[0].Carried.Note, "interdiff was empty") {
 			t.Errorf("reviews = %+v, want the review carried over to the head", reviews)
+		}
+		// An unused other-family rechecker must not erase the original disclosure.
+		comments := f.state().Comments[70]
+		if len(comments) != 1 || !strings.Contains(comments[0].Body, "**Same model family.** This judgment comes from the model family of `one/a/low`") {
+			t.Errorf("PR comments = %+v, want the original same-family disclosure", comments)
 		}
 	})
 	t.Run("not empty", func(t *testing.T) {
@@ -332,4 +339,33 @@ func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
 			t.Errorf("attempt = %+v, want the model's verdict", last)
 		}
 	})
+}
+
+// A real holds verdict must replace the earlier review's family relation with
+// the rechecker's relation to the writer of the current head.
+func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
+	h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: outcomeHolds, Summary: "the change still holds"})}}
+	f, head := reviewFixture(t, h, true, "one/b/low")
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.record(Attempt{Role: config.RoleFixer, Profile: "one/a/low", Outcome: outcomeDone, Head: head})
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.s.recheckJob(ctx, o, "two/c/low"); err != nil {
+		t.Fatal(err)
+	}
+
+	comments := f.state().Comments[70]
+	if len(comments) != 2 {
+		t.Fatalf("posted %d comments, want the earlier review and the carried review", len(comments))
+	}
+	body := comments[1].Body
+	if !strings.Contains(body, "the change still holds") ||
+		!strings.Contains(body, "**Same model family.** This judgment comes from the model family of `one/a/low`") {
+		t.Errorf("carried review does not show the rechecker's judgment and disclosure:\n%s", body)
+	}
 }

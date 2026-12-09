@@ -416,30 +416,92 @@ exit 1
 	f.t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 }
 
-// An author whose model alias is gone holds the issue once, and nothing judges
-// the head.
-func TestRemovedAuthorAliasIsHandedOver(t *testing.T) {
+func TestRemovedAuthorAliasUsesTheFirstProfile(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	head := f.approvedPR(write(t, "file.txt"))
 	// Leave the head unreviewed, written by a profile no longer configured.
 	f.clearReviews()
 	f.record(Attempt{Role: config.RoleImplementer, Profile: "gone/e/low", Outcome: outcomeDone, Head: head})
-	if got := f.next(); got.kind != actReview {
-		t.Fatalf("next = %v (%s), want review", got.kind, got.reason)
-	}
 
-	f.must()
-	f.must()
-	f.must()
-	if len(f.statements()) != 1 || !slices.Equal(f.labels(), []string{labelActionNeeded}) || f.outcomes() != "done escalated" {
-		t.Fatalf("%d statements, labels %q, ledger %q", len(f.statements()), f.labels(), f.outcomes())
+	if job, profile := judged(f); job != "review" || profile != "one/a/low" {
+		t.Errorf("started %s on %s, want review on one/a/low", job, profile)
 	}
-	if st := f.ledger()[1].Statement; st.Category != categoryInstallation {
-		t.Errorf("statement %+v, want an installation hold", st)
+	if statements, labels := f.statements(), f.labels(); len(statements) != 0 || slices.Contains(labels, labelActionNeeded) {
+		t.Errorf("unexpected handover: statements %q, labels %q", statements, labels)
 	}
-	// No job started or waited for a slot, and no verdict was posted.
-	if len(f.s.running) != 0 || len(f.s.waiting) != 0 || len(f.state().Comments[70]) != 0 {
-		t.Errorf("running %v, waiting %v, PR comments %v", f.s.running, f.s.waiting, f.state().Comments[70])
+}
+
+func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
+	for _, judge := range []string{"review", "recheck"} {
+		t.Run(judge, func(t *testing.T) {
+			f := newFixture(t)
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			for _, role := range []string{config.RoleReviewer, config.RoleRechecker} {
+				f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
+			}
+			head := f.approvedPR(write(t, "file.txt"))
+			f.clearReviews()
+			if judge == "recheck" {
+				f.approve("h1")
+			}
+			f.record(
+				Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: "h1"},
+				Attempt{Role: config.RoleFixer, Profile: "two/c/low", Outcome: outcomeDone, From: "h1", Head: head},
+			)
+
+			if job, profile := judged(f); job != judge || profile != "one/a/low" {
+				t.Errorf("started %s on %s, want %s on one/a/low", job, profile, judge)
+			}
+			if statements, labels := f.statements(), f.labels(); len(statements) != 0 || slices.Contains(labels, labelActionNeeded) {
+				t.Errorf("unexpected handover: statements %q, labels %q", statements, labels)
+			}
+		})
+	}
+}
+
+func TestPostedReviewDisclosesModelFamily(t *testing.T) {
+	for _, tc := range []struct {
+		name, writer, wantNote string
+		oneFamily              bool
+	}{
+		{name: "same family", writer: "two/c/low", wantNote: "**Same model family.**", oneFamily: true},
+		{name: "other family", writer: "two/c/low"},
+		{name: "one configured family differs from writer", writer: "two/d/low", oneFamily: true},
+		{name: "unknown family", writer: "gone/e/low", wantNote: "**Model family unknown.**"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove)}}
+			f, head := reviewFixture(t, h, false, "")
+			f.s.config().Models, f.s.config().Roles = independenceConfig()
+			f.s.harnesses["one"] = h
+			if tc.oneFamily {
+				f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
+			}
+			f.record(Attempt{Role: config.RoleImplementer, Profile: tc.writer, Outcome: outcomeDone, Head: head})
+
+			f.s.config().Slots = 1
+			f.must()
+			f.s.jobs.Wait()
+
+			var reviews []string
+			for _, c := range f.state().Comments[70] {
+				if strings.Contains(c.Body, markerPrefix(kindReview)) {
+					reviews = append(reviews, c.Body)
+				}
+			}
+			if len(reviews) != 1 {
+				t.Fatalf("posted %d reviews, want one; ledger %q", len(reviews), f.outcomes())
+			}
+			body := reviews[0]
+			for _, note := range []string{"**Same model family.**", "**Model family unknown.**"} {
+				if strings.Contains(body, note) != (note == tc.wantNote) {
+					t.Errorf("unexpected presence or absence of %q in review:\n%s", note, body)
+				}
+			}
+			if tc.wantNote != "" && !strings.Contains(body, "`"+tc.writer+"`, which wrote the head") {
+				t.Errorf("review does not name the writer %q:\n%s", tc.writer, body)
+			}
+		})
 	}
 }

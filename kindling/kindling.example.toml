@@ -140,13 +140,14 @@ profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"] # 
 [roles.reviewer]
 instructions = "roles/reviewer.md"
 # A PR keeps its reviewer while the reviewer's family differs from that of
-# whoever wrote the head; otherwise the first profile whose family differs
-# reviews it. The list must span two families.
+# whoever wrote the head. The list should span two model families. If it
+# lists only the author's family, the review marks the same-family judgment.
 profiles = ["claude/opus/medium", "codex/astra/medium"]
 
 [roles.risky-change-reviewer]
 instructions = "roles/reviewer.md"
-# The list must span two model families.
+# The list should span two model families. If it lists only the author's
+# family, the review marks the same-family judgment.
 profiles = ["claude/fable/medium", "codex/astra/high"]
 
 [roles.planner]
@@ -174,8 +175,9 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 [roles.rechecker]
 instructions = "roles/rechecker.md"
 # Decides whether a review still holds after the resolver or the fixer changed
-# how the PR applies. A head it is unsure of gets a full review. It differs in
-# family from whoever wrote the head, so the list must span two families.
+# how the PR applies. A head it is unsure of gets a full review. The list
+# should span two model families. If it lists only the author's family,
+# the carried review marks the same-family judgment.
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.designer]

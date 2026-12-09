@@ -190,7 +190,7 @@ The agent layer's loader takes the registered harness capabilities and reports i
 "astra-model-id"  = "openai"
 
 [roles.reviewer]
-profiles = ["claude/opus/medium", "codex/astra/medium"]   # must differ in family from the author
+profiles = ["claude/opus/medium", "codex/astra/medium"]   # prefers another family than the author's
 
 [roles.debugger]
 profiles = ["claude/sonnet/high", "claude/opus/medium", "codex/astra/high"]   # escalation order
@@ -200,7 +200,7 @@ Proposed: the `harnesses` table pins a version per harness, such as `[harnesses.
 
 A role's profile list replaces the tiers in `policy.toml` and the per-role Codex defaults, and its order expresses escalation and pool step-down. [roles.md](roles.md#profiles) gives each role's list and how it is read, and [agent/roles.toml](../../agent/roles.toml) is the committed configuration.
 
-The `families` table maps each model ID to its model family, and a model a role references without one is a start-up error. The family belongs to the model and not to the harness, since one harness can drive models of several families. A role whose template requires it to differ in family from the work it judges must list profiles from at least two families, or start-up fails and names the role and the one family it lists. Which roles that covers, and the check at dispatch, are in [roles.md](roles.md#independence).
+The `families` table maps each model ID to its model family, and a model a role references without one is a start-up error. The family belongs to the model and not to the harness, since one harness can drive models of several families. A judging role can list profiles from one family. [Roles](roles.md#independence) defines which roles prefer another family at dispatch and how they fall back to the author's family.
 
 ### Instructions
 
