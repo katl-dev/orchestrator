@@ -14,7 +14,7 @@ nix develop path:. -c scripts/check
 
 CI runs the same command. `path:.` is required because the repository uses Git's SHA-256 object format, which Nix cannot open; plain `nix develop` fails here. When you add a build or test command, record it in this file in the same change and add it to `scripts/check`.
 
-Build the control plane OCI layout with `nix build path:.#seter-control-plane-image`. The closed check, `nix develop path:. -c scripts/check`, builds the static binary and runs the same image assembler before inspecting the layout. Run the image with a read-only root filesystem and a writable mount at `/data` that grants UID and GID 65532 access to the database and SQLite sidecar files.
+Build the control plane OCI layout with `nix build path:.#seter-control-plane-image`. The closed check, `nix develop path:. -c scripts/check`, builds the static binary and runs the same image assembler before inspecting the layout. Run the image with a read-only root filesystem and a writable mount at `/data` that grants UID and GID 65532 access to the database and SQLite sidecar files. CI runs `scripts/verify-control-plane-image <docker-image-ref>` against the built image on every run and against the GHCR image after each main push. The script needs Docker and passwordless sudo, so `scripts/check` does not run it.
 
 `scripts/check` lints and renders the control plane chart with its default and example values, then runs its unit tests. Run the chart's unit tests alone with `nix develop path:. -c helm unittest charts/seter-control-plane`.
 

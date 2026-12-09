@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Checks docs/design/deployment.md#workload in CI with Docker and passwordless sudo.
+# Run outside scripts/check, which runs closed checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: $0 <docker-image-ref>" >&2
+  exit 2
+fi
+ref=$1
+container=seter-control-plane-publish-check
+data=$(mktemp -d)
+cleanup() {
+  if [ "$?" -ne 0 ]; then
+    docker logs "$container" >&2 || true
+  fi
+  docker rm -f "$container" >/dev/null 2>&1 || true
+  sudo rm -rf "$data"
+}
+trap cleanup EXIT
+
+# Give the image's runtime user the same access it has to the chart's volume.
+sudo chown 65532:65532 "$data"
+runner_name=publish-check
+runner_token=$(openssl rand -hex 32)
+SETER_MAINTAINER_TOKEN=$(openssl rand -hex 32)
+SETER_RUNNER_TOKENS=$(jq -n --arg name "$runner_name" --arg token "$runner_token" '{($name): $token}')
+SETER_REPOSITORY=katl-dev/orchestrator
+export SETER_REPOSITORY SETER_MAINTAINER_TOKEN SETER_RUNNER_TOKENS
+
+# Only the operator initialises an empty store. Give each run a fresh directory.
+docker run --rm --read-only -v "$data:/data" -e SETER_REPOSITORY "$ref" store init
+docker run -d --name "$container" --read-only -v "$data:/data" -p 127.0.0.1:50051:50051 \
+  -e SETER_REPOSITORY -e SETER_MAINTAINER_TOKEN -e SETER_RUNNER_TOKENS "$ref"
+
+docker inspect "$container" | jq -e '.[0] |
+  .HostConfig.ReadonlyRootfs == true and
+  (.HostConfig.Tmpfs | length) == 0 and
+  (.Mounts | length == 1 and .[0].Destination == "/data" and .[0].RW == true)
+'
+
+ping_args=(-plaintext -max-time 1 -import-path api/v1 -proto api.proto)
+ping_target=(-d '{}' 127.0.0.1:50051 orchestrator.v1.API/Ping)
+deadline=$((SECONDS + 30))
+until reply=$(grpcurl "${ping_args[@]}" -H "authorization: Bearer $runner_token" "${ping_target[@]}" 2>&1); do
+  if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
+    printf 'Control plane stopped before Ping succeeded: %s\n' "$reply" >&2
+    exit 1
+  fi
+  if (( SECONDS + 1 >= deadline )); then
+    printf 'Timed out waiting for authenticated Ping: %s\n' "$reply" >&2
+    exit 1
+  fi
+  sleep 1
+done
+jq -er --arg name "$runner_name" '.runnerName | select(. == $name)' <<<"$reply" >/dev/null
+
+if reply=$(grpcurl "${ping_args[@]}" "${ping_target[@]}" 2>&1) || [[ $reply != *Unauthenticated* ]]; then
+  printf 'Expected tokenless Ping to fail with Unauthenticated: %s\n' "$reply" >&2
+  exit 1
+fi
+
+database="$data/seter.db"
+reader=(head)
+if [ ! -r "$database" ]; then
+  reader=(sudo head)
+fi
+"${reader[@]}" -c 16 "$database" | cmp - <(printf 'SQLite format 3\000')
+
+printf 'Verified %s: runner Ping as %s, read-only root, store at /data/seter.db\n' "$ref" "$runner_name"

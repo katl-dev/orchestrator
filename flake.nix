@@ -53,6 +53,7 @@
               go
               gofumpt
               golangci-lint
+              grpcurl
               gzip
               jq
               lychee
