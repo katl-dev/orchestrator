@@ -56,7 +56,11 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
 				t.Fatalf("calls %d, ledger %q, statements %q, labels %q", len(h.specs), f.outcomes(), f.statements(), f.labels())
 			}
-			briefHas(t, h.specs[0].Brief, []string{"Only `maintainer` may be returned"}, []string{"retry", "close_issue"})
+			reason, other := "spent its ordinary triage allowance", "Kindling filed this issue"
+			if tc.spawned {
+				reason, other = other, reason
+			}
+			briefHas(t, h.specs[0].Brief, []string{reason, "Only `maintainer` may be returned"}, []string{other, "retry", "close_issue"})
 			st := l.last().Statement
 			if st == nil || st.Cause != tc.cause {
 				t.Fatalf("statement = %+v, want cause %q", st, tc.cause)

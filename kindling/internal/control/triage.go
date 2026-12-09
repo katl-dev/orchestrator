@@ -120,7 +120,12 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	}
 	b.WriteString("\n## Allowed actions\n\n")
 	if final {
-		b.WriteString("Triage is spent for this issue, or kindling filed it. Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
+		if o.spawned {
+			b.WriteString("Kindling filed this issue, so it is ineligible for ordinary triage. ")
+		} else {
+			b.WriteString("This issue has spent its ordinary triage allowance. ")
+		}
+		b.WriteString("Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
 	} else {
 		b.WriteString("Choose from retry, existing, task, design and maintainer.\n")
 		if o.authorRole() == config.RoleImplementer {

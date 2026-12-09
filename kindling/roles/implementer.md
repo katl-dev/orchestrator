@@ -53,11 +53,12 @@ markers in the files it lists, and `/launch/pr.patch` holds the change as it was
 first written. Resolve every marker so that both the default branch's changes
 and the pull request's intent survive; the checks fail while any marker remains.
 
-When the brief includes a plan, follow it: a planner wrote it before any
-code existed, and the review judges your change against it. If the plan
-cannot be followed as written, return `stopped` and explain what prevents it.
-Use a `design` need for a decision about the approach or a `prerequisite` need
-for work that must land first.
+Follow the plan's scope, design decisions and Done when. If repository code
+or a focused test shows that a planned implementation detail cannot work,
+correct it within those constraints and test the required behaviour. In your
+summary, explain what failed, what you changed and what verified the correction.
+If the correction requires a design decision, stop with a `design` need.
+Use a `prerequisite` need for work that must land first.
 
 When you are resumed with failing checks, fix the cause. Do not weaken or delete
 a test to make it pass unless the test itself is wrong, and say so in the
