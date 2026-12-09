@@ -29,7 +29,7 @@ func ciRunning(o *observed)   { o.ci = ciPending }
 func ciFailing(o *observed)   { o.ci = ciFailure }
 func conflicting(o *observed) { o.conflict = true }
 func maintainers(o *observed) { o.own = []string{"kindling/main.go"} }
-func held(o *observed)        { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
+func holdIssue(o *observed)   { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
 func rejectedReview(o *observed) {
 	o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeChanges}
 }
@@ -159,11 +159,14 @@ func TestAnUpToDatePullRequestKeepsItsPlaceAheadOfABetterRankedOne(t *testing.T)
 func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 	for name, edit := range map[string]func(*observed){
 		"left to the maintainer": maintainers,
-		"held by action-needed":  held,
-		"conflicting":            conflicting,
-		"CI failed":              ciFailing,
-		"changes requested":      rejectedReview,
-		"not reviewed":           unreviewed,
+		"held by issue label":    holdIssue,
+		"held by pull request label": func(o *observed) {
+			o.pr.Labels = []github.Label{{Name: labelActionNeeded}}
+		},
+		"conflicting":       conflicting,
+		"CI failed":         ciFailing,
+		"changes requested": rejectedReview,
+		"not reviewed":      unreviewed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := lanePR(3, upToDate, edit)
@@ -224,7 +227,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 		}
 	})
 	t.Run("a held pull request does not count", func(t *testing.T) {
-		if act := decide(withOpen(two[0], lanePR(12, held)), fresh); act.kind != actImplement {
+		if act := decide(withOpen(two[0], lanePR(12, holdIssue)), fresh); act.kind != actImplement {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
 	})

@@ -79,7 +79,8 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	if blocked.ready {
 		t.Error("a selected parent with no blockers hid the stall")
 	}
-	progress := s.stallsOf(list, local, edges, selected, map[int]bool{25: true}, running)
+	openPRs := map[int]*github.PR{25: openPR("head", false)}
+	progress := s.stallsOf(list, local, edges, selected, openPRs, running)
 	if !progress.ready || len(progress.deadEnds) != 0 || len(progress.cycles) != 0 {
 		t.Errorf("in-flight work should make the selection ready with no reported blockage, got %+v", progress)
 	}
@@ -93,9 +94,30 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	jobIssue.Labels = []github.Label{{Name: labelTask}}
 	list[2], local[20], edges[30][1] = jobIssue, jobIssue, jobIssue
 	selected[20] = true
-	progress = s.stallsOf(list, local, edges, selected, map[int]bool{25: true}, running)
+	progress = s.stallsOf(list, local, edges, selected, openPRs, running)
 	if len(progress.deadEnds) != 0 {
 		t.Errorf("running selected issue exposed its own blockers: %+v", progress.deadEnds)
+	}
+}
+
+// Reject treating a blocker with a held PR as able to progress.
+func TestResyncClassifiesBlockerHeldOnPullRequest(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.s.config().Slots = 0
+	f.add(labelled(13, labelTask))
+	f.edit(func(st *ghState) {
+		pr := openPR("head", false)
+		pr.Head.Ref = branchName(13)
+		pr.Labels = []github.Label{{Name: labelActionNeeded}}
+		st.PR = pr
+		st.Edges = map[int][]int{7: {13}}
+	})
+
+	f.s.resync(context.Background())
+	ends := f.s.snapshot().DeadEnds
+	if len(ends) != 1 || ends[0].Number != 13 || ends[0].Reason != "is Action needed" ||
+		!slices.Equal(ends[0].Holds, []int{7}) || !f.s.stalls.stalled(0) {
+		t.Errorf("resync reported %+v, want a stall on #13 holding #7", f.s.stalls)
 	}
 }
 

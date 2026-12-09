@@ -19,7 +19,7 @@ type laneEntry struct {
 // not one left to the maintainer for changing kindling, and not one held by
 // the action-needed label.
 func (o observed) owned() bool {
-	return o.issue.State == "open" && !o.issue.HasLabel(labelActionNeeded) &&
+	return o.issue.State == "open" && !o.held() &&
 		o.pr != nil && o.pr.State == "open" && !o.pr.Merged && len(o.own) == 0
 }
 

@@ -535,8 +535,10 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Unchanged: true, KeptPRSummary: &summary, PlanStarted: start,
 		TriageTarget: &triageTarget{SourceScope: "scope", Stop: "hold", PlanStarted: start, PR: 70, Head: "old"},
 		ClosureFor:   start, Replan: &replanCompletion{TriageStarted: start, Blocker: 41},
-		Final: true, Statement: &statement,
+		Final: true, Statement: &statement, PR: 70,
 	}
+	pointer := published(114)
+	pointer.Destination = 70
 	pr := pullRequestRecords{
 		Scouts: []displayRecord[scoutReport]{{
 			Value: scoutReport{
@@ -564,6 +566,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		}},
 		MergeRequests:  []displayRecord[ready]{{Value: ready{PlanStarted: start, Author: start}, Display: published(103)}},
 		ReplanClosures: []displayRecord[time.Time]{{Value: start, Display: published(104)}},
+		HoldPointers:   []displayRecord[time.Time]{{Value: start, Display: pointer}},
 	}
 	docs := []issueDocument{
 		{
@@ -639,7 +642,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	if _, err := s.open("o/r"); err != nil {
 		t.Fatal(err)
 	}
-	for id := int64(101); id <= 113; id++ {
+	for id := int64(101); id <= 114; id++ {
 		if _, found := s.published.Load(id); !found {
 			t.Errorf("published index is missing comment %d", id)
 		}

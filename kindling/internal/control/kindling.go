@@ -497,11 +497,15 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.log.Error("list pull requests", "err", err)
 		return
 	}
-	withPR := map[int]bool{}
+	openPR := map[int]*github.PR{}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
-			withPR[n] = true
+			openPR[n] = &p
 		}
+	}
+	withPR := make(map[int]bool, len(openPR))
+	for n := range openPR {
+		withPR[n] = true
 	}
 	if err := s.keepEpics(ctx, withPR); err != nil {
 		s.log.Error("keep epics", "err", err)
@@ -589,7 +593,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		running[n] = true
 	}
 	s.mu.Unlock()
-	report := s.stallsOf(chosen, localByNumber, blockersOf, selected, withPR, running)
+	report := s.stallsOf(chosen, localByNumber, blockersOf, selected, openPR, running)
 
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
@@ -631,7 +635,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
-		return !ready[n] || i.HasLabel(labelActionNeeded) ||
+		return !ready[n] || held(i, openPR[n]) ||
 			((i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0)
 	})
 	sweep := time.Since(s.swept) >= sweepInterval
@@ -922,7 +926,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 	if v.Issue.State == "open" && doc.Ledger.raised() {
-		return s.finishHold(ctx, v.Issue)
+		return s.finishHold(ctx, v.Issue, v.PR)
 	}
 	if err := s.publishPending(ctx, n); err != nil {
 		return err
@@ -1445,6 +1449,9 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			pr = nil
 		}
 	}
+	if pr != nil && (pr.State == "open" || pr.Merged) {
+		o.pr = pr
+	}
 	switch {
 	case o.spike(): // The investigation record owns spike follow-ups.
 	case pr != nil && pr.Merged:
@@ -1486,7 +1493,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				}
 			}
 		}
-		if o.issue.State == "open" && !o.issue.HasLabel(labelActionNeeded) {
+		if o.issue.State == "open" && !o.held() {
 			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
 				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
 			}
@@ -1502,10 +1509,9 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	records := doc.PullRequests[pr.Number]
 	o.latestReview = records.latestReview()
-	if pr.State != "open" && !pr.Merged {
+	if o.pr == nil {
 		return o, nil
 	}
-	o.pr = pr
 	for _, review := range records.Reviews {
 		if pr.Merged || !o.applyingPlan() && review.Value.PlanStarted.Equal(o.planScope()) {
 			o.reviews = append(o.reviews, review.Value)
@@ -1790,7 +1796,7 @@ func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], pr
 // showMaintainerMerge makes the PR's label agree with its changed paths. Both
 // writes are already-set safe. A held issue is left alone.
 func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
-	if o.issue.State != "open" || o.issue.HasLabel(labelActionNeeded) || o.pr == nil || o.pr.State != "open" {
+	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
 		return nil
 	}
 	labelled := o.pr.HasLabel(labelMaintainerMerge)
