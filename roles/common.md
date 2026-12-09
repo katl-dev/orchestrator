@@ -112,6 +112,18 @@ with what you have, and stop with a typed need when you cannot.
 - The repository's agent guidance, named below, binds your work as much as
   these instructions do. Read it before you change or judge anything.
 
+## How to read
+
+Every turn carries what you read before it, so keep both the number of turns
+and the material you carry small.
+
+- Use the material your brief gives you, such as an issue and its comments, a
+  plan, a diff or a review. Do not fetch that material again.
+- Batch independent reads for a step in one turn by making several commands
+  or tool calls at once.
+- Search for the function, type or literal you need, then read the lines
+  around it. Read a whole file only when you change or judge most of it.
+
 ## Your result
 
 Your result is the structured result the schema describes, and the files
