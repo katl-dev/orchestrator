@@ -29,7 +29,7 @@ ports:
 # Claim mounted at /data for the SQLite store.
 persistence:
   # Name of a claim to mount in place of the chart's ReadWriteOnce PVC.
-  # home-ops supplies a claim with a volsync ReplicationDestination as its data source.
+  # Name of the existing claim to mount at /data.
   existingClaim: ""
   # Storage class for the chart's PVC. An empty value uses the cluster default.
   storageClassName: ""

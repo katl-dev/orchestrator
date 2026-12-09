@@ -14,7 +14,7 @@ The maintainer leads the orchestrator from GitHub and reads its status through a
 
 **Decisions** are answered by their role and never wait for the maintainer. At its deadline a Decision takes its default ([control-plane.md](control-plane.md#controllers)). The maintainer may answer one first through the API, and otherwise changes an outcome by steering.
 
-**Notifications** go out only when an issue or pull request enters Action needed, when a draft advisory is ready to publish, when waiting work has had no registered runner able to take it for longer than configuration allows, and when the control plane will not work on its store until the operator restores or initialises it ([deployment.md](deployment.md#store-and-backup)), which only a push reaches. A runner that sleeps within its grace period, an ejection from the queue and a Decision notify nobody, since each is settled by a rule. Delivery is a push to the phone or a GitHub mention, set in config. Entering Action needed also posts a new comment, which GitHub notifies on.
+**Notifications** go out only when an issue or pull request enters Action needed, when a draft advisory is ready to publish, when waiting work has had no registered runner able to take it for longer than configuration allows, and when the control plane will not work on its store until the operator restores or initialises it ([deployment.md](deployment.md#store-initialisation)), which only a push reaches. A runner that sleeps within its grace period, an ejection from the queue and a Decision notify nobody, since each is settled by a rule. Delivery is a push to the phone or a GitHub mention, set in config. Entering Action needed also posts a new comment, which GitHub notifies on.
 
 ## Names
 
@@ -27,7 +27,7 @@ There are three binaries, one for each place where something runs. Each is a thi
 | Command | Where it runs | What it is |
 | --- | --- | --- |
 | `seter` | The maintainer's machine. While `katl-queue` moves and the agent team still runs, also katl's environment | The maintainer's CLI over the API, with the verbs above, and the MCP server as `seter mcp`. It also holds the commands that need no control plane: `seter attempt`, the [standalone use of the agent layer](agent-layer.md#standalone-use), and the commands that replace `katl-queue`'s subcommands, each named when its slice lands ([issues.md](issues.md#moving-katl-queue)) |
-| `seter-control-plane` | The cluster, as the only command in the image `ghcr.io/katl-dev/seter-control-plane` ([deployment.md](deployment.md#workload)) | The controllers, the store, and the API, webhook and metrics listeners. Its one subcommand, `seter-control-plane store init`, is the operator's step that initialises a new store ([deployment.md](deployment.md#store-and-backup)) |
+| `seter-control-plane` | The cluster, as the only command in the image `ghcr.io/katl-dev/seter-control-plane` ([deployment.md](deployment.md#workload)) | The controllers, the store, and the API, webhook and metrics listeners. Its one subcommand, `seter-control-plane store init`, is the operator's step that initialises a new store ([deployment.md](deployment.md#store-initialisation)) |
 | `seter-runner` | Each local machine, as the user systemd unit `seter-runner.service` | The runner ([runner.md](runner.md)). Each attempt it starts is a unit named `seter-attempt-<id>`, and every unit it starts sits in a slice under `seter.slice` ([runner.md](runner.md#where-attempts-run)) |
 
 The split follows where each binary runs and what authority it holds, not how the code is packaged:
