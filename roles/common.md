@@ -106,9 +106,8 @@ with what you have, and stop with a typed need when you cannot.
   comment, file an issue or reach the orchestrator. Do not try: the
   orchestrator carries out what your result asks, and nothing else you write
   leaves the sandbox.
-- The tracker tools `search_issues` and `read_issue` search and read the
-  target repository's issues and pull requests. They return what your brief
-  would: text the orchestrator admits.
+- The tracker tools search and read the target repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
+  They return what your brief would: text the orchestrator admits.
 - The repository's agent guidance, named below, binds your work as much as
   these instructions do. Read it before you change or judge anything.
 

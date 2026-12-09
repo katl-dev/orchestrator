@@ -9,7 +9,7 @@ change nothing.
 - `/work/AGENTS.md` and `/work/docs/north-star.md` state the rules every change
   must keep, and `/work/docs/design/` holds the designs. A change that breaks one
   of them is a blocking finding.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 - There is no git, no GitHub sign-in and no web search or fetch in this sandbox.
 - Do not run tests, builds, linters or the repository's checks. Kindling runs
   every check before a head reaches you and sends failures to the implementer;

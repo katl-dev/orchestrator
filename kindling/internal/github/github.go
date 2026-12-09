@@ -7,6 +7,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -470,6 +471,56 @@ func (c *Client) PR(ctx context.Context, n int) (*PR, error) {
 	return &p, nil
 }
 
+type PRFile struct {
+	Filename         string `json:"filename"`
+	Status           string `json:"status"`
+	PreviousFilename string `json:"previous_filename"`
+	Patch            string `json:"patch"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+}
+
+// PRFiles lists up to 3000 changed files. GitHub omits patches for binary or
+// very large files.
+func (c *Client) PRFiles(ctx context.Context, n int) ([]PRFile, error) {
+	return list[PRFile](ctx, c, fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", c.Repo, n))
+}
+
+// FileAt reads a file in the target repository at ref.
+func (c *Client) FileAt(ctx context.Context, path, ref string) (string, error) {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	endpoint := fmt.Sprintf("repos/%s/contents/%s?ref=%s", c.Repo, strings.Join(parts, "/"), url.QueryEscape(ref))
+	out, err := c.api(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+
+	// The contents API also represents a directory as a JSON array.
+	if bytes.HasPrefix(bytes.TrimSpace(out), []byte("[")) {
+		return "", fmt.Errorf("%s is not a file", path)
+	}
+	var file struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	if err := json.Unmarshal(out, &file); err != nil {
+		return "", err
+	}
+	if file.Type != "file" {
+		return "", fmt.Errorf("%s is not a file", path)
+	}
+	if file.Encoding != "base64" {
+		return "", fmt.Errorf("%s is too large to read here", path)
+	}
+	// DecodeString ignores the newlines in GitHub's base64 content.
+	content, err := base64.StdEncoding.DecodeString(file.Content)
+	return string(content), err
+}
+
 // BlockedBy lists the issues GitHub records as blocking issue n.
 func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
 	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
@@ -638,6 +689,29 @@ func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
 
 func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 	return list[Comment](ctx, c, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", c.Repo, n))
+}
+
+type Review struct {
+	User        User      `json:"user"`
+	State       string    `json:"state"`
+	Body        string    `json:"body"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
+func (c *Client) Reviews(ctx context.Context, n int) ([]Review, error) {
+	return list[Review](ctx, c, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", c.Repo, n))
+}
+
+type ReviewComment struct {
+	User      User      `json:"user"`
+	Path      string    `json:"path"`
+	Line      *int      `json:"line"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (c *Client) ReviewComments(ctx context.Context, n int) ([]ReviewComment, error) {
+	return list[ReviewComment](ctx, c, fmt.Sprintf("repos/%s/pulls/%d/comments?per_page=100", c.Repo, n))
 }
 
 // CreateComment adds a comment to an issue or pull request. It is not safe to

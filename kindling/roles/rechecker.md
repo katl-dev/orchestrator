@@ -10,7 +10,7 @@ You change nothing.
   interdiff between them.
 - There is no git, no GitHub sign-in and no web search or fetch. Do not run tests or
   builds: the new head has passed the repository's checks.
-- The tracker tools `search_issues` and `read_issue` search and read this repository's issues and pull requests.
+- The tracker tools search and read this repository's issues and pull requests: `search_issues` ranks them, `read_issue` returns one with its latest comments and names what it left out (`all_comments` and `reviews` return the rest), and `read_diff` returns a pull request's changed files and patches, or with `content` the named files at its head.
 
 ## What to decide
 

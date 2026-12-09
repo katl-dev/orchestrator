@@ -311,16 +311,29 @@ work, so a clean rebase that passes the checks can run while every slot is held.
 
 ## Tracker tools
 
-Every attempt, whatever its role, is given two read-only MCP tools served by
-kindling on a loopback port with a per-process bearer token: `search_issues`
-ranks the repository's issues and pull requests with the `issues` scorer, and
-`read_issue` returns one with its labels, blockers and comments. The attempt
-holds no GitHub credential; kindling reads GitHub with its own sign-in and keeps
-the corpus in memory, refreshing it at most once a minute.
+Kindling serves three read-only MCP tools to every attempt on a loopback port
+with a per-process bearer token. Attempts hold no GitHub credential. Kindling
+reads GitHub with its own sign-in and keeps the corpus in memory, refreshing
+it at most once a minute.
+
+- `search_issues` ranks the repository's issues and pull requests with the
+  `issues` scorer.
+- `read_issue` returns the body, labels, blocker links and up to three recent
+  comments within a 16,000-character comment budget. It includes the newest
+  comment even if that comment exceeds the budget, and names any omissions.
+  Set `all_comments=true` for the full thread and `reviews=true` for a pull
+  request's reviews and inline review comments.
+- `read_diff` returns a pull request's head SHA, changed-file index and
+  patches. Set `paths` to limit which patches appear, or set
+  `content=true` with `paths` to read those files at the head. GitHub lists
+  up to 3000 changed files and provides text content through this tool for
+  files up to 1 MB.
 
 Admission applies to what they return. Text by an author outside
 `issues.authors` is replaced by a line saying it was withheld, and kindling's own
-marker comments are shown with the markers stripped. The design is [Tracker
+marker comments are shown with the markers stripped. The tools return diffs and
+file content unaltered when admission allows the pull request's author and
+withhold the result whole otherwise. See [Tracker
 context](../docs/design/delivery.md#tracker-context).
 
 ## Reference repositories

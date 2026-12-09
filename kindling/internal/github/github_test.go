@@ -60,6 +60,45 @@ func jsonResponse(status int, body string, header http.Header) *http.Response {
 	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+// FileAt must preserve path separators, escape each component and decode
+// GitHub's wrapped base64.
+func TestFileAtReadsEscapedPathAtRef(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		const want = "/repos/o/r/contents/dir/a%20b.go?ref=abcdef"
+		if r.Method != http.MethodGet || r.URL.RequestURI() != want {
+			t.Errorf("request = %s %s, want GET %s", r.Method, r.URL.RequestURI(), want)
+		}
+		return jsonResponse(200, `{"type":"file","encoding":"base64","content":"aGVs\nbG8K\n"}`, nil)
+	})
+
+	got, err := c.FileAt(context.Background(), "dir/a b.go", "abcdef")
+	if err != nil || got != "hello\n" {
+		t.Fatalf("FileAt = %q, %v, want hello with a final newline", got, err)
+	}
+}
+
+// Unreadable entries must report why they cannot be read as file content.
+func TestFileAtRejectsUnreadableEntries(t *testing.T) {
+	for _, tt := range []struct {
+		name, response, want string
+	}{
+		{"large file", `{"type":"file","encoding":"none","content":""}`, "entry is too large to read here"},
+		{"directory object", `{"type":"dir"}`, "entry is not a file"},
+		{"directory listing", `[{"type":"file","name":"a.go"}]`, "entry is not a file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, func(*http.Request) *http.Response {
+				return jsonResponse(200, tt.response, nil)
+			})
+
+			got, err := c.FileAt(context.Background(), "entry", "abcdef")
+			if got != "" || err == nil || err.Error() != tt.want {
+				t.Errorf("FileAt = %q, %v, want error %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
 // A list that stops at the first page would drop issues from the graph without
 // an error, so every page the Link header names must be read, in order.
 func TestOpenIssuesReadsEveryPage(t *testing.T) {
