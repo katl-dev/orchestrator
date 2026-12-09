@@ -116,7 +116,7 @@ func (f *fixture) restartReplan() {
 	f.s.CA = old.CA
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch, f.s.tracker =
 		old.ws, old.self, old.authors, old.defaultBranch, old.tracker
-	f.s.maintainer = old.maintainer
+	f.s.trusted = old.trusted
 	f.reopenStore()
 }
 

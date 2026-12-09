@@ -21,8 +21,8 @@ func TestExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.GitHub.Maintainer != "<your login>" {
-		t.Errorf("github.maintainer = %q, want the example login", c.GitHub.Maintainer)
+	if !slices.Equal(c.GitHub.Trusted, []string{"<your login>"}) {
+		t.Errorf("github.trusted = %q, want the example login", c.GitHub.Trusted)
 	}
 	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" || c.Instructions[RoleInvestigator] == "" {
 		t.Error("role instructions not read")
@@ -249,8 +249,12 @@ func TestValidateSettings(t *testing.T) {
 	tests := []struct {
 		name, old, new, want string
 	}{
-		{"omitted maintainer", `maintainer = "<your login>"`, "", "github.maintainer is required"},
-		{"blank maintainer", `maintainer = "<your login>"`, `maintainer = " "`, "github.maintainer is required"},
+		{"omitted trusted logins", `trusted = ["<your login>"]`, "", "github.trusted"},
+		{"empty trusted logins", `trusted = ["<your login>"]`, `trusted = []`, "github.trusted"},
+		{"blank trusted login", `trusted = ["<your login>"]`, `trusted = ["a", " "]`, "github.trusted"},
+		{"legacy maintainer", "[github]", "[github]\nmaintainer = \"a\"", "github.maintainer and issues.authors were replaced by github.trusted"},
+		{"legacy authors", "[issues]", "[issues]\nauthors = [\"b\"]", "github.maintainer and issues.authors were replaced by github.trusted"},
+		{"misspelt trusted key", "[github]", "[github]\ntrustd = [\"a\"]", "unknown settings [github.trustd]"},
 		{"omitted App ID", "app_id = 123456", "", "github.app_id"},
 		{"omitted App key", `private_key = "~/.config/kindling/app.pem"`, "", "github.private_key is required"},
 		{"key under state dir", `private_key = "~/.config/kindling/app.pem"`, `private_key = "~/.local/share/kindling/app.pem"`, "github.private_key must be outside state_dir"},

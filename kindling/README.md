@@ -79,12 +79,13 @@ paths are resolved from the configuration file's directory.
 [github]
 app_id = 123456
 private_key = "~/.config/kindling/app.pem"
-maintainer = "<your login>"
+trusted = ["<your login>"]
 ```
 
-`maintainer` names the GitHub login whose text is always admitted,
-whose issue and display markers Kindling recognises as its own, and whose
-comments can supply a `closing` marker. Restart Kindling to change the GitHub settings.
+`trusted` must list at least one GitHub login. Kindling admits text from these
+logins and its own login and recognises their issue and display markers as its
+own. Only logins listed in `trusted` can supply a `closing` marker. Restart
+Kindling to change the GitHub settings.
 
 `run` needs `git`, `nix`, `bwrap` and
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
@@ -495,7 +496,7 @@ it at most once a minute.
   files up to 1 MB.
 
 Admission applies to what they return. Kindling admits its own signed-in
-login, the configured maintainer and any additional logins in `issues.authors`.
+login and every login in `github.trusted`.
 The tools show a placeholder for text by other authors and strip Kindling's
 markers from admitted comments. The tools return diffs and
 file content unaltered when admission allows the pull request's author and

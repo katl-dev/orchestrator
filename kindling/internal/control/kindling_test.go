@@ -14,20 +14,18 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// Neither an empty nor a populated extra list may displace either fixed login.
+// Listing a login twice, including kindling's own, must admit it only once.
 func TestAdmittedAuthors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		self        string
-		extra, want []string
+		name          string
+		trusted, want []string
 	}{
-		{"default", "kindling-bot", nil, []string{"kindling-bot", "maint"}},
-		{"additional", "kindling-bot", []string{"friend"}, []string{"kindling-bot", "maint", "friend"}},
-		{"duplicates", "kindling-bot", []string{"friend", "maint", "friend", "kindling-bot"}, []string{"kindling-bot", "maint", "friend"}},
-		{"shared login", "maint", nil, []string{"maint"}},
+		{"distinct", []string{"a", "b"}, []string{"kindling-bot", "a", "b"}},
+		{"duplicates", []string{"a", "b", "a", "kindling-bot"}, []string{"kindling-bot", "a", "b"}},
+		{"shared login", []string{"kindling-bot"}, []string{"kindling-bot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := admittedAuthors(tc.self, "maint", tc.extra)
+			got := admittedAuthors("kindling-bot", tc.trusted)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("admitted authors = %q, want %q", got, tc.want)
 			}
@@ -35,14 +33,16 @@ func TestAdmittedAuthors(t *testing.T) {
 	}
 }
 
-// A self-only admission rule drops the maintainer's issue before briefing.
+// Admitting only one trusted login drops the second login's issue before briefing.
 func TestAdmittedIssuesReachBriefs(t *testing.T) {
 	f := newFixture(t, labelTask)
 	f.s.self = "kindling-bot"
-	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, nil)
+	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	f.s.config().Issues.Labels = []string{labelTask}
 	f.edit(func(st *ghState) { st.ListGraph = true })
-	for n, login := range map[int]string{8: "kindling-bot", 9: "maint", 10: "other"} {
+	logins := []string{"kindling-bot", "a", "b", "other"}
+	for index, login := range logins {
+		n := 8 + index
 		i := stallIssue(n, labelTask)
 		i.User.Login = login
 		i.Body = "Body written by " + login
@@ -53,8 +53,9 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 	ctx := context.Background()
 	f.s.resync(ctx)
 	var briefs strings.Builder
-	for _, n := range []int{8, 9, 10} {
-		if f.s.selected[n] != (n != 10) {
+	for index, login := range logins {
+		n := 8 + index
+		if f.s.selected[n] != (login != "other") {
 			t.Errorf("selected issue #%d = %t", n, f.s.selected[n])
 		}
 		if !f.s.selected[n] {
@@ -70,7 +71,7 @@ func TestAdmittedIssuesReachBriefs(t *testing.T) {
 		}
 		briefs.WriteString(brief)
 	}
-	for _, login := range []string{"kindling-bot", "maint", "other"} {
+	for _, login := range logins {
 		if shown := strings.Contains(briefs.String(), "Body written by "+login); shown != (login != "other") {
 			t.Errorf("brief shows issue body by %q = %t", login, shown)
 		}

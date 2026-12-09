@@ -19,8 +19,9 @@ slots = 2 # agent jobs running at once
 # Kindling's GitHub App, installed on the configured repository.
 app_id = 123456
 private_key = "~/.config/kindling/app.pem"
-# Required GitHub login for author admission, kindling markers, and maintainer closing markers.
-maintainer = "<your login>"
+# Required list of GitHub logins for author admission, Kindling's own markers,
+# and closing markers. This list will also govern approval by review.
+trusted = ["<your login>"]
 
 [issues]
 # Kindling works on open issues that carry every one of these labels and none
@@ -35,9 +36,6 @@ exclude = ["kindling/skip"]
 # design_kind = "kind/design"
 # Selects spikes for the investigator and labels filed spike drafts.
 # spike_label = "kind/spike"
-# Additional logins whose issues and comments may reach a model. Kindling
-# always admits its own login and the maintainer.
-authors = []
 # Scheduling uses priority/p0, priority/p1 and priority/p2. Open waiters pass
 # their priority to blockers. Ready p0 can take a slot from lower-priority work.
 # Triage uses only the first entry below when it files a check-breaking defect.

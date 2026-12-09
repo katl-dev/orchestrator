@@ -121,7 +121,7 @@ func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue
 
 // originOf returns the origin of an issue kindling opened, or nil.
 func (s *Kindling) originOf(i github.Issue) (*origin, error) {
-	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.ownMarkerAuthor, kindOrigin)
+	return findMarker[origin]([]github.Comment{{User: i.User, Body: i.Body}}, s.trusts, kindOrigin)
 }
 
 // fileDrafts files the drafts of source, and returns in draft order the issue

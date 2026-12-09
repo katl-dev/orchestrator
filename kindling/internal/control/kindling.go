@@ -45,8 +45,8 @@ type Kindling struct {
 	shells          sync.Map // Git tree to *shellRealization
 
 	self          string   // the gh user kindling acts as
-	maintainer    string   // the configured maintainer login
-	authors       []string // whose text may reach a model
+	trusted       []string // configured trusted logins
+	authors       []string // self and trusted logins, for admission and own markers
 	defaultBranch string
 	// mainHandled is the default-branch head whose failure has an issue. Only
 	// the resync loop reads or writes it.
@@ -218,8 +218,10 @@ func (s *Kindling) Reload() error {
 	if err != nil {
 		return err
 	}
-	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || next.GitHub != cur.GitHub || !maps.Equal(next.Harnesses, cur.Harnesses) {
-		return errors.New("repo, state_dir, github.app_id, github.private_key, github.maintainer and harnesses change only with a restart")
+	if next.Repo != cur.Repo || next.StateDir != cur.StateDir ||
+		next.GitHub.AppID != cur.GitHub.AppID || next.GitHub.PrivateKey != cur.GitHub.PrivateKey ||
+		!slices.Equal(next.GitHub.Trusted, cur.GitHub.Trusted) || !maps.Equal(next.Harnesses, cur.Harnesses) {
+		return errors.New("repo, state_dir, github.app_id, github.private_key, github.trusted and harnesses change only with a restart")
 	}
 	for _, h := range next.UsedHarnesses() {
 		if s.harnesses[h] == nil {
@@ -355,19 +357,15 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	return lock, pending, nil
 }
 
-func admittedAuthors(self, maintainer string, extra []string) []string {
-	authors := make([]string, 0, 2+len(extra))
-	for _, login := range slices.Concat([]string{self, maintainer}, extra) {
+func admittedAuthors(self string, trusted []string) []string {
+	authors := make([]string, 1, 1+len(trusted))
+	authors[0] = self
+	for _, login := range trusted {
 		if !slices.Contains(authors, login) {
 			authors = append(authors, login)
 		}
 	}
 	return authors
-}
-
-// ownMarkerAuthor recognises writes made under kindling's login or the maintainer's.
-func (s *Kindling) ownMarkerAuthor(login string) bool {
-	return login == s.self || login == s.maintainer
 }
 
 // Run reconciles until ctx is cancelled or Drain is called. ctx is the hard
@@ -394,8 +392,8 @@ func (s *Kindling) Run(ctx context.Context) error {
 	s.ws.ident = account
 	s.self = account.Login
 	cfg := s.config()
-	s.maintainer = cfg.GitHub.Maintainer
-	s.authors = admittedAuthors(s.self, s.maintainer, cfg.Issues.Authors)
+	s.trusted = cfg.GitHub.Trusted
+	s.authors = admittedAuthors(s.self, s.trusted)
 	s.publishInterruptedLedgers(ctx, pending)
 	if s.defaultBranch, err = s.gh.DefaultBranch(ctx); err != nil {
 		return err
@@ -1497,13 +1495,13 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	case planned != nil:
 		o.plan = doc.latestPlan(planned.Started)
 	}
-	o.spawned = s.ownMarkerAuthor(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	pr := v.PR
 	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
 		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded
 		if !o.closingRecorded {
 			n := o.issue.Number
-			legacy, err := s.legacyClosing(ctx, n, s.ownMarkerAuthor)
+			legacy, err := s.legacyClosing(ctx, n, s.trusts)
 			if err != nil {
 				return o, err
 			}
@@ -1809,8 +1807,8 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		}
 		closing := doc.MovedRequirements
 		if closing == nil {
-			// Only the maintainer's closing input can account for moved work.
-			closing, err = s.legacyClosing(ctx, sub.Number, func(login string) bool { return login == s.maintainer })
+			// Only trusted logins' closing input can account for moved work.
+			closing, err = s.legacyClosing(ctx, sub.Number, func(login string) bool { return slices.Contains(s.trusted, login) })
 			if err != nil {
 				return err
 			}

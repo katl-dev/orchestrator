@@ -68,7 +68,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"repo", strings.Replace(withSlots("7"), `repo = "katl-dev/orchestrator"`, `repo = "katl-dev/katl"`, 1), "restart"},
 		{"state dir", strings.Replace(withSlots("7"), `state_dir = "~/.local/share/kindling"`, `state_dir = "/elsewhere"`, 1), "restart"},
-		{"maintainer", strings.Replace(withSlots("7"), `maintainer = "<your login>"`, `maintainer = "someone"`, 1), "github.maintainer"},
+		{"trusted logins", strings.Replace(withSlots("7"), `trusted = ["<your login>"]`, `trusted = ["<your login>", "someone"]`, 1), "github.trusted"},
 		{"App ID", strings.Replace(withSlots("7"), "app_id = 123456", "app_id = 654321", 1), "restart"},
 		{"App key", strings.Replace(withSlots("7"), `private_key = "~/.config/kindling/app.pem"`, `private_key = "elsewhere.pem"`, 1), "restart"},
 		{"invalid", withSlots("0"), "positive"},

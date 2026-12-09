@@ -142,12 +142,13 @@ func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
 	}
 }
 
-// Reject using only the maintainer's login to recognize an old filing
-// account, or requeueing it after observing completion.
+// Reject requiring an explicitly trusted login for a legacy filing confirmation
+// or requeueing the filing after observing completion.
 func TestResyncRemembersLegacyFilingAccount(t *testing.T) {
 	f := newFiling(t, "kind/design")
 	f.s.self = "kindling-bot"
-	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, []string{"me"})
+	f.s.trusted = []string{"me"}
+	f.s.authors = admittedAuthors(f.s.self, f.s.trusted)
 	mergedDesign(f)
 	f.closeBeforeFiling()
 	f.closingComment(7, f.s.self)
