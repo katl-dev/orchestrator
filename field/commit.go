@@ -20,7 +20,7 @@ var (
 
 var (
 	skipCIRE  = regexp.MustCompile(`(?i)skip-checks|\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]`)
-	trailerRE = regexp.MustCompile(`^[A-Za-z0-9-]+:[ \t]+\S`)
+	trailerRE = regexp.MustCompile(`^[A-Za-z0-9-]+[ \t]*:`)
 )
 
 // CommitMessage holds a subject and body that can be used as plain text.

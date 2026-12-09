@@ -206,6 +206,10 @@ func TestCommitMessageRefusals(t *testing.T) {
 		{"skip actions", subject, "Text [skip actions] text", field.ErrSkipCI},
 		{"actions skip", subject, "Text [actions skip] text", field.ErrSkipCI},
 		{"trailer inside last paragraph", subject, "Some prose.\n\nSigned-off-by: x\nContinuation.\n\t\n", field.ErrTrailer},
+		{"trailer without space after colon", subject, "Some prose.\n\nReviewed-by:someone", field.ErrTrailer},
+		{"trailer with space before colon", subject, "Some prose.\n\nReviewed-by : someone", field.ErrTrailer},
+		{"trailer with empty value", subject, "Some prose.\n\nReviewed-by:", field.ErrTrailer},
+		{"trailer with whitespace-only value", subject, "Some prose.\n\nAcked-by:\t\n", field.ErrTrailer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message, err := field.NewCommitMessage(tc.subject, tc.body)
@@ -215,10 +219,15 @@ func TestCommitMessageRefusals(t *testing.T) {
 			}
 		})
 	}
-	// A colon in an earlier paragraph is legitimate prose.
-	const body = "Note: y\n\t\nSee #7 for details.\n"
-	message, err := field.NewCommitMessage(subject, body)
-	if err != nil || message.Subject() != subject || message.Body() != body {
-		t.Fatalf("ordinary prose changed or was refused: %v", err)
+	for _, body := range []string{
+		"Note: y\n\t\nSee #7 for details.\n",
+		"Note:y\n\nThe parser accepts it.\n",
+		"Some prose.\n\nRatio 3:1 holds.\n",
+		"Some prose.\n\nWrapped text\n  Key: continued\n",
+	} {
+		message, err := field.NewCommitMessage(subject, body)
+		if err != nil || message.Subject() != subject || message.Body() != body {
+			t.Errorf("ordinary prose %q changed or was refused: %v", body, err)
+		}
 	}
 }
