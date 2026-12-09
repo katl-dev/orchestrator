@@ -11,14 +11,16 @@ import (
 	"github.com/katl-dev/orchestrator/agent/codex"
 )
 
-func TestWebToolsDisabled(t *testing.T) {
+type webAdapter struct {
+	name    string
+	harness agent.Harness
+	resume  agent.Session
+	check   func(*testing.T, []string, bool)
+}
+
+func webAdapters() []webAdapter {
 	const sessionID = "11b70ecf-ae2c-4d2a-aba6-fc4c651a87e3"
-	for _, test := range []struct {
-		name    string
-		harness agent.Harness
-		resume  agent.Session
-		check   func(*testing.T, []string, bool)
-	}{
+	return []webAdapter{
 		{
 			name:    "claude",
 			harness: claude.New("/tools/claude", "/state/claude"),
@@ -31,7 +33,11 @@ func TestWebToolsDisabled(t *testing.T) {
 			resume:  `{"thread_id":"` + sessionID + `","usage":{}}`,
 			check:   checkCodexWebSearch,
 		},
-	} {
+	}
+}
+
+func TestWebToolsDisabled(t *testing.T) {
+	for _, test := range webAdapters() {
 		t.Run(test.name, func(t *testing.T) {
 			// Either access mode could accidentally fall back to the harness's
 			// defaults on a fresh launch or when resuming a session.
@@ -55,23 +61,25 @@ func TestWebToolsDisabled(t *testing.T) {
 
 func TestWebSetting(t *testing.T) {
 	// Neither the default setting nor the access mode decides web access.
-	for _, adapter := range []struct {
-		name    string
-		harness agent.Harness
-		check   func(*testing.T, []string, bool)
-	}{
-		{"claude", claude.New("/tools/claude", "/state/claude"), checkClaudeTools},
-		{"codex", codex.New("/tools/codex", "/state/codex"), checkCodexWebSearch},
-	} {
+	// Resuming a session also leaves web access controlled by Spec.Web.
+	for _, adapter := range webAdapters() {
 		for _, access := range []agent.Access{agent.ReadOnly, agent.Write} {
 			for _, setting := range []struct {
 				name string
 				web  bool
 			}{{"off", false}, {"on", true}} {
-				t.Run(adapter.name+"/"+string(access)+"/"+setting.name, func(t *testing.T) {
-					argv := prepareWebLaunch(t, adapter.name, adapter.harness, access, setting.web, nil)
-					adapter.check(t, argv, setting.web)
-				})
+				for _, attempt := range []struct {
+					name   string
+					resume *agent.Session
+				}{
+					{name: "fresh"},
+					{name: "resume", resume: &adapter.resume},
+				} {
+					t.Run(adapter.name+"/"+string(access)+"/"+setting.name+"/"+attempt.name, func(t *testing.T) {
+						argv := prepareWebLaunch(t, adapter.name, adapter.harness, access, setting.web, attempt.resume)
+						adapter.check(t, argv, setting.web)
+					})
+				}
 			}
 		}
 	}
