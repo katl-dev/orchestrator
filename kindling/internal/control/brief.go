@@ -307,7 +307,7 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 		return "", err
 	}
 	if o.replan == nil {
-		return text + "\n# Task\n\nPlan this issue. /work holds the default branch, read-only. No code exists for the issue yet.\n", nil
+		return text + "\n# Task\n\n/work holds the default branch, read-only. Plan the work needed to meet the issue's Done-when.\n", nil
 	}
 	var b strings.Builder
 	b.WriteString(text)

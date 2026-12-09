@@ -106,10 +106,11 @@ const (
 	actAssessClosure
 	actApplyClosure
 	actFileDrafts // the pull request merged: file its drafts, then close the issue
+	actCloseMet   // the default branch already meets the issue's Done-when
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met"}[k]
 }
 
 type action struct {
@@ -318,16 +319,30 @@ func stopReason(o observed, limits config.Limits) string {
 
 // step is derive before triage: what the issue's own history calls for.
 func step(o observed, limits config.Limits) action {
-	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
-		n := last.Need
-		reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
+	if last := o.ledger.last(); last != nil {
 		switch {
-		case n.Kind == needMaintainer:
-			return action{kind: actEscalate, reason: reason, statement: &Statement{
-				Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed,
-			}}
-		case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needHandover && n.Suggest != "retry":
-			return escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+		case last.Outcome == outcomeStopped && last.Need != nil:
+			n := last.Need
+			reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
+			switch {
+			case n.Kind == needMaintainer:
+				return action{kind: actEscalate, reason: reason, statement: &Statement{
+					Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed,
+				}}
+			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needHandover && n.Suggest != "retry":
+				return escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+			}
+		case last.Outcome == outcomeMet && last.Met != nil && !last.Met.Closed:
+			reason := "the " + last.Role + " found the Done-when met"
+			if o.pr == nil {
+				return action{kind: actCloseMet, reason: reason}
+			}
+			reason = fmt.Sprintf("%s while PR #%d is open. %s Refs: %q", reason, o.pr.Number, last.Met.Account, last.Met.Refs)
+			return escalation(causeStopped, reason, reason)
+		case last.Outcome == outcomeMetUnchecked && last.Met != nil:
+			reason := fmt.Sprintf("the %s found the Done-when met but kindling could not check it: %s. %s Refs: %q",
+				last.Role, last.Met.Unchecked, last.Met.Account, last.Met.Refs)
+			return escalation(causeStopped, reason, reason)
 		}
 	}
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
@@ -454,6 +469,12 @@ func needsPlan(o observed) bool {
 // without its plan means the planner must write it again.
 // Earlier ledgers recorded the planner as the architect, which counts.
 func (o observed) planInForce() bool {
+	// Reopening a met issue calls for a new plan based on the maintainer's comments.
+	if o.plan != nil && slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.closedMet() && !a.Started.Before(o.plan.Started)
+	}) {
+		return false
+	}
 	if o.replan != nil {
 		// observe only supplies the plan named by the ledger after a replan.
 		return o.plan != nil

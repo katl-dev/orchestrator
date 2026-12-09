@@ -145,6 +145,8 @@ const (
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
+	outcomeMet           = "met"            // planner or implementer: Done-when met, evidence checked
+	outcomeMetUnchecked  = "met_unchecked"  // planner or implementer: Done-when met, evidence unchecked
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
 	outcomeStopped       = "stopped"        // the operator cancelled it, or the role returned a need
@@ -196,6 +198,7 @@ type Attempt struct {
 	Session string       `json:"session,omitempty"`
 	Outcome string       `json:"outcome"`
 	Detail  string       `json:"detail,omitempty"` // need summary, failure or deferral reason
+	Met     *MetEvidence `json:"met,omitempty"`
 	Rounds  int          `json:"rounds,omitempty"`
 	Plan    bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
 	Head    string       `json:"head,omitempty"` // commit pushed or reviewed
@@ -237,6 +240,14 @@ func (a *Attempt) stop(n Need) {
 
 func (a Attempt) operatorStopped() bool {
 	return a.Outcome == outcomeStopped && a.Need == nil
+}
+
+// MetEvidence is the default-branch evidence reported by the attempt.
+type MetEvidence struct {
+	Account   string   `json:"account"`
+	Refs      []string `json:"refs"`
+	Unchecked string   `json:"unchecked,omitempty"`
+	Closed    bool     `json:"closed,omitempty"`
 }
 
 type modelUsage struct {
@@ -433,10 +444,11 @@ func readsReferences(role string) bool {
 }
 
 // current returns the attempts since the issue's allowance was last granted
-// afresh: by a release, a deferral or an old hold.
+// afresh: by a release, a deferral, reopening a met issue or an old hold.
 func (l Ledger) current() []Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if o := l.Attempts[i].Outcome; o == outcomeReleased || o == outcomeStuck || o == outcomeDeferred {
+		a := l.Attempts[i]
+		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck || a.Outcome == outcomeDeferred || a.closedMet() {
 			return l.Attempts[i+1:]
 		}
 	}

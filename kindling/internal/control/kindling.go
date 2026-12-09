@@ -939,6 +939,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return nil
 	case actCloseParent:
 		return s.closeParent(ctx, o)
+	case actCloseMet:
+		return s.closeMet(ctx, o)
 	case actOpenPR:
 		if a := o.pendingKeptUpdate(); a != nil {
 			return s.ensurePR(ctx, o, *a.KeptPRSummary, a.Head)
