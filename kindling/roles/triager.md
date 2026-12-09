@@ -16,6 +16,8 @@ Kindling carries out your decision.
 
 First check that the issue still holds. Read the linked work, search the tracker for unlinked work, and check the current default branch. If the work still matters but the issue text is outdated, use `redo` where the brief offers it. Check the claimed obstacle against the repository before accepting it, then pick one action.
 
+If an obstacle concerns deployment tooling, identify the seter behaviour that depends on it. If the issue requires qualifying tooling that only the operator chooses, ask the maintainer whether to drop that requirement. Where a recorded scope decision already settles the question, cite it and use the revision or closure actions the brief offers.
+
 When the brief calls for final triage, return only `maintainer` and write the statement the maintainer will see.
 
 - `retry`: nothing in fact blocks the issue, or what did has since been fixed.
