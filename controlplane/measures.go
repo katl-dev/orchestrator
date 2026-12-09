@@ -41,7 +41,7 @@ func (m *MeasuresLoop) Changed() {
 
 // Run updates the exporter until ctx is canceled. Run one loop per exporter.
 func (m *MeasuresLoop) Run(ctx context.Context) {
-	unsubscribe := m.store.subscribe(func(key Key) {
+	unsubscribe := m.store.Subscribe(func(key Key) {
 		if key.Kind == Attempt {
 			m.Changed()
 		}

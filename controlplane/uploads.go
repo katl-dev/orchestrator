@@ -100,7 +100,8 @@ func (l *Leases) RecordLog(ctx context.Context, runner, id string, generation, o
 
 // RecordUsage replaces an older snapshot while final usage is still pending.
 func (l *Leases) RecordUsage(ctx context.Context, runner, id string, generation int64, s UsageSnapshot) (int64, error) {
-	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, record AttemptRecord) (int64, error) {
+	changed := false
+	sequence, err := l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, record AttemptRecord) (int64, error) {
 		// The held sequence detects repeats and out-of-order snapshots.
 		if s.Sequence <= record.UsageSequence || (record.State != measures.StateOpen && record.State != measures.StateExpired) {
 			return record.UsageSequence, nil
@@ -109,8 +110,14 @@ func (l *Leases) RecordUsage(ctx context.Context, runner, id string, generation 
 		record.Usage = s.Usage
 		record.Compactions, record.CompactionsObserved = s.Compactions, s.CompactionsObserved
 		record.Loads, record.LoadsObserved = s.Loads, s.LoadsObserved
+		changed = true
 		return s.Sequence, updateAttempt(ctx, tx, record)
 	})
+	if err == nil && changed {
+		// Budget pacing, spend holds and measures read committed usage.
+		l.store.notify(Key{Kind: Attempt, ID: id})
+	}
+	return sequence, err
 }
 
 // AttemptEvents reads the stored events in stream order.

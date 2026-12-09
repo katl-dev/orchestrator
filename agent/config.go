@@ -50,12 +50,17 @@ func (c *Config) PoolFor(harness string) (name string, pool Pool, ok bool) {
 	return "", Pool{}, false
 }
 
+// Counts reports whether usage for the model contributes to this limit.
+func (l Limit) Counts(modelID string) bool {
+	return l.Scope == "" || (modelID != "" && slices.Contains(l.Models, modelID))
+}
+
 // LimitTokens sums attempt usage for each limit in configuration order.
 func (p Pool) LimitTokens(usage []Usage) []Tokens {
 	totals := make([]Tokens, len(p.Limits))
 	for i, limit := range p.Limits {
 		for _, u := range usage {
-			if limit.Scope == "" || (u.ModelID != "" && slices.Contains(limit.Models, u.ModelID)) {
+			if limit.Counts(u.ModelID) {
 				totals[i] = totals[i].Add(u.Tokens)
 			}
 		}

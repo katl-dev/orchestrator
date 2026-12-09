@@ -12,7 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
-var postKinds = [...]string{"decision", "action-needed", "decision-choice", "decision-answer", "approval"}
+var postKinds = [...]string{"decision", "action-needed", "decision-choice", "decision-answer", "approval", holdPost}
 
 func answerKey(id, answeredBy string) string { return id + "/" + answeredBy }
 
@@ -85,6 +85,7 @@ func postOwner(kind, markerKey string) controlplane.Key {
 		}
 		markerKey = strings.Join(parts[:3], "/")
 	}
+	// Hold markers also own a Decision row keyed by the full marker key.
 	return controlplane.Key{Kind: controlplane.Decision, ID: markerKey}
 }
 
@@ -95,6 +96,14 @@ func (d *Decisions) commentCheckpoint(ctx context.Context, number int, kind, mar
 	}
 	if owner.Kind == controlplane.Approval {
 		var record approvalRecord
+		_, err := d.load(ctx, owner, &record)
+		if err != nil || record.Request.Number != number {
+			return github.KeyedCreate{}, err
+		}
+		return record.Posts[kind], nil
+	}
+	if kind == holdPost {
+		var record holdRecord
 		_, err := d.load(ctx, owner, &record)
 		if err != nil || record.Request.Number != number {
 			return github.KeyedCreate{}, err

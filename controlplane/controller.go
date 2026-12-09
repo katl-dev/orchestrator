@@ -45,7 +45,7 @@ func (c *Controller) Enqueue(key Key) {
 // Run subscribes to store writes and reconciles until ctx is canceled.
 // Each controller instance is run once.
 func (c *Controller) Run(ctx context.Context) {
-	unsubscribe := c.store.subscribe(c.Enqueue)
+	unsubscribe := c.store.Subscribe(c.Enqueue)
 	defer unsubscribe()
 
 	// Subscribe before the startup scan so concurrent commits are covered by
