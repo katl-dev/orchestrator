@@ -1,0 +1,244 @@
+package control
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func spikeFollowups() []Followup {
+	return []Followup{
+		{Key: "measure-cache", Kind: draftTask, Title: "Measure registry cache eviction", Body: "**Done when:** The cache reports an eviction count.", Blocks: []int{10}},
+		{Key: "state-retention", Kind: draftDesign, Title: "Define retention for journey logs", Body: "**Done when:** The design states how long logs are kept."},
+	}
+}
+
+// Reject follow-ups outside the brief, forwards or zero positions, malformed
+// Done-when lines, results over their bounds, and recursive filed spikes.
+func TestValidateSpikeFollowups(t *testing.T) {
+	for _, tc := range []struct {
+		name, problem string
+		spawned       bool
+		edit          func([]Followup) []Followup
+	}{
+		{"unknown dependant", "#11", false, func(f []Followup) []Followup { f[0].Blocks = []int{11}; return f }},
+		{"own position", "position 2", false, func(f []Followup) []Followup { f[1].After = []int{2}; return f }},
+		{"zero position", "position 0", false, func(f []Followup) []Followup { f[1].After = []int{0}; return f }},
+		{"earlier position", "", false, func(f []Followup) []Followup { f[1].After = []int{1}; return f }},
+		{"missing criterion", doneWhenHeading, false, func(f []Followup) []Followup { f[0].Body = "No criterion."; return f }},
+		{"six entries", "at most five", false, func(f []Followup) []Followup { return append(f, f[0], f[0], f[0], f[0]) }},
+		{"long title", "120 characters", false, func(f []Followup) []Followup { f[0].Title = strings.Repeat("é", 121); return f }},
+		{"filed spike", "another spike", true, func(f []Followup) []Followup { f[0].Kind = draftSpike; return f }},
+		{"maintainer spike", "", false, func(f []Followup) []Followup { f[0].Kind = draftSpike; return f }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := validateFollowups(tc.spawned, []int{10}, tc.edit(spikeFollowups()))
+			if tc.problem == "" {
+				if len(got) != 0 {
+					t.Fatalf("follow-ups refused: %v", got)
+				}
+			} else if len(got) != 1 || !strings.Contains(got[0], tc.problem) {
+				t.Errorf("problems = %v, want %q", got, tc.problem)
+			}
+		})
+	}
+}
+
+func spikeResult(f []Followup) string {
+	return mustJSON(investigatorResult{
+		Status: outcomeDone, Answer: "answered", Summary: "The experiment established the limit.",
+		CommitSubject: "Record the experiment", Followups: f,
+	})
+}
+
+// Reject passing an invalid result, dropping the session during the repair,
+// and delivering a report change with zero or two matching paths.
+func TestSpikeDeliveryRepairsReportAndFollowups(t *testing.T) {
+	const report = "docs/spikes/7-registry.md"
+	const writeReport = "mkdir -p docs/spikes && printf 'Evidence\n' > " + report
+	followups := spikeFollowups()[:1]
+	invalid := spikeFollowups()[:1]
+	invalid[0].Blocks = []int{11}
+	for _, tc := range []struct {
+		name, script, repair, problem string
+		first                         []Followup
+	}{
+		{"invalid follow-up", writeReport, "", "outside the brief's dependants", invalid},
+		{"no report", "touch elsewhere.md", writeReport, "Found 0 matching files", followups},
+		{"two reports", writeReport + " && touch docs/spikes/7-extra.md", "rm docs/spikes/7-extra.md", "Found 2 matching files", followups},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t, "kind/spike")
+			f.add(github.Issue{Number: 10, Title: "Release image"})
+			f.s.config().Models, _ = independenceConfig()
+			f.s.config().Roles = map[string]config.RoleSpec{
+				config.RoleInvestigator: {Web: true, Profiles: []string{"two/c/low"}, Paths: []string{"**/*.md"}},
+			}
+			h := &scriptedReviewer{
+				results: []string{spikeResult(tc.first), spikeResult(followups)},
+				scripts: []string{tc.script, tc.repair},
+			}
+			f.fakeDelivery(h)
+			ctx := context.Background()
+			f.repo.fetch()
+			work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.deliver(ctx, observed{issue: f.state().Issue, author: config.RoleInvestigator},
+				delivery{work: work, profile: "two/c/low", dependants: []int{10}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !h.specs[0].Web || !strings.Contains(h.specs[1].Brief, tc.problem) {
+				t.Fatalf("launches = %+v, want a web-enabled attempt and same-session repair for %q", h.specs, tc.problem)
+			}
+			got := f.document().Ledger.last()
+			if got == nil || got.Outcome != outcomeDone || got.Report != report || got.Answer != "answered" ||
+				!slices.Equal(got.Dependants, []int{10}) || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10}) {
+				t.Fatalf("attempt = %+v, want the repaired investigation", got)
+			}
+			if content := f.repo.run(f.repo.origin, "show", branchName(7)+":"+report); content != "Evidence" {
+				t.Errorf("pushed report = %q", content)
+			}
+		})
+	}
+}
+
+// Reject discarding a blocks-only correction as no_changes or accepting it
+// without a new report commit for the reviewer.
+func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
+	const report = "docs/spikes/7-registry.md"
+	f := newFiling(t, "kind/spike")
+	f.add(github.Issue{Number: 10, Title: "Release image"})
+	f.add(github.Issue{Number: 11, Title: "Publish cache metrics"})
+	f.s.config().Models, _ = independenceConfig()
+	f.s.config().Roles = map[string]config.RoleSpec{
+		config.RoleInvestigator: {Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}},
+	}
+	head := f.repo.commit(branchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.Head.Ref = branchName(7)
+		st.TrackPR = true
+		st.Edges = map[int][]int{10: {7}, 11: {7}}
+	})
+	f.record(Attempt{
+		Role: config.RoleInvestigator, Outcome: outcomeDone, Profile: "two/c/low", Head: head,
+		Answer: "answered", Followups: spikeFollowups()[:1], Dependants: []int{10, 11}, Report: report,
+	})
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Findings: []Finding{{
+		Path: report, Line: 3, Severity: severityBlocking, Ground: groundDoneWhen,
+		Body: "Follow-up 1 must also block #11.",
+	}}})
+	corrected := spikeFollowups()[:1]
+	corrected[0].Blocks = []int{10, 11}
+	result := spikeResult(corrected)
+	h := &scriptedReviewer{
+		results: []string{result, result},
+		scripts: []string{"", "printf '## Follow-ups\n\nMeasure cache eviction. Blocks #10 and #11.\n' > " + report},
+	}
+	f.fakeDelivery(h)
+
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act := derive(o, f.s.config().Limits)
+	if act.kind != actImplement || act.fix == nil {
+		t.Fatalf("action = %+v, want a review fix", act)
+	}
+	if err := f.s.implementJob(ctx, o, act); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 || !strings.Contains(h.specs[0].Brief, "Follow-up 1 must also block #11") ||
+		!strings.Contains(h.specs[0].Brief, "Update the report's Follow-ups section") ||
+		h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "Update the report's Follow-ups section") {
+		t.Fatalf("launches = %+v, want the report update in the fix brief and a same-session repair", h.specs)
+	}
+	newHead := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+	if newHead == head || !strings.Contains(f.repo.run(f.repo.origin, "show", newHead+":"+report), "Blocks #10 and #11.") {
+		t.Fatal("the corrected dependency did not reach a new report commit")
+	}
+	got := f.document().Ledger.author(newHead, config.RoleInvestigator)
+	if got == nil || len(got.Followups) != 1 || !slices.Equal(got.Followups[0].Blocks, []int{10, 11}) {
+		t.Fatalf("recorded investigation = %+v, want one follow-up blocking #10 and #11", got)
+	}
+	if got := f.next(); got.kind != actReview {
+		t.Fatalf("action = %+v, want review of the corrected head", got)
+	}
+}
+
+type mountHarness struct {
+	*scriptedReviewer
+	name  string
+	mount agent.Mount
+}
+
+func (h mountHarness) Name() string { return h.name }
+
+func (h mountHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if h.scriptedReviewer == nil {
+		return agent.Launch{Needs: agent.Needs{Mounts: []agent.Mount{h.mount}}}, nil
+	}
+	launch, err := h.scriptedReviewer.Prepare(spec)
+	launch.Needs.Mounts = []agent.Mount{h.mount}
+	return launch, err
+}
+
+// Reject mounting only the active harness, mounting the other sign-in
+// writable, or giving ordinary authors access to investigation credentials.
+func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
+	f := newFiling(t)
+	f.s.config().Models, _ = independenceConfig()
+	f.s.config().Roles = map[string]config.RoleSpec{
+		config.RoleInvestigator: {Profiles: []string{"two/c/low", "one/a/low"}},
+		config.RoleImplementer:  {Profiles: []string{"two/c/low"}},
+	}
+	root := t.TempDir()
+	f.s.config().Scratch = config.Scratch{Repo: "o/scratch", Tokens: map[string]string{"a": root + "/a", "b": root + "/b"}}
+	active := mountHarness{
+		name: "two", mount: agent.Mount{Host: root + "/two", Sandbox: "/sign-in/two", Write: true},
+		scriptedReviewer: &scriptedReviewer{
+			results: []string{spikeResult(nil), replanDelivery},
+			scripts: []string{
+				`test "$KINDLING_TEST_MOUNTS" = "--bind:/sign-in/two --ro-bind:/scratch/a.token --ro-bind:/scratch/b.token --ro-bind:/sign-in/one"`,
+				`test "$KINDLING_TEST_MOUNTS" = "--bind:/sign-in/two"`,
+			},
+		},
+	}
+	f.fakeDelivery(active)
+	f.s.config().Slots = 1
+	f.s.harnesses["one"] = mountHarness{name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true}}
+
+	ctx := context.Background()
+	f.repo.fetch()
+	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.withSlot(ctx, 7, func() error {
+		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
+			env, _, err := f.s.loadEnv(ctx, 7, work)
+			if err != nil {
+				return err
+			}
+			rec := Attempt{Role: role, Profile: "two/c/low"}
+			run, err := f.s.runAgent(ctx, 7, &rec, env, work, agentTurn{}, nil, nil)
+			if err != nil {
+				return err
+			}
+			if run.outcome != "" {
+				t.Errorf("%s launch failed: %s", role, run.detail)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

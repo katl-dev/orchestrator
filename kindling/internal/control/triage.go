@@ -178,12 +178,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		// The operation links the issue that stands for the draft, reads the link
 		// back, and finds an earlier filing of this triage by its key.
-		var areas []string
-		for _, l := range o.issue.Labels {
-			if strings.HasPrefix(l.Name, "area/") {
-				areas = append(areas, l.Name)
-			}
-		}
+		areas := areaLabels(o.issue)
 		kind := t.Action
 		var markSplit func() error
 		if kind == triageSplit {
@@ -494,4 +489,14 @@ func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.
 		return i, fmt.Sprintf("Triage named #%d as the blocker, which this issue already blocks.", blocker), nil
 	}
 	return i, "", nil
+}
+
+func areaLabels(i github.Issue) []string {
+	var areas []string
+	for _, label := range i.Labels {
+		if strings.HasPrefix(label.Name, "area/") {
+			areas = append(areas, label.Name)
+		}
+	}
+	return areas
 }

@@ -149,6 +149,7 @@ const (
 	outcomeMetUnchecked  = "met_unchecked"  // planner or implementer: Done-when met, evidence unchecked
 	outcomeFailed        = "failed"         // the harness failed or gave no valid result
 	outcomeTimeout       = "timeout"        // the runtime limit stopped it
+	outcomeGroomed       = "groomed"        // not an attempt: kindling filed a spike's follow-ups and moved its dependants
 	outcomeStopped       = "stopped"        // the operator cancelled it, or the role returned a need
 	outcomeAbandoned     = "abandoned"      // kindling exited with the attempt still running
 	outcomeApprove       = "approve"        // reviewer
@@ -191,22 +192,27 @@ type Need struct {
 
 // Attempt is one ledger line.
 type Attempt struct {
-	Resumed bool         `json:"resumed,omitempty"`
-	Need    *Need        `json:"need,omitempty"`
-	Role    string       `json:"role"`
-	Profile string       `json:"profile"`
-	Session string       `json:"session,omitempty"`
-	Outcome string       `json:"outcome"`
-	Detail  string       `json:"detail,omitempty"` // need summary, failure or deferral reason
-	Met     *MetEvidence `json:"met,omitempty"`
-	Rounds  int          `json:"rounds,omitempty"`
-	Plan    bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
-	Head    string       `json:"head,omitempty"` // commit pushed or reviewed
-	From    string       `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
-	EnvID   string       `json:"env,omitempty"`
-	Cost    float64      `json:"cost"`
-	Started time.Time    `json:"started"`
-	Usage   []modelUsage `json:"usage,omitempty"` // tokens and rates for this attempt
+	Answer     string       `json:"answer,omitempty"`
+	Followups  []Followup   `json:"followups,omitempty"`
+	Dependants []int        `json:"dependants,omitempty"`
+	Report     string       `json:"report,omitempty"`
+	Filed      []int        `json:"filed,omitempty"`
+	Resumed    bool         `json:"resumed,omitempty"`
+	Need       *Need        `json:"need,omitempty"`
+	Role       string       `json:"role"`
+	Profile    string       `json:"profile"`
+	Session    string       `json:"session,omitempty"`
+	Outcome    string       `json:"outcome"`
+	Detail     string       `json:"detail,omitempty"` // need summary, failure or deferral reason
+	Met        *MetEvidence `json:"met,omitempty"`
+	Rounds     int          `json:"rounds,omitempty"`
+	Plan       bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
+	Head       string       `json:"head,omitempty"` // commit pushed or reviewed
+	From       string       `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
+	EnvID      string       `json:"env,omitempty"`
+	Cost       float64      `json:"cost"`
+	Started    time.Time    `json:"started"`
+	Usage      []modelUsage `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
 	SessionUsage  []agent.Usage     `json:"session_usage,omitempty"`
@@ -287,6 +293,7 @@ const (
 	causeParent = "parent"
 	// causeDrafts: the drafts of a merged design cannot be filed.
 	causeDrafts           = "drafts"
+	causeSpike            = "spike"
 	causeUnassignedDrafts = "unassigned-drafts"
 )
 
@@ -425,13 +432,34 @@ type Ledger struct {
 	Writers map[string]string `json:"writers,omitempty"`
 }
 
+// sinceRelease excludes investigations invalidated by the maintainer's release.
+func (l Ledger) sinceRelease() []Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		if l.Attempts[i].Outcome == outcomeReleased {
+			return l.Attempts[i+1:]
+		}
+	}
+	return l.Attempts
+}
+
+func (l Ledger) mergedInvestigation(head string) *Attempt {
+	investigation, _ := l.authorship(head, config.RoleInvestigator, true)
+	current := l.sinceRelease()
+	for i := range current {
+		if &current[i] == investigation {
+			return investigation
+		}
+	}
+	return nil
+}
+
 const roleKindling = "kindling"
 
 // writes reports whether role's attempts change the worktree, and so can be
 // the writer of a head.
 func writes(role string) bool {
 	switch role {
-	case config.RoleImplementer, config.RoleDesigner, config.RoleResolver, config.RoleFixer:
+	case config.RoleImplementer, config.RoleDesigner, config.RoleInvestigator, config.RoleResolver, config.RoleFixer:
 		return true
 	}
 	return false

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
@@ -103,6 +104,35 @@ var (
 		"MET_REQUIRED", `, "met"`,
 		"MET_STATUS", `, "met"`,
 	).Replace(draftingResultSchema), "MET_PROPERTY", ",\n    "+metProperty))
+	investigatorSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "answer", "summary", "commit_subject", "commit_body", "followups", "need"],
+  "properties": {
+    "status": {"type": "string", "enum": ["done", "stopped"]},
+    "answer": {"type": "string", "enum": ["answered", "inconclusive", ""]},
+    "summary": {"type": "string"},
+    "commit_subject": {"type": "string"},
+    "commit_body": {"type": "string"},
+    "followups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "kind", "title", "body", "blocks", "after"],
+        "properties": {
+          "key": {"type": "string"},
+          "kind": {"type": "string", "enum": ["task", "design", "spike"]},
+          "title": {"type": "string"},
+          "body": {"type": "string"},
+          "blocks": {"type": "array", "items": {"type": "integer"}},
+          "after": {"type": "array", "items": {"type": "integer"}}
+        }
+      }
+    },
+    "need": ` + needSchema + `
+  }
+}`)
 	reviewerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
@@ -273,6 +303,67 @@ func validateNeed(role string, n Need) []string {
 	return problems
 }
 
+type investigatorResult struct {
+	Status        string     `json:"status"` // done or stopped
+	Answer        string     `json:"answer"` // answered or inconclusive
+	Summary       string     `json:"summary"`
+	CommitSubject string     `json:"commit_subject"`
+	CommitBody    string     `json:"commit_body"`
+	Followups     []Followup `json:"followups"`
+	Need          Need       `json:"need"`
+}
+
+type Followup struct {
+	Key    string `json:"key"`    // a slug that stays the same when the Investigator runs again
+	Kind   string `json:"kind"`   // task, design or spike
+	Title  string `json:"title"`  // one line, at most 120 characters
+	Body   string `json:"body"`   // at most 4,000 characters, containing the required line
+	Blocks []int  `json:"blocks"` // dependants of the spike that must wait for it
+	After  []int  `json:"after"`  // one-based positions of earlier follow-ups that must land first
+}
+
+func validateFollowups(spawned bool, dependants []int, f []Followup) []string {
+	var problems []string
+	if len(f) > 5 {
+		problems = append(problems, "at most five follow-ups are allowed")
+	}
+	for i, entry := range f {
+		problem := func(detail string) {
+			problems = append(problems, fmt.Sprintf("follow-up %d (%q): %s", i+1, entry.Key, detail))
+		}
+		switch entry.Kind {
+		case draftTask, draftDesign:
+		case draftSpike:
+			if spawned {
+				problem("a filed spike cannot ask for another spike")
+			}
+		default:
+			problem("kind must be task, design or spike")
+		}
+		if strings.TrimSpace(entry.Title) == "" || strings.ContainsFunc(entry.Title, unicode.IsControl) || utf8.RuneCountInString(entry.Title) > 120 {
+			problem("title must be one non-empty line of at most 120 characters")
+		}
+		if utf8.RuneCountInString(entry.Body) > 4000 || !hasDoneWhen(entry.Body) {
+			problem("body must be at most 4,000 characters and contain a " + doneWhenHeading + " line")
+		}
+		for _, n := range entry.Blocks {
+			if !slices.Contains(dependants, n) {
+				problem(fmt.Sprintf("#%d is outside the brief's dependants", n))
+			}
+		}
+		for _, n := range entry.After {
+			if n < 1 || n > i {
+				problem(fmt.Sprintf("after position %d must name an earlier follow-up", n))
+			}
+		}
+	}
+	return problems
+}
+
+func followupDraft(f Followup, areas []string, blocks []int) draft {
+	return draft{Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind, Areas: areas, Blocks: blocks, After: slices.Clone(f.After)}
+}
+
 type reviewerResult struct {
 	Verdict  string    `json:"verdict"`
 	Summary  string    `json:"summary"`
@@ -348,6 +439,35 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 	}
 }
 
+func (s *Kindling) investigatorMounts(primary string) ([]agent.Mount, error) {
+	cfg := s.config()
+	tmp, err := os.MkdirTemp("", "kindling-investigator-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	var mounts []agent.Mount
+	for _, name := range cfg.UsedHarnesses() {
+		if name == primary {
+			continue
+		}
+		launch, err := s.harnesses[name].Prepare(agent.Spec{Profile: agent.Profile{Harness: name}, LaunchHostDir: tmp})
+		if err != nil {
+			return nil, fmt.Errorf("discover mounts for %s: %w", name, err)
+		}
+		for _, mount := range launch.Needs.Mounts {
+			mount.Write = false
+			mounts = append(mounts, mount)
+		}
+	}
+	for name, token := range cfg.Scratch.Tokens {
+		mounts = append(mounts, agent.Mount{Host: token, Sandbox: path.Join("/scratch", name+".token")})
+	}
+	slices.SortStableFunc(mounts, func(a, b agent.Mount) int { return strings.Compare(a.Sandbox, b.Sandbox) })
+	return mounts, nil
+}
+
 // runAgentTurn waits for the harness child. The baseline holds cumulative
 // usage before this launch so a resumed turn pays only for its own tokens.
 func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
@@ -387,6 +507,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		config.RoleFixer:         draftingSchema,
 		config.RoleRechecker:     recheckerSchema,
 		config.RoleDesigner:      draftingSchema,
+		config.RoleInvestigator:  investigatorSchema,
 		config.RoleTriager:       triagerSchema,
 	}[role]
 	writable := writes(role)
@@ -406,6 +527,17 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	box := s.box(env, work, writable, l.Needs.Network)
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
+	if role == config.RoleInvestigator {
+		mounts, err := s.investigatorMounts(p.Harness)
+		if err != nil {
+			return agentRun{}, err
+		}
+		for _, mount := range mounts {
+			if !slices.ContainsFunc(box.Mounts, func(existing agent.Mount) bool { return existing.Sandbox == mount.Sandbox }) {
+				box.Mounts = append(box.Mounts, mount)
+			}
+		}
+	}
 	if readsReferences(role) {
 		references := s.config().References
 		for _, name := range slices.Sorted(maps.Keys(references)) {
@@ -610,7 +742,7 @@ type rounds struct {
 	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
-	validate  func(implementerResult) (string, error)
+	validate  func(implementerResult, json.RawMessage) (string, error)
 	check     func() (bool, string, error)
 	canResume bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
@@ -625,6 +757,7 @@ type rounds struct {
 type roundsResult struct {
 	record Attempt
 	result implementerResult
+	raw    json.RawMessage
 	report string // the last failing check report
 }
 
@@ -670,6 +803,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			res.record.Outcome, res.record.Detail = run.outcome, run.detail
 			return res, nil
 		}
+		res.raw = run.result
 		res.result = implementerResult{}
 		if err := json.Unmarshal(run.result, &res.result); err != nil {
 			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
@@ -736,7 +870,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		var passed bool
 		var report string
 		if r.validate != nil {
-			if report, err = r.validate(res.result); err != nil {
+			if report, err = r.validate(res.result, res.raw); err != nil {
 				return res, err
 			}
 			if report != "" && r.refusalRound {
@@ -791,11 +925,16 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	brief, err := s.implementBrief(ctx, o, act.fix)
+	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
+	if o.spike() {
+		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
+	} else {
+		d.brief, err = s.implementBrief(ctx, o, act.fix)
+	}
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, o, delivery{work: work, expected: expected, profile: profile, resume: resume, brief: brief})
+	return s.deliver(ctx, o, d)
 }
 
 // rebaseJob brings a PR onto its base without changing what it does, and
@@ -848,12 +987,14 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		files = map[string]string{"pr.patch": patch}
 		if act.escalated {
 			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
-			return s.withSlot(ctx, n, func() error {
-				return s.deliver(ctx, o, delivery{
-					work: work, expected: from, profile: profile, brief: brief,
-					conflicted: conflicted, files: files,
-				})
-			})
+			d := delivery{work: work, expected: from, profile: profile, brief: brief, conflicted: conflicted, files: files}
+			if o.spike() {
+				d.brief, d.dependants, err = s.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: conflicted}, profile)
+				if err != nil {
+					return err
+				}
+			}
+			return s.withSlot(ctx, n, func() error { return s.deliver(ctx, o, d) })
 		}
 	}
 
@@ -1025,12 +1166,12 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 		},
 		check: check,
 	}
-	// Only a fixer's follow-ups on an issue that is not a design are kept. They
+	// Only the fixer for an ordinary issue can add follow-ups. They
 	// join those in force, so a key in force may not be reused.
-	keeps := role == config.RoleFixer && !o.design()
+	keeps := role == config.RoleFixer && !o.design() && !o.spike()
 	if keeps {
 		r.refusalRound = true
-		r.validate = func(res implementerResult) (string, error) {
+		r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
 			return s.checkResultDrafts(ctx, n, role, res.Drafts, s.config().Limits.AuthorFollowUps, o.followUps)
 		}
 	}
@@ -1163,11 +1304,12 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 
 // delivery is one author attempt on a prepared worktree.
 type delivery struct {
-	work     string // the worktree, already at the attempt's starting point
-	expected string // the branch's commit the push must replace; "" when it must not exist
-	profile  string
-	resume   string
-	brief    string
+	dependants []int
+	work       string // the worktree, already at the attempt's starting point
+	expected   string // the branch's commit the push must replace; "" when it must not exist
+	profile    string
+	resume     string
+	brief      string
 	// conflicted lists files that held conflict markers when the attempt
 	// started; a marker left in one fails the checks.
 	conflicted []string
@@ -1262,7 +1404,12 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
-	var fixerFailure string
+	var fixerFailure, reportPath string
+	var investigation investigatorResult
+	var priorInvestigation *Attempt
+	if o.spike() && o.pr != nil {
+		priorInvestigation = o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator)
+	}
 	baseline := o.ledger.sessionBaseline(d.resume)
 	var active *Attempt
 	r := rounds{
@@ -1290,6 +1437,26 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			// back to the author like any other failed round.
 			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 				return false, report, err
+			}
+			if o.spike() {
+				var report string
+				reportPath, report, err = s.spikeReport(ctx, d.work, n)
+				if err != nil || report != "" {
+					return false, report, err
+				}
+				if priorInvestigation != nil && !slices.EqualFunc(priorInvestigation.Followups, investigation.Followups, func(a, b Followup) bool {
+					return a.Key == b.Key && a.Kind == b.Kind && a.Title == b.Title && a.Body == b.Body &&
+						slices.Equal(a.Blocks, b.Blocks) && slices.Equal(a.After, b.After)
+				}) {
+					// Review is keyed to the commit. A revised filing must be visible in the report diff.
+					changed, err := s.ws.changedFrom(ctx, d.work, "HEAD", ":(literal)"+reportPath)
+					if err != nil {
+						return false, "", err
+					}
+					if len(changed) == 0 {
+						return false, spikeFollowupReportInstruction, nil
+					}
+				}
 			}
 			passed, report, err := s.checkWork(ctx, n, env, d.work, d.conflicted)
 			if passed || err != nil || !o.design() {
@@ -1323,8 +1490,33 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if o.design() {
 		limit = s.config().Limits.FiledDrafts
 	}
-	r.validate = func(res implementerResult) (string, error) {
+	r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
 		return s.checkResultDrafts(ctx, n, o.authorRole(), res.Drafts, limit, nil)
+	}
+	if o.spike() {
+		r.refusalRound = true
+		r.validate = func(_ implementerResult, raw json.RawMessage) (string, error) {
+			investigation = investigatorResult{}
+			if err := json.Unmarshal(raw, &investigation); err != nil {
+				return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", err), nil
+			}
+			problems := validateFollowups(o.spawned, d.dependants, investigation.Followups)
+			if closingRE.MatchString(investigation.CommitSubject) || closingRE.MatchString(investigation.CommitBody) {
+				problems = append(problems, "the commit message must refer to issues without closing them")
+			}
+			if investigation.Answer != "answered" && investigation.Answer != "inconclusive" {
+				problems = append(problems, "answer must be answered or inconclusive")
+			}
+			if len(problems) > 0 {
+				return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", strings.Join(problems, "; ")), nil
+			}
+			drafts := make([]draft, len(investigation.Followups))
+			for i, f := range investigation.Followups {
+				drafts[i] = followupDraft(f, nil, f.Blocks)
+			}
+			report, err := s.checkResultDrafts(ctx, n, o.authorRole(), drafts, 5, nil)
+			return strings.ReplaceAll(report, "drafts", "follow-ups"), err
+		}
 	}
 	var handoverRun agentRun
 	var ranHandover bool
@@ -1401,7 +1593,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	// The ledger records delivery before opening or updating the PR, so
 	// reconcile can finish that write without running the author again.
 	rec.Head = head
-	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, res.result.Drafts); err != nil {
+	drafts := res.result.Drafts
+	if o.spike() {
+		rec.Answer, rec.Followups = investigation.Answer, investigation.Followups
+		rec.Dependants, rec.Report = d.dependants, reportPath
+		rec.Detail = res.result.Summary
+		drafts = nil
+	}
+	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, drafts); err != nil {
 		return err
 	}
 	pushed = true
@@ -1412,6 +1611,21 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		return s.ensurePR(ctx, o, res.result.Summary, head)
 	}
 	return s.ensurePR(ctx, o, res.result.Summary, "")
+}
+
+func spikeReportPattern(n int) string {
+	return fmt.Sprintf(":(glob)docs/spikes/%d-*.md", n)
+}
+
+func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, report string, err error) {
+	paths, err := s.ws.changedFrom(ctx, work, "origin/"+s.defaultBranch, spikeReportPattern(n))
+	if err != nil {
+		return "", "", err
+	}
+	if len(paths) != 1 {
+		return "", fmt.Sprintf("Add or change exactly one report at docs/spikes/%d-<slug>.md. Found %d matching files: %q.", n, len(paths), paths), nil
+	}
+	return paths[0], "", nil
 }
 
 // pushDelivery records the checked batch before its leased push. A repeat
@@ -1753,7 +1967,7 @@ func (s *Kindling) family(profile string) string {
 // drafts the change leaves are filed. phase.go compares an observed body with
 // this text, so both must use it.
 func deliveryPRBody(n int, summary string) string {
-	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes #%d after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), n, issueTrailer(n))
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issueTrailer(n))
 }
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.
@@ -1900,6 +2114,14 @@ func draftItem(kinds string) string {
 func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Finding) ([]string, error) {
 	limit := s.config().Limits.ReviewFollowUps
 	problems := refusals(findings, o.review, limit)
+	if o.spike() {
+		for i, finding := range findings {
+			if finding.Severity == severityFollowUp {
+				problems = append(problems, fmt.Sprintf("finding %d: a spike's review asks for a missing follow-up as a blocking finding; it files nothing itself", i+1))
+			}
+		}
+		return problems, nil
+	}
 	drafts := followUpDrafts(findings)
 	if len(drafts) == 0 || len(drafts) > limit {
 		return problems, nil

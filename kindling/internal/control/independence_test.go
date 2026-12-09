@@ -400,6 +400,7 @@ while [ "$#" -gt 0 ]; do
       case "$3" in
         /work) work=$2; export KINDLING_TEST_WORK_MOUNT=$1;;
         /references/*) export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }$1:$2:$3";;
+        /scratch/*|/sign-in/*) export KINDLING_TEST_MOUNTS="${KINDLING_TEST_MOUNTS:+$KINDLING_TEST_MOUNTS }$1:$3";;
       esac
       shift 3;;
     --) shift; cd "$work" && exec "$@"; exit 1;;

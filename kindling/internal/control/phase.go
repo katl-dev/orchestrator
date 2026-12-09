@@ -27,7 +27,8 @@ const (
 // observed is everything kindling knows about one issue, read from GitHub
 // and the issue store on each reconcile.
 type observed struct {
-	issue github.Issue
+	investigation *Attempt
+	issue         github.Issue
 	// author is the role that writes the issue's change: the designer for a
 	// design issue, otherwise the implementer. Empty means the implementer.
 	author string
@@ -107,10 +108,11 @@ const (
 	actApplyClosure
 	actFileDrafts // the pull request merged: file its drafts, then close the issue
 	actCloseMet   // the default branch already meets the issue's Done-when
+	actGroom
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom"}[k]
 }
 
 type action struct {
@@ -136,6 +138,8 @@ func (o observed) authorRole() string {
 // design reports whether the issue is a design issue, whose change merges
 // without a review once it is green.
 func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
+
+func (o observed) spike() bool { return o.authorRole() == config.RoleInvestigator }
 
 type riskMarks struct {
 	paths      []string
@@ -165,10 +169,12 @@ func escalation(cause, reason string, facts ...string) action {
 
 // fixInput is what a fix attempt must address on the PR head.
 type fixInput struct {
-	head   string
-	ci     []github.Job // failing CI jobs
-	review *Review      // blocking review of the head, or nil
-	asked  bool         // the maintainer asked for changes in a comment
+	head       string
+	ci         []github.Job // failing CI jobs
+	review     *Review      // blocking review of the head, or nil
+	asked      bool         // the maintainer asked for changes in a comment
+	conflict   bool         // the worktree holds a replay of the PR onto the default branch
+	conflicted []string     // paths left after replaying a conflicting PR for its author
 }
 
 // derive decides the next step for an issue from the observation. It is the
@@ -200,6 +206,9 @@ func derive(o observed, limits config.Limits) action {
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
 	case o.pr != nil && o.pr.Merged:
+		if o.spike() {
+			return grooming(o)
+		}
 		return filing(o)
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
 	case o.issue.SubIssues.Total > 0:

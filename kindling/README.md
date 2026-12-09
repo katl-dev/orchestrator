@@ -140,7 +140,7 @@ Both routes apply author admission and `issues.exclude`. Label an issue
 work as one dead end, with all the selected issues it holds up directly or
 through worked issues. A blocker with an open pull request or a job in flight
 can still progress, so the report stops there. Remove an excluding label,
-work an unadmitted author's issue or a spike by hand, resolve an Action needed
+work an unadmitted author's issue by hand, resolve an Action needed
 hold, or add `issues.design_label` to a design that lacks it. For other
 unselected blockers, remove the blocked-by links from the issues they block
 directly.
@@ -181,6 +181,28 @@ parent and link back, posts a closing comment and then closes the design issue,
 so the issues waiting on it start once the work exists. A filing refusal, an
 unrecorded author, or a missing draft record makes the issue Action needed. A
 recorded empty set lets the issue close.
+
+**Spikes.** Kindling selects a spike when selected work waits on it, including
+through other spikes or designs. Add `[roles.investigator]` from the example to
+an existing configuration. The investigator uses web tools, has the
+network, and can read the other configured harnesses' sign-ins. For GitHub
+write experiments, the maintainer can configure an empty private repository
+under `[scratch]` with one token per account limited to that repository. The
+investigator reads each token at `/scratch/<name>.token`.
+
+A networked investigator can leak the harness sign-ins. Signing in again
+revokes a leaked sign-in. Web content can steer the investigator, and later
+attempts read the resulting report and issues as admitted text after
+cross-family review. Scratch tokens can be misused within their repository.
+
+An investigation adds or amends one report at `docs/spikes/<n>-<slug>.md` and
+returns its answer and up to five follow-ups. The reviewer sees them with the
+current dependants and judges the evidence shown. After the report merges,
+kindling files the follow-ups, moves current dependants onto the follow-ups
+they need and makes any dependant added after the brief wait for all of them.
+It reads the links back, records grooming, posts a closing comment and closes
+the spike last. An inconclusive result without follow-ups makes the spike
+Action needed. After a release, the investigator amends the same report.
 
 No pull request kindling opens closes its issue. Each ends in the trailer
 `Kindling-Refs: #N`, which is no closing keyword, and kindling closes the
@@ -567,6 +589,10 @@ not close:
 - Web content can steer an author's output. Offline checks and review by roles
   without web tools bound the effects of a steered code change. Design changes
   go through the checks and can merge without review.
+- Spike grooming resolves duplicate drafts by mechanical match. An earlier
+  filing that closed stands for its follow-up and adds no link. Releasing a
+  grooming refusal starts another investigation. A filed spike joins the
+  selection when it blocks selected work.
 - The kept ref `refs/kindling/kept/issue-<n>` lives only in this machine's
   mirror. Kindling drops it after a push.
 - One build cache is shared by every issue, so an attempt or a check on one

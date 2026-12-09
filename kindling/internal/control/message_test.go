@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -67,6 +68,17 @@ func TestSquashMessage(t *testing.T) {
 		title, message := squashMessage(tt.head, 6, 52)
 		if title != tt.title || message != tt.message || strings.Contains(message, "Closes") {
 			t.Errorf("%s: got %q, %q", tt.name, title, message)
+		}
+	}
+}
+
+// Reject closing the spike as part of merging its report.
+func TestSpikePullRequestReferencesWithoutClosing(t *testing.T) {
+	title, body := squashMessage("Record the registry experiment\n\nEvidence from the experiment.\n\nKindling-Refs: #7", 7, 52)
+	closing := regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #7\b`)
+	for _, text := range []string{title, body, deliveryPRBody(7, "The report is ready.")} {
+		if closing.MatchString(text) {
+			t.Errorf("delivery contains a closing keyword: %q", text)
 		}
 	}
 }

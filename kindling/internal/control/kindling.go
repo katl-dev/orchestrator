@@ -476,13 +476,13 @@ func (s *Kindling) resync(ctx context.Context) {
 			pick(i)
 		}
 	}
-	// Designs and parents that block selected work join the selection. Open
+	// Designs, spikes and parents that block selected work join the selection. Open
 	// ancestors join so they can report their sub-issues and close.
 	for k := 0; k < len(chosen); k++ {
 		i := chosen[k]
 		for _, n := range blockedBy[i.Number] {
 			b := lineages[n].issue
-			if b.HasLabel(s.config().Issues.DesignLabel) || b.SubIssues.Total > 0 {
+			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || b.SubIssues.Total > 0 {
 				pick(b)
 			}
 		}
@@ -544,7 +544,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || i.HasLabel(labelActionNeeded) ||
-			(i.HasLabel(s.config().Issues.DesignLabel) && len(blockersOf[n]) > 0)
+			((i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0)
 	})
 	sweep := time.Since(s.swept) >= sweepInterval
 	if sweep {
@@ -777,6 +777,9 @@ func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked 
 
 // selectsIndependently applies the configured labels to ordinary work.
 func (s *Kindling) selectsIndependently(i github.Issue) bool {
+	if i.HasLabel(s.config().Issues.SpikeLabel) {
+		return false
+	}
 	if i.HasLabel(s.config().Issues.DesignLabel) {
 		return explicitPriority(i) != unprioritised
 	}
@@ -868,7 +871,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	s.noteLane(&o)
 	act := derive(o, s.config().Limits)
-	if o.design() && len(o.blockedBy) > 0 {
+	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck:
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
@@ -946,6 +949,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return s.ensurePR(ctx, o, *a.KeptPRSummary, a.Head)
 		}
 		return s.ensurePR(ctx, o, "", "")
+	case actGroom:
+		return s.groom(ctx, o)
 	case actFileDrafts:
 		return s.fileMerged(ctx, o)
 	case actImplement:
@@ -1303,7 +1308,9 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer}
-	if o.issue.HasLabel(s.config().Issues.DesignLabel) {
+	if o.issue.HasLabel(s.config().Issues.SpikeLabel) {
+		o.author = config.RoleInvestigator
+	} else if o.issue.HasLabel(s.config().Issues.DesignLabel) {
 		o.author = config.RoleDesigner
 	}
 	var err error
@@ -1318,7 +1325,14 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	o.spawned = o.issue.User.Login == s.self && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	pr := v.PR
+	if o.spike() && pr != nil && pr.Merged {
+		o.investigation = doc.Ledger.mergedInvestigation(pr.Head.SHA)
+		if o.investigation == nil {
+			pr = nil
+		}
+	}
 	switch {
+	case o.spike(): // The investigation record owns spike follow-ups.
 	case pr != nil && pr.Merged:
 		o.drafts, o.followUps, o.unassignedDrafts = doc.mergedAuthorDrafts(pr.Head.SHA, o.authorRole())
 	case o.design():

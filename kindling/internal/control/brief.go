@@ -2,10 +2,12 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -90,33 +92,10 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		writeHandovers(&b, o.ledger, o.authorRole())
 		return b.String(), nil
 	}
-	if fix != nil {
-		comments, err := s.gh.Comments(ctx, o.pr.Number)
-		if err != nil {
-			return "", err
-		}
-		s.writePRComments(&b, comments)
-	}
 	if fix == nil {
 		b.WriteString("\n# Task\n\nImplement this issue in /work, which is a clean checkout of the default branch.\n")
-	} else {
-		fmt.Fprintf(&b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
-		if o.ledger.rebasedTo(fix.head) {
-			b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
-		}
-		if fix.asked {
-			b.WriteString("\nThe maintainer read the pull request and asked for changes in a comment on the pull request, above. Make them.\n")
-		}
-		if len(fix.ci) > 0 {
-			b.WriteString("\n## CI failures\n")
-			for _, job := range fix.ci {
-				fmt.Fprintf(&b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
-			}
-		}
-		if fix.review != nil {
-			b.WriteString("\n## Review findings\n")
-			writeReview(&b, fix.review)
-		}
+	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
+		return "", err
 	}
 	if o.plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
@@ -127,6 +106,113 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
+}
+
+func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed, fix *fixInput) error {
+	comments, err := s.gh.Comments(ctx, o.pr.Number)
+	if err != nil {
+		return err
+	}
+	s.writePRComments(b, comments)
+	fmt.Fprintf(b, "\n# Task\n\n/work holds the head of pull request #%d for this issue. Fix what is reported below and nothing else. Your summary and commit message replace the earlier ones, so they still describe the pull request's whole change, not only this fix.\n", o.pr.Number)
+	if o.ledger.rebasedTo(fix.head) {
+		b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
+	}
+	if fix.asked {
+		b.WriteString("\nThe maintainer read the pull request and asked for changes in a comment on the pull request, above. Make them.\n")
+	}
+	if len(fix.ci) > 0 {
+		b.WriteString("\n## CI failures\n")
+		for _, job := range fix.ci {
+			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
+		}
+	}
+	if fix.review != nil {
+		b.WriteString("\n## Review findings\n")
+		writeReview(b, fix.review)
+	}
+	return nil
+}
+
+const spikeFollowupReportInstruction = "Update the report's Follow-ups section to reflect every revised follow-up, including changes to which issues it blocks."
+
+func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInput, profile string) (string, []int, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	n := o.issue.Number
+	if fix == nil {
+		fmt.Fprintf(&b, "\n# Task\n\nInvestigate the question this spike asks. /work is a clean checkout of the default branch. Write the report as exactly one file `docs/spikes/%d-<slug>.md`.\n", n)
+		paths, err := s.ws.git(ctx, s.ws.issueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
+		if err != nil {
+			return "", nil, err
+		}
+		for _, path := range strings.FieldsFunc(paths, func(r rune) bool { return r == 0 }) {
+			fmt.Fprintf(&b, "The checkout already has `%s`. Amend it.\n", path)
+		}
+	} else if fix.conflict {
+		writeConflict(&b, o.pr.Number, fix.conflicted)
+	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
+		return "", nil, err
+	}
+
+	dependants, err := s.openDependants(ctx, n)
+	if err != nil {
+		return "", nil, err
+	}
+	var numbers []int
+	b.WriteString("\n## Dependants\n\n")
+	if len(dependants) == 0 {
+		b.WriteString("No open issue waits on this spike.\n")
+	}
+	for _, d := range dependants {
+		numbers = append(numbers, d.Number)
+		title, admitted := s.render(d.User.Login, d.Title)
+		if !admitted {
+			fmt.Fprintf(&b, "- #%d (its text is not passed on)\n", d.Number)
+			continue
+		}
+		body, _ := s.render(d.User.Login, d.Body)
+		paragraph, _, _ := strings.Cut(strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n")), "\n\n")
+		runes := []rune(paragraph)
+		fmt.Fprintf(&b, "- #%d %s\n\n  %s\n", d.Number, title, string(runes[:min(len(runes), 600)]))
+	}
+	b.WriteString("\n## Follow-ups\n\nReturn at most five. The blocks field may name only the dependants above.\n")
+	if o.spawned {
+		b.WriteString("This spike was filed by kindling, so a follow-up may be a task or a design issue, not a spike.\n")
+	} else {
+		b.WriteString("A follow-up may be a task, a design issue or a spike.\n")
+	}
+	if fix != nil {
+		fmt.Fprintln(&b, spikeFollowupReportInstruction)
+		if prior := o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator); prior != nil {
+			followups, err := json.MarshalIndent(prior.Followups, "", "  ")
+			if err != nil {
+				return "", nil, err
+			}
+			fmt.Fprintf(&b, "\n## Follow-ups in force\n\n```json\n%s\n```\n\nYour result's follow-ups replace these whole. Keep a key unchanged for a follow-up that still applies.\n", followups)
+		}
+	}
+
+	b.WriteString("\n## Sandbox\n\n")
+	p, _ := s.config().Profile(profile)
+	mounts, err := s.investigatorMounts(p.Harness)
+	if err != nil {
+		return "", nil, err
+	}
+	if scratch := s.config().Scratch.Repo; scratch != "" {
+		fmt.Fprintf(&b, "Scratch repository: %s.\n", scratch)
+	} else {
+		b.WriteString("No scratch repository is set up.\n")
+	}
+	for _, mount := range mounts {
+		fmt.Fprintf(&b, "- Read-only: `%s`\n", mount.Sandbox)
+	}
+	writeHandovers(&b, o.ledger, o.authorRole())
+	return b.String(), numbers, nil
 }
 
 // writeHandovers passes forward the work left by attempts since the last
@@ -167,7 +253,14 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	fmt.Fprintf(&b, `
+	writeConflict(&b, o.pr.Number, conflicted)
+	writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
+	writeHandovers(&b, o.ledger, o.authorRole())
+	return b.String(), nil
+}
+
+func writeConflict(b *strings.Builder, pr int, conflicted []string) {
+	fmt.Fprintf(b, `
 # Task
 
 Pull request #%d implements this issue, and the default branch has since
@@ -177,16 +270,13 @@ branch with the pull request's whole change applied on top, uncommitted.
 
 Resolve the conflicts so that the result keeps everything the default branch
 changed and still does what the pull request intended.
-`, o.pr.Number)
-	writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
+`, pr)
 	if len(conflicted) > 0 {
 		b.WriteString("\nThese files hold conflict markers:\n\n")
 		for _, f := range conflicted {
-			fmt.Fprintf(&b, "- %s\n", f)
+			fmt.Fprintf(b, "- %s\n", f)
 		}
 	}
-	writeHandovers(&b, o.ledger, o.authorRole())
-	return b.String(), nil
 }
 
 // ciExcerpt returns the end of a failed Actions job's log.
@@ -231,7 +321,40 @@ the default branch is in /launch/diff.patch.
 		}
 	}
 	writePlan(&b, o.plan)
-	writeDrafts(&b, o.followUps, reviewDraftsNote)
+	if o.spike() {
+		b.WriteString("\n## The investigation\n")
+		var briefed []int
+		if inv := o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator); inv != nil {
+			briefed = inv.Dependants
+			fmt.Fprintf(&b, "\nAnswer: %s\n", inv.Answer)
+			for i, f := range inv.Followups {
+				fmt.Fprintf(&b, "\n### %d. %s (%s, %s)\n\n%s\n\nBlocks: %v. After: %v.\n", i+1, f.Title, f.Key, f.Kind, f.Body, f.Blocks, f.After)
+			}
+		}
+		dependants, err := s.openDependants(ctx, o.issue.Number)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString("\n## Dependants\n\n")
+		if len(dependants) == 0 {
+			b.WriteString("No open issue waits on this spike.\n")
+		}
+		for _, d := range dependants {
+			title, admitted := s.render(d.User.Login, d.Title)
+			fmt.Fprintf(&b, "- #%d", d.Number)
+			if admitted {
+				fmt.Fprintf(&b, " %s", title)
+			} else {
+				b.WriteString(" (its text is not passed on)")
+			}
+			if !slices.Contains(briefed, d.Number) {
+				b.WriteString(" (linked after the report was briefed)")
+			}
+			b.WriteByte('\n')
+		}
+	} else {
+		writeDrafts(&b, o.followUps, reviewDraftsNote)
+	}
 	if o.review == nil {
 		b.WriteString("\nThis is a full review. Report every blocking finding.\n")
 		return b.String(), nil
@@ -241,7 +364,9 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
-	b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
+	if !o.spike() {
+		b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
+	}
 	writeReview(&b, o.review)
 	rounds := o.reviews
 	if o.risk.risky() {

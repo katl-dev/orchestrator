@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
@@ -37,7 +38,6 @@ func TestStallsClassifiesDeadEnds(t *testing.T) {
 		{"excluded", "me", "kindling/skip", "carries `kindling/skip`", "remove `kindling/skip` from #13"},
 		{"unadmitted", "stranger", labelTask, "was opened by @stranger, who is not in `issues.authors`", "do #13 by hand"},
 		{"held", "me", labelActionNeeded, "is Action needed", "resolve the hold on #13"},
-		{"spike", "me", "kind/spike", "is a spike, which kindling does not work", "do #13 by hand"},
 		{"design", "me", "kind/design", "is a design issue without `kindling/design`", "add `kindling/design` to #13"},
 		{"unselected", "me", "other", "is not selected (it lacks `kind/task`)", "remove the blocked-by link to #13 from #25"},
 	} {
@@ -163,4 +163,19 @@ func TestRecordStallsLogsChanges(t *testing.T) {
 	count("dead end", 2)
 	count("dependency cycle", 1)
 	count("selection stalled", 2)
+}
+
+// Reject stopping selection at a design or marking its spike a dead end.
+func TestResyncSelectsSpikeBehindDesign(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.s.config().Slots = 0
+	f.add(labelled(13, "kind/design"))
+	f.add(labelled(14, "kind/spike"))
+	f.add(labelled(15, "kind/spike"))
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{7: {13}, 13: {14}, 14: {15}} })
+
+	f.s.resync(context.Background())
+	if !f.s.selected[14] || !f.s.selected[15] || len(f.s.snapshot().DeadEnds) != 0 {
+		t.Errorf("selection = %v, dead ends = %+v", f.s.selected, f.s.snapshot().DeadEnds)
+	}
 }
