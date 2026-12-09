@@ -64,7 +64,11 @@ probes the store at startup and uses its local builder for shell realisation.
 The Kindling package supplies the harness executables. In an existing
 configuration, replace each `[harnesses.<name>].bin` with a `version` string
 matching the installed package, and keep `auth` pointed at the harness's
-sign-in. The example configuration carries the package's version pins.
+sign-in. Sign in to each harness on the machine that runs Kindling through
+the harness's own flow, for example with `codex login --device-auth` or by
+running `claude` and entering `/login`. Never copy a `~/.codex` or `~/.claude`
+credential directory from another machine ([Runner design](../docs/design/runner.md#the-model-credential)).
+The example configuration carries the package's version pins.
 Kindling probes every used executable in an offline sandbox at startup and
 reports a missing harness, failed probe or version mismatch before taking jobs.
 
