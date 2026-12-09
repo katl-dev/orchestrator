@@ -79,6 +79,9 @@ func NixOutput(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// Deliberate duplication: runner/sandbox/sandbox.go also finds store roots.
+// Share the check when both launchers use one sandbox package.
+//
 // StoreRoot returns the top-level store object containing path.
 func StoreRoot(path string) string {
 	rel, ok := strings.CutPrefix(path, NixStore+"/")
@@ -130,6 +133,9 @@ func Closure(ctx context.Context, roots ...string) ([]string, error) {
 	return closure, nil
 }
 
+// Deliberate duplication: runner/sandbox/sandbox.go also checks executables
+// against the mounted closure. Share it when both launchers use one sandbox package.
+//
 // CheckExecutable requires the supplied path and its resolved target to be
 // executable through the closure that will be mounted in the box.
 func CheckExecutable(path string, closure []string) error {

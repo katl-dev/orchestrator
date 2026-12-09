@@ -1,0 +1,376 @@
+// Package sandbox constructs the command line for a runner unit's sandbox.
+package sandbox
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/agent"
+)
+
+const (
+	WorkDir    = "/work"
+	LaunchDir  = "/launch"
+	OutDir     = "/out"
+	TmpDir     = "/tmp"
+	CacheDir   = "/cache"
+	HomeDir    = "/home/" + User
+	User       = "agent"
+	UID        = 1000
+	GID        = 1000
+	Hostname   = "seter"
+	DNSForward = "169.254.0.53"
+
+	storeDir = "/nix/store"
+	caBundle = "/etc/ssl/certs/ca-certificates.crt"
+)
+
+// Env holds the identity, exported variables and Nix store closure of a realised shell.
+type Env struct {
+	ID      string
+	Vars    map[string]string
+	Closure []string
+}
+
+// Tools names absolute paths supplied by the runner's pinned environment.
+type Tools struct {
+	Bwrap, Pasta, CABundle string
+}
+
+type Profile string
+
+const (
+	Agent Profile = "agent"
+	Fetch Profile = "fetch"
+	Check Profile = "check"
+)
+
+type permissions struct {
+	network, attempt, devices, requireWrite, requireCache bool
+}
+
+var profiles = map[Profile]permissions{
+	Agent: {network: true, attempt: true},
+	Fetch: {network: true, requireWrite: true, requireCache: true},
+	Check: {devices: true, requireWrite: true, requireCache: true},
+}
+
+// Bind maps a host sign-in directory to its home-relative location in the sandbox.
+type Bind struct {
+	Host, Sandbox string
+}
+
+// Box describes mounts and variables for one unit. Host mount sources are
+// runner-owned inputs. A caller must select the work item's paths before making
+// the box.
+type Box struct {
+	Env           Env
+	Tools         Tools
+	Profile       Profile
+	Work          string
+	WorkWrite     bool
+	Cache         string
+	Scratch       string
+	Etc           string
+	Mirror        string
+	Launch        string
+	Out           string
+	Harness       []string
+	SignIns       []Bind
+	Devices       []string
+	ExtraEnv      []string
+	CacheVariable string
+}
+
+// Argv returns the full argv, including the launcher. Runner units do not
+// inherit argument file descriptors, and pasta closes inherited descriptors.
+func (b Box) Argv(cmd []string) ([]string, error) {
+	profile, ok := profiles[b.Profile]
+	if !ok {
+		return nil, fmt.Errorf("unknown sandbox profile %q", b.Profile)
+	}
+	if len(cmd) == 0 || cmd[0] == "" {
+		return nil, fmt.Errorf("sandbox command is empty")
+	}
+	if err := b.validate(profile); err != nil {
+		return nil, err
+	}
+
+	envBin, err := lookPath(b.Env, "env")
+	if err != nil {
+		return nil, err
+	}
+	shBin, err := lookPath(b.Env, "bash")
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Stat(b.Tools.CABundle); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("missing pinned CA bundle %q", b.Tools.CABundle)
+	}
+
+	var args []string
+	if profile.network {
+		args = []string{
+			b.Tools.Pasta, "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none",
+			"--no-map-gw", "--map-guest-addr", "none", "--dns-forward", DNSForward, "-q", "--",
+		}
+	}
+	args = append(args, b.Tools.Bwrap, "--unshare-all")
+	if profile.network {
+		args = append(args, "--share-net")
+	}
+	args = append(args, "--die-with-parent", "--new-session",
+		"--uid", strconv.Itoa(UID), "--gid", strconv.Itoa(GID), "--hostname", Hostname,
+		"--tmpfs", storeDir, "--proc", "/proc", "--dev", "/dev", "--dir", HomeDir,
+		"--symlink", envBin, "/usr/bin/env", "--symlink", shBin, "/bin/sh",
+		"--ro-bind", b.Tools.CABundle, caBundle)
+
+	// Deliberate duplication: kindling/internal/sandbox/sandbox.go also assembles
+	// store binds. Share the loop when both launchers can use one sandbox package.
+	closure := append(slices.Clone(b.Env.Closure), b.Harness...)
+	slices.Sort(closure)
+	for _, path := range slices.Compact(closure) {
+		if path == "" || storeRoot(path) != path {
+			return nil, fmt.Errorf("invalid sandbox closure member %q", path)
+		}
+		// Bubblewrap resolves bind sources, so a top-level symlink could
+		// otherwise bind an object outside the closure.
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox closure member: %w", err)
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid Nix store object %q", path)
+		}
+		args = append(args, "--ro-bind", path, path)
+	}
+	args = append(args, "--remount-ro", storeDir)
+
+	for _, name := range []string{"passwd", "group", "hostname"} {
+		args = append(args, "--ro-bind", filepath.Join(b.Etc, name), filepath.Join("/etc", name))
+	}
+	if profile.network {
+		args = append(args, "--ro-bind", filepath.Join(b.Etc, "resolv.conf"), "/etc/resolv.conf",
+			"--ro-bind", "/etc/hosts", "/etc/hosts")
+	}
+	workBind := "--ro-bind"
+	if b.WorkWrite {
+		workBind = "--bind"
+	}
+	args = append(args, workBind, b.Work, WorkDir, "--bind", b.Scratch, TmpDir)
+	if b.Cache != "" {
+		args = append(args, "--bind", b.Cache, CacheDir)
+	}
+	if b.Mirror != "" {
+		args = append(args, "--ro-bind", b.Mirror, b.Mirror)
+	}
+	if b.Launch != "" {
+		args = append(args, "--ro-bind", b.Launch, LaunchDir)
+	}
+	if b.Out != "" {
+		args = append(args, "--bind", b.Out, OutDir)
+	}
+	for _, signIn := range b.SignIns {
+		args = append(args, "--bind", signIn.Host, signIn.Sandbox)
+	}
+	for _, device := range b.Devices {
+		args = append(args, "--dev-bind", device, device)
+	}
+	args = append(args, "--chdir", WorkDir, "--clearenv")
+	vars, err := b.environ()
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(vars)) {
+		args = append(args, "--setenv", key, vars[key])
+	}
+	return append(append(args, "--"), cmd...), nil
+}
+
+func (b Box) validate(p permissions) error {
+	if !p.attempt && (b.Launch != "" || b.Out != "" || len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
+		return fmt.Errorf("%s profile does not allow attempt mounts or adapter environment variables", b.Profile)
+	}
+	if !p.devices && len(b.Devices) != 0 {
+		return fmt.Errorf("%s profile does not allow devices", b.Profile)
+	}
+	if p.requireWrite && !b.WorkWrite {
+		return fmt.Errorf("%s profile requires writable work", b.Profile)
+	}
+	if p.requireCache && b.Cache == "" {
+		return fmt.Errorf("%s profile requires a cache", b.Profile)
+	}
+	if b.CacheVariable != "" && b.Cache == "" {
+		return fmt.Errorf("cache variable requires a cache mount")
+	}
+	for _, field := range []struct {
+		name, path string
+		required   bool
+	}{
+		{"bwrap", b.Tools.Bwrap, true},
+		{"pasta", b.Tools.Pasta, p.network},
+		{"CA bundle", b.Tools.CABundle, true},
+		{"work", b.Work, true},
+		{"scratch", b.Scratch, true},
+		{"etc", b.Etc, true},
+		{"mirror", b.Mirror, false},
+		{"cache", b.Cache, false},
+		{"launch", b.Launch, false},
+		{"out", b.Out, false},
+	} {
+		if (field.required || field.path != "") && !absolutePath(field.path) {
+			return fmt.Errorf("%s path must be clean and absolute: %q", field.name, field.path)
+		}
+	}
+	if b.Mirror != "" {
+		for _, reserved := range []string{WorkDir, LaunchDir, OutDir, CacheDir, HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
+			if b.Mirror == reserved || within(b.Mirror, reserved) || within(reserved, b.Mirror) {
+				return fmt.Errorf("mirror path %q overlaps sandbox path %q", b.Mirror, reserved)
+			}
+		}
+		if b.Mirror == TmpDir {
+			return fmt.Errorf("mirror path %q would replace scratch", b.Mirror)
+		}
+	}
+	for _, signIn := range b.SignIns {
+		if !absolutePath(signIn.Host) || !absolutePath(signIn.Sandbox) || (signIn.Sandbox != HomeDir && !within(signIn.Sandbox, HomeDir)) {
+			return fmt.Errorf("invalid sign-in bind %q to %q", signIn.Host, signIn.Sandbox)
+		}
+		fi, err := os.Lstat(signIn.Host)
+		if err != nil {
+			return fmt.Errorf("sign-in directory: %w", err)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("sign-in source %q must be a directory", signIn.Host)
+		}
+	}
+	for _, device := range b.Devices {
+		if err := ValidateDevice(device); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateDevice checks that path is a character device under /dev.
+func ValidateDevice(path string) error {
+	if !absolutePath(path) || !within(path, "/dev") {
+		return fmt.Errorf("device %q must be under /dev", path)
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolve device %q: %w", path, err)
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("stat device %q: %w", path, err)
+	}
+	if !within(target, "/dev") || fi.Mode()&os.ModeCharDevice == 0 {
+		return fmt.Errorf("device %q must resolve to a character device under /dev", path)
+	}
+	return nil
+}
+
+// CredentialBinds maps each adapter-declared credential's parent under HomeDir
+// to the corresponding directory under hostDir. Binding the parent lets a
+// refresh replace the credential atomically and other attempts see the new file.
+func CredentialBinds(needs agent.SandboxNeeds, hostDir string) ([]Bind, error) {
+	if len(needs.CredentialPaths) == 0 {
+		return nil, nil
+	}
+	if !absolutePath(hostDir) {
+		return nil, fmt.Errorf("sign-in root must be clean and absolute: %q", hostDir)
+	}
+	var binds []Bind
+	seen := map[string]bool{}
+	for _, path := range needs.CredentialPaths {
+		dir := filepath.Dir(path)
+		if !absolutePath(path) || !within(path, HomeDir) {
+			return nil, fmt.Errorf("credential %q must be under %s", path, HomeDir)
+		}
+		if !seen[dir] {
+			rel, _ := filepath.Rel(HomeDir, dir)
+			binds = append(binds, Bind{Host: filepath.Join(hostDir, rel), Sandbox: dir})
+			seen[dir] = true
+		}
+	}
+	// A parent mount must precede any more specific mount.
+	slices.SortFunc(binds, func(a, b Bind) int { return strings.Compare(a.Sandbox, b.Sandbox) })
+	return binds, nil
+}
+
+func absolutePath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
+}
+
+func within(path, dir string) bool {
+	return path != dir && (dir == "/" || strings.HasPrefix(path, dir+"/"))
+}
+
+// Deliberate duplication: kindling/internal/sandbox/sandbox.go assembles the
+// same fixed environment. Share it when both launchers use one sandbox package.
+func (b Box) environ() (map[string]string, error) {
+	vars := map[string]string{}
+	maps.Copy(vars, b.Env.Vars)
+	maps.Copy(vars, map[string]string{
+		"HOME": HomeDir, "USER": User, "LOGNAME": User,
+		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": TmpDir, "TERM": "dumb",
+		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
+		// Nix compiler wrappers need a writable build directory.
+		"NIX_BUILD_TOP": TmpDir,
+	})
+	if b.CacheVariable != "" {
+		vars[b.CacheVariable] = CacheDir
+	}
+	for _, kv := range b.ExtraEnv {
+		key, value, found := strings.Cut(kv, "=")
+		if !found {
+			return nil, fmt.Errorf("adapter environment entry requires a name and a value")
+		}
+		vars[key] = value
+	}
+	for key, value := range vars {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return nil, fmt.Errorf("invalid sandbox environment variable name or value")
+		}
+	}
+	return vars, nil
+}
+
+// Deliberate duplication: kindling/internal/sandbox/sandbox.go and
+// kindling/internal/proc/nix.go perform the same closure checks. Share them
+// when both launchers use one sandbox package.
+func lookPath(env Env, name string) (string, error) {
+	for _, dir := range filepath.SplitList(env.Vars["PATH"]) {
+		if storeRoot(dir) == "" {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if !slices.Contains(env.Closure, storeRoot(path)) {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil || !slices.Contains(env.Closure, storeRoot(target)) {
+			continue
+		}
+		fi, err := os.Stat(target)
+		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("the dev env provides no executable %s within its Nix closure", name)
+}
+
+func storeRoot(path string) string {
+	rel, ok := strings.CutPrefix(path, storeDir+"/")
+	if !ok || !absolutePath(path) {
+		return ""
+	}
+	name, _, _ := strings.Cut(rel, "/")
+	return storeDir + "/" + name
+}
