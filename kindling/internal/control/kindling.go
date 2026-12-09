@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -66,6 +67,10 @@ type Kindling struct {
 	held     int      // slots held by agent attempts, at most cfg.Slots
 	claims   []*claim // running jobs waiting for a slot
 	idle     string   // the idle summary last logged, or "" while there is work
+
+	built        string // commit of the running binary, or empty when the rebuild rule is off
+	behind       string // warning for the current default-branch head
+	behindLogged string // default-branch head last warned about
 
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is
@@ -169,6 +174,19 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
+	var built string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				built = setting.Value
+				break
+			}
+		}
+	}
+	if built == "" {
+		log.Info("build carries no commit; the rebuild rule is off")
+	}
+	s.built = built
 	return s
 }
 
@@ -206,6 +224,10 @@ func (s *Kindling) Reload() error {
 	}
 
 	s.mu.Lock()
+	active := s.config().Self
+	if !slices.Equal(active.Sources, next.Self.Sources) || !slices.Equal(active.Rebuild, next.Self.Rebuild) {
+		s.behind = ""
+	}
 	s.cfg.Store(next)
 	// Labels, limits and roles may have changed what is selected and what
 	// each ready issue's next step is, so the next resync looks at all of them.
@@ -213,6 +235,61 @@ func (s *Kindling) Reload() error {
 	s.grantLocked() // slots may have grown
 	s.mu.Unlock()
 	s.log.Info("configuration reloaded", "file", cur.Path)
+	return nil
+}
+
+func (s *Kindling) buildCommit() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.built
+}
+
+// checkBuild runs in resync order so a head is compared and reported once per
+// observation even when several refreshes arrive together.
+func (s *Kindling) checkBuild(ctx context.Context) error {
+	built := s.buildCommit()
+	cfg := s.config()
+	if built == "" || len(cfg.Self.Sources) == 0 {
+		return nil
+	}
+	if err := s.ws.sync(ctx); err != nil {
+		return err
+	}
+	if !s.ws.hasCommit(ctx, built) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.built, s.behind = "", ""
+		s.mu.Unlock()
+		s.log.Warn("mirror lacks the build commit; the rebuild rule is off", "build", built)
+		return nil
+	}
+	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", "origin/"+s.defaultBranch)
+	if err != nil {
+		return err
+	}
+	differs, err := s.ws.differs(ctx, built, head, cfg.Self.Sources)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Reload clears stale status. Publish the comparison only if its
+	// configuration is still active.
+	if s.config() != cfg {
+		return nil
+	}
+	if !differs {
+		s.behind = ""
+		return nil
+	}
+	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; to run them:",
+		shortSHA(head), shortSHA(built)) + indentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
+	if head != s.behindLogged {
+		s.log.Warn(s.behind)
+		s.behindLogged = head
+	}
 	return nil
 }
 
@@ -403,6 +480,9 @@ func (s *Kindling) resync(ctx context.Context) {
 	if err != nil {
 		s.log.Error("list issues", "err", err)
 		return
+	}
+	if err := s.checkBuild(ctx); err != nil {
+		s.log.Warn("check running build", "err", err)
 	}
 	prs, err := s.gh.OpenPRs(ctx)
 	if err != nil {
@@ -853,7 +933,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
 	if last := o.ledger.last(); o.issue.State == "open" && last != nil &&
-		(last.Outcome == outcomeReplanned || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
+		(last.Outcome == outcomeReplanned || last.Outcome == outcomeRefused || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
 		strings.Contains(o.issue.Body, markerPrefix(kindSplit)) {
 		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
 			return err
@@ -1373,6 +1453,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				}
 			}
 		}
+		if o.issue.State == "open" && !o.issue.HasLabel(labelActionNeeded) {
+			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
+				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
+			}
+		}
 	}
 	if o.issue.SubIssues.Total > 0 {
 		if err := s.observeSubIssues(ctx, &o); err != nil {
@@ -1465,6 +1550,41 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		}
 	}
 	return o, nil
+}
+
+func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
+	built, grant := s.buildCommit(), o.ledger.lastGrant()
+	self := s.config().Self
+	if built == "" || len(self.Sources) == 0 || grant == nil {
+		return nil, nil
+	}
+	var blocker int
+	switch {
+	case grant.Outcome == outcomeDeferred:
+		blocker = grant.Blocker
+	case grant.Outcome == outcomeReplanned && grant.Replan != nil:
+		blocker = grant.Replan.Blocker
+	}
+	if blocker == 0 || slices.Contains(o.blockedBy, blocker) {
+		return nil, nil
+	}
+	if err := s.ws.sync(ctx); err != nil {
+		return nil, err
+	}
+	v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+	if err != nil || v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" {
+		return nil, err
+	}
+	merged := v.PR.MergeCommitSHA
+	touches, err := s.ws.touches(ctx, merged, self.Sources)
+	if err != nil || !touches {
+		return nil, err
+	}
+	contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+	if err != nil || contains {
+		return nil, err
+	}
+	return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
 }
 
 // observeSubIssues reads a parent's sub-issues. Only when none is open does it
@@ -1749,6 +1869,7 @@ func (s *Kindling) logIfIdle() {
 type Status struct {
 	Measures  Measures       `json:"measures"`
 	Repo      string         `json:"repo"`
+	Behind    string         `json:"behind,omitempty"`
 	Slots     int            `json:"slots"`
 	SlotsUsed int            `json:"slots_used"`
 	Draining  bool           `json:"draining"`
@@ -1764,7 +1885,7 @@ type Status struct {
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.config().Repo, Slots: s.config().Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	st := Status{Repo: s.config().Repo, Behind: s.behind, Slots: s.config().Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
 	st.Measures = measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.stalled(len(s.running))

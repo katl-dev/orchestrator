@@ -42,6 +42,7 @@ func renderStatement(st Statement, raisedBy Attempt, pr *github.PR, evidence str
 //   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
 //   - budget and harness: why kindling stopped
+//   - rebuild: the blocker number, merge commit, build commit and rebuild steps
 //   - parent: the sub-issues closed without being done
 //   - spike: what keeps the spike from being closed
 //   - drafts: what keeps the drafts from being filed
@@ -66,6 +67,16 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Category = categoryInstallation
 		st.Why = "Another attempt, triage included, would meet the same harness."
 		st.Do = "Read the attempt's stream and stderr files in the issue's reports folder under kindling's state directory, and repair the harness or its sign-in."
+	case causeRebuild:
+		blocker, merged, built, rebuild := facts[0], facts[1], facts[2], facts[3]
+		st.Summary = "run a build at or after " + shortSHA(merged)
+		st.Blocks = fmt.Sprintf("#%s was filed to unblock it and merged as %s, which changes kindling's own sources. The running build was made at %s, which does not contain it, so another attempt would meet the same obstacle.", blocker, merged, built)
+		st.Category = categoryInstallation
+		st.Why = "A process does not replace its own running code."
+		st.Do = "Rebuild kindling from the default branch as `kindling/README.md` says under Running it, and restart it."
+		if rebuild != "" {
+			st.Do = "\n" + indentedRebuild(rebuild)
+		}
 	case causeParent:
 		st.Summary = "a sub-issue was closed without being done"
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
@@ -84,4 +95,11 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Do = "File the drafts that still apply and drop the rest. Removing the label acknowledges that decision and lets Kindling close the issue."
 	}
 	return st
+}
+
+func indentedRebuild(steps string) string {
+	if steps == "" {
+		return ""
+	}
+	return "\n    " + strings.ReplaceAll(steps, "\n", "\n    ")
 }

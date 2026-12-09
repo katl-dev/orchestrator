@@ -210,6 +210,42 @@ func (w *workspace) changedFrom(ctx context.Context, dir, base, pathspec string)
 	return slices.Compact(paths), nil
 }
 
+func (w *workspace) differs(ctx context.Context, from, to string, paths []string) (bool, error) {
+	pathsChanged, err := w.changes(ctx, from, to, paths)
+	return len(pathsChanged) > 0, err
+}
+
+// touches compares a merged commit to its first parent on the receiving branch.
+func (w *workspace) touches(ctx context.Context, commit string, paths []string) (bool, error) {
+	args := append([]string{"diff", "--quiet", commit + "^", commit, "--"}, paths...)
+	_, err := w.git(ctx, w.mirror(), nil, args...)
+	if code, ok := gitExit(err); ok && code == 1 {
+		return true, nil
+	}
+	return false, err
+}
+
+func (w *workspace) contains(ctx context.Context, dir, descendant, ancestor string) (bool, error) {
+	_, err := w.git(ctx, dir, nil, "merge-base", "--is-ancestor", ancestor, descendant)
+	if code, ok := gitExit(err); ok && code == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func gitExit(err error) (int, bool) {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), true
+	}
+	return 0, false
+}
+
+func (w *workspace) hasCommit(ctx context.Context, rev string) bool {
+	_, err := w.git(ctx, w.mirror(), nil, "cat-file", "-e", rev+"^{commit}")
+	return err == nil
+}
+
 // diff returns the change from base to HEAD in dir.
 func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) {
 	return w.git(ctx, dir, nil, "diff", base+"...HEAD")
@@ -266,8 +302,7 @@ func (w *workspace) setKept(ctx context.Context, n int, commit string) error {
 func (w *workspace) restore(ctx context.Context, dir string, n int) (applied bool, patch string, err error) {
 	ref := keptRef(n)
 	if _, err := w.git(ctx, dir, nil, "show-ref", "--verify", "--quiet", ref); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if code, ok := gitExit(err); ok && code == 1 {
 			return false, "", nil
 		}
 		return false, "", err
@@ -393,8 +428,7 @@ func (w *workspace) interdiff(ctx context.Context, dir, base, reviewed, head str
 	cmd := proc.Command(ctx, "git", "diff", "--no-index", "--no-color", "reviewed.patch", "current.patch")
 	cmd.Dir = tmp
 	out, err := cmd.Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if code, ok := gitExit(err); ok && code == 1 {
 		err = nil // the patches differ
 	}
 	return string(out), err

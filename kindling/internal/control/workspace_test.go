@@ -77,6 +77,44 @@ func (r *gitRepo) commit(branch string, files map[string]string, msg string) str
 
 func (r *gitRepo) fetch() { r.run(r.ws.mirror(), "fetch", "-q", "origin") }
 
+// Reject comparing the endpoint trees in differs, reversing ancestry, and
+// treating every nonzero git exit as a negative answer.
+func TestWorkspaceBuildComparison(t *testing.T) {
+	r := newGitRepo(t)
+	base := r.run(r.origin, "rev-parse", "main")
+	built := r.commit("build", map[string]string{"kindling/local.go": "package main\n"}, "local source")
+	docs := r.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
+	source := r.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update sources")
+	r.fetch()
+	ctx := context.Background()
+	paths := []string{"kindling/"}
+
+	for _, tc := range []struct {
+		commit string
+		want   bool
+	}{{docs, false}, {source, true}} {
+		if got, err := r.ws.touches(ctx, tc.commit, paths); got != tc.want || err != nil {
+			t.Errorf("touches(%s) = %v, %v, want %v", tc.commit, got, err, tc.want)
+		}
+		if got, err := r.ws.differs(ctx, built, tc.commit, paths); got != tc.want || err != nil {
+			t.Errorf("differs(%s, %s) = %v, %v, want %v", built, tc.commit, got, err, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		ancestor string
+		want     bool
+		wantErr  bool
+	}{{base, true, false}, {source, false, false}, {"unknown-commit", false, true}} {
+		if got, err := r.ws.contains(ctx, r.ws.mirror(), built, tc.ancestor); got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("contains(%s, %s) = %v, %v, want %v, error %v", built, tc.ancestor, got, err, tc.want, tc.wantErr)
+		}
+	}
+	if _, err := r.ws.touches(ctx, "unknown-commit", paths); err == nil {
+		t.Error("touches accepted an unknown commit")
+	}
+}
+
 func TestRebaseClean(t *testing.T) {
 	r := newGitRepo(t)
 	pr := r.commit("kindling/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
@@ -308,6 +346,10 @@ func TestRestoreKeptWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if applied, patch, err := r.ws.restore(ctx, work, 7); applied || patch != "" || err != nil {
+		t.Fatalf("restore without a kept ref: applied = %t, patch = %q, err = %v", applied, patch, err)
+	}
+
 	const contents = "unfinished with trailing space \n"
 	if err := os.WriteFile(filepath.Join(work, "unfinished.txt"), []byte(contents), 0o644); err != nil {
 		t.Fatal(err)

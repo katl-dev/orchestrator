@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -163,7 +164,8 @@ const (
 	outcomeEscalated     = "escalated"      // not an attempt; see above
 	outcomeReleased      = "released"       // not an attempt; see above
 	outcomeTriaged       = "triaged"        // triager: decided what unblocks the issue; not yet carried out
-	outcomeDeferred      = "deferred"       // not an attempt: kindling carried out a triage; grants a fresh allowance
+	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
+	outcomeRefused       = "refused"        // not an attempt: kindling could not carry out a triage decision
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
@@ -224,7 +226,8 @@ type Attempt struct {
 	TriageTarget  *triageTarget     `json:"triage_target,omitempty"`
 	ClosureFor    time.Time         `json:"closure_for,omitzero"`
 	Replan        *replanCompletion `json:"replan,omitempty"`
-	// Final marks a stuck entry that triage has no further say in.
+	Blocker       int               `json:"blocker,omitempty"` // issue linked by a deferral
+	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
 }
@@ -288,6 +291,7 @@ const (
 	causeTriage  = "triage"
 	causeHarness = "harness"
 	causeBudget  = "budget"
+	causeRebuild = "rebuild"
 	causeManual  = "manual"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"
@@ -299,13 +303,19 @@ const (
 
 const categoryInstallation = "installation"
 
+var statementCategories = []string{"access", "spend", "requirement", "outside", categoryInstallation}
+
 // Triage is the triager's decision on how a blocked issue proceeds.
 type Triage struct {
 	Evidence string `json:"evidence,omitempty"`
 	Action   string `json:"action"` // one of the triage constants
 	Reason   string `json:"reason"` // what blocks the issue
-	Issue    int    `json:"issue"`  // triageExisting: the open issue that blocks it
-	Title    string `json:"title"`  // filing decisions: the issue to open
+	Summary  string `json:"summary,omitempty"`
+	Why      string `json:"why,omitempty"`
+	Do       string `json:"do,omitempty"`
+	Category string `json:"category,omitempty"`
+	Issue    int    `json:"issue"` // triageExisting: the open issue that blocks it
+	Title    string `json:"title"` // filing decisions: the issue to open
 	Body     string `json:"body"`
 	// Defect applies to filing decisions. An empty value in an older entry
 	// counts as defectNone.
@@ -390,9 +400,17 @@ func (l Ledger) planApplication(started time.Time) *Attempt {
 	return nil
 }
 
-func (l Ledger) attemptAllowance(role string, base int) int {
+func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int {
 	credited := map[time.Time]bool{}
-	for _, a := range l.current() {
+	for _, a := range l.sinceRelease() {
+		if a.Outcome == outcomeDeferred && role != config.RolePlanner {
+			switch {
+			case a.Blocker == 0:
+				base++
+			case !slices.Contains(openBlockers, a.Blocker):
+				base += 2
+			}
+		}
 		if a.Replan == nil || credited[a.Replan.TriageStarted] {
 			continue
 		}
@@ -432,16 +450,6 @@ type Ledger struct {
 	Writers map[string]string `json:"writers,omitempty"`
 }
 
-// sinceRelease excludes investigations invalidated by the maintainer's release.
-func (l Ledger) sinceRelease() []Attempt {
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if l.Attempts[i].Outcome == outcomeReleased {
-			return l.Attempts[i+1:]
-		}
-	}
-	return l.Attempts
-}
-
 func (l Ledger) mergedInvestigation(head string) *Attempt {
 	investigation, _ := l.authorship(head, config.RoleInvestigator, true)
 	current := l.sinceRelease()
@@ -471,16 +479,71 @@ func readsReferences(role string) bool {
 	return role == config.RolePlanner || role == config.RoleDesigner
 }
 
-// current returns the attempts since the issue's allowance was last granted
-// afresh: by a release, a deferral, reopening a met issue or an old hold.
+// current begins after the last deferral, release, reopening of a met issue or
+// old hold, within the attempts sinceRelease returns. Profile choice and review
+// rounds start fresh after a deferral; the allowance does not (see
+// attemptAllowance).
 func (l Ledger) current() []Attempt {
+	attempts := l.sinceRelease()
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if attempts[i].Outcome == outcomeDeferred || attempts[i].closedMet() {
+			return attempts[i+1:]
+		}
+	}
+	return attempts
+}
+
+// sinceRelease returns the entries since the last release or legacy hold.
+// Reopening an issue closed as met does not end it, so spending and the
+// triage History carry across a reopen.
+func (l Ledger) sinceRelease() []Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := l.Attempts[i]
-		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck || a.Outcome == outcomeDeferred || a.closedMet() {
+		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck {
 			return l.Attempts[i+1:]
 		}
 	}
 	return l.Attempts
+}
+
+// lastGrant preserves the link to a blocker across holds and operator stops.
+// An intervening attempt means the issue has already proceeded past the grant.
+func (l Ledger) lastGrant() *Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := &l.Attempts[i]
+		if a.operatorStopped() {
+			continue
+		}
+		switch a.Outcome {
+		case outcomeRaised, outcomeEscalated, outcomeReleased:
+		default:
+			return a
+		}
+	}
+	return nil
+}
+
+// deferral returns the last deferral still waiting for an author and the
+// triage decision that led to it, when the ledger holds it.
+func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
+	attempts := l.sinceRelease()
+	for i := len(attempts) - 1; i >= 0; i-- {
+		a := &attempts[i]
+		if a.operatorStopped() {
+			continue
+		}
+		if authored(*a, role) {
+			return nil, nil
+		}
+		if a.Outcome == outcomeDeferred {
+			prior := Ledger{Attempts: attempts[:i]}.last()
+			if prior != nil && prior.Role == config.RoleTriager {
+				return a, prior
+			}
+			return a, nil
+		}
+	}
+	return nil, nil
 }
 
 func (l Ledger) lastIndex() int {
@@ -556,8 +619,16 @@ func authored(a Attempt, role string) bool {
 
 // currentAttempts counts the attempts in role since the issue was last stuck.
 func (l Ledger) currentAttempts(role string) int {
+	return countAttempts(l.current(), role)
+}
+
+func (l Ledger) spentAttempts(role string) int {
+	return countAttempts(l.sinceRelease(), role)
+}
+
+func countAttempts(attempts []Attempt, role string) int {
 	n := 0
-	for _, a := range l.current() {
+	for _, a := range attempts {
 		if authored(a, role) && !a.operatorStopped() {
 			n++
 		}
@@ -658,10 +729,13 @@ func (l Ledger) followUpAttempts() []Attempt {
 // lastAuthor returns the latest attempt of the authoring role since the issue
 // was last stuck.
 func (l Ledger) lastAuthor(role string) *Attempt {
-	cur := l.current()
-	for i := len(cur) - 1; i >= 0; i-- {
-		if authored(cur[i], role) && !cur[i].operatorStopped() {
-			return &cur[i]
+	return lastAuthorIn(l.current(), role)
+}
+
+func lastAuthorIn(attempts []Attempt, role string) *Attempt {
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if authored(attempts[i], role) && !attempts[i].operatorStopped() {
+			return &attempts[i]
 		}
 	}
 	return nil
@@ -930,6 +1004,17 @@ func oneLine(s string, n int) string {
 		return string(line[:n-1]) + "…"
 	}
 	return string(line)
+}
+
+// truncateBytes caps the prefix at n bytes before adding an ellipsis.
+func truncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 func shortSHA(s string) string {

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,6 +123,68 @@ func TestMetClosesWithEvidence(t *testing.T) {
 	}
 }
 
+// Reopening after the last permitted attempt must replan and then reach final
+// triage with the full history, without granting another author attempt.
+func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
+	claim := metClaim{Account: "The default branch now meets the requirements."}
+	f, h := replanFixture(t, nil)
+	ancestor := f.repo.run(f.repo.origin, "rev-parse", "main")
+	f.repo.commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
+	claim.Refs = []string{ancestor}
+	h.results = []string{
+		mustJSON(implementerResult{Status: outcomeMet, Met: claim}),
+		planResult(t),
+		mustJSON(Triage{Action: triageMaintainer, Summary: "Review the remaining work"}),
+	}
+	f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 4, 2
+	f.seedReplan("", Attempt{})
+	blockers := []github.Issue{{Number: 9, State: "closed"}, {Number: 10, State: "closed"}}
+	for _, blocker := range blockers {
+		f.add(blocker)
+	}
+	f.edit(func(st *ghState) { st.Blockers = blockers })
+	f.seed(func(d *issueDocument) {
+		for i := 1; i <= 7; i++ {
+			if i == 5 || i == 7 {
+				blocker := blockers[(i-5)/2].Number
+				d.Ledger.Attempts = append(d.Ledger.Attempts,
+					Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: blocker}},
+					Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: blocker})
+			}
+			d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
+				Role: config.RoleImplementer, Outcome: outcomeChecksFailed, Detail: fmt.Sprintf("check failed on attempt %d", i),
+			})
+		}
+	})
+
+	f.replanStep(actImplement)
+	f.replanStep(actCloseMet)
+	if last := f.document().Ledger.last(); f.state().Issue.State != "closed" || !last.closedMet() {
+		t.Fatalf("eighth attempt did not close the issue as met: %+v", last)
+	}
+	f.edit(func(st *ghState) { st.Issue.State, st.Issue.StateReason = "open", "" })
+	f.replanStep(actPlan)
+	if next := f.next(); next.kind != actTriage || !next.final {
+		t.Fatalf("after replanning, next = %+v, want final triage", next)
+	}
+	f.replanStep(actTriage)
+	if len(h.specs) != 3 {
+		t.Fatalf("got %d harness calls, want the eighth author attempt, planner and triager", len(h.specs))
+	}
+	brief := h.specs[2].Brief
+	_, history, found := strings.Cut(brief, "\n## History\n\n")
+	if !found {
+		t.Fatalf("final triage brief has no History section:\n%s", brief)
+	}
+	history, _, _ = strings.Cut(history, "\n\n")
+	for i := 1; i <= 7; i++ {
+		briefHas(t, history, []string{fmt.Sprintf("checks_failed: check failed on attempt %d\n", i)}, nil)
+	}
+	briefHas(t, history, []string{" met: " + claim.Account}, nil)
+	f.replanStep(actEscalate)
+	f.replanStep(actNone)
+}
+
 // Object existence alone must not accept a side-branch commit, and invalid
 // path syntax must be refused before Git looks up the argument.
 func TestUncheckedMetGoesToTriage(t *testing.T) {
@@ -139,6 +202,7 @@ func TestUncheckedMetGoesToTriage(t *testing.T) {
 		reason string
 	}{
 		{name: "side branch commit", refs: []string{side}, reason: "could not verify commit"},
+		{name: "unknown commit", refs: []string{strings.Repeat("0", 40)}, reason: "could not verify commit"},
 		{name: "missing path", refs: []string{"a.txt", "side.txt"}, reason: "could not verify path"},
 		{name: "empty list", reason: "1 to 10 references"},
 		{name: "parent traversal", refs: []string{"../etc/passwd"}, reason: "invalid reference"},

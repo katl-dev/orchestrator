@@ -90,6 +90,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			b.WriteString(" /work holds a clean checkout of the default branch.")
 		}
 		b.WriteString("\n")
+		writeTriageGuidance(&b, o)
 		writePlan(&b, o.plan)
 		writeHandovers(&b, o.ledger, o.authorRole())
 		return b.String(), nil
@@ -99,6 +100,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", err
 	}
+	writeTriageGuidance(&b, o)
 	if o.plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
 	}
@@ -251,7 +253,14 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 	}
 }
 
-func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []string) (string, error) {
+func writeTriageGuidance(b *strings.Builder, o observed) {
+	_, decision := o.ledger.deferral(o.authorRole())
+	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
+		fmt.Fprintf(b, "\n## Triage guidance\n\n%s\n\n%s\n", decision.Triage.Reason, decision.Triage.Guidance)
+	}
+}
+
+func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []string, author bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -260,6 +269,9 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	b.WriteString(text)
 	writeConflict(&b, o.pr.Number, conflicted)
 	writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
+	if author {
+		writeTriageGuidance(&b, o)
+	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
 }

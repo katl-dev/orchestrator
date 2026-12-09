@@ -1,6 +1,8 @@
 package control
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -79,6 +81,37 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 			}
 		})
 	}
+
+	// An empty source list must neither compare all paths nor discard the
+	// build revision needed when the rule is enabled again.
+	t.Run("rebuild sources", func(t *testing.T) {
+		r := newGitRepo(t)
+		s.ws, s.defaultBranch = r.ws, "main"
+		s.setBuildCommit(r.run(r.origin, "rev-parse", "main"))
+		r.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "change kindling")
+		var logs bytes.Buffer
+		s.log = slog.New(slog.NewTextHandler(&logs, nil))
+		enabled := withSlots("5")
+		disabled := strings.Replace(enabled, "sources = [", "# sources = [", 1)
+		for _, tc := range []struct {
+			file   string
+			behind bool
+		}{{disabled, false}, {enabled, true}, {disabled, false}, {enabled, true}} {
+			write("kindling.toml", tc.file)
+			if err := s.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.checkBuild(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.snapshot().Behind; (got != "") != tc.behind {
+				t.Fatalf("behind = %q, want warning = %v", got, tc.behind)
+			}
+		}
+		if got := strings.Count(logs.String(), "holds changes under self.sources"); got != 1 {
+			t.Errorf("warned %d times for one head, want 1", got)
+		}
+	})
 
 	t.Run("harness not running", func(t *testing.T) {
 		write("kindling.toml", withSlots("7"))

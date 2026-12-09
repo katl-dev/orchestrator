@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
@@ -28,11 +27,7 @@ func (d display) text() string {
 	suffix := "\n\n" + d.Marker + "\n"
 	body := d.Body
 	if limit := maxCommentBody - len(suffix); len(body) > limit {
-		limit -= len("…")
-		for !utf8.RuneStart(body[limit]) {
-			limit--
-		}
-		body = body[:limit] + "…"
+		body = truncateBytes(body, limit-len("…"))
 	}
 	return body + suffix
 }

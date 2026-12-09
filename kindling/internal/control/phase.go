@@ -63,6 +63,7 @@ type observed struct {
 	defaultBranch   string
 	groupFailed     []github.Job // failing merge-group jobs for this head after removal
 	spawned         bool         // triage opened this issue
+	needsBuild      *rebuildNeed
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR the maintainer's to merge.
 	own  []string
@@ -86,6 +87,11 @@ type observed struct {
 	// Stored follow-ups needing a maintainer's decision when the merged
 	// head has no recorded author.
 	unassignedDrafts []draft
+}
+
+type rebuildNeed struct {
+	blocker                int
+	merged, built, rebuild string
 }
 
 type actionKind int
@@ -125,6 +131,7 @@ type action struct {
 	reason        string
 	followClosure bool
 	fix           *fixInput // actImplement or actFix on an existing PR
+	final         bool      // triage may only write a maintainer's statement
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
@@ -203,10 +210,7 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason}
 	case assessment != nil && assessment.Outcome == closureStands:
 		reason := closure.TriageTarget.Stop + "\n\nThe designer found that the issue still stands. " + assessment.Detail
-		if triageable(o, limits) {
-			return action{kind: actTriage, reason: reason, followClosure: true}
-		}
-		return escalation(causeTriage, "no further triage attempts are available", reason)
+		return action{kind: actTriage, reason: reason, followClosure: true, final: !triageable(o, limits)}
 	case assessment != nil:
 		return action{kind: actApplyClosure, reason: assessment.Detail}
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
@@ -225,17 +229,30 @@ func derive(o observed, limits config.Limits) action {
 
 	last := o.ledger.last()
 	switch {
+	case last != nil && last.Outcome == outcomeRefused:
+		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
+		var decision string
+		if prior != nil && prior.Triage != nil {
+			decision = " (" + prior.Triage.Action + ")"
+		}
+		reason := stopReason(o, limits) + "\n\nKindling could not carry out the previous decision" + decision + ": " + last.Detail
+		return action{kind: actTriage, reason: reason, final: !triageable(o, limits)}
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
 	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	case o.needsBuild != nil:
+		need := o.needsBuild
+		reason := fmt.Sprintf("blocker #%d merged changes that need a newer build of kindling", need.blocker)
+		return escalation(causeRebuild, reason, fmt.Sprint(need.blocker), need.merged, need.built, need.rebuild)
 	}
 	act := step(o, limits)
 	merging := act.kind == actMerge || act.kind == actQueue
 	switch {
-	// The triager would meet the same broken harness.
-	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeNeed && triageable(o, limits):
-		return action{kind: actTriage, reason: act.reason}
+	// A broken harness would stop the triager too. A maintainer need
+	// already names the action only the maintainer can take.
+	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeNeed:
+		return action{kind: actTriage, reason: act.reason, final: !triageable(o, limits)}
 	case merging && len(o.own) > 0 && o.ready:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
 	case merging && len(o.own) > 0:
@@ -301,9 +318,8 @@ func parent(o observed) action {
 	return action{kind: actCloseParent, reason: fmt.Sprintf("parent: all %d sub-issues completed", len(o.subIssues))}
 }
 
-// triageable reports whether triage may still decide a stop. An issue triage
-// opened is not triaged itself, so triage never builds a chain of its own
-// issues.
+// triageable reports whether triage may decide what kindling does. For issues
+// kindling filed, triage may only write a statement for the maintainer.
 func triageable(o observed, limits config.Limits) bool {
 	return !o.spawned && o.ledger.triages() < limits.Triages
 }
@@ -314,17 +330,55 @@ func triaged(o observed, limits config.Limits) action {
 	last := o.ledger.last()
 	if last.Outcome != outcomeTriaged || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
+		if last.Final {
+			return finalTriageEscalation(o, limits, "The final triage did not finish: "+last.Detail)
+		}
 		return escalation(causeTriage, reason, stopReason(o, limits)+"\n\nTriage did not finish: "+last.Detail)
 	}
-	if last.Triage.Action == triageMaintainer {
-		return escalation(causeTriage, "triaged: "+last.Triage.Reason, last.Triage.Reason)
+	t := last.Triage
+	if t.Action == triageMaintainer {
+		st := fixedStatement(causeTriage, t.Reason)
+		if strings.TrimSpace(t.Summary) != "" {
+			st.Summary = strings.TrimSpace(t.Summary)
+		}
+		if strings.TrimSpace(t.Why) != "" {
+			st.Why = t.Why
+		}
+		if strings.TrimSpace(t.Do) != "" {
+			st.Do = t.Do
+		}
+		if slices.Contains(statementCategories, t.Category) {
+			st.Category = t.Category
+		}
+		if strings.TrimSpace(t.Reason) == "" {
+			st.Blocks = stopReason(o, limits)
+		}
+		return action{kind: actEscalate, reason: "triaged: " + st.Blocks, statement: &st}
 	}
-	return action{kind: actUnblock, reason: "triaged: " + last.Triage.Reason}
+	if last.Final {
+		return finalTriageEscalation(o, limits, fmt.Sprintf("The final triage returned %s, which only the maintainer may follow: %s", t.Action, t.Reason))
+	}
+	return action{kind: actUnblock, reason: "triaged: " + t.Reason}
+}
+
+func finalTriageEscalation(o observed, limits config.Limits, detail string) action {
+	var stop string
+	if target := o.ledger.last().TriageTarget; target != nil {
+		stop = target.Stop
+	}
+	if stop == "" {
+		stop = stopReason(o, limits)
+	}
+	return escalation(causeBudget, detail, stop+"\n\n"+detail)
 }
 
 // stopReason is why the issue stopped before it was triaged.
 func stopReason(o observed, limits config.Limits) string {
-	for i := o.ledger.lastIndex(); i >= 0 && o.ledger.Attempts[i].Role == config.RoleTriager; i = o.ledger.lastIndex() {
+	for i := o.ledger.lastIndex(); i >= 0; i = o.ledger.lastIndex() {
+		a := o.ledger.Attempts[i]
+		if a.Role != config.RoleTriager && a.Outcome != outcomeRefused {
+			break
+		}
 		o.ledger.Attempts = o.ledger.Attempts[:i]
 	}
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
@@ -534,7 +588,7 @@ func (o observed) pendingKeptUpdate() *Attempt {
 }
 
 func plan(o observed, limits config.Limits) action {
-	if n := o.ledger.currentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts) {
+	if n := o.ledger.spentAttempts(config.RolePlanner); n >= o.ledger.attemptAllowance(config.RolePlanner, limits.Attempts, o.blockedBy) {
 		reason := fmt.Sprintf("%d planner attempts; none produced a plan", n)
 		return escalation(causeBudget, reason, reason)
 	}
@@ -566,7 +620,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 		return action{kind: actRebase, reason: reason}
 	}
 	reason += "; the resolver could not resolve it"
-	if n := o.ledger.currentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts) {
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
 		return escalation(causeBudget, reason, reason)
 	}
@@ -582,9 +636,11 @@ func issueRefs(ns []int) string {
 }
 
 func implement(o observed, limits config.Limits, fix *fixInput, reason string) action {
-	if n := o.ledger.currentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts) {
-		last := o.ledger.lastAuthor(o.authorRole())
-		reason = fmt.Sprintf("%d %s attempts; the last ended %s", n, o.authorRole(), last.Outcome)
+	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) {
+		reason = fmt.Sprintf("%d %s attempts", n, o.authorRole())
+		if last := lastAuthorIn(o.ledger.sinceRelease(), o.authorRole()); last != nil {
+			reason += "; the last ended " + last.Outcome
+		}
 		return escalation(causeBudget, reason, reason)
 	}
 	return action{kind: actImplement, reason: reason, fix: fix}

@@ -88,6 +88,11 @@ type Self struct {
 	// Paths hold kindling. While MaintainerMerges is set, Load always includes
 	// "kindling/".
 	Paths []string `toml:"paths"`
+	// Sources names what the binary is built from. An empty list disables
+	// the rebuild rule.
+	Sources []string `toml:"sources"`
+	// Rebuild holds the steps printed for the maintainer.
+	Rebuild []string `toml:"rebuild"`
 }
 
 const selfPath = "kindling/"
@@ -107,13 +112,13 @@ type Limits struct {
 	Reloads         int      `toml:"reloads"`
 	HandoverTimeout Duration `toml:"handover_timeout"`
 	Rounds          int      `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts        int      `toml:"attempts"` // implementer or planner attempts per issue before it is stuck
+	Attempts        int      `toml:"attempts"` // base author or planner allowance between releases
 	// ReviewRounds is how many reviews may ask for changes before the issue
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
-	// Triages is how many times a blocked issue is triaged before it is
-	// stuck; zero hands every blocked issue to the maintainer.
+	// Triages limits ordinary triage decisions between releases. Zero lets
+	// triage write only a statement for the maintainer.
 	Triages int `toml:"triages"`
 	// FiledDrafts is the most drafts one filing may hold.
 	FiledDrafts int `toml:"filed_drafts"`
@@ -290,6 +295,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		return fmt.Errorf("self.paths has no effect when self.maintainer_merges is false")
 	}
 	if err := checkPaths("self.paths", c.Self.Paths); err != nil {
+		return err
+	}
+	if err := checkPaths("self.sources", c.Self.Sources); err != nil {
 		return err
 	}
 	if err := checkPaths("risk.paths", c.Risk.Paths); err != nil {

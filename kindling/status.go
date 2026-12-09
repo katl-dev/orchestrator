@@ -13,6 +13,9 @@ import (
 // printStatus shows running jobs, started issues and dependency stalls.
 // Verbose mode adds every issue kindling tracks.
 func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
+	if st.Behind != "" {
+		_, _ = fmt.Fprintln(out, st.Behind)
+	}
 	_, _ = fmt.Fprintf(out, "%s: %d of %d slots in use\n", st.Repo, st.SlotsUsed, st.Slots)
 	if st.Draining {
 		_, _ = fmt.Fprintln(out, "draining: running jobs finish, then kindling exits")

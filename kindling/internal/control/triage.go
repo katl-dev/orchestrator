@@ -30,14 +30,22 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err != nil {
 		return err
 	}
-	brief, err := s.triageBrief(ctx, o, act.reason, !act.followClosure)
+	brief, err := s.triageBrief(ctx, o, act.reason, !act.followClosure, act.final)
 	if err != nil {
 		return err
 	}
-	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: env.ID, Started: started}
+	rec := Attempt{Role: config.RoleTriager, Profile: profile, EnvID: env.ID, Started: started, Final: act.final}
+	if act.final {
+		// Keep the reason the triager saw, including any refusal or closure
+		// assessment, so a failed final triage can report it after restart.
+		rec.TriageTarget = &triageTarget{Stop: act.reason}
+	}
 	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
-		return err
+		if !act.final || ctx.Err() != nil {
+			return err
+		}
+		run.outcome, run.detail = outcomeFailed, err.Error()
 	}
 
 	rec.Outcome, rec.Detail = run.outcome, run.detail
@@ -47,9 +55,10 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
 			rec.Outcome, rec.Detail, rec.Triage = outcomeTriaged, t.Action+": "+t.Reason, &t
-			if t.Action == triageClose && act.followClosure {
+			switch {
+			case !act.final && t.Action == triageClose && act.followClosure:
 				rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, "closure is unavailable after the designer found that the issue stands", nil
-			} else if t.replans() || t.Action == triageClose {
+			case !act.final && (t.replans() || t.Action == triageClose):
 				rec.TriageTarget = &triageTarget{}
 				if t.Action == triageClose {
 					rec.TriageTarget.SourceScope = closureScope(o.issue)
@@ -67,7 +76,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	return s.appendAttempt(ctx, n, rec)
 }
 
-func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, allowClosure bool) (string, error) {
+func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, allowClosure, final bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -85,38 +94,47 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
 		fmt.Fprintf(&b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
 	}
+	writeHandovers(&b, o.ledger, o.authorRole())
 	if report := s.lastCheckReport(o); report != "" {
 		fmt.Fprintf(&b, "\n## Last check report\n\n%s\n", neutralise(report))
-	}
-	writeHandovers(&b, o.ledger, o.authorRole())
-	if allowClosure {
-		b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
-	} else {
-		b.WriteString("\nThe designer found that the issue still stands. Choose an ordinary triage action. close_issue is unavailable.\n")
-	}
-	if o.readablePlan() {
-		writePlan(&b, o.plan)
 	}
 	if o.latestReview != nil {
 		b.WriteString("\n## Latest review\n\n")
 		writeReview(&b, o.latestReview)
 	}
+	if o.readablePlan() {
+		writePlan(&b, o.plan)
+	}
+	b.WriteString("\n## History\n\n")
+	for _, a := range o.ledger.sinceRelease() {
+		fmt.Fprintf(&b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
+			a.Role, a.Profile, a.Outcome, oneLine(neutralise(a.Detail), 160))
+	}
 	if o.pr != nil && o.pr.State == "open" {
 		fmt.Fprintf(&b, "\nOpen pull request #%d at %s.\n", o.pr.Number, o.pr.Head.SHA)
-		if o.authorRole() == config.RoleImplementer {
+		if !final && o.authorRole() == config.RoleImplementer {
 			b.WriteString("For a replan, choose keep or close.\n")
 		}
 	} else {
 		b.WriteString("\nThere is no open pull request. Leave pr_disposition empty.\n")
 	}
-	if o.authorRole() == config.RoleImplementer {
-		b.WriteString("\nYou may choose redo or split.")
-		if o.readablePlan() {
-			b.WriteString(" You may also choose change to revise the plan above.")
-		}
-		b.WriteString("\n")
+	b.WriteString("\n## Allowed actions\n\n")
+	if final {
+		b.WriteString("Triage is spent for this issue, or kindling filed it. Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
 	} else {
-		b.WriteString("\nChoose from retry, existing, task, design and maintainer.\n")
+		b.WriteString("Choose from retry, existing, task, design and maintainer.\n")
+		if o.authorRole() == config.RoleImplementer {
+			b.WriteString("\nYou may choose redo or split.")
+			if o.readablePlan() {
+				b.WriteString(" You may also choose change to revise the plan above.")
+			}
+			b.WriteString("\n")
+		}
+		if allowClosure {
+			b.WriteString("\nCheck whether the issue still holds against linked work, the tracker and the default branch before deciding what unblocks it. If it should close, choose close_issue with reason and evidence.\n")
+		} else {
+			b.WriteString("\nThe designer found that the issue still stands. close_issue is unavailable.\n")
+		}
 	}
 	b.WriteString("\n## Other open issues\n\n")
 	for _, i := range open {
@@ -133,15 +151,21 @@ func (o observed) readablePlan() bool {
 
 // unblock carries out the ledger's latest triage. Each write looks for its
 // earlier effect first. The terminal ledger entry records completion after
-// the requested changes are visible, and a refusal goes to Action needed.
+// the requested changes are visible. A refusal sends the issue back to triage.
 func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	n, last := o.issue.Number, o.ledger.last()
 	t := *last.Triage
 	refuse := func(problem string) error {
-		if err := s.handOver(ctx, o, fixedStatement(causeTriage, strings.TrimSpace(t.Reason+"\n\n"+problem))); err != nil {
+		// Once the refusal is recorded, the next pass retries cleanup and
+		// triages again instead of carrying out the same decision.
+		if err := s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
 			return err
 		}
-		return s.clearSplitMarker(ctx, n, o.issue.Body)
+		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+			return err
+		}
+		s.queue.add(n)
+		return nil
 	}
 
 	if t.replans() {
@@ -158,18 +182,23 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	switch t.Action {
 	case triageRetry, triageChange, triageRedo:
 	case triageExisting:
-		b, problem, err := s.existingBlocker(ctx, n, t.Issue)
+		if t.Issue == n || t.Issue <= 0 {
+			return refuse(fmt.Sprintf("Triage named issue %d as the blocker, which cannot block this one.", t.Issue))
+		}
+		b, problem, err := s.openIssueByNumber(ctx, t.Issue)
 		if err != nil {
 			return err
 		}
 		if problem != "" {
 			return refuse(problem)
 		}
-		// A repeat finds the link GitHub already records.
-		if !slices.Contains(o.blockedBy, b.Number) {
-			if err := s.gh.AddBlockedBy(ctx, n, b.ID); err != nil {
-				return err
-			}
+		err = s.addLink(ctx, link{waiting: o.issue, blocker: b}, nil)
+		var rejected refusal
+		if errors.As(err, &rejected) {
+			return refuse(rejected.Error())
+		}
+		if err != nil {
+			return err
 		}
 		blocker = &b
 	case triageTask, triageDesign, triageSplit:
@@ -263,6 +292,8 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		if blocker != nil {
 			completed.Replan.Blocker = blocker.Number
 		}
+	} else if blocker != nil {
+		completed.Blocker = blocker.Number
 	}
 	if err := s.appendAttempt(ctx, n, completed); err != nil {
 		return err
@@ -466,29 +497,6 @@ func (s *Kindling) disposeTriagePR(ctx context.Context, n int, a *Attempt, expla
 		err = fmt.Errorf("branch %s is not yet absent", branch)
 	}
 	return err
-}
-
-// existingBlocker returns the open issue triage named, or why it cannot block
-// issue n.
-func (s *Kindling) existingBlocker(ctx context.Context, n, blocker int) (github.Issue, string, error) {
-	if blocker == n || blocker <= 0 {
-		return github.Issue{}, fmt.Sprintf("Triage named issue %d as the blocker, which cannot block this one.", blocker), nil
-	}
-	i, err := s.gh.Issue(ctx, blocker)
-	if err != nil {
-		return i, "", err
-	}
-	if i.State != "open" || i.PullRequest != nil {
-		return i, fmt.Sprintf("Triage named #%d as the blocker, which is not an open issue.", blocker), nil
-	}
-	back, err := s.openBlockers(ctx, blocker)
-	if err != nil {
-		return i, "", err
-	}
-	if slices.ContainsFunc(back, func(b github.Issue) bool { return b.Number == n }) {
-		return i, fmt.Sprintf("Triage named #%d as the blocker, which this issue already blocks.", blocker), nil
-	}
-	return i, "", nil
 }
 
 func areaLabels(i github.Issue) []string {

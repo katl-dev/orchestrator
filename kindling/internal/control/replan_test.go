@@ -173,11 +173,11 @@ func TestTriageFilesTaskWithDependency(t *testing.T) {
 
 			st, filed := f.state(), f.created()
 			if state == "closed" {
-				if !st.Issue.HasLabel(labelActionNeeded) || len(filed) != 0 {
-					t.Fatalf("closed blocker should put the source on hold without filing work: writes %v", st.Writes)
+				if st.Issue.HasLabel(labelActionNeeded) || len(filed) != 0 {
+					t.Fatalf("closed blocker should be refused without a label or filed work: writes %v", st.Writes)
 				}
-				if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "#30 is not an open issue") {
-					t.Errorf("missing refusal for the closed blocker: %q", statements)
+				if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "#30 is not an open issue") {
+					t.Errorf("next = %s (%s), want triage again with the refusal", next.kind, next.reason)
 				}
 				return
 			}
@@ -411,7 +411,7 @@ func TestReplanRefusesInvalidOrChangedPullRequest(t *testing.T) {
 			}
 			f.replanStep(actUnblock)
 			st := f.state()
-			if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.Body != "Original scope" ||
+			if st.Issue.HasLabel(labelActionNeeded) || f.next().kind != actTriage || st.Issue.Body != "Original scope" ||
 				st.PR.State != "open" || f.writes("PATCH pulls/70") != 0 || !branchPushed(f) {
 				t.Errorf("invalid decision did not leave the work intact: issue %+v, PR %+v, writes %v", st.Issue, st.PR, st.Writes)
 			}
@@ -458,12 +458,12 @@ func TestReplanChecksGitHubBodyLimit(t *testing.T) {
 				}
 				return
 			}
-			if len(h.specs) != 1 || !st.Issue.HasLabel(labelActionNeeded) ||
+			if len(h.specs) != 1 || st.Issue.HasLabel(labelActionNeeded) ||
 				st.Issue.Body != "Original scope" || st.PR.State != "open" {
-				t.Fatalf("oversize decision did not leave a hold and preserve the original work: %s", f.outcomes())
+				t.Fatalf("oversize decision did not preserve the original work: %s", f.outcomes())
 			}
-			if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "exceeds GitHub's body limit") {
-				t.Errorf("missing reason for refusing the decision: %q", f.statements())
+			if next := f.next(); next.kind != actTriage || !strings.Contains(next.reason, "exceeds GitHub's body limit") {
+				t.Errorf("next = %s, %q, want triage with the refusal", next.kind, next.reason)
 			}
 		})
 	}
@@ -495,7 +495,7 @@ func TestReplanRejectsMissingScopeBeforeWrites(t *testing.T) {
 			f.replanStep(actUnblock)
 
 			st := f.state()
-			if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.Body != original ||
+			if st.Issue.HasLabel(labelActionNeeded) || f.next().kind != actTriage || st.Issue.Body != original ||
 				st.PR.State != "open" || !branchPushed(f) ||
 				f.writes("PATCH issues/7") != 0 || f.writes("POST issues") != 0 || f.writes("PATCH pulls/70") != 0 {
 				t.Errorf("invalid scope changed the source, filed work or applied the disposition: %v", st.Writes)
@@ -599,6 +599,7 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
+		marshal(t, Triage{Action: triageMaintainer, Reason: "The requirement is still missing."}),
 	})
 	f.s.config().Limits.Attempts = 1
 	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "spent the base attempt", Need: &Need{Kind: needPrerequisite, Summary: "spent the base attempt", What: "spent the base attempt"}, Cost: 3})
@@ -608,9 +609,10 @@ func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
 		f.replanStep(actPlan)
 		f.replanStep(actImplement)
 	}
+	f.replanStep(actTriage)
 	f.replanStep(actEscalate)
 	f.replanStep(actNone)
-	if !f.state().Issue.HasLabel(labelActionNeeded) || len(h.specs) != 6 {
+	if !f.state().Issue.HasLabel(labelActionNeeded) || len(h.specs) != 7 {
 		t.Fatalf("repeated triage did not reach Action needed: %s, %d model calls", f.outcomes(), len(h.specs))
 	}
 	if spend := (Ledger{Attempts: f.ledger()}).totalSpend(); spend < 3 {
@@ -670,10 +672,10 @@ func TestReplanCompletionCreditsOnceAcrossReplay(t *testing.T) {
 		{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{TriageStarted: key, Blocker: 100}},
 		{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{TriageStarted: key, Blocker: 100}},
 	}}
-	if got := l.attemptAllowance(config.RoleImplementer, 1); got != 3 {
+	if got := l.attemptAllowance(config.RoleImplementer, 1, nil); got != 3 {
 		t.Errorf("author allowance = %d, want 3 after replay of one split", got)
 	}
-	if got := l.attemptAllowance(config.RolePlanner, 1); got != 2 {
+	if got := l.attemptAllowance(config.RolePlanner, 1, nil); got != 2 {
 		t.Errorf("planner allowance = %d, want 2 after replay of one split", got)
 	}
 }

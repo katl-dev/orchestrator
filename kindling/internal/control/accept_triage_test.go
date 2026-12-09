@@ -1,12 +1,196 @@
 package control
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// Reject skipping final triage, carrying out one of its ordinary decisions,
+// and replacing a maintainer's statement with generic advice.
+func TestFinalTriageRaisesOneStatement(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, category, cause, script string
+		spawned                               bool
+	}{
+		{name: "spawned issue returning retry", action: triageRetry, cause: causeBudget, spawned: true},
+		{name: "spent triage requesting closure", action: triageClose, cause: causeBudget},
+		{name: "failed final triage", script: "exit 1", cause: causeBudget, spawned: true},
+		{name: "maintainer statement", action: triageMaintainer, category: categoryInstallation, cause: causeTriage},
+		{name: "unrecognised category", action: triageMaintainer, category: "security", cause: causeTriage, spawned: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := Triage{
+				Action: tc.action, Reason: "The lease format needs a decision.",
+				Summary: "Choose the lease format", Why: "The choice changes a public contract.",
+				Do: "Record the format in the issue body.", Category: tc.category,
+			}
+			f, h := replanFixture(t, []string{marshal(t, decision)}, tc.script)
+			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
+			f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeNoProgress})
+			if tc.spawned {
+				marker, err := encodeMarker(kindOrigin, origin{For: 9, Key: "lease-format"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.edit(func(st *ghState) { st.Issue.Body += "\n\n" + marker })
+			} else {
+				f.seed(func(d *issueDocument) {
+					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged},
+						Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: "the named blocker closed"})
+				})
+			}
+
+			f.replanStep(actTriage)
+			f.replanStep(actEscalate)
+			f.replanStep(actNone)
+			l := f.document().Ledger
+			if len(h.specs) != 1 || l.spentAttempts(config.RoleImplementer) != 1 ||
+				len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
+				t.Fatalf("calls %d, ledger %q, statements %q, labels %q", len(h.specs), f.outcomes(), f.statements(), f.labels())
+			}
+			briefHas(t, h.specs[0].Brief, []string{"Only `maintainer` may be returned"}, []string{"retry", "close_issue"})
+			st := l.last().Statement
+			if st == nil || st.Cause != tc.cause {
+				t.Fatalf("statement = %+v, want cause %q", st, tc.cause)
+			}
+			if tc.action == triageMaintainer {
+				wantCategory := tc.category
+				if wantCategory == "security" {
+					wantCategory = ""
+				}
+				if st.Summary != decision.Summary || st.Why != decision.Why || st.Do != decision.Do ||
+					st.Blocks != decision.Reason || st.Category != wantCategory {
+					t.Errorf("statement = %+v, want the triager's fields and category %q", st, wantCategory)
+				}
+			} else {
+				want := "The final triage returned " + tc.action
+				if tc.script != "" {
+					want = "The final triage did not finish"
+				}
+				briefHas(t, f.statements()[0], []string{"1 implementer attempts", want}, nil)
+			}
+			if slices.ContainsFunc(l.Attempts, func(a Attempt) bool { return a.Outcome == outcomeDeferred }) {
+				t.Errorf("a final triage granted another attempt: %s", f.outcomes())
+			}
+		})
+	}
+}
+
+// Triage needs the check failure and the post-release ledger in chronological
+// order. The earlier allowance must not reappear as history.
+func TestTriageBriefOrdersEvidence(t *testing.T) {
+	f, h := replanFixture(t, []string{marshal(t, Triage{Action: triageMaintainer})})
+	start := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
+	// The history limit must leave a valid line when trimming Unicode text.
+	padding := strings.Repeat("x", 159-len("lease is missing its expiry "))
+	f.seedReplan(outcomeDesign, Attempt{
+		Role: config.RoleImplementer, Outcome: outcomeStopped,
+		Started: start, Profile: "two/c/low", Detail: "lease is missing\nits expiry " + padding + "é!",
+		Need: &Need{Kind: needPrerequisite, Summary: "Expiry support is missing.", What: "The lease has no expiry."},
+	})
+	const plannerProfile = "two/d/low"
+	f.seed(func(d *issueDocument) {
+		for i := range d.Ledger.Attempts {
+			if d.Ledger.Attempts[i].Role == config.RolePlanner {
+				d.Ledger.Attempts[i].Profile = plannerProfile
+			}
+		}
+		d.Ledger.Attempts = append([]Attempt{
+			{Role: config.RoleImplementer, Outcome: outcomeChecksFailed, Detail: "obsolete diagnostic"},
+			{Role: roleKindling, Outcome: outcomeReleased},
+		}, d.Ledger.Attempts...)
+	})
+	f.add(github.Issue{Number: 9, Title: "Lease expiry follow-up"})
+	dir := f.s.ws.issueDir(7)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, lastCheckName), []byte("Check failed: lease expiry is absent.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.replanStep(actTriage)
+	brief := h.specs[0].Brief
+	previous := -1
+	for _, section := range []string{
+		"# Issue #7", "## Why it stopped", "## Last check report\n\nCheck failed: lease expiry is absent.",
+		"## Latest review", priorPlanText, "## History", "planner `" + plannerProfile + "` planned:",
+		"- 2026-12-08 10:30 UTC implementer `two/c/low` stopped: lease is missing its expiry " + padding + "…\n",
+		"Open pull request #70", "## Allowed actions", "## Other open issues\n\n- #9: Lease expiry follow-up",
+	} {
+		index := strings.Index(brief, section)
+		if index <= previous {
+			t.Fatalf("missing or misplaced %q in brief:\n%s", section, brief)
+		}
+		previous = index
+	}
+	briefHas(t, brief, nil, []string{"obsolete diagnostic"})
+}
+
+// The next author receives the triager's reason and guidance before the plan.
+// Once the author has acted, the guidance no longer applies to a later run.
+func TestRetryGuidanceReachesNextAuthor(t *testing.T) {
+	decision := Triage{Action: triageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
+	f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
+	f.seedReplan("", Attempt{
+		Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "Expiry support is missing.",
+		Need: &Need{Kind: needPrerequisite, Summary: "Expiry support is missing."},
+	})
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actImplement)
+	brief := h.specs[1].Brief
+	guidance := "## Triage guidance\n\n" + decision.Reason + "\n\n" + decision.Guidance
+	if i, j := strings.Index(brief, guidance), strings.Index(brief, priorPlanText); i < 0 || j <= i {
+		t.Fatalf("guidance must precede the plan:\n%s", brief)
+	}
+	ctx := context.Background()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := f.s.implementBrief(ctx, o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, later, nil, []string{"## Triage guidance"})
+}
+
+// A resolver that gives up must leave the deferral guidance for the author.
+func TestRetryGuidanceReachesAuthorResolvingConflict(t *testing.T) {
+	decision := Triage{Action: triageRetry, Reason: "Expiry is now supported.", Guidance: "Use the existing expiry field."}
+	f, h := replanFixture(t, []string{marshal(t, decision), `{"status":"stopped","need":{"kind":"design","summary":"Choose how to combine the changes","what":"Both sides changed the lease format.","why":"The formats cannot both apply."}}`, replanDelivery},
+		"", "", "printf 'merged lease\n' > old-pr.txt")
+	f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.seedReplan(outcomeApprove, Attempt{
+		Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "Expiry support is missing.",
+		Need: &Need{Kind: needPrerequisite, Summary: "Expiry support is missing."},
+	})
+	f.repo.commit("main", map[string]string{"old-pr.txt": "default branch\n"}, "change the same file")
+	f.edit(func(st *ghState) {
+		st.PR.Mergeable = new(bool)
+		st.PR.MergeableState = "dirty"
+	})
+
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actRebase)
+	if next := f.next(); next.kind != actRebase || !next.escalated {
+		t.Fatalf("resolver did not hand the conflict to the author: %+v", next)
+	}
+	f.replanStep(actRebase)
+	if len(h.specs) < 3 {
+		t.Fatalf("author did not receive a brief: %s", f.outcomes())
+	}
+	briefHas(t, h.specs[2].Brief, []string{"/launch/pr.patch", "## Triage guidance", decision.Reason, decision.Guidance}, nil)
+}
 
 // TestAcceptTriageRevisesTheWork accepts #134.
 //

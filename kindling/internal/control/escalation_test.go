@@ -1083,12 +1083,52 @@ func TestHandAppliedHold(t *testing.T) {
 	}
 }
 
-func TestRefusedDecisionIsHandedOver(t *testing.T) {
-	f := newFixture(t)
-	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: 7, Reason: "blocked on itself"}})
-	f.must()
-	if len(f.statements()) != 1 || !strings.Contains(f.statements()[0], "cannot block this one") || !slices.Equal(f.labels(), []string{labelActionNeeded}) {
-		t.Errorf("labels %q, statements %q", f.labels(), f.statements())
+func TestRefusedDecisionReturnsToTriage(t *testing.T) {
+	// A missing issue must not cause repeated lookups, and a transitive cycle
+	// must be refused before writing the link.
+	for _, tc := range []struct {
+		name, problem string
+		limit         int
+	}{
+		{"closed", "#9 is not an open issue", 2},
+		{"closed with triage spent", "#9 is not an open issue", 1},
+		{"missing", "#9 does not exist", 2},
+		{"transitive cycle", "it would close a cycle", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t)
+			f.s.config().Limits.Triages = tc.limit
+			switch tc.name {
+			case "closed", "closed with triage spent":
+				f.add(github.Issue{Number: 9, State: "closed"})
+			case "transitive cycle":
+				f.add(github.Issue{Number: 8})
+				f.add(github.Issue{Number: 9})
+				f.edit(func(st *ghState) { st.Edges = map[int][]int{9: {8}, 8: {7}} })
+			}
+			f.record(
+				Attempt{
+					Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "cannot finish linking leases",
+					Need: &Need{Kind: needPrerequisite, Summary: "cannot finish linking leases"},
+				},
+				Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: 9, Reason: "another issue settles it"}},
+			)
+			f.must()
+
+			if f.outcomes() != "stopped triaged refused" || len(f.statements()) != 0 || len(f.labels()) != 0 || len(f.state().Edges[7]) != 0 {
+				t.Fatalf("ledger %q, labels %q, statements %q, edges %v", f.outcomes(), f.labels(), f.statements(), f.state().Edges)
+			}
+			next := f.next()
+			if next.kind != actTriage || next.final != (tc.limit == 1) ||
+				!strings.Contains(next.reason, "cannot finish linking leases") ||
+				!strings.Contains(next.reason, "Kindling could not carry out the previous decision (existing):") ||
+				!strings.Contains(next.reason, tc.problem) {
+				t.Errorf("next = %+v, want triage with the refusal, final = %v", next, tc.limit == 1)
+			}
+			if f.s.queue.len() != 1 {
+				t.Error("refusal did not queue the issue for triage")
+			}
+		})
 	}
 }
 

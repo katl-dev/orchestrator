@@ -40,6 +40,9 @@ func TestExampleLoads(t *testing.T) {
 			}
 		}
 	}
+	if len(c.Self.Sources) == 0 || len(c.Self.Rebuild) == 0 {
+		t.Errorf("example lacks rebuild settings: %+v", c.Self)
+	}
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
@@ -218,6 +221,7 @@ func TestValidateSettings(t *testing.T) {
 			"",
 		},
 		{"risk path excludes files", "[risk]\npaths = []", "[risk]\npaths = [\":(exclude)x\"]", "risk.paths"},
+		{"source path excludes files", `sources = ["kindling/",`, `sources = [":(exclude)x",`, "self.sources"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
 			"blank family", "id = \"gpt-6.2-astra\"\nfamily = \"openai\"", "id = \"gpt-6.2-astra\"\nfamily = \" \"",

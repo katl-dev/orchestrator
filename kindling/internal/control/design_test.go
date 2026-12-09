@@ -41,8 +41,8 @@ func TestDesignerAttemptsAreLimited(t *testing.T) {
 			a := Attempt{Role: role, Outcome: outcomeChecksFailed}
 			o := observed{author: config.RoleDesigner, issue: openIssue(), ledger: Ledger{Attempts: []Attempt{a, a, a}}}
 			act := derive(o, limits)
-			if act.kind != actEscalate || !strings.Contains(act.reason, "3 designer attempts") {
-				t.Errorf("after 3 attempts: %v %q, want escalation naming designer attempts", act.kind, act.reason)
+			if act.kind != actTriage || !act.final || !strings.Contains(act.reason, "3 designer attempts") {
+				t.Errorf("after 3 attempts: %v %q, want final triage naming designer attempts", act.kind, act.reason)
 			}
 			o.ledger.Attempts = o.ledger.Attempts[:2]
 			if act := derive(o, limits); act.kind != actImplement {
@@ -156,19 +156,18 @@ func TestDesignCIFailureGoesToTheFixer(t *testing.T) {
 		t.Errorf("CI failing on the fixer's head: %v, want another fixer attempt", act.kind)
 	}
 
-	// A fixer that left the head failing the checks ends in Action needed,
-	// never the designer.
+	// A fixer that left the head failing the checks sends it to final triage.
 	o = designPR(ciFailure, designed(outcomeDone, "h1"), fixed(outcomeChecksFailed, "h1", ""))
-	if act := derive(o, testLimits); act.kind != actEscalate {
-		t.Errorf("after the fixer failed: %v, want escalation", act.kind)
+	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
+		t.Errorf("after the fixer failed: %v, want final triage", act.kind)
 	}
 
 	// The loop is bounded by the attempt limit.
 	o = designPR(ciFailure, designed(outcomeDone, "h1"),
 		fixed(outcomeDone, "h1", "h2"), fixed(outcomeDone, "h2", "h3"), fixed(outcomeDone, "h3", "h4"))
 	o.pr = openPR("h4", false)
-	if act := derive(o, testLimits); act.kind != actEscalate {
-		t.Errorf("after %d fixer attempts: %v, want escalation", testLimits.Attempts, act.kind)
+	if act := derive(o, testLimits); act.kind != actTriage || !act.final {
+		t.Errorf("after %d fixer attempts: %v, want final triage", testLimits.Attempts, act.kind)
 	}
 
 	// The maintainer's request for changes still goes to the designer.

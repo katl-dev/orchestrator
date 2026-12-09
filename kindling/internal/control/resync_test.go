@@ -1,15 +1,137 @@
 package control
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+func (s *Kindling) setBuildCommit(commit string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.built = commit
+}
+
+// A source change warns once for each default-branch head. A build without
+// revision information can never report that it is behind.
+func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	var logs bytes.Buffer
+	f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	f.s.config().Self.Sources = []string{"kindling/"}
+	f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
+	built := f.repo.run(f.repo.origin, "rev-parse", "main")
+	first := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+	ctx := context.Background()
+	const warning = "holds changes under self.sources"
+
+	f.s.resync(ctx)
+	if logs.Len() != 0 || f.s.snapshot().Behind != "" {
+		t.Fatalf("a build without a revision reported a rebuild: %s", &logs)
+	}
+
+	f.s.setBuildCommit(built)
+	f.s.resync(ctx)
+	f.s.resync(ctx)
+	if got := strings.Count(logs.String(), warning); got != 1 {
+		t.Errorf("warnings at the first head = %d, want 1, logs %s", got, &logs)
+	}
+	want := "default branch " + shortSHA(first) + " holds changes under self.sources that this build (" + shortSHA(built) + ") lacks; to run them:\n    build kindling\n    restart kindling"
+	if got := f.s.snapshot().Behind; got != want {
+		t.Errorf("behind = %q, want %q", got, want)
+	}
+
+	second := f.repo.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
+	f.s.resync(ctx)
+	if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, shortSHA(second)) {
+		t.Errorf("new head was not reported once: %s", &logs)
+	}
+
+	f.s.setBuildCommit(second)
+	f.s.resync(ctx)
+	if got := f.s.snapshot().Behind; got != "" || strings.Count(logs.String(), warning) != 2 {
+		t.Errorf("up-to-date build reported behind = %q, logs %s", got, &logs)
+	}
+}
+
+// A hold requires a source change introduced by the blocker's merge. A
+// release alone must never spend another attempt against the same build.
+func TestClosedBlockerRebuildHold(t *testing.T) {
+	for _, tc := range []struct {
+		name, path           string
+		noRevision, disabled bool
+		wantHold             bool
+	}{
+		{"docs merge", "docs/x.md", false, false, false},
+		{"source merge", "kindling/x.go", false, false, true},
+		{"source merge without a build revision", "kindling/x.go", true, false, false},
+		{"source merge with the rule disabled", "kindling/x.go", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := Triage{Action: triageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
+			f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
+			f.s.config().Self.Sources = []string{"kindling/"}
+			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
+			f.seedReplan("", Attempt{
+				Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "Expiry is missing.",
+				Need: &Need{Kind: needPrerequisite, Summary: "Expiry is missing."},
+			})
+			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
+			built := f.repo.run(f.repo.origin, "rev-parse", "main")
+			if !tc.noRevision {
+				f.s.setBuildCommit(built)
+			}
+
+			f.replanStep(actTriage)
+			f.replanStep(actUnblock)
+			f.replanStep(actWait)
+			prHead := f.repo.commit(branchName(9), map[string]string{tc.path: "blocker's change\n"}, "deliver blocker")
+			f.repo.commit("main", map[string]string{"kindling/unrelated.go": "package main\n"}, "update kindling independently")
+			f.repo.run(f.repo.origin, "merge", "--no-ff", "-q", "-m", "merge blocker", branchName(9))
+			merged := f.repo.run(f.repo.origin, "rev-parse", "main")
+			f.edit(func(st *ghState) {
+				st.update(9, func(i *github.Issue) { i.State = "closed" })
+				pr := openPR(prHead, false)
+				pr.Number, pr.Head.Ref, pr.State = 71, branchName(9), "closed"
+				pr.Merged, pr.MergeCommitSHA = true, merged
+				st.OtherPRs = []github.PR{*pr}
+			})
+			if tc.disabled {
+				f.s.config().Self.Sources = nil
+			}
+
+			if tc.wantHold {
+				for round := 1; round <= 2; round++ {
+					f.replanStep(actEscalate)
+					l := f.document().Ledger
+					st := l.last().Statement
+					comments := f.statements()
+					if st == nil || st.Cause != causeRebuild || !f.state().Issue.HasLabel(labelActionNeeded) ||
+						len(h.specs) != 1 || len(comments) != round ||
+						countAttempts(l.Attempts, config.RoleImplementer) != 1 || countAttempts(l.Attempts, config.RolePlanner) != 1 {
+						t.Fatalf("round %d: hold %+v, ledger %q, statements %q, model calls %d", round, st, f.outcomes(), comments, len(h.specs))
+					}
+					briefHas(t, comments[round-1], []string{merged, built, "#9", "\n    build kindling\n    restart kindling"}, nil)
+					f.removeLabel(labelActionNeeded)
+					f.replanStep(actRelease)
+				}
+				f.s.setBuildCommit(merged)
+			}
+			f.replanStep(actImplement)
+			if len(h.specs) != 2 || f.state().PR == nil || f.state().Issue.HasLabel(labelActionNeeded) {
+				t.Errorf("author did not deliver after the blocker closed: ledger %q, labels %q, model calls %d", f.outcomes(), f.labels(), len(h.specs))
+			}
+		})
+	}
+}
 
 // Reject per-waiter reports, divergent waiting reasons, and a stall that
 // persists when a selected task gets a pull request. The fake also records
