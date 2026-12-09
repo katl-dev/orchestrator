@@ -30,6 +30,7 @@ Install Kindling from the flake's `kindling` package, which supplies its pinned 
 
 ## Product boundaries
 
+- When drafting or reviewing a design or issue, identify the behaviour seter must deliver. Where it depends on the deployment, state the capability seter needs and verify its behaviour at that boundary. The operator owns the choice, configuration and validation of deployment tooling. File a spike about the environment only when its answer changes a decision seter owns. If an existing requirement assigns an operator decision to seter, raise the scope decision with the maintainer.
 - The orchestrator drives harnesses such as Claude Code and Codex. It never implements its own tool loop and never calls a model API from the control plane.
 - Only the agent layer (`docs/design/agent-layer.md`) may know a harness's command line, files, output format or hooks. Controllers, scheduling, budgets and briefs are written against roles and profiles (`harness/model/effort`). A harness name in any other package is a defect.
 - A capability one harness lacks gets a defined fallback in the agent layer or runner, never a branch in a controller.

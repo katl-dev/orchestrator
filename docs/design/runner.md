@@ -410,9 +410,8 @@ Every process the runner starts for a work item runs under `bwrap` in its own us
 
 The Agent and Fetch profiles each get a network namespace of their own, connected to the host by user-mode networking: `pasta`, from the runner's own closure, the same tool rootless Podman uses, started inside the attempt's unit. pasta relays the namespace's connections through ordinary sockets on the host. It is started with no port forwarded in either direction and without mapping the host's loopback to the namespace's gateway address. Hence:
 
-- An attempt reaches what the host can reach, which is what principle 10 asks for.
+- An attempt has outbound access through the deployment network, as principle 10 requires.
 - It does not share the host's loopback or its abstract Unix sockets, which belong to a network namespace. A service that listens on the host's `127.0.0.1`, such as a port-forward to the cluster, a VM's forwarded SSH port or a desktop's X server, is out of its reach.
-- Every connection it makes leaves the host from a socket in the attempt's own cgroup, which is what lets an operator's rule reach it ([Restricting an attempt's network](#restricting-an-attempts-network)).
 - Its name lookups go to the first resolver of the host's `/etc/resolv.conf` through pasta's DNS forward, and the sandbox's generated `/etc/resolv.conf` names the forwarded address.
 
 The Check profile's namespace has loopback alone. The Host profile's is the journey's ([Devices and the Host profile](#devices-and-the-host-profile)).
@@ -450,23 +449,11 @@ Every unit the runner starts sits in a slice whose name is fixed, under one pare
 | `seter-check-<id>.service` | `seter-check.slice` | Loopback only |
 | `seter-vm-<id>.service` | `seter-vm.slice` | The journey's own |
 
-In the cgroup tree the parent is `user.slice/user-<uid>.slice/user@<uid>.service/seter.slice`. The runner starts the five slices when it starts and never stops them, so their cgroups last as long as the user manager, which lingering keeps running across logouts. Commands run as units, as attempts do, so that a rule on a slice reaches them and their resource limits apply. On start the runner adopts `seter-attempt-*` units, as Supervision above says, stops every `seter-fetch-*` and `seter-check-*` unit it finds and runs that command again, which the contract makes safe ([target-repository.md](target-repository.md#how-a-command-runs)), and keeps `seter-vm-*` units whose identifier is live.
+Commands run as units so their resource limits apply. On start the runner adopts `seter-attempt-*` units, as Supervision above says, stops every `seter-fetch-*` and `seter-check-*` unit it finds and runs that command again, which the contract makes safe ([target-repository.md](target-repository.md#how-a-command-runs)), and keeps `seter-vm-*` units whose identifier is live.
 
-### Restricting an attempt's network
+### Deployment network policy
 
-**Proposed.** Limiting where an attempt can connect is the operator's job, done with the machine's own tooling. The orchestrator builds no proxy and filters no traffic. The runner provides three things for the operator's rule: the slices above, so a rule names attempts without naming the runner; the guarantee that an attempt's traffic leaves from sockets in its own unit's cgroup; and, in its status, the network destinations each adapter declares its harness needs (`Launch.Needs`, [agent-layer.md](agent-layer.md#interface)), which a restricting rule must still allow. A rule that blocks a harness's provider makes its attempts fail, which the runner reports as it reports any attempt that cannot reach its model.
-
-Which tools reach an attempt of a runner that runs, as this design runs it, in the runner user's systemd manager:
-
-| Mechanism | Reaches the attempts |
-| --- | --- |
-| `IPAddressDeny=`, `IPAddressAllow=`, `RestrictNetworkInterfaces=` or `SocketBindDeny=` on the runner's units or slices | No. They attach BPF programs to the cgroup, which an unprivileged user manager cannot do, and it logs that and runs the unit unrestricted. Setting them on `seter.slice` does nothing. |
-| The same settings in a drop-in for the system unit `user@<uid>.service` | Yes, and they reach the runner as well, since it is under the same unit. |
-| An nftables rule, loaded by root, matching `socket cgroupv2 level 4 "user.slice/user-<uid>.slice/user@<uid>.service/seter.slice"` in the output and forward hooks | Yes. pasta's sockets are in the attempt's unit, so the match sees each connection an attempt makes and none the runner makes. nftables resolves the path to a cgroup when it loads the rule, so the rule loads after the user manager has started and the runner has started its slices, and reloads when the user manager restarts; a rule loaded earlier fails to load. |
-| A VM or a separate machine for the runner, with the operator's firewall at its edge | Yes, but it cannot tell the runner's traffic from an attempt's, so it must allow the control plane, GitHub and the harnesses' providers to both. |
-| A network namespace that root creates and the attempts join | Not available: an unprivileged runner cannot enter a namespace that root's user namespace owns. |
-
-**DNS.** An attempt's lookups go wherever the host's resolver is. When `/etc/resolv.conf` names a LAN address, such as a router, a rule that denies the LAN ranges denies every lookup too, and attempts fail as if offline; the rule allows that address on port 53 before it denies the range. When it names a local stub such as systemd-resolved's `127.0.0.53`, the stub sends the query from its own cgroup, so a rule on `seter.slice` never sees lookups, and a name it denies by address still resolves.
+The operator chooses and enforces the deployment's network policy. The runner reports the destinations each harness needs from its adapter's declaration and reports an attempt that cannot reach its model. The sandbox supplies the network access and isolation described above.
 
 ### Checks run in their own sandbox
 

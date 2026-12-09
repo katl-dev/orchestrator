@@ -42,6 +42,7 @@ These hold across every design. A design that needs to break one changes this do
 9. **An attempt's environment is a function of the commit, not of the machine.** Builds and checks give the same result on every runner, so a difference between runners is a defect in the runner.
 10. **Agents are equipped to finish.** An attempt has the access it needs to complete its job, including the network. Containment protects authority and the reproducibility of checks; it doesn't limit what an agent may learn. A restriction that leaves an agent unable to finish needs a stated reason and a way through that doesn't involve the maintainer.
 11. **What is best for one task is weighed against the whole repository.** An attempt sees one task, so before its change merges, a review that asks nothing else looks for what the change does in a similar or duplicate way to something the repository already has. Leaving two things alike is a legitimate answer and an abstraction is not the default: the choice is made deliberately, from the concrete risk that the two diverge and the cost of joining them now, and it is recorded where the next change that adds another will meet it.
+12. **The operator owns the deployment environment.** seter specifies the capabilities it needs from that environment and the behaviour it guarantees. The operator chooses, configures and validates how the environment provides those capabilities.
 
 ## Shape
 

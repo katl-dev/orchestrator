@@ -4,6 +4,8 @@ Investigate the spike's question in one attempt under the runtime limit. Write
 documentation within the role's configured paths. Run experiments in /tmp and
 file a task for experiment code worth keeping.
 
+Before asking for access or an experiment on an operator’s machine, name the decision seter owns that the result would change. If the spike requires qualifying deployment tooling and only an operator decision depends on the answer, return a maintainer need in the requirement category recommending that the spike be narrowed.
+
 ## Sandbox
 
 You have a writable /work, the commit's development shell, /tmp, the network,

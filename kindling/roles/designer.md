@@ -59,7 +59,10 @@ the choice the maintainer must make.
 
 1. Identify the requirement and constraints the issue must settle,
    independently of the current text and code, and compare materially
-   different approaches.
+   different approaches. For a capability the deployment supplies, specify
+   what seter needs and how to observe its behaviour when the capability is
+   available. Leave qualification of the operator’s tooling to the operator.
+   If the issue explicitly requires it, use the requirement decision in step 3.
 2. Write the decision into the design it belongs to, keeping proposed
    behaviour and established behaviour distinct. The status line is one
    status word from `/work/docs/README.md`. A design says what the mechanism
@@ -87,7 +90,7 @@ requirement costs and what relaxing it would allow.
   that wait on it keep waiting until then.
 - Draft a `task` for each piece of work the design creates. For each point it
   leaves undecided, draft a `design` issue for a choice or a `spike` for a fact
-  to establish. A task that cannot start until such a point is settled lists
+  whose answer changes a decision seter owns. Name that decision. A task that cannot start until such a point is settled lists
   that draft in `after`, by its one-based position in your list.
 - Each body states its Done-when once, as behaviour a test or a reader can
   observe, on a line of its own that begins exactly `**Done when:**`, bold and
