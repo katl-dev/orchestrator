@@ -148,12 +148,15 @@ func TestNeutralise(t *testing.T) {
 		{"@user", "@\u200buser"},
 		{"@org/team", "@\u200borg/team"},
 		{"Fixes #1", "Fixes \u200b#1"},
+		{"Fixes GH-1", "Fixes \u200bGH-1"},
+		{"closes: gh-4", "closes: \u200bgh-4"},
 		{"resolved: owner/repo#2", "resolved: \u200bowner/repo#\u200b2"},
 		{"CLOSES https://github.com/o/r/issues/3", "CLOSES \u200bhttps://github.com/o/r/issues/3"},
 		{"fixed https://github.com/o/r/pull/5", "fixed \u200bhttps://github.com/o/r/pull/5"},
 		{"<!--", "&lt;!--"},
 		{"owner/re.po#4", "owner/re.po#\u200b4"},
 		{"See #6 and https://github.com/o/r/issues/3", "See #6 and https://github.com/o/r/issues/3"},
+		{"See GH-6", "See GH-6"},
 	} {
 		got := field.Neutralise(tc.in)
 		if got != tc.want {
@@ -193,6 +196,8 @@ func TestCommitMessageRefusals(t *testing.T) {
 	}{
 		{"mention", subject, "Thanks @org/team.", field.ErrMention},
 		{"local closing reference", "Fixes #9", "", field.ErrClosing},
+		{"GH closing reference in subject", "Fixes GH-12", "", field.ErrClosing},
+		{"GH closing reference in body", subject, "Resolves GH-12", field.ErrClosing},
 		{"URL closing reference", subject, "Closes https://github.com/o/r/pull/4", field.ErrClosing},
 		{"cross-repository reference", subject, "See owner/re.po#12.", field.ErrCrossRepo},
 		{"HTML comment opener", subject, "Some prose.\n\n<!-- marker -->", field.ErrCommentOpener},
@@ -220,6 +225,7 @@ func TestCommitMessageRefusals(t *testing.T) {
 		})
 	}
 	for _, body := range []string{
+		"Follows up GH-12.",
 		"Note: y\n\t\nSee #7 for details.\n",
 		"Note:y\n\nThe parser accepts it.\n",
 		"Some prose.\n\nRatio 3:1 holds.\n",
