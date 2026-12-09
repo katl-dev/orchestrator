@@ -51,6 +51,7 @@ Nothing else escalates, however consequential. Consequence is bounded by evidenc
 | A WorkItem at its spend cap | 2, spend | Action needed in the spend category. Removing the label releases the item, and its spend counts afresh from the release | That item |
 | Spent attempts and triages, or a mechanical cause | 2, attempts | Action needed with the triager's statement or a fixed one ([issues.md](issues.md#triage)) | That item |
 | Two releases abandoned in a row | 2, releases | Action needed on the next release's issue ([Abandoning a version](#abandoning-a-version)) | That release's cut. Work on its issues continues |
+| Opening a release issue whose create stayed unconfirmed through its lookups | 2, direction: one release issue per version | Action needed on the release lane's issue with a fixed statement ([An unconfirmed release issue](#an-unconfirmed-release-issue)) | That release, and new work in that lane. The release cut before it publishes, and the other lanes work on |
 | Access, a credential, something outside the repository, the orchestrator's installation | 3 | A `maintainer` need: Action needed | That item |
 | Waiting work that no registered runner can take | 3, installation | A notification, since no issue owns it ([human-interface.md](human-interface.md)) | That work |
 | Vouching for an issue from an account that is not trusted | 3, trust | Nothing is sent. The issue is listed as waiting ([Outside issues](#outside-issues)) | That issue |
@@ -339,19 +340,20 @@ So the orchestrator writes nothing on an outside issue and sends no notification
 
 The Release resource's phase is kept in the store, like a WorkItem's ([control-plane.md](control-plane.md#phase)), and computed from the milestone, the release issue's state and labels, the release branch, the target's status operation, and the plan and evidence the store recorded. The first rule that holds gives the phase:
 
-1. The release issue is closed as not planned, or the version is being abandoned: abandoned, to finish the moves and closings.
-2. The final is published: done, to close the issue and the milestone and to prepare advisories.
-3. The release issue carries `kindling/action-needed`: held.
-4. The release issue has no plan: planning.
-5. No release branch exists: working, cut when the cut rule holds.
-6. An admitted finding's backport has not merged: waiting for it.
-7. No candidate is published at the branch head: candidate, whose next step the target's status gives.
-8. The candidate at the head has not stood its soak: soaking.
-9. Otherwise: final.
+1. The store's checkpoint names no release issue: opening. The release takes its issue's step and no other, and the cut that opened it moves the cut release's open issues to it once its issue is named.
+2. The release issue is closed as not planned, or the version is being abandoned: abandoned, to finish the moves and closings.
+3. The final is published: done, to close the issue and the milestone and to prepare advisories.
+4. The release issue carries `kindling/action-needed`: held.
+5. The release issue has no plan: planning.
+6. No release branch exists: working, cut when the cut rule holds.
+7. An admitted finding's backport has not merged: waiting for it.
+8. No candidate is published at the branch head: candidate, whose next step the target's status gives.
+9. The candidate at the head has not stood its soak: soaking.
+10. Otherwise: final.
 
 | Write | How a repeat is detected |
 | --- | --- |
-| The release issue | The store's checkpoint names it; its marker holds the version, and after a crash or a lost response it is looked up among open and closed issues before one is opened |
+| The release issue | The store's checkpoint names it; its marker holds the version, and after a crash or a lost response it is looked up among open and closed issues before one is opened. A create whose lookups find nothing through the observation window is held, as [An unconfirmed release issue](#an-unconfirmed-release-issue) says |
 | The milestone | Found by its title |
 | Milestones on issues, moves at the cut and on abandoning | Already-set semantics |
 | The plan, as the release issue's body | Rewritten only when the rendering differs |
@@ -362,6 +364,45 @@ The Release resource's phase is kept in the store, like a WorkItem's ([control-p
 | An advisory update | It writes the fields the tooling computes, so a repeat writes the same values |
 
 An attempt for a release, the Release planner's, the Release-notes check's, and the Journey judge's on a release run, is charged to the release issue.
+
+### An unconfirmed release issue
+
+**Requirement.** One version has one release issue, which the App cannot delete once it exists, and a release whose issue cannot be confirmed does not stall without a statement the maintainer can act on from GitHub. A create whose outcome is unknown follows [Repeated GitHub writes](control-plane.md#repeated-github-writes): lookups at a capped interval through an observation window of five that find nothing, after which a request that never reached GitHub and an issue GitHub does not yet list still look the same. An issue filed for a source holds its source. The release issue has no source, so this section names where its hold appears.
+
+**Where the hold appears.** On the issue of the *release lane*: the first lane in configuration that the Release controller may claim ([control-plane.md](control-plane.md#lanes)), or the first lane when none may. When the window closes with nothing found, the Release controller makes that lane's issue Action needed ([issues.md](issues.md#action-needed)) with the fixed statement below, and records on the release issue's intent the `escalated` entry that raised it. The App keeps a lane's issue open so that a lane can be held, so it exists for every release, and a hold on it is one the maintainer already reads and removes. Until the store names that lane's issue, the release's step waits for it. While the hold stands, the release is opening and takes no other step, and the release lane starts nothing new and finishes what is in flight. Nothing else waits: the release cut before it gathers evidence and publishes on its own issue, and the other lanes work on.
+
+**The statement** is a fixed template that the control loop fills from the intent and the lookups:
+
+```markdown
+## Action needed: the release issue for v<version> could not be confirmed
+
+**What blocks this issue.** Release v<version> has its milestone. Opening its release issue at <intent time> ended without an answer from GitHub, and <count> lookups of <app>'s issues, open and closed, updated since <lookup start>, found none carrying its marker; the last read at <last lookup time>. Until this is settled the release takes no step and lane <lane> starts no new work.
+
+**Why the orchestrator cannot resolve it.** Limits: the request may have reached GitHub and not be listed yet, and opening the issue again could leave two release issues for one version, which the App cannot delete.
+
+**What to do.** Nothing needs to be found first. If a release issue titled "<title>" by <app> is in milestone v<version>, the next lookup finds and uses it; otherwise the orchestrator opens it.
+
+**Then** remove the `kindling/action-needed` label. The orchestrator looks up once more and opens the release issue only if it finds none. If a second release issue for v<version> appears afterwards, the release issue's status comment names it; close it as a duplicate if it is still open.
+```
+
+**What removing it permits.** When the history of the lane's issue ends with `released` after the entry the intent records, the next pass of the release issue's step looks up once more, in the same scope. A found issue becomes the checkpoint. Otherwise the step records on the intent that the permission is used, then opens the release issue once. The permission is spent by that one create, and the lane resumes as from any hold.
+
+**How a repeat is then detected.** The create carries the same marker as the first, keyed by the version and the write.
+
+- A pass that finds the permission used and no answer recorded treats the create as one whose outcome is unknown, so a crash between the record and the call never opens a second issue on one permission.
+- An answer settles the create as for any keyed create. A success is the checkpoint, and every later pass uses it.
+- An outcome left unknown starts a new observation window. If it closes with nothing found, the lane's issue is made Action needed again, with a new statement keyed by its new history entry, and only that entry's release permits another create.
+- After a create made on a permission, the step looks up its scope at the capped interval for an hour, as [Retiring a stray](control-plane.md#repeated-github-writes) does. An issue the App authored that carries the release issue's key and is not the checkpoint is a stray: the step closes it as a duplicate of the release issue, reading its state first, and the release issue's status comment names it. A stray is never read. The phase, the steering and the planner's brief take the release issue from the checkpoint alone, so a label, a comment or a closing on a stray steers nothing.
+- A stray that appears after the hour is one the maintainer closes, as the statement says. Removing the label accepts that residue, as it does for an issue filed for a source.
+
+| Considered | Outcome |
+| --- | --- |
+| Open the issue again after the window and close a stray as a duplicate | Rejected. A closed duplicate is still a second release issue, and nothing tells the maintainer before it is made. |
+| Keep looking up until the issue appears | Rejected. A request that never reached GitHub leaves nothing to find, and the release would wait for ever with nothing the maintainer can act on. |
+| An Approval on the previous release's issue | Rejected. While that release is cut and not yet final, the hold stops its evidence and publishing steps, which have nothing to do with the next issue. The first release has no previous issue. |
+| A notification alone, answered through the API | Rejected. An escalation is answered on GitHub ([Answering off the network](#answering-off-the-network)), and a notification has nothing to remove. |
+| The maintainer opens the release issue by hand | Rejected. An issue the maintainer puts in a milestone is work in that release ([Steering](#steering)), so it could not also be the release issue, and its body is the App's plan. |
+| Action needed on the release lane's issue, whose removal permits one more lookup and one create | Chosen. The lane's issue always exists. The hold costs only that lane's new starts while the new release has no plan to work, and its removal is the permission the maintainer already gives for an issue filed for a source. |
 
 ## The target repository's contract
 
