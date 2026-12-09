@@ -44,7 +44,7 @@ Neither vendor has confirmed coverage in writing. A subscription pool's allowanc
 
 The fallbacks fall into two groups, and each vendor documents them as follows.
 
-**When the subscription is allowed but its allowance runs out.** These options add capacity to an account whose subscription use the terms cover.
+**When the subscription is allowed but its allowance runs out.** These options add capacity to an account whose subscription use the terms cover. The API-key routes in the next table are also available in this case, billed apart from the subscription.
 
 | Account | Fallback | Billing | Reading a runner can get | Renewal |
 | --- | --- | --- | --- | --- |

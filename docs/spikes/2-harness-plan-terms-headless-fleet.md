@@ -36,7 +36,7 @@ seter's runners are private machines that hold the sign-in outside any repositor
 
 **Fallbacks.** There are two cases, and they have different fallbacks.
 
-*When the subscription is allowed but its allowance runs out*, these options add capacity:
+*When the subscription is allowed but its allowance runs out*, these options add capacity. The API-key routes in the second table are also available in this case, billed apart from the subscription:
 
 | Account | Fallback | Billing | Reading a runner can get | Renewal |
 | --- | --- | --- | --- | --- |
