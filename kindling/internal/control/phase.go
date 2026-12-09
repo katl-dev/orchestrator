@@ -64,6 +64,18 @@ type observed struct {
 	groupFailed     []github.Job // failing merge-group jobs for this head after removal
 	spawned         bool         // triage opened this issue
 	needsBuild      *rebuildNeed
+
+	scout              *Attempt
+	scoutReport        *scoutReport // pending reports combined for the current head
+	arch               *Attempt
+	latestJudged       *Attempt
+	judged             []Instance
+	judgedOnHead       []Instance
+	architectureStats  ArchitectureStats
+	addedSince         int
+	minAdded           int
+	unmarked           []string
+	architectureMarker string
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR the maintainer's to merge.
 	own  []string
@@ -120,14 +132,17 @@ const (
 	actFileDrafts // the pull request merged: file its drafts, then close the issue
 	actCloseMet   // the default branch already meets the issue's Done-when
 	actGroom
+	actScout
+	actArchReview
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review"}[k]
 }
 
 type action struct {
 	kind          actionKind
+	scout         *scoutInput
 	reason        string
 	followClosure bool
 	fix           *fixInput // actImplement or actFix on an existing PR
@@ -188,6 +203,7 @@ type fixInput struct {
 	asked      bool         // the maintainer asked for changes in a comment
 	conflict   bool         // the worktree holds a replay of the PR onto the default branch
 	conflicted []string     // paths left after replaying a conflicting PR for its author
+	arch       *Review      // blocking architectural review of the head, or nil
 }
 
 // derive decides the next step for an issue from the observation. It is the
@@ -493,6 +509,13 @@ func step(o observed, limits config.Limits) action {
 	case !o.design() && !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope()):
 		// A cheap check that the rebase kept the change replaces a full review.
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
+	}
+	if !o.design() {
+		if act := architectureStep(o, limits, head); act.kind != actNone {
+			return act
+		}
+	}
+	switch {
 	case !o.design() && !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
 	case !o.design() && o.review.Verdict != outcomeApprove:
@@ -600,13 +623,13 @@ func plan(o observed, limits config.Limits) action {
 // reviewer asks for a design; then the reviews did not converge and the issue
 // stops for triage, since another implementer attempt would repeat them.
 func fixReview(o observed, limits config.Limits, head string) action {
-	verdicts := o.ledger.rejections(o.planScope())
+	count, latest := o.ledger.rejections(o.planScope())
 	switch {
-	case len(verdicts) > 0 && verdicts[len(verdicts)-1] == outcomeDesign:
+	case latest == outcomeDesign:
 		reason := "the reviews did not converge: the latest asks for a design"
 		return escalation(causeBudget, reason, reason)
-	case len(verdicts) >= limits.ReviewRounds:
-		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", len(verdicts))
+	case count >= limits.ReviewRounds:
+		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", count)
 		return escalation(causeBudget, reason, reason)
 	}
 	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
@@ -689,7 +712,7 @@ func chooseAuthor(l Ledger, role string, profiles []string, canResume func(profi
 
 // escalate picks a role's profile: one step along its list for each attempt
 // of the role in a row, since its allowance was last granted, that gave no result.
-func escalate(l Ledger, role string, profiles []string) string {
+func escalate(l Ledger, role string, profiles []string, misses int) string {
 	cur := l.current()
 	failures := 0
 	for i := len(cur) - 1; i >= 0; i-- {
@@ -701,7 +724,7 @@ func escalate(l Ledger, role string, profiles []string) string {
 		}
 		failures++
 	}
-	return profiles[min(failures, len(profiles)-1)]
+	return profiles[min(failures+misses, len(profiles)-1)]
 }
 
 func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
@@ -736,4 +759,85 @@ func (o observed) mergedDrafts() []draft {
 		return o.authorDrafts()
 	}
 	return joinDrafts(o.followUps, reviewFollowUps(o))
+}
+
+type scoutInput struct {
+	trigger string
+	line    string
+}
+
+func (o observed) scoutRan(head, trigger string) bool {
+	return slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
+		return a.Role == config.RoleScout && a.Outcome == outcomeScouted && a.Head == head && a.Trigger == trigger
+	})
+}
+
+// Compare ledger order because wall-clock times can move back between runs.
+func (o observed) archFollowsScout() bool {
+	for i := len(o.ledger.Attempts) - 1; i >= 0; i-- {
+		a := o.ledger.Attempts[i]
+		if a.Role == config.RoleArchitecture && a.Started.Equal(o.arch.Started) && a.Head == o.arch.Head && a.Outcome == o.arch.Outcome {
+			return true
+		}
+		if a.Role == config.RoleScout && a.Started.Equal(o.scout.Started) && a.Head == o.scout.Head && a.Trigger == o.scout.Trigger {
+			return false
+		}
+	}
+	return o.arch.Started.After(o.scout.Started)
+}
+
+func architectureStep(o observed, limits config.Limits, head string) action {
+	scout := func(trigger, line string) action {
+		return action{kind: actScout, reason: "scout " + shortSHA(head) + " for similar code", scout: &scoutInput{trigger: trigger, line: line}}
+	}
+	archOnHead := o.arch != nil && o.ledger.keptChange(head, o.arch.Head)
+	if o.addedSince >= max(o.minAdded, 1) {
+		return scout(scoutAdded, "")
+	}
+	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
+	if archOnHead && archFollowsScout && o.arch.Outcome == outcomeMore && !o.scoutRan(head, scoutMore) {
+		return scout(scoutMore, o.arch.Detail)
+	}
+	if o.review != nil && o.review.Head == head && !o.scoutRan(head, scoutStructure) {
+		for _, f := range o.review.Findings {
+			if f.Severity == severityStructure {
+				return scout(scoutStructure, located(f.Location)+": "+f.Body)
+			}
+		}
+	}
+	if o.scout != nil && o.scout.Head == head && !archFollowsScout {
+		if o.scout.Candidates > 0 && o.scoutReport == nil {
+			return scout(scoutUnrecorded, "")
+		}
+		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
+			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
+		}
+	}
+
+	judged := o.latestJudged
+	if judged == nil && o.arch != nil && o.arch.Outcome != outcomeMore {
+		judged = o.arch
+	}
+	var instances []Instance
+	restructure := judged != nil && judged.Outcome == outcomeRestructure && o.ledger.keptChange(head, judged.Head)
+	if restructure {
+		instances = judged.Instances
+	}
+	if restructure || len(o.unmarked) > 0 {
+		if n := o.ledger.restructures(o.planScope()); n >= max(limits.ArchitectureRounds, 1) {
+			reason := fmt.Sprintf("the architectural reviews did not converge: %d asked for restructuring", n)
+			return escalation(causeBudget, reason, reason)
+		}
+		review := &Review{Head: head, Verdict: outcomeChanges, Findings: archFindings(instances, o.unmarked, o.architectureMarker)}
+		return implement(o, limits, &fixInput{head: head, arch: review}, "the architectural review asked for changes")
+	}
+	return action{}
+}
+
+func (s *Kindling) scoutProfile(o observed) string {
+	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
+		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore
+	})
+	misses += countStructure(o.reviews)
+	return escalate(o.ledger, config.RoleScout, s.config().Roles[config.RoleScout].Profiles, misses)
 }

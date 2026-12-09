@@ -646,7 +646,7 @@ func TestOneProfileLadder(t *testing.T) {
 	}
 
 	planFailures := Ledger{Attempts: []Attempt{{Role: config.RolePlanner, Outcome: outcomeFailed}, {Role: config.RolePlanner, Outcome: outcomeTimeout}}}
-	if got := escalate(planFailures, config.RolePlanner, profiles); got != profiles[0] {
+	if got := escalate(planFailures, config.RolePlanner, profiles, 0); got != profiles[0] {
 		t.Errorf("escalate = %q, want %q", got, profiles[0])
 	}
 
@@ -987,5 +987,98 @@ func TestMergedSpikeObservation(t *testing.T) {
 				t.Fatalf("action = %+v, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// These observations distinguish a skipped scout, a wider search and a
+// blocking architectural decision from a head ready for correctness review.
+func TestDeriveArchitecturalReview(t *testing.T) {
+	const head = "h1"
+	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeScouted, Trigger: scoutAdded, Started: planStarted}
+	more := Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeMore, Started: planStarted.Add(time.Minute), Detail: "search for callers"}
+	restructure := Attempt{
+		Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure,
+		Instances: []Instance{duplicateInstance()},
+	}
+	limits := withTriage
+	limits.ArchitectureRounds = 2
+	for _, tt := range []struct {
+		name    string
+		edit    func(*observed)
+		want    actionKind
+		trigger string
+	}{
+		{"empty report", func(o *observed) { o.scout = &scout }, actReview, ""},
+		{"no code added since scout", func(o *observed) {
+			o.scout = &scout
+			o.pr.Head.SHA = "fix"
+		}, actReview, ""},
+		{"rerun for more", func(o *observed) {
+			o.scout, o.arch = &scout, &more
+			o.ledger.Attempts = []Attempt{scout, more}
+		}, actScout, scoutMore},
+		{"rerun for structure", func(o *observed) {
+			o.scout = &scout
+			o.review = &Review{Head: head, Verdict: outcomeApprove, Findings: []Finding{{Severity: severityStructure, Body: "a second name resolver"}}}
+		}, actScout, scoutStructure},
+		{"no third scout for more", func(o *observed) {
+			wider := scout
+			wider.Trigger, wider.Started = scoutMore, more.Started.Add(time.Minute)
+			again := more
+			again.Started = wider.Started.Add(time.Minute)
+			o.scout, o.arch = &wider, &again
+			o.ledger.Attempts = []Attempt{scout, more, wider, again}
+		}, actReview, ""},
+		{"consolidate", func(o *observed) {
+			o.arch = &restructure
+			o.ledger.Attempts = []Attempt{restructure}
+		}, actImplement, ""},
+		{"missing mark blocks correctness review", func(o *observed) {
+			o.arch = &Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeStructured}
+			o.unmarked = []string{"a.go"}
+		}, actImplement, ""},
+		{"two rounds stop before the third", func(o *observed) {
+			o.arch = &restructure
+			o.ledger.Attempts = []Attempt{restructure, restructure}
+		}, actTriage, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{issue: openIssue(), pr: openPR(head, true), ci: ciSuccess}
+			tt.edit(&o)
+			act := derive(o, limits)
+			if act.kind != tt.want {
+				t.Fatalf("next action = %s, want %s (%s)", act.kind, tt.want, act.reason)
+			}
+			if tt.trigger != "" && (act.scout == nil || act.scout.trigger != tt.trigger) {
+				t.Errorf("scout input = %+v, want %s", act.scout, tt.trigger)
+			}
+			if tt.want == actImplement && (act.fix == nil || act.fix.arch == nil || len(act.fix.arch.Findings) == 0) {
+				t.Errorf("implementation action lacks architecture findings: %+v", act)
+			}
+		})
+	}
+
+	s := &Kindling{cfg: &config.Config{Roles: map[string]config.RoleSpec{
+		config.RoleScout: {Profiles: []string{"one/a/low", "two/b/low"}},
+	}}}
+	if got := s.scoutProfile(observed{ledger: Ledger{Attempts: []Attempt{scout, more}}}); got != "two/b/low" {
+		t.Errorf("profile after more = %q, want second profile", got)
+	}
+}
+
+// A clean rebase and a rewrite confirmed by a rechecker preserve a judgment.
+// A new implementer head and an unchecked mechanical rewrite cannot carry it.
+func TestKeptScoutedChange(t *testing.T) {
+	l := Ledger{Attempts: []Attempt{
+		{Outcome: outcomeRebased, From: "scouted", Head: "rebased"},
+		{Role: config.RoleResolver, Outcome: outcomeDone, From: "rebased", Head: "resolved"},
+		{Role: config.RoleRechecker, Outcome: outcomeHolds, Head: "resolved"},
+		impl(outcomeDone, "implementation", 0),
+		{Role: config.RoleResolver, Outcome: outcomeDone, From: "rebased", Head: "unchecked"},
+	}}
+	for head, want := range map[string]bool{"rebased": true, "resolved": true, "implementation": false, "unchecked": false} {
+		if got := l.keptChange(head, "scouted"); got != want {
+			t.Errorf("keptChange(%q, scouted) = %t, want %t", head, got, want)
+		}
 	}
 }

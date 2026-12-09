@@ -96,7 +96,7 @@ func reviewResultJSON(verdict string, findings ...Finding) string {
 }
 
 func blockingAt(path string, line int, ground string, carries int) Finding {
-	return Finding{Path: path, Line: line, Severity: severityBlocking, Ground: ground, Carries: carries, Body: fmt.Sprintf("defect at %s:%d", path, line)}
+	return Finding{Location: Location{Path: path, Line: line}, Severity: severityBlocking, Ground: ground, Carries: carries, Body: fmt.Sprintf("defect at %s:%d", path, line)}
 }
 
 // reviewFixture prepares a pull request on branch kindling/issue-7 whose head
@@ -502,7 +502,7 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 // A carry that names nothing blocking in the earlier review is refused, as is
 // one with no earlier review at all.
 func TestRefusalsOfCarries(t *testing.T) {
-	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0), {Path: "a.go", Line: 2, Severity: severityNit, Body: "n"}}}
+	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0), {Location: Location{Path: "a.go", Line: 2}, Severity: severityNit, Body: "n"}}}
 	for _, tc := range []struct {
 		name    string
 		earlier *Review
@@ -587,13 +587,13 @@ func mustJSON(v any) string {
 
 // followUpAt is a follow-up finding that files the draft.
 func followUpAt(path string, line int, d draft) Finding {
-	return Finding{Path: path, Line: line, Severity: severityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
+	return Finding{Location: Location{Path: path, Line: line}, Severity: severityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
 }
 
 // nitAt is a nit whose draft is filled in, as a schema that requires every
 // property allows.
 func nitAt(path string, line int, d draft) Finding {
-	return Finding{Path: path, Line: line, Severity: severityNit, Ground: "none", Body: "nit", Draft: &d}
+	return Finding{Location: Location{Path: path, Line: line}, Severity: severityNit, Ground: "none", Body: "nit", Draft: &d}
 }
 
 // followUpReviewFixture is reviewFixture with the limits that filing follow-ups

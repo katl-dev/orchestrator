@@ -103,6 +103,11 @@ issue.
   each one that still applies, with its key unchanged. Without a brief that
   shows them, return only your own.
 
+When you knowingly keep code apart from another implementation of the same
+responsibility, write a comment beginning with the configured duplication
+marker at each site. Name the other sites and say what would make joining them
+worth it. Add the same record when an architectural finding asks for it.
+
 ## Result
 
 End with the structured result:

@@ -37,7 +37,20 @@ authors = []
 # Any new issue describing a change to kindling/ gets priority/p0.
 # priority_labels = ["priority/p0"]
 
+[architecture]
+# Scout changes that add code, excluding tests.
+code = ["**/*.go"]
+tests = ["**/*_test.go"]
+# Paths the scout may cite as designs.
+docs = ["docs/**", "**/*.md"]
+# Minimum lines of code added since the last scout run.
+min_added = 1
+# Phrase that identifies a recorded duplication.
+marker = "Deliberate duplication:"
+
 [limits]
+# Send unconverging architectural reviews to triage.
+architecture_rounds = 2
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # base author or planner allowance between releases
 review_rounds = 3        # reviews asking for changes before the issue goes to triage
@@ -217,3 +230,13 @@ profiles = ["claude/opus/medium", "codex/sol/medium"]
 # [scratch]
 # repo = "owner/scratch"
 # tokens = { alice = "~/.config/kindling/scratch-alice.token" }
+
+[roles.scout]
+# Search for existing sites that do what the change adds.
+instructions = "roles/scout.md"
+profiles = ["claude/haiku/low", "codex/luna/low"]
+
+[roles.architecture]
+# Judge the scout's candidates independently of the author.
+instructions = "roles/architecture.md"
+profiles = ["claude/opus/medium", "codex/sol/medium"]

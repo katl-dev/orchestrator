@@ -17,7 +17,7 @@ import (
 // about what happens next.
 func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error {
 	n := o.issue.Number
-	profile := escalate(o.ledger, config.RoleTriager, s.config().Roles[config.RoleTriager].Profiles)
+	profile := escalate(o.ledger, config.RoleTriager, s.config().Roles[config.RoleTriager].Profiles, 0)
 	started := time.Now()
 	if err := s.ws.sync(ctx); err != nil {
 		return err

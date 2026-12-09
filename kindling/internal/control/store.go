@@ -64,9 +64,11 @@ type pendingPush struct {
 }
 
 type pullRequestRecords struct {
-	Reviews        []displayRecord[Review]    `json:"reviews,omitempty"`
-	MergeRequests  []displayRecord[ready]     `json:"merge_requests,omitempty"`
-	ReplanClosures []displayRecord[time.Time] `json:"replan_closures,omitempty"`
+	Scouts         []displayRecord[scoutReport] `json:"scouts,omitempty"`
+	Architectures  []displayRecord[time.Time]   `json:"architectures,omitempty"`
+	Reviews        []displayRecord[Review]      `json:"reviews,omitempty"`
+	MergeRequests  []displayRecord[ready]       `json:"merge_requests,omitempty"`
+	ReplanClosures []displayRecord[time.Time]   `json:"replan_closures,omitempty"`
 }
 
 // latestPlan finds the most recent plan, or the plan written by a particular
@@ -121,6 +123,8 @@ func (d *issueDocument) displays(visit func(*display)) {
 	eachDisplay(d.ClosureAssessments, visit)
 	for _, pr := range d.PullRequests {
 		eachDisplay(pr.Reviews, visit)
+		eachDisplay(pr.Scouts, visit)
+		eachDisplay(pr.Architectures, visit)
 		eachDisplay(pr.MergeRequests, visit)
 		eachDisplay(pr.ReplanClosures, visit)
 	}

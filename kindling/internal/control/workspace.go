@@ -37,8 +37,14 @@ func (w *workspace) issueDir(n int) string {
 // git runs git with the maintainer's gh sign-in as the only credential and with
 // hooks disabled, because worktrees hold agent-written files.
 func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
+	out, err := w.gitRaw(ctx, dir, stdin, args...)
+	return strings.TrimSpace(out), err
+}
+
+// gitRaw is git's output as written, without trimming.
+func (w *workspace) gitRaw(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	out, err := w.gitOutput(ctx, dir, "", stdin, args...)
-	return strings.TrimSpace(string(out)), err
+	return string(out), err
 }
 
 func (w *workspace) gitOutput(ctx context.Context, dir, index string, stdin []byte, args ...string) ([]byte, error) {
@@ -509,9 +515,19 @@ func addedLines(diff string) map[string]map[int]bool {
 			for i := range count {
 				added[path][start+i] = true
 			}
-		case !inHunk && strings.HasPrefix(line, "+++ b/"):
+		case !inHunk && strings.HasPrefix(line, "+++ "):
 			// Inside a hunk the same text is an added line, not a file header.
-			path = strings.TrimPrefix(line, "+++ b/")
+			header := strings.TrimPrefix(line, "+++ ")
+			if strings.HasPrefix(header, "\"") {
+				header, _ = strconv.Unquote(header)
+			} else {
+				// Git terminates unquoted names containing spaces with a tab.
+				header = strings.TrimSuffix(header, "\t")
+			}
+			path = ""
+			if name, ok := strings.CutPrefix(header, "b/"); ok {
+				path = name
+			}
 		}
 	}
 	return added
@@ -545,7 +561,7 @@ func (w *workspace) interdiff(ctx context.Context, dir, base, reviewed, head str
 	cmd := proc.Command(ctx, "git", "diff", "--no-index", "--no-color", "reviewed.patch", "current.patch")
 	cmd.Dir = tmp
 	out, err := cmd.Output()
-	if code, ok := gitExit(err); ok && code == 1 {
+	if exitedWith(err, 1) {
 		err = nil // the patches differ
 	}
 	return string(out), err
@@ -567,4 +583,157 @@ func (w *workspace) outside(ctx context.Context, dir string, patterns []string) 
 	paths := strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
 	slices.Sort(paths)
 	return slices.Compact(paths), err
+}
+
+func (w *workspace) ancestor(ctx context.Context, dir, a, b string) (bool, error) {
+	// An earlier attempt's commit can disappear from the mirror.
+	for _, rev := range []string{a, b} {
+		if _, err := w.git(ctx, dir, nil, "rev-parse", "--verify", rev+"^{commit}"); exitedWith(err, 128) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	_, err := w.git(ctx, dir, nil, "merge-base", "--is-ancestor", a, b)
+	if exitedWith(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// exitedWith reports whether err is git's exit with code.
+func exitedWith(err error, code int) bool {
+	got, ok := gitExit(err)
+	return ok && got == code
+}
+
+func (w *workspace) added(ctx context.Context, base, head string, code, tests []string) (int, error) {
+	if len(code) == 0 {
+		return 0, nil
+	}
+	args := []string{"diff", "--numstat", "-z", base + "..." + head, "--"}
+	for _, path := range code {
+		args = append(args, ":(glob)"+path)
+	}
+	for _, path := range tests {
+		args = append(args, ":(exclude,glob)"+path)
+	}
+	out, err := w.gitRaw(ctx, w.mirror(), nil, args...)
+	if err != nil {
+		return 0, err
+	}
+
+	total := 0
+	for out != "" {
+		var row string
+		row, out, _ = strings.Cut(out, "\x00")
+		fields := strings.SplitN(row, "\t", 3)
+		if len(fields) != 3 {
+			return 0, fmt.Errorf("invalid numstat row %q", row)
+		}
+		if fields[2] == "" {
+			// A renamed path is encoded as two additional NUL-delimited fields.
+			_, out, _ = strings.Cut(out, "\x00")
+			_, out, _ = strings.Cut(out, "\x00")
+		}
+		if fields[0] != "-" {
+			n, err := strconv.Atoi(fields[0])
+			if err != nil {
+				return 0, err
+			}
+			total += n
+		}
+	}
+	return total, nil
+}
+
+func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {
+	diff, err := w.gitRaw(ctx, dir, nil, "diff", "-U0", base+"...HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return addedLines(diff), nil
+}
+
+func (w *workspace) blobLines(ctx context.Context, rev, path string) ([]string, bool, error) {
+	if !filepath.IsLocal(path) || path == "." || filepath.Clean(path) != path {
+		return nil, false, nil
+	}
+	entry, err := w.gitRaw(ctx, w.mirror(), nil, "--literal-pathspecs", "ls-tree", "-z", rev, "--", path)
+	if err != nil {
+		return nil, false, err
+	}
+	mode, _, _ := strings.Cut(entry, " ")
+	if mode != "100644" && mode != "100755" {
+		return nil, false, nil
+	}
+
+	content, err := w.gitRaw(ctx, w.mirror(), nil, "show", rev+":"+path)
+	if err != nil {
+		return nil, false, err
+	}
+	lines := strings.SplitAfter(content, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines, true, nil
+}
+
+func (w *workspace) excerpt(ctx context.Context, rev string, r Range) (string, error) {
+	lines, found, err := w.blobLines(ctx, rev, r.Path)
+	if err != nil {
+		return "", err
+	}
+	if !found || !validRange(r, len(lines)) {
+		return "", fmt.Errorf("range %s:%d (%d lines) is outside the file", r.Path, r.Line, r.Lines)
+	}
+	return strings.Join(lines[r.Line-1:r.Line-1+r.Lines], ""), nil
+}
+
+type Mark struct {
+	Path string
+	Line int
+	Text string
+}
+
+func (w *workspace) marked(ctx context.Context, rev, marker string) ([]Mark, error) {
+	out, err := w.gitRaw(ctx, w.mirror(), nil, "grep", "--null", "-n", "-I", "-F", "-e", marker, rev, "--")
+	if exitedWith(err, 1) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var marks []Mark
+	for out != "" {
+		path, rest, _ := strings.Cut(out, "\x00")
+		number, rest, _ := strings.Cut(rest, "\x00")
+		line, err := strconv.Atoi(number)
+		if err != nil {
+			return nil, fmt.Errorf("git grep line number: %w", err)
+		}
+		var text string
+		text, out, _ = strings.Cut(rest, "\n")
+		marks = append(marks, Mark{Path: strings.TrimPrefix(path, rev+":"), Line: line, Text: text})
+	}
+	return marks, nil
+}
+
+func (w *workspace) matching(ctx context.Context, dir string, patterns []string) (map[string]bool, error) {
+	paths := map[string]bool{}
+	if len(patterns) == 0 {
+		return paths, nil
+	}
+	args := []string{"ls-files", "-z", "--"}
+	for _, path := range patterns {
+		args = append(args, ":(glob)"+path)
+	}
+	out, err := w.gitRaw(ctx, dir, nil, args...)
+	for path := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
+		if path != "" {
+			paths[path] = true
+		}
+	}
+	return paths, err
 }
