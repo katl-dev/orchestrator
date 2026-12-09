@@ -1,7 +1,9 @@
 package github
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -15,6 +17,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -378,6 +382,128 @@ func TestWebhookSignatures(t *testing.T) {
 				t.Fatalf("genuine webhook = %d, requeues = %v", code, queued)
 			}
 		})
+	}
+}
+
+func TestWebhookBodyLimits(t *testing.T) {
+	// Reject deadlines that leave a body read blocked, admission that waits for
+	// capacity, and slots that stay occupied after success or a read error.
+	const deadline = 250 * time.Millisecond
+	queued := make(chan int, 8)
+	cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued <- n })
+	server := httptest.NewServer(newWebhook(cache, "secret", nil, deadline, 2))
+	t.Cleanup(server.Close)
+
+	readStatus := func(reader *bufio.Reader, want int) {
+		t.Helper()
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		if response.StatusCode != want {
+			t.Fatalf("webhook status = %d, want %d", response.StatusCode, want)
+		}
+	}
+	openDelivery := func(guid, signature string, wait time.Duration, expectContinue bool) *bufio.Reader {
+		t.Helper()
+		addr := server.Listener.Addr().String()
+		conn, err := net.DialTimeout("tcp", addr, wait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatal(err)
+		}
+		expect := ""
+		if expectContinue {
+			expect = "Expect: 100-continue\r\n"
+		}
+		if _, err := fmt.Fprintf(conn, "POST /webhook HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n"+
+			"X-GitHub-Event: issues\r\nX-GitHub-Delivery: %s\r\nX-Hub-Signature-256: %s\r\n%s\r\n",
+			addr, len(issueDelivery), guid, signature, expect); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		if expectContinue {
+			// The interim response confirms the handler has started reading the body.
+			readStatus(reader, http.StatusContinue)
+		}
+		return reader
+	}
+	checkClosed := func(reader *bufio.Reader) {
+		t.Helper()
+		if _, err := reader.ReadByte(); err != io.EOF {
+			t.Fatalf("read after webhook rejection = %v, want EOF", err)
+		}
+	}
+	checkRequeue := func() {
+		t.Helper()
+		select {
+		case number := <-queued:
+			if number != 42 {
+				t.Fatalf("requeued %d, want 42", number)
+			}
+		default:
+			t.Fatal("signed webhook did not requeue issue 42")
+		}
+	}
+
+	unsigned := openDelivery("unsigned", "", deadline/2, false)
+	readStatus(unsigned, http.StatusUnauthorized)
+	checkClosed(unsigned)
+
+	signature := webhookSignature("secret", issueDelivery)
+	first := openDelivery("first", signature, 5*deadline, true)
+	sendSignedIssue(t, server, "while-stalled", issueDelivery)
+	checkRequeue()
+	second := openDelivery("second", signature, 5*deadline, true)
+	refused := openDelivery("over-limit", signature, deadline/2, false)
+	readStatus(refused, http.StatusServiceUnavailable)
+	checkClosed(refused)
+
+	for _, reader := range []*bufio.Reader{first, second} {
+		readStatus(reader, http.StatusBadRequest)
+		checkClosed(reader)
+	}
+	stalled := openDelivery("without-expect", signature, 5*deadline, false)
+	readStatus(stalled, http.StatusBadRequest)
+	checkClosed(stalled)
+	if len(queued) != 0 {
+		t.Fatal("a rejected webhook requeued an issue")
+	}
+	sendSignedIssue(t, server, "after-timeout", issueDelivery)
+	checkRequeue()
+}
+
+func TestWebhookAcceptsLargestPayload(t *testing.T) {
+	// Reject a body size cap that excludes a full-size signed GitHub delivery.
+	cache := NewCache(&Client{owner: "o", repo: "r"}, nil)
+	server := httptest.NewServer(NewWebhook(cache, "secret", nil))
+	t.Cleanup(server.Close)
+	body := issueDelivery + strings.Repeat(" ", maxWebhookBytes-len(issueDelivery))
+	sendSignedIssue(t, server, "largest", body)
+}
+
+func sendSignedIssue(t *testing.T, server *httptest.Server, guid, body string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/webhook", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-GitHub-Event", "issues")
+	request.Header.Set("X-GitHub-Delivery", guid)
+	request.Header.Set("X-Hub-Signature-256", webhookSignature("secret", body))
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("signed webhook status = %d, want 200", response.StatusCode)
 	}
 }
 

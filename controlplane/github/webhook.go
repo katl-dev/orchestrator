@@ -11,26 +11,42 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	maxWebhookBytes = 25 << 20
 	deliveryWindow  = 4096
+
+	// GitHub stops waiting for a webhook response after 10 seconds.
+	webhookBodyDeadline = 10 * time.Second
+	// Bound the total payload bytes awaiting verification to eight deliveries (200 MiB).
+	maxUnverifiedBodies = 8
 )
 
 // NewWebhook receives signed deliveries for the cache's target repository.
 // A nil cache leaves the endpoint unavailable.
 func NewWebhook(cache *Cache, secret string, prChanged func()) http.Handler {
-	hook := &webhook{cache: cache, secret: []byte(secret), prChanged: prChanged, seen: make(map[string]struct{})}
+	return newWebhook(cache, secret, prChanged, webhookBodyDeadline, maxUnverifiedBodies)
+}
+
+func newWebhook(cache *Cache, secret string, prChanged func(), deadline time.Duration, slots int) http.Handler {
+	hook := &webhook{
+		cache: cache, secret: []byte(secret), prChanged: prChanged,
+		bodyDeadline: deadline, unverified: make(chan struct{}, slots),
+		seen: make(map[string]struct{}),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook", hook.receive)
 	return mux
 }
 
 type webhook struct {
-	cache     *Cache
-	secret    []byte
-	prChanged func()
+	cache        *Cache
+	secret       []byte
+	prChanged    func()
+	bodyDeadline time.Duration
+	unverified   chan struct{}
 
 	mu         sync.Mutex
 	seen       map[string]struct{}
@@ -83,29 +99,16 @@ type webhookPayload struct {
 
 func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
 	if h.cache == nil || len(h.secret) == 0 {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		refuseWebhookBody(w, http.StatusServiceUnavailable)
 		return
 	}
 	signature, ok := strings.CutPrefix(r.Header.Get("X-Hub-Signature-256"), "sha256=")
 	if !ok || len(signature) != sha256.Size*2 {
-		w.WriteHeader(http.StatusUnauthorized)
+		refuseWebhookBody(w, http.StatusUnauthorized)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		} else {
-			w.WriteHeader(http.StatusBadRequest)
-		}
-		return
-	}
-	want, err := hex.DecodeString(signature)
-	mac := hmac.New(sha256.New, h.secret)
-	_, _ = mac.Write(body)
-	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
-		w.WriteHeader(http.StatusUnauthorized)
+	body, ok := h.readSignedBody(w, r, signature)
+	if !ok {
 		return
 	}
 
@@ -133,6 +136,48 @@ func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
 		h.invalidate(event, payload, repository)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func refuseWebhookBody(w http.ResponseWriter, status int) {
+	// Prevent net/http from waiting on the unread body when it sends the refusal and closes.
+	w.Header().Set("Connection", "close")
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	w.WriteHeader(status)
+}
+
+func (h *webhook) readSignedBody(w http.ResponseWriter, r *http.Request, signature string) ([]byte, bool) {
+	select {
+	case h.unverified <- struct{}{}:
+		defer func() { <-h.unverified }()
+	default:
+		refuseWebhookBody(w, http.StatusServiceUnavailable)
+		return nil, false
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(h.bodyDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		refuseWebhookBody(w, http.StatusInternalServerError)
+		return nil, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			refuseWebhookBody(w, http.StatusBadRequest)
+		}
+		return nil, false
+	}
+	want, err := hex.DecodeString(signature)
+	mac := hmac.New(sha256.New, h.secret)
+	_, _ = mac.Write(body)
+	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return nil, false
+	}
+	// Clear the body deadline so it cannot affect a subsequent keep-alive request.
+	_ = controller.SetReadDeadline(time.Time{})
+	return body, true
 }
 
 func (h *webhook) invalidate(event string, payload webhookPayload, repository string) {
