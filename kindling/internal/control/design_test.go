@@ -107,6 +107,29 @@ func TestDesignChangeIsNotReviewed(t *testing.T) {
 	}
 }
 
+func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		attempts []Attempt
+	}{
+		{name: "before a fixer attempt"},
+		{name: "after a failed fixer attempt", attempts: []Attempt{fixed(outcomeChecksFailed, "h1", "")}},
+		{name: "after a triage retry", attempts: []Attempt{
+			fixed(outcomeChecksFailed, "h1", ""),
+			{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry}},
+			{Role: roleKindling, Outcome: outcomeDeferred},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := designPR(ciFailure, append([]Attempt{designed(outcomeDone, "h1")}, tt.attempts...)...)
+			o.behind = true
+			if act := derive(o, withTriage); act.kind != actRebase {
+				t.Errorf("derive = %v (%s), want rebase", act.kind, act.reason)
+			}
+		})
+	}
+}
+
 // Regression for the rule above being applied to every issue.
 func TestOrdinaryChangeIsStillReviewed(t *testing.T) {
 	o := designPR(ciSuccess, impl(outcomeDone, "h1", 1))

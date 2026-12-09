@@ -359,6 +359,10 @@ func step(o observed, limits config.Limits) action {
 		// Neither CI nor a review of this head says anything about the change
 		// once it no longer applies to the base.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
+	case o.ci == ciFailure && o.behind:
+		// The old base may have caused the failure. Rebase first so CI can
+		// test the change on the current default branch.
+		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
 	case o.ci == ciFailure:
 		if o.design() {
 			return fixChecks(o, limits, head)
@@ -385,9 +389,8 @@ func step(o observed, limits config.Limits) action {
 		// registered the head's runs.
 		return action{kind: actWait, reason: "approved; waiting for CI to report on " + shortSHA(head)}
 	case o.behind:
-		// CI tested the head against an older default branch. Rebasing makes
-		// CI test exactly what the merge will produce; that run is the merge
-		// check, and a failure of it is fixed like any CI failure.
+		// Failed heads that are behind rebase above. For a green head,
+		// rebasing lets CI check exactly what the merge will produce.
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
 	}
 	if o.design() {
