@@ -68,12 +68,15 @@ type Harness interface {
 
 // Launch is what the runner executes inside the sandbox.
 type Launch struct {
-	Argv   []string
-	Env    []string // harness variables added to the runner's clean attempt environment
-	Stdin  []byte
-	Needs  SandboxNeeds // credential paths and network destinations the harness requires
+	Argv      []string
+	Env       []string // harness variables added to the runner's clean attempt environment
+	Stdin     []byte
+	StdinHold time.Duration
+	Needs     SandboxNeeds // credential paths and network destinations the harness requires
 }
 ```
+
+After writing `Stdin`, the runner keeps stdin open for up to `StdinHold` or until the process exits, with zero closing it immediately.
 
 `Prepare` and `Decode` hold no process and no memory between calls. The runner persists the attempt's original `Spec.Resume` with its stream so it can replay both after a restart. `Launch.Needs` makes the harness's sandbox requirements data, so the runner can build one sandbox for every harness and so the set of credentials visible to an agent is declared in one place. The runner filters no traffic by the network destinations: it reports them in its status so that an operator who restricts attempts' network knows what each harness must still reach ([runner.md](runner.md#restricting-an-attempts-network)). An adapter that declares credential paths also gives a pure function from those files' contents to the secret strings in them, which the runner keeps out of every text that leaves the machine ([runner.md](runner.md#the-model-credential)); only the adapter knows the files' format.
 

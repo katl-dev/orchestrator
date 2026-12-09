@@ -34,11 +34,12 @@ func (*Harness) Capabilities() agent.Capabilities {
 		NativeStructuredResult: true,
 		ReadOnlyAccess:         true,
 		SubagentControl:        true,
+		PlanUsage:              true,
 	}
 }
 
 func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
-	if !filepath.IsAbs(h.executable) || !filepath.IsAbs(h.home) || !filepath.IsAbs(spec.LaunchDir) {
+	if !h.absolutePaths() || !filepath.IsAbs(spec.LaunchDir) {
 		return agent.Launch{}, errors.New("executable, home and launch directory must be absolute paths for Codex")
 	}
 	if strings.TrimSpace(spec.ModelID) == "" {
@@ -65,9 +66,10 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "model_reasoning_effort=" + spec.Profile.Effort,
 		"-c", "approval_policy=never",
 		"-c", "allow_login_shell=false",
-		"-c", "cli_auth_credentials_store=file",
-		"-c", "forced_login_method=chatgpt",
-		"-c", `web_search="` + search + `"`,
+	}
+	argv = append(argv, authOverrides()...)
+	argv = append(argv,
+		"-c", `web_search="`+search+`"`,
 		// Deliberate duplication: kindling/internal/agent/codex.go pins this for its
 		// own adapter. Share the pin if both use the same launch builder.
 		"-c", "features.hosted_search_policy=false",
@@ -75,7 +77,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "features.multi_agent_v2=false",
 		"-c", "features.goals=false",
 		"-c", "features.hooks=false",
-	}
+	)
 	switch spec.Access {
 	case agent.ReadOnly:
 		argv = append(argv, "--sandbox", "read-only")
@@ -104,15 +106,28 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	if err := writeSchema(schema, spec.ResultSchema); err != nil {
 		return agent.Launch{}, fmt.Errorf("write Codex result schema: %w", err)
 	}
+	launch := h.baseLaunch()
+	launch.Argv = argv
+	launch.Stdin = []byte(prompt)
+	return launch, nil
+}
+
+func (h *Harness) absolutePaths() bool {
+	return filepath.IsAbs(h.executable) && filepath.IsAbs(h.home)
+}
+
+func authOverrides() []string {
+	return []string{"-c", "cli_auth_credentials_store=file", "-c", "forced_login_method=chatgpt"}
+}
+
+func (h *Harness) baseLaunch() agent.Launch {
 	return agent.Launch{
-		Argv:  argv,
-		Env:   []string{"CODEX_HOME=" + h.home},
-		Stdin: []byte(prompt),
+		Env: []string{"CODEX_HOME=" + h.home},
 		Needs: agent.SandboxNeeds{
 			CredentialPaths:     []string{filepath.Join(h.home, "auth.json")},
 			NetworkDestinations: []string{"chatgpt.com", "auth.openai.com"},
 		},
-	}, nil
+	}
 }
 
 func writeSchema(path string, schema json.RawMessage) error {
