@@ -1,0 +1,6 @@
+{"Kind":"file","File":{"Dir":0,"Path":"edit.go","Contents":"package edited\n"}}
+{"Kind":"file","File":{"Dir":0,"Path":"sub/new.go","Contents":"package created\n"}}
+{"Kind":"file","File":{"Dir":0,"Path":"old.go","Delete":true}}
+{"Kind":"file","File":{"Dir":1,"Path":"plan.md","Contents":"# Scripted plan\n"}}
+{"Kind":"result","Result":{"status":"done","commit":{"subject":"Edit the worktree","body":"Apply the scripted change"}}}
+{"Kind":"end","End":"done"}

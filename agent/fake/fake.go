@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -16,6 +17,7 @@ import (
 type Harness struct {
 	executable string
 	script     []byte
+	resumes    map[agent.Session][]byte
 	pauseAfter int
 	release    string
 }
@@ -25,20 +27,33 @@ var _ agent.Harness = (*Harness)(nil)
 // New configures a fake harness with the path to its executable and the bytes
 // it should replay. The script is a stream of JSON objects identified by Kind.
 // A usage record carries a UsageDelta object with that model's token increments.
+// A file record carries a File object with Dir (an index into Spec.Dirs), a
+// relative Path, and either Contents to write or Delete set to true.
 func New(executable string, script []byte) *Harness {
 	return &Harness{executable: executable, script: bytes.Clone(script)}
 }
 
-// WithPause returns a harness that waits for release after copying n lines.
+// WithPause returns a harness that waits for release after processing n lines.
 func (h *Harness) WithPause(n int, release string) *Harness {
 	copy := *h
 	copy.pauseAfter, copy.release = n, release
 	return &copy
 }
 
+// WithResume returns a harness that plays script when resuming session.
+// Scripts supply their own resume load and can name the next session in End.
+func (h *Harness) WithResume(session agent.Session, script []byte) *Harness {
+	copy := *h
+	copy.resumes = make(map[agent.Session][]byte, len(h.resumes)+1)
+	maps.Copy(copy.resumes, h.resumes)
+	copy.resumes[session] = bytes.Clone(script)
+	return &copy
+}
+
 func (*Harness) Capabilities() agent.Capabilities {
 	return agent.Capabilities{
 		Efforts:          []string{"default"},
+		Resume:           true,
 		CompactionEvents: true,
 		StreamingUsage:   true,
 		RequestUsage:     true,
@@ -51,7 +66,19 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	if h.release != "" {
 		argv = append(argv, "-pause-after", strconv.Itoa(h.pauseAfter), "-release", h.release)
 	}
-	return agent.Launch{Argv: argv, Stdin: bytes.Clone(h.script)}, nil
+	for _, dir := range spec.Dirs {
+		argv = append(argv, "-dir", string(dir.Access)+"="+dir.Path)
+	}
+	script := h.script
+	if spec.Resume != nil {
+		var ok bool
+		script, ok = h.resumes[*spec.Resume]
+		if !ok {
+			return agent.Launch{}, fmt.Errorf("no fake harness script for resume reference %q", *spec.Resume)
+		}
+		argv = append(argv, "-resume", string(*spec.Resume))
+	}
+	return agent.Launch{Argv: argv, Stdin: bytes.Clone(script)}, nil
 }
 
 type scriptEvent struct {
@@ -62,6 +89,7 @@ type scriptEvent struct {
 	Compaction agent.Compaction
 	Result     json.RawMessage
 	End        agent.EndReason
+	Resume     *agent.Session
 }
 
 type usageDelta struct {
@@ -79,6 +107,9 @@ func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event
 		} else if err != nil {
 			return fmt.Errorf("decode fake harness event: %w", err)
 		}
+		if record.Kind == "file" {
+			return errors.New("file step reached fake harness output")
+		}
 
 		event := agent.Event{
 			Kind:       record.Kind,
@@ -87,6 +118,7 @@ func (*Harness) Decode(_ *agent.Session, stream io.Reader, emit func(agent.Event
 			Compaction: record.Compaction,
 			Result:     record.Result,
 			End:        record.End,
+			Resume:     record.Resume,
 		}
 		if event.Kind == agent.EventUsage {
 			delta := record.UsageDelta

@@ -1,0 +1,4 @@
+{"Kind":"file","File":{"Dir":0,"Path":"broken.txt","Contents":"broken\n"}}
+{"Kind":"usage","UsageDelta":{"ModelID":"model-a","Input":5}}
+{"Kind":"load","Load":{"Kind":"start","ModelID":"model-a","Tokens":{"Input":5}}}
+{"Kind":"end","End":"failed","Resume":"round-2"}
