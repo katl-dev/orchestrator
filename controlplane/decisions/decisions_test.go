@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	ghapi "github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -29,14 +30,22 @@ type github struct {
 	writes     []string
 	loseCreate bool
 	failLabel  bool
+	lastID     int64
+	hiddenID   int64
+	hideFor    int
 }
 
 func (g *github) Comments(_ context.Context, number int) ([]decisions.Comment, error) {
+	if g.hideFor > 0 {
+		g.hideFor--
+		return slices.DeleteFunc(slices.Clone(g.comments[number]), func(c decisions.Comment) bool { return c.ID == g.hiddenID }), nil
+	}
 	return g.comments[number], nil
 }
 
 func (g *github) CreateComment(_ context.Context, number int, body string) (int64, error) {
-	id := int64(len(g.comments[number]) + 1)
+	g.lastID++
+	id := g.lastID
 	g.comments[number] = append(g.comments[number], decisions.Comment{ID: id, Body: body})
 	g.writes = append(g.writes, "comment")
 	if g.loseCreate {
@@ -44,6 +53,15 @@ func (g *github) CreateComment(_ context.Context, number int, body string) (int6
 		return 0, errWrite
 	}
 	return id, nil
+}
+
+func (g *github) DeleteComment(_ context.Context, number int, id int64) error {
+	before := len(g.comments[number])
+	g.comments[number] = slices.DeleteFunc(g.comments[number], func(c decisions.Comment) bool { return c.ID == id })
+	if len(g.comments[number]) == before {
+		return &ghapi.StatusError{Status: 404}
+	}
+	return nil
 }
 
 func (g *github) Labels(_ context.Context, number int) ([]string, error) {
@@ -553,10 +571,12 @@ func TestRepeatAfterLostResponseAndReopen(t *testing.T) {
 	a, b := question(1), question(2)
 	f.step(a)
 	f.gh.loseCreate = true
-	if _, _, err := f.decisions.Settle(t.Context(), a); !errors.Is(err, errWrite) {
-		t.Fatalf("lost create = %v, want %v", err, errWrite)
+	outcome, delay, err := f.decisions.Settle(t.Context(), a)
+	if err != nil || outcome.State != decisions.Pending || delay <= 0 {
+		t.Fatalf("lost create = %+v, %v, %v", outcome, delay, err)
 	}
 	f.expectComment(1, 0, "decision", "1/classify/head")
+	f.now = f.now.Add(delay)
 	f.step(a)
 	if len(f.gh.comments[1]) != 1 {
 		t.Fatalf("retry wrote another decision comment: %+v", f.gh.comments[1])
@@ -636,5 +656,87 @@ func TestSettleRejectsInvalidQuestion(t *testing.T) {
 				t.Fatalf("invalid question caused effects: keys=%v writes=%v err=%v", keys, f.gh.writes, err)
 			}
 		})
+	}
+}
+
+// A lookup must keep waiting for its own comment and retire a stray whose
+// checkpoint belongs to a different Decision on the same issue.
+func TestSettleRetiresStrayFromOtherDecision(t *testing.T) {
+	f := setup(t)
+	a := question(1)
+	a.Urgent = true
+	f.arrive(a)
+	f.drive(a)
+	f.expectOutcome(a, decisions.Answered, "continue")
+	owner := controlplane.Key{Kind: controlplane.Decision, ID: "1/classify/head"}
+	f.expectComment(1, 1, "decision-answer", owner.ID+"/batch/1/classify/head#1")
+	answer := f.gh.comments[1][1]
+
+	stray, err := f.gh.CreateComment(t.Context(), 1, answer.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := question(1)
+	b.Cause = "different-head"
+	f.step(b)
+	f.gh.loseCreate = true
+	f.gh.hiddenID = f.gh.lastID + 1
+	f.gh.hideFor = 2
+	for range 3 {
+		outcome, after, err := f.decisions.Settle(t.Context(), b)
+		if err != nil || outcome.State != decisions.Pending || after < 8*time.Second {
+			t.Fatalf("waiting for comment = %+v, %v, %v", outcome, after, err)
+		}
+		f.now = f.now.Add(after)
+	}
+	f.step(b)
+	if got := f.gh.comments[1]; len(got) != 3 || got[1] != answer || got[2].ID != f.gh.hiddenID {
+		t.Fatalf("comments after lookup = %+v", got)
+	}
+	events, err := f.store.Events(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event := events[len(events)-1]; event.From != "answered" || event.To != "answered" ||
+		!strings.HasPrefix(event.Cause, fmt.Sprintf("stray decision-answer comment %d retired ", stray)) ||
+		!strings.HasSuffix(event.Cause, " after intent") {
+		t.Fatalf("stray retirement event = %+v", event)
+	}
+}
+
+// A granted Approval still requeues due observations until its watch expires.
+func TestGrantedApprovalWatchesForStrays(t *testing.T) {
+	f := setup(t)
+	r := decisions.ApprovalRequest{Action: decisions.ActionMergeProtectedSection, Number: 7, Head: "h1", Requester: "merge", Quote: "Change the goal."}
+	step := func(want decisions.ApprovalState) time.Duration {
+		t.Helper()
+		state, after, err := f.decisions.Approve(t.Context(), r)
+		if err != nil || state != want {
+			t.Fatalf("approval = %s, %v, %v, want %s", state, after, err, want)
+		}
+		return after
+	}
+	step(decisions.Pending)
+	f.gh.loseCreate = true
+	f.gh.hiddenID = 1
+	f.gh.hideFor = 5
+	for range 5 {
+		f.now = f.now.Add(step(decisions.Pending))
+	}
+	step(decisions.Pending) // repeat and checkpoint
+	step(decisions.Pending) // open the approval
+	delete(f.gh.labels, 7)
+	after := step(decisions.Granted)
+	if after < 4*time.Minute || after > 5*time.Minute || len(f.gh.comments[7]) != 2 {
+		t.Fatalf("granted watch delay %s, comments %+v", after, f.gh.comments[7])
+	}
+	f.now = f.now.Add(after)
+	after = step(decisions.Granted)
+	if after <= 0 || len(f.gh.comments[7]) != 1 || f.gh.comments[7][0].ID != 2 {
+		t.Fatalf("after watch lookup: delay %s, comments %+v", after, f.gh.comments[7])
+	}
+	f.now = f.now.Add(time.Hour)
+	if after := step(decisions.Granted); after != 0 {
+		t.Fatalf("expired watch delay = %s", after)
 	}
 }

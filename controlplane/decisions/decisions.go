@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 )
 
 type GitHub interface {
 	// Comments lists the App's own comments on an issue or pull request.
 	Comments(ctx context.Context, number int) ([]Comment, error)
 	CreateComment(ctx context.Context, number int, body string) (int64, error)
+	DeleteComment(ctx context.Context, number int, id int64) error
 	Labels(ctx context.Context, number int) ([]string, error)
 	AddLabel(ctx context.Context, number int, label string) error
 }
@@ -120,17 +122,17 @@ type Outcome struct {
 }
 
 type decisionRecord struct {
-	Question    Question              `json:"question"`
-	AskedAt     time.Time             `json:"asked_at"`
-	Round       int                   `json:"round"`
-	Alone       bool                  `json:"alone"`
-	BatchID     string                `json:"batch_id,omitempty"`
-	Answer      string                `json:"answer,omitempty"`
-	AnsweredBy  string                `json:"answered_by,omitempty"`
-	Reason      string                `json:"reason,omitempty"`
-	AnswerCause string                `json:"answer_cause,omitempty"`
-	Choice      string                `json:"choice,omitempty"`
-	Posts       map[string]postRecord `json:"posts,omitempty"`
+	Question    Question                      `json:"question"`
+	AskedAt     time.Time                     `json:"asked_at"`
+	Round       int                           `json:"round"`
+	Alone       bool                          `json:"alone"`
+	BatchID     string                        `json:"batch_id,omitempty"`
+	Answer      string                        `json:"answer,omitempty"`
+	AnsweredBy  string                        `json:"answered_by,omitempty"`
+	Reason      string                        `json:"reason,omitempty"`
+	AnswerCause string                        `json:"answer_cause,omitempty"`
+	Choice      string                        `json:"choice,omitempty"`
+	Posts       map[string]github.KeyedCreate `json:"posts,omitempty"`
 }
 
 var ruleName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -163,7 +165,7 @@ func (q Question) validate() error {
 	return nil
 }
 
-func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Duration, error) {
+func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, after time.Duration, err error) {
 	if err := q.validate(); err != nil {
 		return Outcome{}, 0, err
 	}
@@ -182,6 +184,14 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 		record = decisionRecord{Question: q, AskedAt: now, Round: 1}
 		return pending, nextPass, d.write(ctx, key, row, "asked", "asked", "", &record)
 	}
+	if err := d.watchPosts(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, record.AnsweredBy); err != nil {
+		return pending, 0, err
+	}
+	defer func() {
+		if err == nil {
+			after = watchRequeue(after, record.Posts, now)
+		}
+	}()
 
 	deadline := record.deadline()
 	if awaitingAnswer(row.Phase) && !now.Before(deadline) {
@@ -190,8 +200,8 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 
 	switch row.Phase {
 	case "asked":
-		if err := d.post(ctx, key, &row, &record, &record.Posts, record.Question.Target, "decision", key.ID, renderDecision(record)); err != nil {
-			return pending, 0, err
+		if after, err := d.post(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, "decision", key.ID, renderDecision(record)); after > 0 || err != nil {
+			return pending, after, err
 		}
 		return pending, nextPass, d.write(ctx, key, row, "waiting", "decision comment posted", "", &record)
 	case "waiting":
@@ -201,10 +211,11 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 		after, err := d.stepBatch(ctx, key, row, &record, deadline.Sub(now))
 		return pending, after, err
 	case "answering":
-		return pending, nextPass, d.publishAnswer(ctx, key, row, &record)
+		after, err := d.publishAnswer(ctx, key, row, &record, now)
+		return pending, after, err
 	case "escalating":
-		if err := d.post(ctx, key, &row, &record, &record.Posts, record.Question.Target, "action-needed", key.ID, d.renderEscalation(record)); err != nil {
-			return pending, 0, err
+		if after, err := d.post(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, "action-needed", key.ID, d.renderEscalation(record)); after > 0 || err != nil {
+			return pending, after, err
 		}
 		if err := d.ensureLabel(ctx, record.Question.Target); err != nil {
 			return pending, 0, err
@@ -212,8 +223,8 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 		return pending, nextPass, d.write(ctx, key, row, "escalated", "action-needed label set", "", &record)
 	case "answered", "defaulted", "escalated":
 		if row.Phase == "escalated" && record.Choice != "" {
-			if err := d.post(ctx, key, &row, &record, &record.Posts, record.Question.Target, "decision-choice", key.ID, renderChoice(record)); err != nil {
-				return pending, 0, err
+			if after, err := d.post(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, "decision-choice", key.ID, renderChoice(record)); after > 0 || err != nil {
+				return pending, after, err
 			}
 		}
 		return Outcome{State: State(row.Phase), Choice: record.Answer}, 0, nil
@@ -229,17 +240,17 @@ func (d *Decisions) takeDefault(ctx context.Context, key controlplane.Key, row c
 	return d.write(ctx, key, row, "answering", cause, "", record)
 }
 
-func (d *Decisions) publishAnswer(ctx context.Context, key controlplane.Key, row controlplane.Resource, record *decisionRecord) error {
-	if err := d.post(ctx, key, &row, record, &record.Posts, record.Question.Target, "decision-answer", key.ID+"/"+record.AnsweredBy, renderAnswer(*record)); err != nil {
-		return err
+func (d *Decisions) publishAnswer(ctx context.Context, key controlplane.Key, row controlplane.Resource, record *decisionRecord, now time.Time) (time.Duration, error) {
+	if after, err := d.post(ctx, key, &row, record, &record.Posts, now, record.Question.Target, "decision-answer", answerKey(key.ID, record.AnsweredBy), renderAnswer(*record)); after > 0 || err != nil {
+		return after, err
 	}
 	switch {
 	case record.AnsweredBy == "default":
-		return d.write(ctx, key, row, "defaulted", "answer comment posted", "", record)
+		return nextPass, d.write(ctx, key, row, "defaulted", "answer comment posted", "", record)
 	case record.Answer == "maintainer":
-		return d.write(ctx, key, row, "escalating", "maintainer", "", record)
+		return nextPass, d.write(ctx, key, row, "escalating", "maintainer", "", record)
 	default:
-		return d.write(ctx, key, row, "answered", "answer comment posted", "", record)
+		return nextPass, d.write(ctx, key, row, "answered", "answer comment posted", "", record)
 	}
 }
 
