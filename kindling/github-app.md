@@ -2,7 +2,7 @@
 
 Status: proposal
 
-This document describes how kindling signs in to GitHub as its own GitHub App instead of as the maintainer, and what follows from that for its identity, for whose text reaches a model, and for how a change to kindling is approved and merged. See the [Kindling README](README.md) for operating instructions and [state.md](state.md) for its store. The orchestrator's own Apps are designed in [runner.md](../docs/design/runner.md#pushes-and-fencing) and [deployment.md](../docs/design/deployment.md).
+This document describes how kindling signs in to GitHub as its own GitHub App instead of as the maintainer, and what follows from that for its identity, for the logins it trusts, and for how a change to kindling is approved and merged. See the [Kindling README](README.md) for operating instructions and [state.md](state.md) for its store. The orchestrator's own Apps are designed in [runner.md](../docs/design/runner.md#pushes-and-fencing) and [deployment.md](../docs/design/deployment.md).
 
 ## The requirement
 
@@ -51,8 +51,10 @@ Configuration names the App's ID and the path of its private key, beside the rep
 [github]
 app_id = 123456
 private_key = "~/.config/kindling/app.pem"
-maintainer = "<the maintainer's login>"
+trusted = ["<the maintainer's login>"]
 ```
+
+The `trusted` list is described under [Trusted logins](#trusted-logins).
 
 At start kindling reads the key into memory and refuses to run when the file is readable by its group or by others, or lies under `state_dir`, whose worktrees and caches attempts see. It signs a JSON Web Token with the key, valid for at most ten minutes, finds the App's installation on the configured repository, and exchanges the JSON Web Token for an installation token narrowed to that one repository. The token lasts an hour.
 
@@ -70,17 +72,28 @@ Kindling's commits are made under the bot account's identity, `<slug>[bot]` with
 
 The slug changes when the App is renamed, and with it the login. Renaming the App is therefore a switch of identity like the one below, done with kindling stopped.
 
-**Objects written before the switch.** The store holds kindling's records and the addresses of the comments it published, so most of what kindling wrote as the maintainer needs no reading back. What it still recognises on GitHub by author is its own marker: the draft key in the body of an issue it filed, which keeps a repeated filing from opening the issue again and marks the issues triage opened; and a display comment whose address the store lacks after a stop. Kindling accepts these markers in an object authored by its bot account or by the configured maintainer, permanently, so the issues and comments it wrote before the switch keep counting as its own and the switch needs no window, no migration and no second configured identity. Accepting the maintainer's authorship grants nothing new: the maintainer can already hold, release, close and file anything, and a marker cannot reach GitHub in text a model wrote, because posted text has its markers neutralised.
+**Objects written before the switch.** The store holds kindling's records and the addresses of the comments it published, so most of what kindling wrote as the maintainer needs no reading back. What it still recognises on GitHub by author is its own marker: the draft key in the body of an issue it filed, which keeps a repeated filing from opening the issue again and marks the issues triage opened; and a display comment whose address the store lacks after a stop. Kindling accepts these markers in an object authored by its bot account or by a trusted login, permanently. The maintainer's login, which kindling ran as until now, is in the trusted list, so the issues and comments it wrote before the switch keep counting as its own and the switch needs no window, no migration and no second configured identity. Accepting a trusted login's authorship grants nothing new: a trusted login can already hold, release, close and file anything, and a marker cannot reach GitHub in text a model wrote, because posted text has its markers neutralised.
 
-The `closing` marker on a sub-issue closed as not planned is the maintainer's own input ([state.md](state.md#where-each-piece-lives)), so kindling reads it from comments by the configured maintainer, which is the login kindling ran as until now.
+The `closing` marker on a sub-issue closed as not planned is human input ([state.md](state.md#where-each-piece-lives)), so kindling reads it from comments by a trusted login and never from its bot account.
 
-## Who may reach a model
+## Trusted logins
 
-The text a model reads comes from the admitted authors: kindling's own bot account, the configured maintainer, and any further logins in `issues.authors`. An empty `issues.authors` admits the first two only.
+Configuration names one list of GitHub logins kindling trusts, `[github] trusted`, and no other setting names a person. Kindling refuses to start when the list is empty. Every listed login is trusted alike for each of the four decisions kindling makes from an author:
 
-Kindling's own account is always admitted. The issues it files, from drafts, follow-ups, triage and failures on the default branch, are work it must select and plan, and their text was written by roles whose results kindling already checked. Its display comments carry markers and stay out of briefs as they do now. This keeps the trust kindling has today, when its own writes are the maintainer's.
+| Decision | Who decides it |
+| --- | --- |
+| Whose issues and comments may reach a model | Kindling's bot account and every trusted login |
+| Whose origin keys and display markers count as kindling's own | Kindling's bot account and every trusted login |
+| Whose `closing` marker on a sub-issue closed as not planned counts | Every trusted login, never the bot account |
+| Whose approving review approves a change to kindling's own paths | Every trusted login, never the bot account |
 
-The maintainer is named in configuration rather than derived. The App's owner is an organisation, and nothing an installation token can read names the person who leads the repository.
+**One list, not roles.** The maintainer asked for the configuration to take one list of logins to trust ([#419](https://github.com/katl-dev/orchestrator/issues/419)). A list split into roles, one maintainer who alone may approve or close and further logins whose text is only admitted, would guard against a login trusted with less than everything. That guard buys little: a login whose text reaches a model already steers what the agents write, kindling's own code included. Kindling has one maintainer, so the list normally holds their login and perhaps a second account of theirs, and a login the maintainer would not trust with an approval does not belong in it. What the shape gives up is admitting someone's issues without letting them approve; the maintainer gets that by filing such an issue under their own login.
+
+**Kindling's own account.** The bot account is always admitted and its markers always count as its own, without being listed. The issues it files, from drafts, follow-ups, triage and failures on the default branch, are work it must select and plan, and their text was written by roles whose results kindling already checked. Its display comments carry markers and stay out of briefs as they do now. It never supplies a `closing` marker or an approval, because both are human input to kindling, and GitHub refuses an author's approval of its own pull request anyway.
+
+**Configured, not derived.** The App's owner is an organisation, and nothing an installation token can read names the people who lead the repository.
+
+**A list that changes.** The list is read at start, like the other settings a reload cannot change. Removing a login stops its later text reaching a model and its later reviews counting. Markers in objects it authored stop counting as kindling's own, so a draft key in an issue that login filed may let the draft be filed again, which is the maintainer's to notice, as any duplicate is.
 
 ## Approval and merging
 
@@ -88,11 +101,11 @@ Kindling's own reviews remain displays rendered from its store. A GitHub review 
 
 **What kindling merges.** Kindling merges what it merges now: a pull request that changes none of its own paths, once it is approved by its reviewer, green and up to date, guarded by its head commit. It also merges a pull request that changes its own paths, under the same conditions, once the maintainer has approved that change. The maintainer's merge by hand remains a valid approval, and kindling closes the issue after it as after any merge.
 
-**What counts as the maintainer's approval.** The latest review of the configured maintainer on the pull request that approves or requests changes decides. It approves the change it was given on when that review's state is approved and either its commit is the head, or the head's change is the same as that commit's change. Two changes are the same when their diffs against their merge bases with the default branch are identical. A clean rebase onto a moved default branch keeps the diff and so keeps the approval; a rebase the resolver or the fixer changed, and any head the author changed, does not, and the maintainer is asked again. The approval is read from GitHub's reviews on every pass and is never recorded as state, so a review the maintainer dismisses or follows with a request for changes withdraws it.
+**What counts as the maintainer's approval.** The maintainer's approval is that of any trusted login. Each trusted login's latest review on the pull request that approves or requests changes is its verdict, and the change is approved when at least one verdict approves it and none requests changes. A verdict approves the change it was given on when that review's state is approved and either its commit is the head, or the head's change is the same as that commit's change. Two changes are the same when their diffs against their merge bases with the default branch are identical. A clean rebase onto a moved default branch keeps the diff and so keeps the approval; a rebase the resolver or the fixer changed, and any head the author changed, does not, and the maintainer is asked again. The approval is read from GitHub's reviews on every pass and is never recorded as state, so a review a trusted login dismisses or follows with a request for changes withdraws it.
 
 The check still reads the diff and never a label: whether the pull request touches kindling's own paths is decided from its changed paths on the head that would merge, as now. The code that decides is the build the maintainer started, which they merged.
 
-**What the maintainer is asked.** `kindling/maintainer-merge` keeps its meaning: a display that the pull request changes kindling's own paths, written from the diff and never read. When such a pull request is approved by kindling's reviewer, green and up to date, kindling takes it out of draft and posts one comment asking the maintainer to approve it, with an approving review, and saying that kindling then merges it; merging it by hand is named as the other way. The comment is keyed by the author attempt and the change, so a rebase that keeps the change posts nothing further and one that alters it asks again. A request for changes in a review of theirs, or a comment of theirs after the ready comment, sends the head back to the author with what they wrote, as a comment does now.
+**What the maintainer is asked.** `kindling/maintainer-merge` keeps its meaning: a display that the pull request changes kindling's own paths, written from the diff and never read. When such a pull request is approved by kindling's reviewer, green and up to date, kindling takes it out of draft and posts one comment asking the maintainer to approve it, with an approving review, and saying that kindling then merges it; merging it by hand is named as the other way. The comment is keyed by the author attempt and the change, so a rebase that keeps the change posts nothing further and one that alters it asks again. A request for changes in a review by a trusted login, or a comment by a trusted login after the ready comment, sends the head back to the author with what they wrote, as a comment does now.
 
 **Why the approval replaces the merge.** It keeps the property the maintainer's merge gave: no change to the code kindling runs from reaches the default branch without the maintainer having read and accepted that exact change. It removes the cost the merge carried: the maintainer no longer has to merge at a moment when the pull request is current, and kindling stays the only merger on the repository, so it merges what CI ran on the up-to-date head. A merge by hand still works and still has the old gap.
 
