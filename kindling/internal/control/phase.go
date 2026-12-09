@@ -101,6 +101,7 @@ type observed struct {
 	// Stored follow-ups needing a maintainer's decision when the merged
 	// head has no recorded author.
 	unassignedDrafts []draft
+	closingRecorded  bool
 }
 
 type rebuildNeed struct {
@@ -170,6 +171,10 @@ func (o observed) design() bool { return o.authorRole() == config.RoleDesigner }
 
 func (o observed) spike() bool { return o.authorRole() == config.RoleInvestigator }
 
+func (o observed) unfinishedFiling() bool {
+	return o.issue.State == "closed" && o.pr != nil && o.pr.Merged && !o.spike() && !o.closingRecorded
+}
+
 type riskMarks struct {
 	paths      []string
 	label      bool
@@ -221,7 +226,7 @@ type fixInput struct {
 func derive(o observed, limits config.Limits) action {
 	closure, assessment := o.pendingClosure()
 	switch {
-	case o.issue.State != "open":
+	case o.issue.State != "open" && !o.unfinishedFiling():
 		return action{kind: actNone, reason: "issue closed"}
 	// While either label is set, kindling only completes the hold record.
 	case o.held() && !o.ledger.escalated():
@@ -230,6 +235,8 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actNone, reason: reasonActionNeeded}
 	case o.ledger.escalated():
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
+	case o.unfinishedFiling():
+		return filing(o)
 	case closure != nil && assessment == nil:
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason}
 	case assessment != nil && assessment.Outcome == closureStands:

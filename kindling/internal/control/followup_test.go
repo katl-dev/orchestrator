@@ -308,9 +308,17 @@ func TestMergedFollowUpsFollowTheWriterAndConnectedFixers(t *testing.T) {
 // An unrecorded ordinary head can file its own review even while a
 // replacement plan is pending. A release only acknowledges unassigned drafts
 // for that head and cannot file them or file the review a second time.
+// Reject repeated escalation or filing of earlier drafts when the issue closes early.
 func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
-	for _, name := range []string{"no earlier follow-ups", "earlier follow-ups"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		hasDrafts   bool
+	}{
+		{"no earlier follow-ups", "open", false},
+		{"earlier follow-ups", "open", true},
+		{"closed early with earlier follow-ups", "closed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t)
 			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 			mergedDesign(f,
@@ -320,20 +328,32 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			)
 			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))
 			f.postReview("later", followUpAt("b.go", 1, budgetDraft()))
-			hasDrafts := name == "earlier follow-ups"
-			if hasDrafts {
+			if tc.hasDrafts {
 				f.postDrafts(started, leaseDraft())
 			}
 
-			f.must()
-			f.must()
+			pass := f.must
+			if tc.state == "closed" {
+				f.closeBeforeFiling()
+				pass = func() {
+					if err := f.reconcileRecovery(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			pass()
+			before := len(f.state().Writes)
+			pass()
 			if filed := f.created(); len(filed) != 1 || filed[0].Title != tableDraft().Title {
 				t.Fatalf("filed %+v, want only the review of the merged head", filed)
 			}
-			if hasDrafts {
+			if tc.hasDrafts {
 				st := f.state()
-				if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.State != "open" ||
-					len(f.statements()) != 1 || !strings.Contains(f.statements()[0], leaseDraft().Key) {
+				statements := f.statements()
+				if !st.Issue.HasLabel(labelActionNeeded) || st.Issue.State != tc.state || len(st.Writes) != before ||
+					len(statements) != 1 || !strings.Contains(statements[0], leaseDraft().Key) ||
+					!strings.Contains(statements[0], "Pull request: #70") ||
+					!strings.Contains(statements[0], "No recorded author wrote the merged head") {
 					t.Fatalf("unassigned follow-up was not handed over: %q", st.Writes)
 				}
 				f.removeLabel(labelActionNeeded)

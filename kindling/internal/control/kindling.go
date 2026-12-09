@@ -513,6 +513,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		return
 	}
 	openPR := map[int]*github.PR{}
+	closedPRs, err := s.gh.RecentClosedPRs(ctx)
+	if err != nil {
+		s.log.Error("list recent closed pull requests", "err", err)
+	}
 	for _, p := range prs {
 		if n, ok := branchIssue(p.Head.Ref); ok {
 			openPR[n] = &p
@@ -602,6 +606,26 @@ func (s *Kindling) resync(ctx context.Context) {
 	for _, i := range issues {
 		localByNumber[i.Number] = lineages[i.Number].issue
 	}
+	// Recovery revisits merged pull requests whose issues may have closed
+	// early. A published closing account in the store detects completion.
+	var recovery []int
+	for _, pr := range closedPRs {
+		n, ok := branchIssue(pr.Head.Ref)
+		if !pr.Merged || !ok {
+			continue
+		}
+		if _, open := localByNumber[n]; open {
+			continue
+		}
+		doc, err := s.store.load(n)
+		if err != nil {
+			s.log.Error("read issue state", "issue", n, "err", err)
+			continue
+		}
+		if doc.Closing == nil || doc.Closing.Pending {
+			recovery = append(recovery, n)
+		}
+	}
 	s.mu.Lock()
 	running := make(map[int]bool, len(s.running))
 	for n := range s.running {
@@ -664,6 +688,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		if sweep || withPR[n] || s.capped[n] || i.SubIssues.Total > 0 || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
+	}
+	for _, n := range recovery {
+		selected[n] = true
+		s.queue.add(n)
 	}
 	s.grantLocked()
 	s.mu.Unlock()
@@ -956,6 +984,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	}
 	if selected != nil && !s.selects(o.issue) {
 		return nil
+	}
+	// Finish an interrupted handoff even when the source has already closed.
+	if o.unfinishedFiling() && o.ledger.raised() {
+		return s.finishHold(ctx, o.issue, o.pr)
 	}
 	// A split marker only schedules a pass. The ledger decides whether
 	// to finish that split or merely retry cleanup after its terminal write.
@@ -1458,6 +1490,16 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	}
 	o.spawned = s.ownMarkerAuthor(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	pr := v.PR
+	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
+		o.closingRecorded = doc.Closing != nil
+		if !o.closingRecorded {
+			legacy, err := s.legacyClosing(ctx, o.issue.Number)
+			if err != nil {
+				return o, err
+			}
+			o.closingRecorded = legacy != nil
+		}
+	}
 	if o.spike() && pr != nil && pr.Merged {
 		o.investigation = doc.Ledger.mergedInvestigation(pr.Head.SHA)
 		if o.investigation == nil {
@@ -1744,15 +1786,7 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		closing := doc.MovedRequirements
 		if closing == nil {
 			// Older moved-work accounts were recorded in comments.
-			comments, err := s.gh.Comments(ctx, sub.Number)
-			if err != nil {
-				return err
-			}
-			comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
-				_, published := s.store.published.Load(c.ID)
-				return published
-			})
-			closing, err = findMarker[Closing](comments, func(login string) bool { return login == s.maintainer }, kindClosing)
+			closing, err = s.legacyClosing(ctx, sub.Number)
 			if err != nil {
 				return err
 			}
@@ -1772,6 +1806,20 @@ func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
 		}
 	}
 	return nil
+}
+
+// legacyClosing reads accounts that predate the store's closing records. Only
+// the maintainer's closing input counts, as in the store-backed path.
+func (s *Kindling) legacyClosing(ctx context.Context, n int) (*Closing, error) {
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
+		_, published := s.store.published.Load(c.ID)
+		return published
+	})
+	return findMarker[Closing](comments, func(login string) bool { return login == s.maintainer }, kindClosing)
 }
 
 // closeParent closes a parent whose sub-issues are all done, after a comment

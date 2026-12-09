@@ -20,6 +20,136 @@ func (s *Kindling) setBuildCommit(commit string) {
 	s.built = commit
 }
 
+func (f *fixture) closeBeforeFiling() {
+	f.edit(func(st *ghState) {
+		st.Issue.State = "closed"
+		st.Issue.User.Login = "me"
+		st.ListGraph = true
+		st.update(40, func(i *github.Issue) {
+			i.Labels = []github.Label{{Name: labelEpic}}
+		})
+	})
+}
+
+func (f *fixture) reconcileRecovery() error {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	f.s.resync(ctx)
+	cancel() // get returns already queued work even after cancellation.
+	for {
+		n, ok := f.s.queue.get(ctx)
+		if !ok {
+			f.t.Fatal("resync did not queue recovery of #7")
+		}
+		if n == 7 {
+			return f.reconcile()
+		}
+		f.s.queue.done(n)
+	}
+}
+
+// Reject recovery that depends on witnessing the merge in memory, repeats
+// a draft already filed by key, or ignores a published closing account.
+func TestResyncRecoversClosedIssueFilingAfterRestart(t *testing.T) {
+	for _, name := range []string{"unfinished", "partially filed"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFiling(t)
+			started := time.Now()
+			mergedDesign(f, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Started: started})
+			f.postDrafts(started, leaseDraft())
+			reviewDraft := tableDraft()
+			f.postReview("h1", followUpAt("a.go", 1, reviewDraft))
+			if name == "partially filed" {
+				if _, err := f.s.fileDrafts(ctx, 70, 7, note, []draft{leaseDraft()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.closeBeforeFiling()
+
+			old := f.s
+			if err := old.store.close(); err != nil {
+				t.Fatal(err)
+			}
+			f.s = New(old.config(), old.gh, nil, old.log)
+			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
+			lock, _, err := f.s.openStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Close() })
+
+			if err := f.reconcileRecovery(); err != nil {
+				t.Fatal(err)
+			}
+			if filed := f.created(); len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != reviewDraft.Title {
+				t.Fatalf("filed %+v, want the author and reviewer drafts once each", filed)
+			}
+			if f.parentOf(100) != 40 || f.parentOf(101) != 40 {
+				t.Fatalf("missing filed parents: writes %q", f.state().Writes)
+			}
+			if closing := f.closings(); len(closing) != 1 || !strings.Contains(closing[0], "#100") || !strings.Contains(closing[0], "#101") {
+				t.Fatalf("closing account = %q, want one naming both drafts", closing)
+			}
+
+			before := len(f.state().Writes)
+			f.s.resync(ctx)
+			if f.s.queue.any(func(n int) bool { return n == 7 }, false) || len(f.state().Writes) != before {
+				t.Fatalf("resync repeated completed filing: %q", f.state().Writes[before:])
+			}
+		})
+	}
+}
+
+// Reject treating a saved closing account as published after its comment
+// write fails. Recovery must publish the account without filing again.
+func TestResyncPublishesPendingClosingAccount(t *testing.T) {
+	f := newFiling(t)
+	started := time.Now()
+	mergedDesign(f, Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h1", Started: started})
+	f.postDrafts(started, leaseDraft())
+	f.closeBeforeFiling()
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/7/comments" })
+	if err := f.reconcileRecovery(); err == nil || len(f.created()) != 1 || len(f.closings()) != 0 {
+		t.Fatalf("expected filing with an interrupted closing comment: writes %q", f.state().Writes)
+	}
+	if err := f.reconcileRecovery(); err != nil {
+		t.Fatal(err)
+	}
+	if f.writes("POST issues") != 1 || len(f.closings()) != 1 {
+		t.Fatalf("recovery should publish the saved closing account: writes %q", f.state().Writes)
+	}
+}
+
+// Reject recovery keyed on issue closure alone and recovery that ignores a
+// closing account recorded only in a legacy comment.
+func TestResyncSkipsClosedIssuesWithoutUnfinishedFiling(t *testing.T) {
+	for _, name := range []string{"no PR", "unmerged PR", "legacy closing comment"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t, "kind/design")
+			mergedDesign(f)
+			f.closeBeforeFiling()
+			switch name {
+			case "no PR":
+				f.edit(func(st *ghState) { st.PR = nil })
+			case "unmerged PR":
+				f.edit(func(st *ghState) { st.PR.Merged = false })
+			case "legacy closing comment":
+				f.closingComment(7, f.s.maintainer)
+				if err := f.reconcileRecovery(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name != "legacy closing comment" {
+				f.s.resync(context.Background())
+			}
+			if f.s.queue.len() != 0 || len(f.state().Writes) != 0 || len(f.created()) != 0 {
+				t.Fatalf("unexpected recovery work: writes %q", f.state().Writes)
+			}
+		})
+	}
+}
+
 // A source change warns once for each default-branch head. A build without
 // revision information can never report that it is behind.
 func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {

@@ -176,8 +176,8 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 // the last review of the merged head's, are filed as one batch from the pull
 // request. Each step finds its own earlier effect: fileDrafts finds the
 // issues by key and the parents and links by reading GitHub, the closing comment
-// is found by its marker, closing a closed issue changes nothing, and a closed
-// issue derives no further step.
+// is found by its marker, and a closed issue with a closing account derives
+// no further step.
 func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	source, drafts := o.pr.Number, o.mergedDrafts()

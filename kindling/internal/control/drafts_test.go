@@ -248,20 +248,43 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 	}
 }
 
-// A newer unrecorded merge must not pick up an older design's valid drafts.
+// Reject substituting an older design's drafts and repeating an escalation
+// after the source issue closes early or an Action needed write is interrupted.
 func TestUnrecordedMergedDesignDoesNotFileEarlierDrafts(t *testing.T) {
-	f := newFiling(t, "kind/design")
-	a := designed(outcomeDone, "older")
-	a.Started = time.Now()
-	mergedDesign(f, a)
-	f.postDrafts(a.Started, leaseDraft())
-	f.seed(func(d *issueDocument) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
+	for _, state := range []string{"open", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			f := newFiling(t, "kind/design")
+			a := designed(outcomeDone, "older")
+			a.Started = time.Now()
+			mergedDesign(f, a)
+			f.postDrafts(a.Started, leaseDraft())
+			f.seed(func(d *issueDocument) { d.Ledger.Writers = map[string]string{"h1": "two/c/low"} })
 
-	f.must()
-	f.must()
-	if len(f.created()) != 0 || len(f.statements()) != 1 ||
-		!f.state().Issue.HasLabel(labelActionNeeded) || f.state().Issue.State != "open" {
-		t.Fatalf("unrecorded design merge: writes %q, ledger %q", f.state().Writes, f.outcomes())
+			pass := f.must
+			if state == "closed" {
+				f.closeBeforeFiling()
+				pass = func() {
+					if err := f.reconcileRecovery(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.edit(func(st *ghState) { st.FailOn = "POST issues/7/labels" })
+				if err := f.reconcileRecovery(); err == nil || len(f.statements()) != 1 {
+					t.Fatal("expected a posted statement and an interrupted label write")
+				}
+			}
+			pass()
+			before := len(f.state().Writes)
+			pass()
+			statements := f.statements()
+			if len(f.created()) != 0 || len(statements) != 1 ||
+				!strings.Contains(statements[0], "Pull request: #70") ||
+				!strings.Contains(statements[0], "missing from the store") ||
+				!f.state().Issue.HasLabel(labelActionNeeded) || f.state().Issue.State != state ||
+				len(f.state().Writes) != before {
+				t.Fatalf("unrecorded design merge: writes %q, ledger %q, statements %q", f.state().Writes, f.outcomes(), statements)
+			}
+		})
 	}
 }
 

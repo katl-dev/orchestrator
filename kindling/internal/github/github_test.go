@@ -62,6 +62,26 @@ func jsonResponse(status int, body string, header http.Header) *http.Response {
 	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+// Reject paging through the closed PR history or using the absent merged
+// field to decide whether a listed pull request merged.
+func TestRecentClosedPRsReadsOnePage(t *testing.T) {
+	calls := 0
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		calls++
+		const want = "/repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+		if r.Method != http.MethodGet || r.URL.RequestURI() != want {
+			t.Errorf("request = %s %s, want GET %s", r.Method, r.URL.RequestURI(), want)
+			return jsonResponse(http.StatusNotFound, `{}`, nil)
+		}
+		header := http.Header{"Link": {`<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"`}}
+		return jsonResponse(http.StatusOK, `[{"number":70,"merged_at":"2026-12-01T00:00:00Z"},{"number":69,"merged_at":null}]`, header)
+	})
+	prs, err := c.RecentClosedPRs(context.Background())
+	if err != nil || calls != 1 || len(prs) != 2 || !prs[0].Merged || prs[1].Merged {
+		t.Fatalf("RecentClosedPRs = %+v, %v after %d requests", prs, err, calls)
+	}
+}
+
 // FileAt must preserve path separators, escape each component and decode
 // GitHub's wrapped base64.
 func TestFileAtReadsEscapedPathAtRef(t *testing.T) {

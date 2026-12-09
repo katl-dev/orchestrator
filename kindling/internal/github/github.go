@@ -435,9 +435,7 @@ func (c *Client) PRForBranch(ctx context.Context, branch string) (*PR, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := range prs {
-		prs[i].Merged = prs[i].MergedAt != nil
-	}
+	markMergedPRs(prs)
 	return choosePR(prs), nil
 }
 
@@ -460,6 +458,29 @@ func choosePR(prs []PR) *PR {
 // OpenPRs lists the open pull requests.
 func (c *Client) OpenPRs(ctx context.Context) ([]PR, error) {
 	return list[PR](ctx, c, fmt.Sprintf("repos/%s/pulls?state=open&per_page=100", c.Repo))
+}
+
+// RecentClosedPRs reads only the first page of the most recently updated
+// closed pull requests.
+func (c *Client) RecentClosedPRs(ctx context.Context) ([]PR, error) {
+	path := fmt.Sprintf("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100", c.Repo)
+	out, err := c.api(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var prs []PR
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	markMergedPRs(prs)
+	return prs, nil
+}
+
+// The list endpoint indicates a merge through merged_at.
+func markMergedPRs(prs []PR) {
+	for i := range prs {
+		prs[i].Merged = prs[i].MergedAt != nil
+	}
 }
 
 // PR reads one pull request, including its mergeability.
