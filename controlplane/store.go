@@ -513,6 +513,31 @@ func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error)
 	return true, nil
 }
 
+// RecordEvent appends an observation in the resource's current phase.
+func (s *Store) RecordEvent(ctx context.Context, key Key, cause string) error {
+	if !key.valid() || cause == "" {
+		return fmt.Errorf("invalid event for resource key %v", key)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	current, err := readResource(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if current.Revision == 0 {
+		return fmt.Errorf("resource %v does not exist", key)
+	}
+	// Callers detect repeats at the destination before recording an observation.
+	if err := appendPhaseEvent(ctx, tx, key, current.Phase, current.Phase, cause); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause string) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO events (kind, resource_id, from_phase, to_phase, cause, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -575,7 +600,7 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]Key, error) {
 	return s.keys(ctx, kind)
 }
 
-// Event records one resource phase change.
+// Event records a resource phase change or an observation within a phase.
 type Event struct {
 	Sequence        int64
 	Kind            Kind
@@ -584,7 +609,7 @@ type Event struct {
 	RecordedAt      time.Time
 }
 
-// Events returns the resource's phase changes in the order they were committed.
+// Events returns the resource's events in the order they were committed.
 func (s *Store) Events(ctx context.Context, key Key) ([]Event, error) {
 	if !key.valid() {
 		return nil, fmt.Errorf("invalid resource key %v", key)
@@ -595,7 +620,7 @@ func (s *Store) Events(ctx context.Context, key Key) ([]Event, error) {
 // ErrInvalidEventFilter means the event query names an invalid resource filter.
 var ErrInvalidEventFilter = errors.New("invalid event filter")
 
-// EventsAfter returns phase changes after a sequence, oldest first.
+// EventsAfter returns events after a sequence, oldest first.
 // An empty kind or ID leaves that filter unset. A nonpositive limit is unbounded.
 func (s *Store) EventsAfter(ctx context.Context, kind Kind, id string, after int64, limit int) ([]Event, error) {
 	if kind == "" && id != "" || kind != "" && !kind.valid() {

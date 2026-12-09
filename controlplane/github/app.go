@@ -40,6 +40,8 @@ type Client struct {
 	auth                 *appTransport
 }
 
+const requestTimeout = 30 * time.Second
+
 func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, error) {
 	owner, repo, _ := strings.Cut(repository, "/")
 	if owner == "" || repo == "" || strings.Contains(repo, "/") {
@@ -60,11 +62,11 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 	auth := &appTransport{
 		baseURL: baseURL, repo: repo, repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(repo),
 		appID: appID, key: key, now: time.Now, refresh: make(chan struct{}, 1),
-		raw: &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
+		raw: &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect},
 	}
 	return &Client{
 		baseURL: baseURL, owner: owner, repo: repo, auth: auth,
-		http: &http.Client{Timeout: 30 * time.Second, Transport: auth, CheckRedirect: noRedirect},
+		http: &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
 	}, nil
 }
 
@@ -245,6 +247,14 @@ func (a *appTransport) limit(header http.Header) error {
 	return &rateLimitError{until: resumeAt}
 }
 
+// StatusError reports a GitHub HTTP refusal or failure.
+type StatusError struct {
+	Status  int
+	Message string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+
 func (a *appTransport) responseError(response *http.Response) error {
 	if response.Header.Get("Retry-After") != "" {
 		return a.limit(response.Header)
@@ -256,5 +266,5 @@ func (a *appTransport) responseError(response *http.Response) error {
 		response.Header.Get("X-RateLimit-Remaining") == "0" {
 		return a.limit(response.Header)
 	}
-	return fmt.Errorf("HTTP %d", response.StatusCode)
+	return &StatusError{Status: response.StatusCode}
 }

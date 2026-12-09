@@ -4,63 +4,139 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
-type postRecord struct {
-	IntentAt  time.Time `json:"intent_at"`
-	CommentID int64     `json:"comment_id,omitempty"`
+var postKinds = [...]string{"decision", "action-needed", "decision-choice", "decision-answer", "approval"}
+
+func answerKey(id, answeredBy string) string { return id + "/" + answeredBy }
+
+func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number int, kind, markerKey, body string) (time.Duration, error) {
+	post := (*posts)[kind]
+	progress, err := post.Step(ctx, now, kind, markerKey, github.Scope{
+		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
+			comments, err := d.gh.Comments(ctx, number)
+			if err != nil {
+				return nil, err
+			}
+			var objects []github.Keyed
+			for _, comment := range comments {
+				for _, kind := range postKinds {
+					if key, ok := issues.MarkerKey(comment.Body, d.cfg.Prefix, kind); ok {
+						objects = append(objects, github.Keyed{ID: comment.ID, Kind: kind, Key: key})
+						break
+					}
+				}
+			}
+			return objects, nil
+		},
+		Create: func(ctx context.Context) (int64, error) {
+			return d.gh.CreateComment(ctx, number, body+"\n\n"+issues.Marker(d.cfg.Prefix, kind, markerKey))
+		},
+		Delete: func(ctx context.Context, id int64) error {
+			return d.gh.DeleteComment(ctx, number, id)
+		},
+		Repeat: true,
+		Checkpointed: func(ctx context.Context, kind, markerKey string) (int64, time.Time, bool, error) {
+			checkpoint, err := d.commentCheckpoint(ctx, number, kind, markerKey)
+			return checkpoint.ObjectID, checkpoint.IntentAt, checkpoint.ObjectID != 0, err
+		},
+		Retired: func(ctx context.Context, kind, markerKey string, id int64, delay time.Duration) error {
+			owner := postOwner(kind, markerKey)
+			return d.store.RecordEvent(ctx, owner, fmt.Sprintf("stray %s comment %d retired %s after intent", kind, id, delay))
+		},
+		Save: func(ctx context.Context) error {
+			var step string
+			if post.ObjectID != 0 && (*posts)[kind].ObjectID == 0 {
+				step = "post:" + kind
+			}
+			if *posts == nil {
+				*posts = make(map[string]github.KeyedCreate)
+			}
+			(*posts)[kind] = post
+			if err := d.write(ctx, key, *row, row.Phase, "", step, record); err != nil {
+				return err
+			}
+			row.Revision++
+			return nil
+		},
+	})
+	if progress.Done {
+		return 0, err
+	}
+	return progress.After, err
 }
 
-func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]postRecord, number int, kind, markerKey, body string) error {
-	post, hasIntent := (*posts)[kind]
-	if post.CommentID != 0 {
-		return nil
+func postOwner(kind, markerKey string) controlplane.Key {
+	if kind == "approval" {
+		return controlplane.Key{Kind: controlplane.Approval, ID: markerKey}
 	}
-	if hasIntent {
-		comments, err := d.gh.Comments(ctx, number)
-		if err != nil {
+	if kind == "decision-answer" {
+		// A Decision ID is target/rule/cause. The suffix can be a batch ID,
+		// which itself contains slashes.
+		parts := strings.SplitN(markerKey, "/", 4)
+		if len(parts) != 4 {
+			return controlplane.Key{}
+		}
+		markerKey = strings.Join(parts[:3], "/")
+	}
+	return controlplane.Key{Kind: controlplane.Decision, ID: markerKey}
+}
+
+func (d *Decisions) commentCheckpoint(ctx context.Context, number int, kind, markerKey string) (github.KeyedCreate, error) {
+	owner := postOwner(kind, markerKey)
+	if owner.ID == "" {
+		return github.KeyedCreate{}, nil
+	}
+	if owner.Kind == controlplane.Approval {
+		var record approvalRecord
+		_, err := d.load(ctx, owner, &record)
+		if err != nil || record.Request.Number != number {
+			return github.KeyedCreate{}, err
+		}
+		return record.Posts[kind], nil
+	}
+	var record decisionRecord
+	_, err := d.load(ctx, owner, &record)
+	if err != nil || record.Question.Target != number ||
+		kind == "decision-answer" && markerKey != answerKey(owner.ID, record.AnsweredBy) {
+		return github.KeyedCreate{}, err
+	}
+	return record.Posts[kind], nil
+}
+
+func (d *Decisions) watchPosts(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number int, answeredBy string) error {
+	for _, kind := range postKinds {
+		post := (*posts)[kind]
+		if !post.Watching(now) || now.Before(post.NextAt) {
+			continue
+		}
+		markerKey := key.ID
+		if kind == "decision-answer" {
+			markerKey = answerKey(key.ID, answeredBy)
+		}
+		if _, err := d.post(ctx, key, row, record, posts, now, number, kind, markerKey, ""); err != nil {
 			return err
 		}
-		for _, comment := range comments {
-			if found, ok := issues.MarkerKey(comment.Body, d.cfg.Prefix, kind); ok && found == markerKey {
-				post.CommentID = comment.ID
-				break
+	}
+	return nil
+}
+
+func watchRequeue(after time.Duration, posts map[string]github.KeyedCreate, now time.Time) time.Duration {
+	for _, post := range posts {
+		if post.Watching(now) {
+			watchAfter := max(nextPass, post.NextAt.Sub(now))
+			if after <= 0 || watchAfter < after {
+				after = watchAfter
 			}
 		}
-	} else {
-		if *posts == nil {
-			*posts = make(map[string]postRecord)
-		}
-		post.IntentAt = d.cfg.Now()
-		(*posts)[kind] = post
-		if err := d.write(ctx, key, *row, row.Phase, "", "", record); err != nil {
-			return err
-		}
-		row.Revision++
 	}
-
-	if post.CommentID == 0 {
-		// A retry with an intent and no checkpoint finds the App's comment
-		// by its footer before trying another create.
-		id, err := d.gh.CreateComment(ctx, number, body+"\n\n"+issues.Marker(d.cfg.Prefix, kind, markerKey))
-		if err != nil {
-			return err
-		}
-		if id <= 0 {
-			return fmt.Errorf("GitHub returned invalid ID %d for %s comment", id, kind)
-		}
-		post.CommentID = id
-	}
-	(*posts)[kind] = post
-	if err := d.write(ctx, key, *row, row.Phase, "", "post:"+kind, record); err != nil {
-		return err
-	}
-	row.Revision++
-	return nil
+	return after
 }
 
 func (d *Decisions) label() string {

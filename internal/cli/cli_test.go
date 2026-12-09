@@ -44,6 +44,11 @@ func (g *fakeGitHub) CreateComment(_ context.Context, issue int, body string) (i
 	return id, nil
 }
 
+func (g *fakeGitHub) DeleteComment(_ context.Context, issue int, id int64) error {
+	g.comments[issue] = slices.DeleteFunc(g.comments[issue], func(c decisions.Comment) bool { return c.ID == id })
+	return nil
+}
+
 func (g *fakeGitHub) Labels(_ context.Context, issue int) ([]string, error) {
 	return g.labels[issue], nil
 }
