@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,14 +42,16 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newTestClient(t *testing.T, rt roundTrip) *Client {
 	t.Helper()
-	t.Setenv("GH_CONFIG_DIR", t.TempDir())
-	t.Setenv("GH_HOST", "")
-	t.Setenv("GH_TOKEN", "test")
-	c, err := New("o/r", rt, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
+	return newAppTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/o/r/installation":
+			return jsonResponse(200, `{"id":34}`, nil)
+		case "/app/installations/34/access_tokens":
+			return installationResponse(t, "test", time.Now().Add(time.Hour))
+		default:
+			return rt(r)
+		}
+	})
 }
 
 func jsonResponse(status int, body string, header http.Header) *http.Response {
@@ -242,37 +242,6 @@ func TestFailedRequestIsAnError(t *testing.T) {
 
 	if _, err := c.BlockedBy(context.Background(), 7); err == nil {
 		t.Fatal("BlockedBy succeeded on a 502")
-	}
-}
-
-// gh, or a wrapper installed as gh, can hold its token where go-gh does not
-// look, as long as `gh auth token` gives it out: the client must then use it.
-func TestTokenFromGhWhenGoGhFindsNone(t *testing.T) {
-	bin := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *--secure-storage*) exit 1;; 'auth token'*) echo from-gh;; *) exit 1;; esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	t.Setenv("GH_CONFIG_DIR", t.TempDir())
-	t.Setenv("GH_HOST", "")
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	var auth string
-	c, err := New("o/r", roundTrip(func(r *http.Request) *http.Response {
-		auth = r.Header.Get("Authorization")
-		return jsonResponse(200, `{"login":"me"}`, nil)
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := c.Self(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	if auth != "token from-gh" {
-		t.Errorf("Authorization = %q, want gh's token", auth)
 	}
 }
 

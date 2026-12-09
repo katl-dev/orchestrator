@@ -6,8 +6,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
 // gitRepo is a local stand-in for GitHub: an origin repository, and a kindling
@@ -28,7 +31,11 @@ func newGitRepo(t *testing.T) *gitRepo {
 		t.Setenv(k, v)
 	}
 	root := t.TempDir()
-	r := &gitRepo{t: t, origin: filepath.Join(root, "origin"), ws: &workspace{root: filepath.Join(root, "state")}}
+	r := &gitRepo{t: t, origin: filepath.Join(root, "origin"), ws: &workspace{
+		root:  filepath.Join(root, "state"),
+		token: func(context.Context) (string, error) { return "fixture-token", nil },
+		ident: github.Account{Login: "kindling[bot]", ID: 56},
+	}}
 	r.run("", "init", "-q", "-b", "main", r.origin)
 	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\n", "b.txt": "b\n"}, "base")
 	r.run("", "clone", "-q", "--bare", r.origin, r.ws.mirror())
@@ -76,6 +83,68 @@ func (r *gitRepo) commit(branch string, files map[string]string, msg string) str
 }
 
 func (r *gitRepo) fetch() { r.run(r.ws.mirror(), "fetch", "-q", "origin") }
+
+// Reject credentials in argv or config, token refreshes for local commands,
+// and commits that inherit the operator's Git identity.
+func TestWorkspaceAppCredentialAndIdentity(t *testing.T) {
+	r := newGitRepo(t)
+	ctx := context.Background()
+	const token = "installation-credential"
+	calls := 0
+	r.ws.token = func(context.Context) (string, error) {
+		calls++
+		return token, nil
+	}
+	cmd, err := r.ws.gitCommand(ctx, r.ws.mirror(), "", nil, "fetch", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(cmd.Args, func(arg string) bool { return strings.Contains(arg, token) }) {
+		t.Fatal("credential in git arguments")
+	}
+	if !slices.Contains(cmd.Env, gitTokenEnv+"="+token) {
+		t.Fatal("credential missing from remote git environment")
+	}
+	// Exercise the real helper with the remote command's options and
+	// environment, without leaving the machine.
+	fill := exec.Command(cmd.Path, append(cmd.Args[1:len(cmd.Args)-2], "credential", "fill")...)
+	fill.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
+	fill.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
+	out, err := fill.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "username=x-access-token\npassword="+token+"\n") {
+		t.Fatalf("git credential fill did not return the App credential, err = %v", err)
+	}
+
+	if err := r.ws.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(filepath.Join(r.ws.mirror(), "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(config), token) || strings.Contains(string(config), "credential") {
+		t.Fatal("credential or helper stored in mirror config")
+	}
+
+	work, err := r.ws.checkout(ctx, 7, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "new.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	head, err := r.ws.commit(ctx, work, "record change")
+	if err != nil || head == "" {
+		t.Fatalf("commit = %q, %v", head, err)
+	}
+	const want = "kindling[bot] <56+kindling[bot]@users.noreply.github.com>"
+	if got := r.run(work, "show", "-s", "--format=%an <%ae>%n%cn <%ce>", head); got != want+"\n"+want {
+		t.Errorf("author and committer = %q, want bot identity for both", got)
+	}
+	if calls != 2 {
+		t.Errorf("token reads = %d, want one per remote command", calls)
+	}
+}
 
 // Reject comparing the endpoint trees in differs, reversing ancestry, and
 // treating every nonzero git exit as a negative answer.

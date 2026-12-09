@@ -2,7 +2,11 @@ package control
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"maps"
@@ -15,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,6 +217,23 @@ type fakeGitHub struct {
 	beforeRequest func() error
 }
 
+var fakeAppKey = sync.OnceValues(func() ([]byte, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
+})
+
+func testApp(t *testing.T) github.App {
+	t.Helper()
+	key, err := fakeAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return github.App{ID: 12, Key: key}
+}
+
 func (g fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if g.beforeRequest != nil {
 		if err := g.beforeRequest(); err != nil {
@@ -242,6 +264,21 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	// The escaped path keeps a label's slash inside its segment.
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
 	parts := strings.Split(route, "/")
+
+	switch route {
+	case "installation":
+		out(map[string]int{"id": 34})
+		return
+	case "app/installations/34/access_tokens":
+		out(map[string]any{"token": "fixture-token", "expires_at": time.Now().Add(time.Hour)})
+		return
+	case "app":
+		out(map[string]string{"slug": "me"})
+		return
+	case "users/me%5Bbot%5D":
+		out(github.Account{Login: "me[bot]", ID: 56})
+		return
+	}
 
 	if r.Method == "GET" && st.FailOn == "GET "+route {
 		st.FailOn = ""
@@ -457,8 +494,6 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
-	case route == "user":
-		out(github.User{Login: "me"})
 	case route == "issues":
 		all := st.all()
 		if r.URL.Query().Get("state") == "open" {
@@ -669,12 +704,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	repo := newGitRepo(t)
 	f := &fixture{t: t, repo: repo, file: filepath.Join(t.TempDir(), "state.json")}
 	(&ghState{Issue: openIssue(labels...), Comments: map[int][]github.Comment{}}).save(f.file)
-	// The client reads its sign-in from gh's configuration; keep the
-	// maintainer's out of the test.
-	t.Setenv("GH_CONFIG_DIR", t.TempDir())
-	t.Setenv("GH_HOST", "")
-	t.Setenv("GH_TOKEN", "test")
-	gh, err := github.New("o/r", fakeGitHub{file: f.file, origin: repo.origin}, nil)
+	gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: repo.origin}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,6 +720,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 	}
 	t.Cleanup(func() { _ = f.s.store.close() })
 	f.s.ws, f.s.self, f.s.maintainer, f.s.defaultBranch = repo.ws, "me", cfg.GitHub.Maintainer, "main"
+	f.s.ws.token = gh.Token
 	f.s.authors = admittedAuthors(f.s.self, f.s.maintainer, cfg.Issues.Authors)
 	// cfg.Slots is 0, so no slot is ever free and no job that needs one starts.
 

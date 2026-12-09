@@ -81,6 +81,52 @@ func TestExampleLoads(t *testing.T) {
 	}
 }
 
+// Reject treating a relative key path as relative to the working directory,
+// or checking only the spelling of a symlink that points into state_dir.
+func TestAppKeyLocation(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "inside.pem"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(state, "inside.pem"), filepath.Join(dir, "alias.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kindling.toml")
+	for _, key := range []string{"app.pem", "alias.pem"} {
+		content := strings.NewReplacer(
+			`state_dir = "~/.local/share/kindling"`, `state_dir = "`+state+`"`,
+			`private_key = "~/.config/kindling/app.pem"`, `private_key = "`+key+`"`,
+		).Replace(string(example))
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path, caps)
+		if key == "alias.pem" {
+			if err == nil || !strings.Contains(err.Error(), "github.private_key must be outside state_dir") {
+				t.Fatalf("Load with symlink into state_dir = %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(dir, key); cfg.GitHub.PrivateKey != want {
+			t.Errorf("resolved key = %q, want %q", cfg.GitHub.PrivateKey, want)
+		}
+	}
+}
+
 // A config without the key must preserve direct merges. An explicit true
 // must reach the controller through the same loader used for reloads.
 func TestMergeQueueSetting(t *testing.T) {
@@ -205,6 +251,9 @@ func TestValidateSettings(t *testing.T) {
 	}{
 		{"omitted maintainer", `maintainer = "<your login>"`, "", "github.maintainer is required"},
 		{"blank maintainer", `maintainer = "<your login>"`, `maintainer = " "`, "github.maintainer is required"},
+		{"omitted App ID", "app_id = 123456", "", "github.app_id"},
+		{"omitted App key", `private_key = "~/.config/kindling/app.pem"`, "", "github.private_key is required"},
+		{"key under state dir", `private_key = "~/.config/kindling/app.pem"`, `private_key = "~/.local/share/kindling/app.pem"`, "github.private_key must be outside state_dir"},
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
 		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
 		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},

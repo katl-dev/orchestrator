@@ -165,7 +165,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		cfg:          holding(cfg),
 		gh:           gh,
 		store:        newIssueStore(cfg.StateDir),
-		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo},
+		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo, token: gh.Token},
 		harnesses:    harnesses,
 		log:          log,
 		drained:      make(chan struct{}),
@@ -210,7 +210,7 @@ func (s *Kindling) config() *config.Config {
 // Reload replaces the configuration with what its file now says. The next
 // decision of every loop and job reads it; a running harness attempt keeps the
 // profile, instructions and timeout it started with. The repository, state
-// directory, maintainer login and harnesses are fixed at startup. A file that
+// directory, GitHub settings and harnesses are fixed at startup. A file that
 // changes them is refused and the configuration in force stays.
 func (s *Kindling) Reload() error {
 	cur := s.config()
@@ -218,8 +218,8 @@ func (s *Kindling) Reload() error {
 	if err != nil {
 		return err
 	}
-	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || next.GitHub.Maintainer != cur.GitHub.Maintainer || !maps.Equal(next.Harnesses, cur.Harnesses) {
-		return errors.New("repo, state_dir, github.maintainer and harnesses change only with a restart")
+	if next.Repo != cur.Repo || next.StateDir != cur.StateDir || next.GitHub != cur.GitHub || !maps.Equal(next.Harnesses, cur.Harnesses) {
+		return errors.New("repo, state_dir, github.app_id, github.private_key, github.maintainer and harnesses change only with a restart")
 	}
 	for _, h := range next.UsedHarnesses() {
 		if s.harnesses[h] == nil {
@@ -387,9 +387,12 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 
-	if s.self, err = s.gh.Self(ctx); err != nil {
+	account, err := s.gh.Self(ctx)
+	if err != nil {
 		return err
 	}
+	s.ws.ident = account
+	s.self = account.Login
 	cfg := s.config()
 	s.maintainer = cfg.GitHub.Maintainer
 	s.authors = admittedAuthors(s.self, s.maintainer, cfg.Issues.Authors)
@@ -400,7 +403,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.self, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
+	s.log.Info("kindling started", "repo", s.config().Repo, "as", s.self, "account_id", account.ID, "labels", s.config().Issues.Labels, "slots", s.config().Slots)
 
 	srv, err := s.serve()
 	if err != nil {

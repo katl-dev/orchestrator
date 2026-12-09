@@ -77,6 +77,10 @@ func run(configPath string, verbose bool) error {
 	if err != nil {
 		return err
 	}
+	key, err := github.ReadKey(cfg.GitHub.PrivateKey)
+	if err != nil {
+		return err
+	}
 	level := slog.LevelInfo
 	if verbose {
 		level = slog.LevelDebug
@@ -97,7 +101,7 @@ func run(configPath string, verbose bool) error {
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.Repo, nil, log)
+	gh, err := github.New(cfg.Repo, github.App{ID: cfg.GitHub.AppID, Key: key}, nil, log)
 	if err != nil {
 		return err
 	}

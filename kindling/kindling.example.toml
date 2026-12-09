@@ -16,6 +16,9 @@ slots = 2 # agent jobs running at once
 # katl = "~/src/katl"
 
 [github]
+# Kindling's GitHub App, installed on the configured repository.
+app_id = 123456
+private_key = "~/.config/kindling/app.pem"
 # Required GitHub login for author admission, kindling markers, and maintainer closing markers.
 maintainer = "<your login>"
 

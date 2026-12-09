@@ -66,7 +66,7 @@ There is no fallback to the maintainer's `gh` sign-in. Kindling refuses to start
 
 ## Identity
 
-Kindling acts as the App's bot account, `<slug>[bot]`. An installation token cannot read the `user` endpoint, so kindling learns its own identity with the JSON Web Token instead: the App endpoint gives the slug, and the users endpoint gives the bot account's login and ID. Kindling logs both at start, as it logs its login now.
+Kindling acts as the App's bot account, `<slug>[bot]`. It reads the slug from the App endpoint with a JSON Web Token, then reads the bot account's login and ID from the users endpoint with an installation token. Kindling logs both at start.
 
 Kindling's commits are made under the bot account's identity, `<slug>[bot]` with the address `<id>+<slug>[bot]@users.noreply.github.com`, which GitHub links to the bot account. The history then records that kindling, not the maintainer, wrote a change, and it no longer depends on the identity configured in `git` on the machine that runs kindling.
 
