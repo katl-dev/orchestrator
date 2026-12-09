@@ -68,6 +68,9 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"-c", "cli_auth_credentials_store=file",
 		"-c", "forced_login_method=chatgpt",
 		"-c", `web_search="` + search + `"`,
+		// Deliberate duplication: kindling/internal/agent/codex.go pins this for its
+		// own adapter. Share the pin if both use the same launch builder.
+		"-c", "features.hosted_search_policy=false",
 		"-c", "features.multi_agent=false",
 		"-c", "features.multi_agent_v2=false",
 		"-c", "features.goals=false",

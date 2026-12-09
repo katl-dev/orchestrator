@@ -63,6 +63,10 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 		"-m", s.ModelID,
 		"-c", "model_reasoning_effort="+s.Profile.Effort,
 		"-c", `web_search="`+search+`"`,
+		// Deliberate duplication: agent/codex/codex.go pins this for its own
+		// adapter. Share the pin if both use the same launch builder.
+		// Keep web_search="disabled" from deferring to a search mode the host supplies.
+		"-c", "features.hosted_search_policy=false",
 		"-c", "check_for_update_on_startup=false",
 		// The resumed run must restate the schema: Codex enforces it per run.
 		"--output-schema", path.Join(LaunchDir, schemaName),
