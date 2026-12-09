@@ -34,21 +34,36 @@ Codex's pricing page lists "Codex SDK, `codex exec`, and scriptable workflows" a
 
 seter's runners are private machines that hold the sign-in outside any repository or CI job. Even so, no source read says whether the public-repository exclusion covers that setup. Beyond that, the Terms of Use forbid "automatically or programmatically extracting data or Output", and no OpenAI page reconciles that clause with the plan's scripted features. Pro's allowance is also "subject to abuse guardrails".
 
-**Fallbacks.** Each fallback is billed and read differently, so they are listed separately.
+**Fallbacks.** There are two cases, and they have different fallbacks.
 
-| Fallback | Billing | Reading a runner can get | Renewal |
-| --- | --- | --- | --- |
-| The other harness's subscription pool | That plan | That pool's plan usage | That pool's windows |
-| Claude usage credits on the plan | Standard API rates after the plan's limits, up to a monthly spend limit | `extra_usage` in Claude Code's usage report: `is_enabled`, `monthly_limit`, `used_credits`, `utilization` for the billing period | The spend limit is per billing period. Credits bought from 2026-12-07 expire 12 months after purchase |
-| Claude Code with an API key from the linked Console organisation, covered first by Ultra's $200 monthly API credit | The monthly credit, then purchased Console credits. Without purchased credits, requests stop until the next grant | None from the harness. An API-key session gets no `usage_report`. The balance is shown on the Console billing page | The grant refreshes each billing cycle and does not roll over |
-| Codex credits bought on Pro | Spent after the plan's limits | `credits` in the `account/rateLimits/read` response: `hasCredits`, `unlimited`, `balance` | Not found in the sources read |
-| Codex with an API key | Standard API rates | None. The probe refuses an API key | None |
+*When the subscription is allowed but its allowance runs out*, these options add capacity:
 
-A further option, outside the current plan, is a ChatGPT Business or Enterprise workspace. "Codex access tokens for trusted automation" are offered there and not on Pro.
+| Account | Fallback | Billing | Reading a runner can get | Renewal |
+| --- | --- | --- | --- | --- |
+| Either | The other harness's subscription pool, if its terms cover the use | That plan | That pool's plan usage | That pool's windows |
+| Claude | Usage credits on the plan, under the same sign-in | Standard API rates after the plan's limits, up to a monthly spend limit | `extra_usage` in Claude Code's usage report: `is_enabled`, `monthly_limit`, `used_credits`, `utilization` for the billing period | The spend limit is per billing period. Credits bought from 2026-12-07 expire 12 months after purchase |
+| Codex | Credits bought on Pro, under the same sign-in | Spent after the plan's limits | `credits` in the `account/rateLimits/read` response: `hasCredits`, `unlimited`, `balance` | Not found in the sources read |
 
-**What the answer changes.** Neither plan's terms rule the fleet out, and neither vendor confirms it. The Budget design therefore treats each subscription pool's allowance as capacity the vendor can reduce or withdraw, and never as a figure the cost case relies on. A pool that loses its allowance has no headroom, and work steps to another pool.
+*When the terms rule out subscription use for the fleet*, top-ups do not help. They run under the same sign-in and the same terms: buying Pro credits, for example, leaves the public-repository exclusion in place if it applies. The routes in this case are:
 
-The fallbacks differ in what a runner can read. Claude usage credits and Codex purchased credits come with a reading in the same response as the plan's bars. API-key routes have no harness reading.
+| Account | Route | Billing | Reading a runner can get | Renewal |
+| --- | --- | --- | --- | --- |
+| Claude | Claude Code with an API key from the linked Console organisation, covered first by Ultra's $200 monthly API credit | The monthly credit, then purchased Console credits. Without purchased credits, requests stop until the next grant | None from the harness. An API-key session gets no `usage_report`. The balance is shown on the Console billing page | The grant refreshes each billing cycle and does not roll over |
+| Codex | Codex with an API key | Standard API rates | None. The probe refuses an API key | None |
+| Codex | A ChatGPT Business or Enterprise workspace. "Codex access tokens for trusted automation" are offered there and not on Pro | That workspace's plan | Not found in the sources read | Not found in the sources read |
+| Either | The other harness's subscription, but only if its own terms cover the use | That plan | That pool's plan usage | That pool's windows |
+
+**What the answer changes.** Whether the terms cover the fleet is not established for either account, and neither vendor confirms it:
+
+- **Claude.** The scripted use is permitted, but whether the Commercial Terms requirement for agent infrastructure applies is unknown.
+- **Codex.** OpenAI's guide expressly excludes public and open-source repositories from its account-auth workflow. Whether that exclusion reaches seter's private runners is unknown. So it is not established that the Codex terms allow the fleet.
+
+The Budget design therefore treats each subscription pool's allowance as capacity the vendor can reduce or withdraw, and never as a figure the cost case relies on.
+
+- A reduced allowance is paced as before, with headroom measured against what remains.
+- An exhausted or withdrawn allowance, or subscription use ruled out by the terms, leaves the pool with no headroom. Work then steps to another pool, or to a route from the second table.
+
+Fallbacks also differ in what a runner can read. Plan top-ups come with a reading in the same response as the plan's bars. API-key routes have no harness reading.
 
 For seter itself, each runner must hold a sign-in made on that machine, never a credential file copied from another.
 
@@ -221,7 +236,7 @@ $ jq -c '.definitions.CreditsSnapshot.properties' /tmp/schema/v2/GetAccountRateL
 - **Whether Anthropic's Commercial Terms requirement for running Claude Code "in hosted sandboxes or other agent infrastructure" applies to runners one maintainer operates for their own account.** If it applies, the maintainer must agree to the Commercial Terms as the operator. It would also mean Consumer Terms are not the only terms governing the fleet. A written answer from Anthropic would establish it; the legal page points such questions to its sales contact.
 - **Whether OpenAI's "Do not use this workflow for public or open-source repositories" covers private runners doing unattended work on public repositories under a ChatGPT sign-in.** A written answer from OpenAI support would establish it.
 - **Whether OpenAI reads "programmatically extracting … Output" as covering `codex exec` on a plan that lists it as available.** No OpenAI page addresses the two passages together. A written answer from OpenAI support would establish it.
-- **What "ordinary, individual usage" allows.** Anthropic does not define it, so it is unknown whether a continuous fleet of one maintainer's sessions on several runners counts. A written answer from Anthropic would establish it. So would observation: the weekly calibration against the plan usage bars ([budget.md](../design/budget.md#plan-usage)) would show a discretionary cut as a shrinking allowance.
+- **What "ordinary, individual usage" allows.** Anthropic does not define it, so it is unknown whether a continuous fleet of one maintainer's sessions on several runners counts. Only a written answer from Anthropic would establish it. The plan usage bars ([budget.md](../design/budget.md#plan-usage)) can show that the available allowance fell. They cannot show how Anthropic reads "ordinary, individual usage", or whether that condition caused a reduction.
 - **Where the "abuse guardrails" on Pro sit.** They are unpublished. Only a restriction observed on the account, or OpenAI's statement, would show them.
 - **Whether the paused Agent SDK change returns.** If it does, `claude -p` would draw on a separate monthly credit instead of the plan's limits. Only Anthropic's announcement would settle this.
 - **How the readings of the fallbacks behave in practice.** The `extra_usage` block and Codex's `credits` snapshot are documented fields. Neither was observed on a live account, because no probe was run. How long Codex purchased credits last was not found in the sources read.
@@ -238,11 +253,11 @@ The Budget design records the dated findings for each account in this same chang
    - **The Ultra monthly API credit.** It is used through a Console API key, refreshes each billing cycle, does not roll over, and stops requests when spent unless purchased credits exist. The harness gives no reading for it.
    - **API keys at standard rates.** There is no harness reading and no renewal.
 
-   Whether seter may draw on any of these is a spend decision for the maintainer. So is how each is limited and paced, and where each sits in the step-down order. That decision builds on the pool model #23 defines, so it blocks no listed issue and waits on no other follow-up.
+   Plan top-ups add capacity only while subscription use is allowed, because they run under the same sign-in and terms. The monthly API credit and API keys are also the routes left if the terms rule subscription use out. Whether seter may draw on any of these is a spend decision for the maintainer. So is how each is limited and paced, and where each sits in the step-down order, both for an exhausted allowance and for subscription use that is ruled out. That decision builds on the pool model #23 defines, so it blocks no listed issue and waits on no other follow-up.
 2. **Require each runner to hold a sign-in made on that machine** (task, `runner-signs-in-on-its-own-machine`). OpenAI's guide for ChatGPT sign-ins in automation requires that "only one machine or serialized job stream will use a given `auth.json` copy". Anthropic requires that "sign-in to a Claude account must complete through Anthropic's own flow". [runner.md](../design/runner.md#the-model-credential) says that "a runner holds one sign-in per harness" and shares it among that runner's sandboxes, but not that each runner signs in by itself. The task states the rule in the runner design and the runner's setup instructions. It blocks no listed issue and needs nothing to land first.
 3. **Settle the open terms questions with each vendor, or decide to run without confirmation** (design, `confirm-fleet-terms-with-vendors`). Three questions in Not established decide which terms govern the fleet, not just how much allowance it gets:
    - Anthropic's Commercial Terms requirement for agent infrastructure;
    - OpenAI's public-repository exclusion;
    - OpenAI's programmatic-extraction clause.
 
-   Only the maintainer can ask the vendors, and only the maintainer can accept the risk of running without an answer. The decision, and any vendor reply, is recorded in the Plan terms section of the Budget design. Pools are defined independently of whether a given account is confirmed, so this blocks no listed issue and waits on no other follow-up.
+   Only the maintainer can ask the vendors, and only the maintainer can accept the risk of running without an answer. If an answer rules subscription use out, plan top-ups do not help: the account moves to an API-key route, a Business or Enterprise workspace for Codex, or the other subscription if its terms cover the use. The decision, and any vendor reply, is recorded in the Plan terms section of the Budget design. Pools are defined independently of whether a given account is confirmed, so this blocks no listed issue and waits on no other follow-up.
