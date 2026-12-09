@@ -109,6 +109,9 @@ func (f *fixture) replanStep(want actionKind) {
 func (f *fixture) restartReplan() {
 	f.t.Helper()
 	old := f.s
+	if err := old.store.close(); err != nil {
+		f.t.Fatal(err)
+	}
 	f.s = New(old.config(), old.gh, old.harnesses, old.log)
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch, f.s.tracker =
 		old.ws, old.self, old.authors, old.defaultBranch, old.tracker
@@ -270,11 +273,15 @@ func (f *fixture) interruptPush(land bool) string {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	snapshot := filepath.Join(t.TempDir(), "before-push.json")
+	snapshot := filepath.Join(t.TempDir(), "before-push.db")
+	// The snapshot is copied at the push boundary after the write commits.
 	const losePushResponse = `#!/bin/sh
 for arg do
 	if [ "$arg" = push ]; then
-		cp "$KINDLING_TEST_ISSUE" "$KINDLING_TEST_PUSH_SNAPSHOT" || exit $?
+		cp "$KINDLING_TEST_STORE" "$KINDLING_TEST_PUSH_SNAPSHOT" || exit $?
+		if [ -f "$KINDLING_TEST_STORE-wal" ]; then
+			cp "$KINDLING_TEST_STORE-wal" "$KINDLING_TEST_PUSH_SNAPSHOT-wal" || exit $?
+		fi
 		if [ "$KINDLING_TEST_LAND_PUSH" = yes ]; then
 			"$KINDLING_TEST_GIT" "$@" || exit $?
 		fi
@@ -287,7 +294,7 @@ exec "$KINDLING_TEST_GIT" "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("KINDLING_TEST_GIT", git)
-	t.Setenv("KINDLING_TEST_ISSUE", f.s.store.issuePath(7))
+	t.Setenv("KINDLING_TEST_STORE", f.s.store.path)
 	t.Setenv("KINDLING_TEST_PUSH_SNAPSHOT", snapshot)
 	t.Setenv("KINDLING_TEST_LAND_PUSH", "")
 	if land {

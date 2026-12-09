@@ -62,6 +62,7 @@
               protoc-gen-go-grpc
               skopeo
               (wrapHelm kubernetes-helm { plugins = [ kubernetes-helmPlugins.helm-unittest ]; })
+              sqlite
             ]);
         };
       });

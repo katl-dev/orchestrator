@@ -179,10 +179,7 @@ func TestInterruptedDesignPushSettlesFromGitHub(t *testing.T) {
 			if err := f.runAuthor(); err == nil {
 				t.Fatal("interrupted push returned success")
 			}
-			var before issueDocument
-			if err := readStoreJSON(path, &before); err != nil {
-				t.Fatal(err)
-			}
+			before := readDocumentAt(t, path, 7)
 			a := before.Ledger.last()
 			if a == nil || a.Outcome != outcomePushing || a.Head == "" || a.Profile != "two/c/low" {
 				t.Fatalf("attempt at the push boundary = %+v", a)

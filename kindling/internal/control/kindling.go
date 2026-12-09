@@ -254,16 +254,20 @@ func (s *Kindling) openStore() (*os.File, []int, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	created, err := s.store.create(s.config().Repo)
+	created, imported, err := s.store.create(s.config().Repo)
 	if err != nil {
+		_ = s.store.close()
 		_ = lock.Close()
 		return nil, nil, err
 	}
-	if created {
-		s.log.Info("created an empty store", "path", s.store.dir)
+	if imported != 0 {
+		s.log.Info("imported the JSON store", "path", s.store.path, "documents", imported, "moved", s.store.legacy+legacyArchiveSuffix)
+	} else if created {
+		s.log.Info("created an empty store", "path", s.store.path)
 	}
 	pending, err := s.store.open(s.config().Repo)
 	if err != nil {
+		_ = s.store.close()
 		_ = lock.Close()
 		return nil, nil, err
 	}
@@ -281,6 +285,7 @@ func (s *Kindling) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
+	defer func() { _ = s.store.close() }()
 	if err := os.MkdirAll(filepath.Join(s.config().StateDir, "cache"), 0o755); err != nil {
 		return err
 	}
