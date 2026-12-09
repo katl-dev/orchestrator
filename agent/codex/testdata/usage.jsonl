@@ -1,0 +1,3 @@
+{"id":1,"result_keys":["codexHome","platformFamily","platformOs","userAgent"]}
+{"method":"remoteControl/status/changed"}
+{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":31,"windowDurationMins":10080,"resetsAt":1796895314},"secondary":null,"credits":{"hasCredits":true,"unlimited":false,"balance":"62500.0000000000"},"individualLimit":null,"spendControlReached":false,"planType":"pro","rateLimitReachedType":null},"rateLimitsByLimitId":{"codex":{"limitId":"codex","limitName":null,"primary":{"usedPercent":31,"windowDurationMins":10080,"resetsAt":1796895314},"secondary":null,"planType":"pro"}},"rateLimitResetCredits":{"availableCount":2}}}

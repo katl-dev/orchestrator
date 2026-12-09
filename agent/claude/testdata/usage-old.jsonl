@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","claude_code_version":"2.1.276"}
+{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"session","percent":50}]}}}

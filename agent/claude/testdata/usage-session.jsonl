@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","claude_code_version":"2.1.277"}
+{"type":"assistant","usage_report":{"rate_limits":{"limits":[null,{"kind":"session","group":"weekly","percent":0,"resets_at":null,"scope":null},{"kind":"daily","group":"weekly","percent":42.5,"scope":{"model":{"display_name":"Fable"}}}]}}}

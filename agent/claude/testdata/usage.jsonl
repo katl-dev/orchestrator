@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","claude_code_version":"2.1.332","apiKeySource":"none"}
+{"type":"system","subtype":"commands_changed"}
+{"type":"assistant","local_command_run":{"command":"usage","args":""},"usage_report":{"session":{"total_cost_usd":0,"total_api_duration_ms":0,"model_usage":{}},"rate_limits":{"limits":[{"kind":"weekly_all","group":"weekly","percent":23,"resets_at":"2026-12-12T14:00:00.370476+00:00","scope":null,"severity":"normal","is_active":true},{"kind":"weekly_scoped","group":"weekly","percent":16,"resets_at":"2026-12-12T14:00:00.370641+00:00","scope":{"model":{"display_name":"Fable"},"surface":null},"severity":"normal","is_active":false}],"extra_usage":{"is_enabled":false}}},"message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}
+{"type":"result","subtype":"success","duration_api_ms":0,"num_turns":0,"total_cost_usd":0,"modelUsage":{},"local_command":"usage"}

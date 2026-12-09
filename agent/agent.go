@@ -4,6 +4,7 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"time"
 )
 
 // Spec is everything an adapter needs to prepare an attempt.
@@ -62,6 +63,39 @@ type Capabilities struct {
 	RequestUsage           bool
 	ReadOnlyAccess         bool
 	SubagentControl        bool
+	PlanUsage              bool
+}
+
+// UsageProbe is implemented by harnesses that declare plan usage support.
+// Preparing and decoding a probe do not start or supervise a process.
+type UsageProbe interface {
+	ProbeUsage() (Launch, error)
+
+	// DecodeUsage returns an empty reading when the vendor reports no windows,
+	// and an error when the output is malformed.
+	DecodeUsage(stdout io.Reader) (PlanUsage, error)
+}
+
+// Window classifies a limit by the period it covers.
+type Window string
+
+const (
+	WindowSession Window = "session"
+	WindowWeekly  Window = "weekly"
+	WindowOther   Window = "other"
+)
+
+// LimitRow is one window reported by the vendor.
+type LimitRow struct {
+	Window   Window
+	Scope    string    // vendor label, empty for an account-wide limit
+	Used     float64   // percent used, including a reported zero
+	ResetsAt time.Time // zero when the vendor gives no reset time
+}
+
+// PlanUsage contains only reported windows. Empty Limits means no reading.
+type PlanUsage struct {
+	Limits []LimitRow
 }
 
 // Launch describes what the runner executes inside the sandbox.
@@ -70,6 +104,10 @@ type Launch struct {
 	Env   []string // harness variables added to the runner's clean attempt environment
 	Stdin []byte
 	Needs SandboxNeeds
+
+	// StdinHold keeps stdin open after writing Stdin until this time elapses
+	// or the process exits. Zero closes stdin immediately after writing.
+	StdinHold time.Duration
 }
 
 // SandboxNeeds declares the model credential paths and network destinations

@@ -32,15 +32,14 @@ func (*Harness) Capabilities() agent.Capabilities {
 		RequestUsage:           true,
 		NativeStructuredResult: true,
 		SubagentControl:        true,
+		PlanUsage:              true,
 	}
 }
 
 func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
-	if !filepath.IsAbs(h.executable) {
-		return agent.Launch{}, fmt.Errorf("executable for Claude Code must be an absolute sandbox path")
-	}
-	if !filepath.IsAbs(h.configDir) {
-		return agent.Launch{}, fmt.Errorf("configuration directory for Claude Code must be an absolute sandbox path")
+	launch, err := h.baseLaunch()
+	if err != nil {
+		return agent.Launch{}, err
 	}
 	if strings.TrimSpace(spec.ModelID) == "" {
 		return agent.Launch{}, fmt.Errorf("resolved model ID is required for Claude Code")
@@ -71,8 +70,9 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		"--exclude-dynamic-system-prompt-sections",
 		"--permission-mode", "bypassPermissions",
 		"--tools", tools,
-		"--setting-sources", "", "--strict-mcp-config", "--no-chrome",
 	}
+	argv = append(argv, isolatedConfigFlags()...)
+	argv = append(argv, "--no-chrome")
 	if spec.Resume != nil {
 		if *spec.Resume == "" {
 			return agent.Launch{}, fmt.Errorf("session ID is required to resume Claude Code")
@@ -83,15 +83,29 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		argv = append(argv, "--add-dir", dir.Path)
 	}
 
+	launch.Argv = argv
+	launch.Stdin = []byte(spec.Brief)
+	return launch, nil
+}
+
+func isolatedConfigFlags() []string {
+	return []string{"--setting-sources", "", "--strict-mcp-config"}
+}
+
+func (h *Harness) baseLaunch() (agent.Launch, error) {
+	if !filepath.IsAbs(h.executable) {
+		return agent.Launch{}, fmt.Errorf("executable for Claude Code must be an absolute sandbox path")
+	}
+	if !filepath.IsAbs(h.configDir) {
+		return agent.Launch{}, fmt.Errorf("configuration directory for Claude Code must be an absolute sandbox path")
+	}
 	return agent.Launch{
-		Argv: argv,
 		Env: []string{
 			"CLAUDE_CONFIG_DIR=" + h.configDir,
 			"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 			"ENABLE_CLAUDEAI_MCP_SERVERS=false",
 		},
-		Stdin: []byte(spec.Brief),
 		Needs: agent.SandboxNeeds{
 			CredentialPaths:     []string{filepath.Join(h.configDir, ".credentials.json")},
 			NetworkDestinations: []string{"api.anthropic.com", "platform.claude.com"},
