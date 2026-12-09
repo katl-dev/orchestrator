@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -150,7 +152,21 @@ func (e Entry) description() string {
 	case locationType:
 		rule = "A path relative to the repository root and a line in that file."
 	}
-	return strings.TrimSpace(e.Doc + " " + rule)
+	description := strings.TrimSpace(e.Doc + " " + rule)
+	if len(e.When) == 0 {
+		return description
+	}
+
+	var conditions []string
+	for _, name := range slices.Sorted(maps.Keys(e.When)) {
+		conditions = append(conditions, fmt.Sprintf("%s is one of %s", name, schemaJSON(e.When[name])))
+	}
+	active := "Provide a non-null value"
+	if e.Optional {
+		active = "Provide a value or null"
+	}
+	condition := fmt.Sprintf("%s when %s. Use null otherwise.", active, strings.Join(conditions, " and "))
+	return strings.TrimSpace(description + " " + condition)
 }
 
 func schemaJSON(value any) json.RawMessage {

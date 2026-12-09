@@ -198,7 +198,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if got := f.commentsOn(70, "**Kindling risky-change review**"); len(got) != 1 {
 		t.Errorf("risky review displays = %q, want one", got)
 	}
-	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerSchema) ||
+	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(f.s.config().Templates[config.RoleRiskyReviewer].Schema()) ||
 		!strings.Contains(h.specs[0].Brief, "## Risk") || !strings.Contains(h.specs[0].Brief, `carries the "risk" label`) {
 		t.Error("want one review turn with the reviewer schema, risk brief and web tools disabled")
 	}
@@ -239,8 +239,9 @@ func TestJudgesDifferFromTheHeadsWriter(t *testing.T) {
 func TestWriterSurvivesACrashAfterThePush(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	f.fakeDelivery(deliveryHarness{
-		"c": "printf 'revised\n' > revision.txt",
+	f.fakeDelivery(&scriptedReviewer{
+		scripts: []string{"printf 'revised\n' > revision.txt"},
+		results: []string{mustJSON(implementerDone("Revise the change", nil))},
 	})
 	old := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
@@ -381,6 +382,8 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // namespaces.
 func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.t.Helper()
+	example := loadKindlingExample(f.t)
+	f.s.config().Templates, f.s.config().Instructions = example.Templates, example.Instructions
 	f.s.harnesses = map[string]agent.Harness{h.Name(): h}
 	f.s.tracker = new(tracker.Server)
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute

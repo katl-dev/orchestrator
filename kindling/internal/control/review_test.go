@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -92,7 +93,27 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 
 // reviewResultJSON renders a reviewer result with the given findings.
 func reviewResultJSON(verdict string, findings ...Finding) string {
-	return mustJSON(reviewerResult{Verdict: verdict, Summary: "s", Findings: findings})
+	result := reviewerTemplateResult{
+		Verdict: verdict, Summary: "s", Findings: []templateFinding{}, FollowUps: []templateFollowUp{},
+	}
+	var drafts []draft
+	for _, f := range findings {
+		if f.Severity == severityFollowUp {
+			drafts = append(drafts, *f.Draft)
+			continue
+		}
+		out := templateFinding{Severity: f.Severity, Origin: "new", Body: f.Body}
+		out.At.Path, out.At.Line = f.Path, f.Line
+		if f.Ground != "" {
+			out.Ground = new(f.Ground)
+		}
+		if f.Carries != 0 {
+			out.Origin, out.Carries = "unresolved", new(strconv.Itoa(f.Carries))
+		}
+		result.Findings = append(result.Findings, out)
+	}
+	result.FollowUps = templateDraftsForTest(drafts)
+	return mustJSON(result)
 }
 
 func blockingAt(path string, line int, ground string, carries int) Finding {
@@ -177,7 +198,7 @@ func (f *fixture) reviewerAttempts() []Attempt {
 // fresh session, a repair priced as if it were a full run, and posting a result
 // that is still invalid.
 func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "none", 0))
+	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 
 	t.Run("repaired", func(t *testing.T) {
@@ -248,7 +269,7 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "none", 0))
+	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
@@ -499,27 +520,40 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 	}
 }
 
-// A carry that names nothing blocking in the earlier review is refused, as is
-// one with no earlier review at all.
-func TestRefusalsOfCarries(t *testing.T) {
-	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0), {Path: "a.go", Line: 2, Severity: severityNit, Body: "n"}}}
+// The review result must refer to a blocking finding from an actual earlier
+// round. This rejects decoding without the context from the stored review.
+func TestReviewerRefusesInvalidCarries(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		earlier *Review
-		finding Finding
-		want    string
+		earlier bool
+		carries int
+		path    string
 	}{
-		{"no ground", nil, blockingAt("a.go", 1, "none", 0), "findings[0].ground"},
-		{"carry without an earlier review", nil, blockingAt("a.go", 1, groundRule, 1), "findings[0].carries"},
-		{"carry out of range", earlier, blockingAt("a.go", 1, groundRule, 3), "findings[0].carries"},
-		{"carry of a nit", earlier, blockingAt("a.go", 1, groundRule, 2), "findings[0].carries"},
-		{"valid carry", earlier, blockingAt("a.go", 1, groundRule, 1), ""},
-		{"nit is never refused", earlier, Finding{Severity: severityNit, Ground: "none", Carries: 9}, ""},
+		{"first round", false, 1, "findings[0].origin"},
+		{"earlier nit", true, 2, "findings[0].carries"},
+		{"out of range", true, 3, "findings[0].carries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := refusals([]Finding{tc.finding}, tc.earlier, 3)
-			if (tc.want == "") != (len(got) == 0) || (tc.want != "" && !strings.HasPrefix(got[0], tc.want)) {
-				t.Errorf("refusals = %q, want %q", got, tc.want)
+			bad := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRule, tc.carries))
+			h := &scriptedReviewer{results: []string{bad, reviewResultJSON(outcomeApprove)}}
+			f, _ := reviewFixture(t, h, false, "")
+			if tc.earlier {
+				head := f.state().PR.Head.SHA
+				f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "one/a/high", Findings: []Finding{
+					blockingAt("a.go", 1, groundRule, 0),
+					{Path: "a.go", Line: 2, Severity: severityNit, Body: "An earlier nit."},
+				}})
+			}
+
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, tc.path) {
+				t.Fatalf("turns = %+v, want a repair naming %s", h.specs, tc.path)
+			}
+			reviews := f.postedReviews()
+			if reviews[len(reviews)-1].Verdict != outcomeApprove {
+				t.Errorf("reviews = %+v, want the repaired approval", reviews)
 			}
 		})
 	}
@@ -607,14 +641,12 @@ func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fi
 	return f, head
 }
 
-// A review with follow-ups and no blocking finding is an approval, and a nit's
-// draft is dropped before the review is recorded. It rejects keeping the
-// reviewer's changes, which costs a fix round for work outside the issue, and
-// recording the draft of a nit, which a later merge could file.
+// A template follow-up is recorded after ordinary findings and displayed with
+// its issue title. It must not trigger a fix round.
 func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges,
+	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove,
 		followUpAt("a.go", 3, leaseDraft()),
-		nitAt("a.go", 4, tableDraft()),
+		Finding{Path: "a.go", Line: 4, Severity: severityNit, Body: "A nit."},
 	)}}
 	f, head := followUpReviewFixture(t, h, false)
 
@@ -626,7 +658,7 @@ func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
 	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove {
 		t.Fatalf("posted reviews %+v, want one approval", reviews)
 	}
-	if got := reviews[0].Findings; len(got) != 2 || got[0].Draft == nil || got[0].Draft.Key != "lease-parser" || got[1].Draft != nil {
+	if got := reviews[0].Findings; len(got) != 2 || got[0].Severity != severityNit || got[0].Draft != nil || got[1].Draft == nil || got[1].Draft.Key != "lease-parser" {
 		t.Errorf("recorded findings %+v, want the follow-up's draft and none on the nit", got)
 	}
 	if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != outcomeApprove {
@@ -636,7 +668,7 @@ func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
 	for _, c := range f.state().Comments[70] {
 		comment = c.Body
 	}
-	if !strings.Contains(comment, "**follow-up** `a.go:3`") || !strings.Contains(comment, "Parse the lease file") || strings.Contains(comment, "Render the status table") {
+	if !strings.Contains(comment, "**follow-up**: Files the issue") || !strings.Contains(comment, "Parse the lease file") || strings.Contains(comment, "Render the status table") {
 		t.Errorf("review comment does not show the follow-up and its issue, or shows the nit's:\n%s", comment)
 	}
 	if got := f.next(); got.kind == actImplement {

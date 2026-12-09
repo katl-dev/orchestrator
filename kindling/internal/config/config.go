@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	roletemplate "github.com/katl-dev/orchestrator/roles"
 )
 
 type Config struct {
@@ -35,8 +36,11 @@ type Config struct {
 	// Kindling never updates them.
 	References map[string]string `toml:"references"`
 
-	// Instructions holds each role's instructions, read at load from the
-	// operator's files, never from a work item's commit.
+	// Templates holds the embedded contracts for roles that use them.
+	Templates map[string]*roletemplate.Template `toml:"-"`
+
+	// Instructions comes from embedded templates and the operator's files,
+	// read at load, never from a work item's commit.
 	Instructions map[string]string `toml:"-"`
 	// Path is the file the configuration was loaded from, which a reload
 	// reads again.
@@ -71,12 +75,10 @@ type Self struct {
 	// maintainer's sign-in. When false, Paths is empty and kindling merges such
 	// a pull request like any other.
 	MaintainerMerges bool `toml:"maintainer_merges"`
-	// Paths hold kindling. While MaintainerMerges is set, Load always includes
-	// "kindling/".
+	// Paths hold kindling's code and instructions. While MaintainerMerges is
+	// set, Load always includes "kindling/" and "roles/".
 	Paths []string `toml:"paths"`
 }
-
-const selfPath = "kindling/"
 
 // Risk configures the pathspecs and label that mark a risky change.
 type Risk struct {
@@ -164,6 +166,12 @@ const (
 // roles lists every role; each must be configured.
 var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleTriager}
 
+var roleTemplates = map[string]string{
+	RoleImplementer:   "implementer",
+	RoleReviewer:      "reviewer",
+	RoleRiskyReviewer: "reviewer",
+}
+
 type Duration struct{ time.Duration }
 
 func (d *Duration) UnmarshalText(b []byte) error {
@@ -193,8 +201,12 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
 	}
 	c.StateDir = expandHome(c.StateDir)
-	if c.Self.MaintainerMerges && !slices.Contains(c.Self.Paths, selfPath) {
-		c.Self.Paths = append(c.Self.Paths, selfPath)
+	if c.Self.MaintainerMerges {
+		for _, path := range []string{"kindling/", "roles/"} {
+			if !slices.Contains(c.Self.Paths, path) {
+				c.Self.Paths = append(c.Self.Paths, path)
+			}
+		}
 	}
 	for name, h := range c.Harnesses {
 		h.Auth = expandHome(h.Auth)
@@ -215,6 +227,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	}
 
 	c.Instructions = map[string]string{}
+	c.Templates = map[string]*roletemplate.Template{}
 	for name, r := range c.Roles {
 		p := r.Instructions
 		if !filepath.IsAbs(p) {
@@ -225,6 +238,14 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 			return nil, fmt.Errorf("role %s: %w", name, err)
 		}
 		c.Instructions[name] = string(b)
+		if templateName, ok := roleTemplates[name]; ok {
+			t, err := roletemplate.Load(templateName)
+			if err != nil {
+				return nil, fmt.Errorf("role %s: load template: %w", name, err)
+			}
+			c.Templates[name] = t
+			c.Instructions[name] = t.CommonBody + "\n" + t.Body + "\n" + string(b)
+		}
 	}
 	return c, nil
 }

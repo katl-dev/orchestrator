@@ -61,7 +61,10 @@ func TestRebaseOfAHeadWhoseShellDoesNotLoad(t *testing.T) {
 func TestDeliveryStartsWhenTheHeadsShellDoesNotLoad(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	f.fakeDelivery(deliveryHarness{"c": "rm broken-shell"})
+	f.fakeDelivery(&scriptedReviewer{
+		scripts: []string{"rm broken-shell"},
+		results: []string{mustJSON(implementerDone("Repair the shell", nil))},
+	})
 	old := f.approvedPR(breakShell(t))
 
 	ctx := context.Background()

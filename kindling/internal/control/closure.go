@@ -20,7 +20,7 @@ const (
 	closureUnsure = "unsure"
 )
 
-var closureSchema = json.RawMessage(strings.ReplaceAll(`{
+var closureSchema = json.RawMessage(`{
   "type": "object", "additionalProperties": false,
   "required": ["verdict", "reason", "account", "replacements", "drafts"],
   "properties": {
@@ -46,9 +46,9 @@ var closureSchema = json.RawMessage(strings.ReplaceAll(`{
         "body": {"type": "string"}
       }
     }},
-    "drafts": {"type": "array", "items": DRAFT_ITEM}
+    "drafts": {"type": "array", "items": ` + draftItemSchema + `}
   }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
+}`)
 
 type closureResult struct {
 	Verdict      string                   `json:"verdict"`

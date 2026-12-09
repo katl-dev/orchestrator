@@ -34,7 +34,8 @@ authors = []
 # Scheduling uses priority/p0, priority/p1 and priority/p2. Open waiters pass
 # their priority to blockers. Ready p0 can take a slot from lower-priority work.
 # Triage uses only the first entry below when it files a check-breaking defect.
-# Any new issue describing a change to kindling/ gets priority/p0.
+# Designer, triager, fixer and groomer drafts marked as touching kindling/
+# get priority/p0 when filed as new issues.
 # priority_labels = ["priority/p0"]
 
 [limits]
@@ -64,8 +65,8 @@ fix = [["gofumpt", "-w", "."]]
 # Kindling's own code. While maintainer_merges is true, kindling never merges a
 # pull request that changes one of these paths: it labels it
 # kindling/maintainer-merge, keeps it current and asks you to merge it, and
-# "kindling/" is always included. Set maintainer_merges = false, and leave out
-# paths, to have kindling merge such a pull request like any other.
+# "kindling/" and "roles/" are always included. Set maintainer_merges = false
+# and omit paths to have kindling merge such a pull request like any other.
 [self]
 maintainer_merges = true
 paths = ["kindling/"]
@@ -133,11 +134,14 @@ family = "openai"
 price = { input = 8, output = 40, cache_read = 0.40, cache_write = 8 }
 
 [roles.implementer]
-web = true
+# The embedded template under roles/ supplies web access, the schema and starts the
+# instructions. The file below adds kindling's instructions.
 instructions = "roles/implementer.md"
 profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"] # escalation order
 
 [roles.reviewer]
+# The embedded template under roles/ supplies the schema and starts the
+# instructions. This file adds kindling's instructions.
 instructions = "roles/reviewer.md"
 # A PR keeps its reviewer while the reviewer's family differs from that of
 # whoever wrote the head. The list should span two model families. If it
@@ -145,6 +149,8 @@ instructions = "roles/reviewer.md"
 profiles = ["claude/opus/medium", "codex/astra/medium"]
 
 [roles.risky-change-reviewer]
+# The embedded template under roles/ supplies the schema and starts the
+# instructions. This file adds kindling's instructions.
 instructions = "roles/reviewer.md"
 # The list should span two model families. If it lists only the author's
 # family, the review marks the same-family judgment.

@@ -911,8 +911,13 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 		if f.Demoted {
 			b.WriteString(" (raised as blocking in code unchanged since the earlier review, with no earlier finding)")
 		}
-		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
+		if f.Body != "" {
+			fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
+		}
 		if f.Severity == severityFollowUp && f.Draft != nil {
+			if f.Body == "" {
+				b.WriteByte(':')
+			}
 			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", neutralise(oneLine(f.Draft.Title, 200)))
 		}
 	}

@@ -29,13 +29,17 @@ func TestExampleLoads(t *testing.T) {
 	}
 	// The example equips authoring roles and leaves web tools off for judges.
 	for _, role := range roles {
+		web := c.Roles[role].Web
+		if template := c.Templates[role]; template != nil {
+			web = template.Web
+		}
 		switch role {
 		case RoleImplementer, RoleDesigner, RolePlanner, RoleResolver, RoleFixer:
-			if !c.Roles[role].Web {
+			if !web {
 				t.Errorf("%s has no web tools", role)
 			}
 		default:
-			if c.Roles[role].Web {
+			if web {
 				t.Errorf("%s has web tools", role)
 			}
 		}
@@ -169,7 +173,14 @@ func TestValidateSettings(t *testing.T) {
 		{"empty reviewer list", `["claude/opus/medium", "codex/astra/medium"]`, "[]", "role reviewer needs instructions and at least one profile"},
 		{
 			"missing risky reviewer",
-			"[roles.risky-change-reviewer]\ninstructions = \"roles/reviewer.md\"\n# The list should span two model families. If it lists only the author's\n# family, the review marks the same-family judgment.\nprofiles = [\"claude/fable/medium\", \"codex/astra/high\"]\n",
+			`[roles.risky-change-reviewer]
+# The embedded template under roles/ supplies the schema and starts the
+# instructions. This file adds kindling's instructions.
+instructions = "roles/reviewer.md"
+# The list should span two model families. If it lists only the author's
+# family, the review marks the same-family judgment.
+profiles = ["claude/fable/medium", "codex/astra/high"]
+`,
 			"",
 			"role risky-change-reviewer needs instructions and at least one profile",
 		},
@@ -278,7 +289,7 @@ func TestSelfPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !c.Self.MaintainerMerges || !slices.Contains(c.Self.Paths, "kindling/") {
+		if !c.Self.MaintainerMerges || !slices.Contains(c.Self.Paths, "kindling/") || !slices.Contains(c.Self.Paths, "roles/") {
 			t.Errorf("%q: self = %+v", self, c.Self)
 		}
 	}

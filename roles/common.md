@@ -81,6 +81,12 @@ doc = "What the maintainer should do, concrete enough to follow without reading 
 
 # A new issue, filed through intake: docs/design/issues.md#filing-an-issue.
 [[group.follow_up]]
+name = "key"
+type = "Line"
+max = 64
+doc = "Lower-case words joined by hyphens, unique among your follow-ups. Keep it unchanged when you return the follow-up again."
+
+[[group.follow_up]]
 name = "title"
 type = "Line"
 doc = "The issue's title."
@@ -91,10 +97,53 @@ type = "Prose"
 doc = "The issue's body. It must hold the acceptance section the repository's issues require."
 
 [[group.follow_up]]
+name = "kind"
+type = "Choice"
+values = ["task", "design", "spike", "epic"]
+doc = "The kind of issue to file."
+
+[[group.follow_up]]
+name = "areas"
+type = "Line"
+list = 5
+doc = "Area labels, each starting with area/; empty when none."
+
+[[group.follow_up]]
+name = "parent"
+type = "Issue reference"
+optional = true
+doc = "An open epic to file it under. Null uses the default parent unless parent_draft is set. Never set both."
+
+[[group.follow_up]]
+name = "parent_draft"
+type = "Line"
+optional = true
+doc = "The key of an earlier epic in this list when this issue goes under it; otherwise null."
+
+[[group.follow_up]]
+name = "accepts"
+type = "Choice"
+values = ["yes", "no"]
+when = { kind = ["task"] }
+doc = "Yes means this task is the acceptance task of its parent epic."
+
+[[group.follow_up]]
+name = "after"
+type = "Line"
+list = 5
+doc = "Keys of earlier follow-ups in this list that this issue waits on; empty when none."
+
+[[group.follow_up]]
 name = "blocked_by"
 type = "Issue reference"
 list = 5
 doc = "Open issues that must close before this one can start; empty when none."
+
+[[group.follow_up]]
+name = "blocks"
+type = "Issue reference"
+list = 5
+doc = "Open issues that cannot start until this one closes; empty when none."
 +++
 You work alone, in one bounded attempt, and end it with a structured result.
 Nobody answers you during the attempt and nobody briefs you again, so decide

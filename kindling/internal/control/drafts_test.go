@@ -79,6 +79,20 @@ func designResult(t *testing.T, drafts ...draft) string {
 	return string(b)
 }
 
+// A recorded batch must show both its positions and the keys a template role
+// can put in a subsequent result.
+func TestRenderDraftsShowsKeysBesidePositions(t *testing.T) {
+	epic := schedulerEpic()
+	task := accepting(leaseDraft())
+	task.After = []int{1}
+	display := renderDrafts(config.RoleDesigner, attemptDrafts{Drafts: []draft{epic, task}})
+	for _, want := range []string{"- Parent draft: 1 (" + epic.Key + ")", "- After drafts: 1 (" + epic.Key + ")"} {
+		if !strings.Contains(display, want) {
+			t.Errorf("draft display is missing %q:\n%s", want, display)
+		}
+	}
+}
+
 // newDesign is a fixture for design issue 7 whose designer is the fake harness.
 func newDesign(t *testing.T, results ...string) (*fixture, *designerHarness) {
 	t.Helper()

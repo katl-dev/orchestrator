@@ -24,33 +24,47 @@ func renderDrafts(role string, d attemptDrafts) string {
 	if len(d.Drafts) == 0 {
 		b.WriteString("The attempt creates no issues.\n")
 	}
-	for i, dr := range d.Drafts {
-		fmt.Fprintf(&b, "### %d. %s\n\n%s (key %s)\n\n%s\n\n", i+1,
+	writeDraftList(&b, d.Drafts)
+	return b.String()
+}
+
+func writeDraftList(b *strings.Builder, drafts []draft) {
+	draftRef := func(n int) string {
+		if n < 1 || n > len(drafts) {
+			return fmt.Sprint(n)
+		}
+		return fmt.Sprintf("%d (%s)", n, neutralise(drafts[n-1].Key))
+	}
+	for i, dr := range drafts {
+		fmt.Fprintf(b, "### %d. %s\n\n%s (key %s)\n\n%s\n\n", i+1,
 			neutralise(dr.Title), neutralise(dr.Kind), neutralise(dr.Key), neutralise(dr.Body))
 		if len(dr.Areas) != 0 {
-			fmt.Fprintf(&b, "- Areas: %s\n", neutralise(strings.Join(dr.Areas, ", ")))
+			fmt.Fprintf(b, "- Areas: %s\n", neutralise(strings.Join(dr.Areas, ", ")))
 		}
 		if dr.Parent != 0 {
-			fmt.Fprintf(&b, "- Parent: #%d\n", dr.Parent)
+			fmt.Fprintf(b, "- Parent: #%d\n", dr.Parent)
 		}
 		if dr.ParentDraft != 0 {
-			fmt.Fprintf(&b, "- Parent draft: %d\n", dr.ParentDraft)
+			fmt.Fprintf(b, "- Parent draft: %s\n", draftRef(dr.ParentDraft))
 		}
 		if dr.Accepts {
 			b.WriteString("- Accepts the parent epic\n")
 		}
 		if len(dr.After) != 0 {
-			fmt.Fprintf(&b, "- After drafts: %v\n", dr.After)
+			refs := make([]string, 0, len(dr.After))
+			for _, n := range dr.After {
+				refs = append(refs, draftRef(n))
+			}
+			fmt.Fprintf(b, "- After drafts: %s\n", strings.Join(refs, ", "))
 		}
 		if len(dr.BlockedBy) != 0 {
-			fmt.Fprintf(&b, "- Blocked by issues: %v\n", dr.BlockedBy)
+			fmt.Fprintf(b, "- Blocked by issues: %v\n", dr.BlockedBy)
 		}
 		if len(dr.Blocks) != 0 {
-			fmt.Fprintf(&b, "- Blocks issues: %v\n", dr.Blocks)
+			fmt.Fprintf(b, "- Blocks issues: %v\n", dr.Blocks)
 		}
 		b.WriteByte('\n')
 	}
-	return b.String()
 }
 
 func (d issueDocument) draftsFor(started time.Time) *attemptDrafts {
@@ -239,7 +253,7 @@ func writeDrafts(b *strings.Builder, drafts []draft, note string) {
 const (
 	replaceDraftsNote = "Your result's drafts replace these whole. Return each one that still applies, with its key unchanged."
 	addDraftsNote     = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
-	reviewDraftsNote  = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
+	reviewDraftsNote  = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up, and do not reuse its key."
 )
 
 // reusedKey returns the key of the first draft that has the key of a draft in

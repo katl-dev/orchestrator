@@ -268,6 +268,24 @@ func TestRounds(t *testing.T) {
 		}
 	})
 
+	t.Run("an environment need without a reloader becomes a prerequisite", func(t *testing.T) {
+		attempt := func(*Attempt, agentTurn) (agentRun, error) {
+			return agentRun{}, nil
+		}
+		decode := func(json.RawMessage) (implementerResult, []string) {
+			return implementerTemplateResult{Status: "stopped", Need: &templateNeed{
+				Kind: "environment", Missing: "The worker tool", Commands: []string{"worker-tool"},
+			}}.kindling()
+		}
+		check := func() (bool, string, error) { return false, "", errors.New("checks ran") }
+		res, err := rounds{max: 3, attempt: attempt, decode: decode, check: check}.run(Attempt{}, "brief", "")
+		need := res.record.Need
+		if err != nil || res.record.Outcome != outcomeStopped || res.record.Rounds != 1 ||
+			need == nil || need.Kind != needPrerequisite || !strings.Contains(need.What, "worker-tool") {
+			t.Errorf("res = %+v, err = %v, want a prerequisite naming the missing tool", res, err)
+		}
+	})
+
 	t.Run("a failed run is reported as is", func(t *testing.T) {
 		attempt := func(*Attempt, agentTurn) (agentRun, error) {
 			return agentRun{outcome: outcomeTimeout, detail: "runtime limit"}, nil

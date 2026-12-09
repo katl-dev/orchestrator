@@ -108,6 +108,30 @@ func TestSchemaFollowsDeclaration(t *testing.T) {
 	}
 }
 
+// The harness must see the rule for choosing a value or null. A nullable
+// schema alone accepts either value even when the template requires one.
+func TestSchemaDescribesConditionalFields(t *testing.T) {
+	schema := readSchema(t, loadRole(t, "implementer").Schema())
+	_, properties := orderedProperties(t, schema.Properties)
+	followUps := readSchema(t, properties["follow_ups"])
+	_, fields := orderedProperties(t, readSchema(t, followUps.Items).Properties)
+	for _, test := range []struct {
+		name      string
+		field     schemaNode
+		condition string
+	}{
+		{"risks", readSchema(t, properties["risks"]), `status is one of ["done"]`},
+		{"follow_ups", followUps, `status is one of ["done"]`},
+		{"follow_ups[].accepts", readSchema(t, fields["accepts"]), `kind is one of ["task"]`},
+		{"need", readSchema(t, properties["need"]), `status is one of ["stopped"]`},
+	} {
+		want := "Provide a non-null value when " + test.condition + ". Use null otherwise."
+		if !strings.Contains(test.field.Description, want) {
+			t.Errorf("%s description %q must explain %q", test.name, test.field.Description, want)
+		}
+	}
+}
+
 func checkDeclaredObject(t *testing.T, role *Template, entries []Entry, object schemaNode) {
 	t.Helper()
 	keys, properties := orderedProperties(t, object.Properties)

@@ -65,7 +65,11 @@ func planResult(t *testing.T) string {
 	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText, Risk: []riskMark{}})
 }
 
-const replanDelivery = `{"status":"done","summary":"The replacement scope is delivered.","commit_subject":"Extend the queue","commit_body":"","need":{},"drafts":[]}`
+var replanDelivery = func() string {
+	result := implementerDone("Extend the queue", nil)
+	result.Summary = new("The replacement scope is delivered.")
+	return mustJSON(result)
+}()
 
 func (f *fixture) seedReplan(priorVerdict string, stop Attempt) string {
 	f.t.Helper()
@@ -595,7 +599,10 @@ func TestReplanSplitRecoversFilingAndWaits(t *testing.T) {
 // Replanning at the limit buys a planner and author call while retaining
 // spend and the triage count. A missing plan cannot revive the old one.
 func TestReplanRedoIsBoundedAndRequiresRecordedPlan(t *testing.T) {
-	blocked := `{"status":"stopped","need":{"kind":"prerequisite","summary":"The change still needs a requirement.","what":"The change still needs a requirement.","why":"This attempt cannot provide it."}}`
+	blocked := mustJSON(implementerTemplateResult{Status: "stopped", Need: &templateNeed{
+		Kind: needPrerequisite, Missing: "The change still needs a requirement.",
+		Blocks: new("The change still needs a requirement."), Why: new("This attempt cannot provide it."),
+	}})
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageRedo, ""), planResult(t), blocked,
 		triageResult(t, triageRedo, ""), planResult(t), blocked,

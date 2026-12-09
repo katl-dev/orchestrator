@@ -20,6 +20,28 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
+// A follow-up from the implementer template has no kindling change flag,
+// even when its body describes work in kindling.
+func TestFiledImplementerFollowUpHasNoAutomaticPriority(t *testing.T) {
+	followUp := leaseDraft()
+	followUp.Body = formBody("Read leases in kindling before scheduling.", "kindling rejects a truncated lease.")
+	f, _ := newImplementer(t, mustJSON(implementerDone("Update scheduling", templateDraftsForTest([]draft{followUp}))))
+	f.edit(func(st *ghState) { st.TrackPR = true })
+	if err := f.runAuthor(); err != nil {
+		t.Fatal(err)
+	}
+	if f.state().PR == nil {
+		t.Fatal("implementer did not open a pull request")
+	}
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+
+	f.must()
+
+	if created := f.created(); len(created) != 1 || created[0].Title != followUp.Title || created[0].HasLabel(labelP0) {
+		t.Errorf("filed %+v, want the implementer's follow-up without priority/p0", created)
+	}
+}
+
 func priorityFixture(t *testing.T, labels ...string) *fixture {
 	t.Helper()
 	f := newFixture(t, labels...)
@@ -145,7 +167,11 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	const blocked = `printf '%s\n' '{"status":"stopped","need":{"kind":"prerequisite","summary":"Waiting for maintainer input","what":"Waiting for maintainer input","why":"This attempt cannot provide it."}}'`
+	need := templateNeed{
+		Kind: needPrerequisite, Missing: "Waiting for maintainer input",
+		Blocks: new("Waiting for maintainer input"), Why: new("This attempt cannot provide it."),
+	}
+	blocked := fmt.Sprintf(`printf '%%s\n' '%s'`, mustJSON(implementerTemplateResult{Status: "stopped", Need: &need}))
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -154,10 +180,10 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 				if spec.Resume != "" {
 					return "", fmt.Errorf("continued a killed session: %s", spec.Resume)
 				}
-				return `test "$(cat retained.txt)" = 'unique interrupted edit'
+				return fmt.Sprintf(`test "$(cat retained.txt)" = 'unique interrupted edit'
 printf 'session completed\nusage 7\n'
 cat retained.txt > result.txt
-printf '%s\n' '{"status":"done","commit_subject":"Preserve the edit","drafts":[]}'`, nil
+printf '%%s\n' '%s'`, mustJSON(implementerDone("Preserve the edit", nil))), nil
 			}
 			return fmt.Sprintf(`printf 'unique interrupted edit\n' > retained.txt
 printf 'session killed\nusage 5\n'

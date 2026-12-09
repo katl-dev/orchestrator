@@ -164,8 +164,6 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 	}
 }
 
-// Deliberate duplication: join with refusals in kindling/internal/control/review.go
-// when kindling loads its reviewer from roles/ (#214).
 func reviewerProblems(doc document, c Context) []Problem {
 	var problems []Problem
 	blocking := false

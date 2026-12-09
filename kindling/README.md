@@ -43,6 +43,13 @@ build](#running-a-newer-build)). The configuration requires
 family in the list, every judgment comes from that family, and the review says
 when it is the writer's family.
 
+Kindling embeds the implementer and reviewer templates from [`roles/`](../roles/).
+The implementer, reviewer and risky-change reviewer receive their schema and
+web access from these templates and start their instructions with the template
+text. At startup, kindling reads the configured instruction files and appends
+them for those roles. The other roles get their instructions from the configured
+files. Rebuild the binary to pick up template changes.
+
 To run it as the user service `kindling.service` instead, which outlives the
 terminal and logs to the journal, run `kindling/systemd-run` from a shell that
 has the tools below on `PATH`. It passes its arguments to `kindling run` and
@@ -185,9 +192,9 @@ recorded empty set lets the issue close.
 No pull request kindling opens closes its issue. Each ends in the trailer
 `Kindling-Refs: #N`, which is no closing keyword, and kindling closes the
 issue after the merge, once the drafts in force are filed, exactly as it does for
-a design. The implementer's and the fixer's results carry follow-ups in the same
-`drafts` field: work outside the issue's Done-when that the change showed is
-needed, and what the change cannot show before it merges. The set in force may hold at
+a design. The implementer returns follow-ups in `follow_ups`, and the fixer
+returns them in `drafts`. These cover work the change revealed outside the
+issue's Done-when and work the change cannot show before it merges. The set in force may hold at
 most `limits.author_followups` (3) of them, a fixer's counted with the set it adds to, checked at the end of the turn like
 the designer's, and a fixer's may not reuse a key already in force. An
 implementer or fixer attempt that returns follow-ups displays them on the
@@ -215,12 +222,12 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
 | An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Prerequisite and design needs go to triage. Maintainer needs go directly to Action needed |
 | A replacement plan awaits its first delivery | Implement in a fresh session with that plan. Use the kept pull request's head or start from the default branch. A split waits for its blockers before either planning or delivery |
-| No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. Authoring attempts have the network and web tools by decision. The implementer compiles and runs focused tests during its turn so it hands over a change it has seen work. Kindling formats and runs the full checks offline |
-| Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
+| No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. Authoring attempts have the network and web tools by decision. The implementer compiles and runs focused tests during its turn so it hands over a change it has seen work. Kindling formats and runs the full checks offline. The `roles` package validates implementer results and a refusal goes back through the round loop |
+| Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request. The implementer's open risks are appended to the pull request description |
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. Kindling pushes a clean rebase that passes and carries its review forward. The ledger row records the profile that wrote the source head at zero cost, so the new head is judged against that profile's model family. A source head that no attempt wrote leaves the profile empty. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model of another family than whichever of them wrote the head when one can run (chosen and kept as the reviewer is), compares the change as reviewed with the change now and carries the review over if the rebase kept the change, and is not asked at all when the interdiff is empty, which is recorded as the same answer with a summary that no model was asked; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
 | CI failing on the head | If the head is behind the default branch, rebase it as above so CI reruns on the current default branch. If CI fails on an up-to-date head, the implementer fixes it with the failing job's log in the brief. On a design issue the fixer gets one attempt, and a failure it leaves goes to Action needed |
 | CI running | Wait |
-| Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the plan in force marks boot, disk, update, security or trust. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding, and each one names its ground (the issue's Done-when unmet, a regression, or a broken rule in ordinary operation); a result without a ground gets one repair turn in the same session. A later one gets the earlier review, numbered, and the diff since it. Its blocking finding must carry an earlier blocking finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. A finding worth an issue of its own that the Done-when does not ask for may be returned as a follow-up, with a draft: it does not block, so a review with follow-ups and no blocking finding is an approval, at most `limits.review_followups` (3) are allowed, and a result over the limit, with a draft that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
+| Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the plan in force marks boot, disk, update, security or trust. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and runs nothing, since kindling has already checked the head. Both reviewers return separate `findings` and `follow_ups` lists. A first review reports every blocking finding, and each one names its ground (the issue's Done-when unmet, a regression, or a broken rule in ordinary operation). The `roles` package validates the result against the template. A refusal, such as a missing ground or an invalid `carries` reference, gets one repair turn if the session can resume. A later one gets the earlier review, numbered, and the diff since it. Its blocking finding must carry an earlier blocking finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. A finding worth an issue of its own that the Done-when does not ask for may be returned in `follow_ups`. A review with follow-ups and no blocking finding is an approval. A result over `limits.review_followups` (3), with a follow-up that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | Rebase it as above, if it is the head of the merge lane, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again. Only the head of the merge lane rebases for being behind; the others wait, naming the pull request they wait behind, as set out under "Which pull request rebases" |
@@ -355,8 +362,9 @@ attempt. The design is [Equipped attempts](../docs/design/delivery.md#equipped-a
 
 While `self.maintainer_merges` is true, the default, kindling never merges a
 pull request that changes anything under `self.paths`, which then always
-include `kindling/`. Set it to false, with no `self.paths`, and kindling merges
-such a pull request like any other. It decides this from the pull request's diff
+include `kindling/` and the embedded templates under `roles/`. Set it to
+false, with no `self.paths`, and kindling merges such a pull request like any
+other. It decides this from the pull request's diff
 against its merge base, never from a label or a title. Such a pull request gets
 the label `kindling/maintainer-merge` (create it in the repository, as
 `kindling/skip`), which only displays that decision: removing it changes
@@ -409,10 +417,10 @@ before kindling runs it.
 [github-app.md](github-app.md) proposes that kindling act as its own GitHub
 App, after which your approving review, not your merge, approves such a change.
 
-The `web` setting under each role enables the harness's web search and fetch.
-The example enables it for the implementer, designer, planner, resolver and
-fixer. Copy those role settings into an existing configuration to enable the
-web tools there. Configuration rejects it for the reviewer, rechecker and
+The template enables the harness's web search and fetch for the implementer
+and disables them for both reviewers. Roles without a template take their web
+access from the configuration. The example enables it for the designer, planner,
+resolver and fixer. Configuration rejects it for the reviewer, rechecker and
 triager.
 
 ## Action needed
@@ -498,9 +506,10 @@ running or cancelled head files nothing.
 ### Filing
 
 Kindling labels a newly filed issue `priority/p0` when the draft describes work
-expected to touch `kindling/`, including mixed changes. This applies to work
-drafted by delivery, review, design, triage or grooming. An existing issue
-found by duplicate matching or by replaying a filing keeps its labels.
+expected to touch `kindling/`, including mixed changes. The designer, triager,
+fixer and groomer can mark drafts this way. The implementer and reviewer
+templates carry no flag for this label. An existing issue found by duplicate
+matching or by replaying a filing keeps its labels.
 
 Every issue kindling opens goes through one operation, triage's, the
 designer's and the follow-ups' included. The designer's drafts are filed after its
@@ -521,8 +530,9 @@ Kindling takes every strong match as a duplicate and asks no model, so a wrong
 match shows as that comment on an issue the source now waits for. Issues under
 the draft's parent are compared first, and an epic is compared only with epics.
 
-A draft may name an open epic, or an earlier epic draft, as its parent. One that
-names none becomes a sub-issue of the parent of the issue being closed (the source for a design and triage, the issue the pull request closes for follow-ups) when it has one, and is never compared with that issue. An
+A draft may name an open epic, or an earlier epic draft, as its parent.
+Implementer and reviewer follow-ups name earlier follow-ups by key for both
+their parent and the follow-ups they wait on. A draft that names no parent becomes a sub-issue of the parent of the issue being closed (the source for a design and triage, the issue the pull request closes for follow-ups) when it has one, and is never compared with that issue. An
 epic is filed with the issue type Epic. A filed issue that someone moved to
 another parent keeps it. Drafts are filed in order, then linked as blocked by what
 they wait on; no link is removed, and a link that would close a cycle makes the

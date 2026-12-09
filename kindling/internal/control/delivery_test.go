@@ -18,11 +18,11 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
-			n := Need{
-				Kind: needPrerequisite, Summary: "A dependency must land",
-				What: "The upstream API is missing", Why: "It belongs to another change",
+			n := templateNeed{
+				Kind: needPrerequisite, Missing: "A dependency must land",
+				Blocks: new("The upstream API is missing"), Why: new("It belongs to another change"),
 			}
-			stop := mustJSON(implementerResult{Status: outcomeStopped, Need: n})
+			stop := mustJSON(implementerTemplateResult{Status: outcomeStopped, Need: &n})
 			h := &scriptedReviewer{results: []string{stop, stop}}
 			f.fakeDelivery(h)
 
@@ -75,7 +75,9 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	base := f.approvedPR(write(t, "prior.txt"))
 	n := environmentNeed()
 	h := &scriptedReviewer{
-		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
+		results: []string{mustJSON(implementerTemplateResult{Status: outcomeStopped, Need: &templateNeed{
+			Kind: n.Kind, Missing: n.Summary, Commands: n.Tools,
+		}}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > delivery.txt",
 			fmt.Sprintf("test -f delivery.txt && test ! -e checked && test \"$(git rev-parse HEAD)\" = %s && "+
@@ -117,12 +119,12 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	base := f.approvedPR(write(t, "prior.txt"))
-	n := Need{
-		Kind: needHandover, Summary: "Partial implementation", What: "Wrote the first part",
-		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
+	n := templateNeed{
+		Kind: needHandover, Missing: "Partial implementation", Tried: new("Wrote the first part"),
+		Concluded: new("More work remains"), State: new("partial.txt exists"), Suggest: new("retry"),
 	}
 	h := &scriptedReviewer{
-		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
+		results: []string{mustJSON(implementerTemplateResult{Status: outcomeStopped, Need: &n}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > partial.txt",
 			fmt.Sprintf("test \"$(cat partial.txt)\" = unfinished && test \"$(git rev-parse HEAD)\" = %s && test -z \"$(git ls-files -- partial.txt)\"", base),
@@ -157,7 +159,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 			}
 		}
 	}
-	if len(h.specs) != 2 || h.specs[1].Resume != "" || !strings.Contains(h.specs[1].Brief, n.What) ||
+	if len(h.specs) != 2 || h.specs[1].Resume != "" || !strings.Contains(h.specs[1].Brief, *n.Tried) ||
 		!strings.Contains(h.specs[1].Brief, "work is applied to /work, uncommitted") {
 		t.Fatalf("harness turns = %+v", h.specs)
 	}

@@ -67,9 +67,10 @@ it, runs every check, and opens or updates the pull request from your result.
    repository's guidance: tests that verify behaviour, and a design updated in
    the same change when the change contradicts it.
 3. See it work. Compile, write and run focused tests for what you touched with
-   `katl-check`, and fix your own failures before you end the turn. Do not run
-   the full suite, the linters or the formatter: the orchestrator runs them
-   after your turn and resumes you with a short report of anything that fails.
+   the focused check your brief names, and fix your own failures before you end
+   the turn. Do not run the full suite, the linters or the formatter: the
+   orchestrator runs them after your turn and resumes you with a short report of
+   anything that fails.
 4. You have the network and your harness's web search and fetch. Read
    documentation and source when it helps. Add a module with the repository's
    own tool, so that it is recorded in the repository's module files. To add a

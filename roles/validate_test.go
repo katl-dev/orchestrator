@@ -41,7 +41,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "unknown property", result: strings.Replace(approve, `"summary"`, `"unknown"`, 1), paths: []string{"summary", "unknown"}},
 		{name: "missing property", result: strings.Replace(approve, `"summary":"The review.",`, "", 1), paths: []string{"summary"}},
 		{name: "unknown verdict", result: reviewResult("reject", nit), paths: []string{"verdict"}},
-		{name: "zero issue number", result: strings.Replace(approve, `"follow_ups":[]`, `"follow_ups":[{"title":"Follow up","body":"The work.","blocked_by":[0]}]`, 1), paths: []string{"follow_ups[0].blocked_by[0]"}},
+		{name: "zero issue number", result: strings.Replace(approve, `"follow_ups":[]`, `"follow_ups":[{"key":"follow-up","title":"Follow up","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":null,"accepts":"no","after":[],"blocked_by":[0],"blocks":[]}]`, 1), paths: []string{"follow_ups[0].blocked_by[0]"}},
 		{name: "noninteger location", result: strings.Replace(approve, `"line":2`, `"line":2.0`, 1), paths: []string{"findings[0].at.line"}},
 		{name: "multiple findings in one refusal", result: reviewResult("changes", strings.Replace(nit, `"ground":null`, `"ground":"rule"`, 1)), paths: []string{"findings[0].ground", "verdict"}},
 		{name: "multiple documents", result: approve + " {}", paths: []string{"$"}},

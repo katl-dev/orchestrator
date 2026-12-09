@@ -10,8 +10,8 @@ import (
 )
 
 // Briefs carry only text written by allowed authors: the issue, their comments
-// and kindling's own findings. Shared instructions come from the role file, so
-// the brief is the only part that differs between attempts of a role.
+// and kindling's own findings. The brief differs between attempts of a role,
+// while the instructions are shared.
 
 func (s *Kindling) issueText(ctx context.Context, o observed) (string, error) {
 	var b strings.Builder
@@ -71,6 +71,8 @@ func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment
 	}
 }
 
+const focusedCheckNote = "\n\nThe focused check here is `go test` on the packages you changed.\n"
+
 func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
@@ -88,6 +90,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		b.WriteString("\n")
 		writePlan(&b, o.plan)
 		writeHandovers(&b, o.ledger, o.authorRole())
+		if !o.design() {
+			b.WriteString(focusedCheckNote)
+		}
 		return b.String(), nil
 	}
 	if fix != nil {
@@ -126,6 +131,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 		writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
+	if !o.design() {
+		b.WriteString(focusedCheckNote)
+	}
 	return b.String(), nil
 }
 
@@ -186,6 +194,9 @@ changed and still does what the pull request intended.
 		}
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
+	if !o.design() {
+		b.WriteString(focusedCheckNote)
+	}
 	return b.String(), nil
 }
 
@@ -241,8 +252,11 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
-	b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
 	writeReview(&b, o.review)
+	if drafts := followUpDrafts(o.review.Findings); len(drafts) > 0 {
+		b.WriteString("\nA follow-up of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n\n")
+		writeDraftList(&b, drafts)
+	}
 	rounds := o.reviews
 	if o.risk.risky() {
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r Review) bool { return !r.Risky })
@@ -284,6 +298,9 @@ func writeEarlierRounds(b *strings.Builder, reviews []Review) {
 func writeReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
 	for i, f := range r.Findings {
+		if f.Severity == severityFollowUp {
+			continue
+		}
 		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.Severity)
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)

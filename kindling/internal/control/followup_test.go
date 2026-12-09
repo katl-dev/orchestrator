@@ -46,7 +46,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 	want := []draft{leaseDraft(), tableDraft()}
 
 	t.Run("with follow-ups", func(t *testing.T) {
-		f, _ := newImplementer(t, designResult(t, want...))
+		f, _ := newImplementer(t, mustJSON(implementerDone("Update the leases", templateDraftsForTest(want))))
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -60,6 +60,9 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		if len(comments) != 1 || !comments[0].Started.Equal(attempt.Started) {
 			t.Fatalf("drafts comments %+v, want one keyed to the attempt started %v", comments, attempt.Started)
 		}
+		for i := range want {
+			want[i].Areas, want[i].BlockedBy, want[i].Blocks = []string{}, []int{}, []int{}
+		}
 		if got, w := marshal(t, comments[0].Drafts), marshal(t, want); got != w {
 			t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
 		}
@@ -69,7 +72,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 	})
 
 	t.Run("without follow-ups", func(t *testing.T) {
-		f, _ := newImplementer(t, designResult(t))
+		f, _ := newImplementer(t, mustJSON(implementerDone("Update the leases", nil)))
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -89,7 +92,8 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 func TestFollowUpsOverTheCapGoBackInTheTurn(t *testing.T) {
 	four := []draft{leaseDraft(), tableDraft(), budgetDraft(), named(leaseDraft(), "extra-thing", "Extra")}
 	three := four[:3]
-	f, h := newImplementer(t, designResult(t, four...), designResult(t, three...))
+	f, h := newImplementer(t, mustJSON(implementerDone("Update the leases", templateDraftsForTest(four))),
+		mustJSON(implementerDone("Update the leases", templateDraftsForTest(three))))
 
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
@@ -523,6 +527,57 @@ func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 			t.Errorf("%d filed, issue %s; want none filed and the issue open", len(f.created()), f.state().Issue.State)
 		}
 	})
+}
+
+// A reviewer's key references must become the filed parent, acceptance line
+// and dependency links. This rejects filing by position in the merged batch
+// when the author's drafts precede the reviewer's.
+func TestReviewTemplateFollowUpsFileTheirEpicAndLinksAtMerge(t *testing.T) {
+	ups := linkedTemplateFollowUps()
+	h := &scriptedReviewer{results: []string{mustJSON(reviewerTemplateResult{
+		Verdict: outcomeApprove, Summary: "The change passes review.",
+		Findings: []templateFinding{}, FollowUps: ups,
+	})}}
+	f, head := followUpReviewFixture(t, h, false)
+	f.edit(func(st *ghState) { st.Issue.ID = 7000 })
+	f.add(github.Issue{Number: 8, Title: "Ship the release"})
+	f.addEpic(9)
+	started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started})
+	f.postDrafts(started, leaseDraft())
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if f.writes("POST issues") != 0 {
+		t.Fatal("review filed issues before the merge")
+	}
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.must()
+
+	filed := map[string]github.Issue{}
+	for _, issue := range f.created() {
+		o, err := f.s.originOf(issue)
+		if err != nil || o == nil || o.For != 70 {
+			t.Fatalf("issue #%d has origin %+v, %v, want a draft of PR #70", issue.Number, o, err)
+		}
+		filed[o.Key] = issue
+	}
+	epic, task, spike := filed["parent-epic"], filed["accept-it"], filed["under-issue"]
+	if len(filed) != 4 || !isEpic(epic) || !task.HasLabel("area/x") || !acceptsRE(epic.Number).MatchString(task.Body) {
+		t.Fatalf("filed %+v, want the author's task and the review's epic, acceptance task and spike", filed)
+	}
+	if f.parentOf(task.Number) != epic.Number || f.parentOf(spike.Number) != 9 {
+		t.Error("filed task and spike did not inherit their specified parents")
+	}
+	state := f.state()
+	if !slices.Contains(state.Edges[task.Number], epic.Number) || !slices.Contains(state.Edges[task.Number], 7) ||
+		!slices.Contains(state.Edges[8], task.Number) {
+		t.Errorf("filed links = %v, want #%d blocked by #%d and #7, and #8 blocked by #%d", state.Edges, task.Number, epic.Number, task.Number)
+	}
+	if state.Issue.State != "closed" {
+		t.Error("the merged pull request's issue stayed open after filing")
+	}
 }
 
 // Wrong implementations: the union of the reviews' follow-ups, and the last

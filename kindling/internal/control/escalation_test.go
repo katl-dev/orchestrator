@@ -785,6 +785,7 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 		path  string // the kindling path touched, or "" when kindling merges
 	}{
 		"role instructions": {"docs", func(t *testing.T) func(string) { return write(t, "kindling/roles/implementer.md") }, "kindling/roles/implementer.md"},
+		"role template":     {"docs", func(t *testing.T) func(string) { return write(t, "roles/implementer.md") }, "roles/implementer.md"},
 		"example config":    {"docs", func(t *testing.T) func(string) { return write(t, "kindling/kindling.example.toml") }, "kindling/kindling.example.toml"},
 		"among other files": {"docs", func(t *testing.T) func(string) {
 			return func(dir string) { write(t, "docs/a.md")(dir); write(t, "kindling/main.go")(dir) }
@@ -804,6 +805,7 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			f.s.config().Self = loadKindlingExample(t).Self
 			f.edit(func(st *ghState) { st.Issue.Title = tt.title })
 			f.approvedPR(tt.edit(t))
 			f.must()

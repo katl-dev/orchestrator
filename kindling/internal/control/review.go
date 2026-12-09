@@ -1,7 +1,5 @@
 package control
 
-import "fmt"
-
 const (
 	severityBlocking = "blocking"
 	severityNit      = "nit"
@@ -10,49 +8,11 @@ const (
 	// when the pull request merges.
 	severityFollowUp = "follow-up"
 
-	// The grounds on which a finding may block. A nit's ground is "none".
+	// The grounds on which a finding may block.
 	groundDoneWhen   = "done_when"
 	groundRegression = "regression"
 	groundRule       = "rule"
 )
-
-func validGround(g string) bool {
-	return g == groundDoneWhen || g == groundRegression || g == groundRule
-}
-
-// refusals lists what makes a reviewer's findings unusable, each by its path in
-// the result. A blocking finding must name a ground, and a carried finding must
-// be a blocking one of the earlier review. A review may carry at most limit
-// follow-ups. Nits are never refused.
-// Deliberate duplication: join with roles.reviewerProblems and its template
-// checks when kindling loads its reviewer from roles/ (#214).
-func refusals(findings []Finding, earlier *Review, limit int) []string {
-	var problems []string
-	if n := len(followUpDrafts(findings)); n > limit {
-		problems = append(problems, fmt.Sprintf("findings: %d follow-up findings; the limit is %d (limits.review_followups)", n, limit))
-	}
-	for i, f := range findings {
-		if f.Severity == severityFollowUp && f.Draft == nil {
-			problems = append(problems, fmt.Sprintf("findings[%d].draft: a follow-up finding carries the draft of its issue", i))
-		}
-		if f.Severity != severityBlocking {
-			continue
-		}
-		if !validGround(f.Ground) {
-			problems = append(problems, fmt.Sprintf("findings[%d].ground: %q is not done_when, regression or rule; a blocking finding names the ground on which it blocks, or is a nit", i, f.Ground))
-		}
-		switch {
-		case f.Carries == 0:
-		case earlier == nil:
-			problems = append(problems, fmt.Sprintf("findings[%d].carries: is %d, but there is no earlier review; use 0", i, f.Carries))
-		case f.Carries < 0 || f.Carries > len(earlier.Findings):
-			problems = append(problems, fmt.Sprintf("findings[%d].carries: is %d, but the earlier review has %d findings", i, f.Carries, len(earlier.Findings)))
-		case earlier.Findings[f.Carries-1].Severity != severityBlocking:
-			problems = append(problems, fmt.Sprintf("findings[%d].carries: finding [%d] of the earlier review was not blocking", i, f.Carries))
-		}
-	}
-	return problems
-}
 
 // settle applies the later-round rule to a result. A blocking finding that
 // carries no earlier finding and lies on no line added since the earlier review
