@@ -1,5 +1,10 @@
 package agent
 
+import (
+	"maps"
+	"slices"
+)
+
 // Tokens counts the tokens of one model by the kinds that are priced apart.
 // Every cache-write token is in exactly one of the three write counts.
 type Tokens struct {
@@ -38,4 +43,14 @@ func (p Price) Cost(t Tokens) float64 {
 		float64(t.CacheWriteShort)*p.CacheWrite +
 		float64(t.CacheWriteLong)*p.CacheWriteLong +
 		float64(t.CacheWriteUnstated)*max(p.CacheWrite, p.CacheWriteLong)) / 1e6
+}
+
+// Cost returns the list price in dollars of the recorded usage across models.
+func Cost(prices map[string]Price, usage map[string]Tokens) float64 {
+	var cost float64
+	// Keep the threshold calculation stable across stream replays.
+	for _, name := range slices.Sorted(maps.Keys(usage)) {
+		cost += prices[name].Cost(usage[name])
+	}
+	return cost
 }
