@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -79,6 +80,69 @@ func TestAttemptCommand(t *testing.T) {
 			stderr.Reset()
 			if code := run(t.Context(), append(args, "-runtime", "-1s"), nil, &stdout, &stderr); code != 2 || stdout.Len() != 0 {
 				t.Errorf("invalid runtime exit %d with stdout %q and stderr %q", code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestAttemptCommandOneHarnessInstalled(t *testing.T) {
+	bin := replaytest.Build(t, "../../agent/fake/cmd/replay-harness")
+	for _, tc := range []struct {
+		installed, missing string
+	}{
+		{"claude", "codex"},
+		{"codex", "claude"},
+	} {
+		t.Run(tc.installed, func(t *testing.T) {
+			dir := replaytest.Install(t, bin, tc.installed)
+			t.Setenv("PATH", dir)
+			t.Setenv("XDG_STATE_HOME", dir)
+			replaytest.Turn(t, dir, tc.installed, "run", 1, "")
+
+			config := filepath.Join(dir, "agent.toml")
+			brief := filepath.Join(dir, "brief")
+			replaytest.Write(t, config, []byte(`
+[models]
+"claude/review" = "claude-haiku-5-5"
+"codex/review" = "codex-model"
+
+[prices.claude-haiku-5-5]
+output = 1
+
+[prices.codex-model]
+output = 1
+
+[families]
+claude-haiku-5-5 = "haiku"
+codex-model = "codex"
+
+[roles.reviewer]
+profiles = ["claude/review/medium", "codex/review/medium"]
+`), 0o600)
+			replaytest.Write(t, brief, []byte("Review the change."), 0o600)
+
+			args := []string{
+				"attempt", "-role", "reviewer", "-brief", brief,
+				"-dir", dir, "-config", config, "-runtime", "5s",
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, "-profile", tc.installed+"/review/medium"), nil, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("installed harness exit %d with stdout %q and stderr %q", code, &stdout, &stderr)
+			}
+			var report standalone.Report
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.End != agent.EndDone {
+				t.Errorf("installed harness ended with %q, want %q", report.End, agent.EndDone)
+			}
+
+			stdout.Reset()
+			stderr.Reset()
+			code = run(t.Context(), append(args, "-profile", tc.missing+"/review/medium"), nil, &stdout, &stderr)
+			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.missing) || !strings.Contains(stderr.String(), "unavailable") {
+				t.Errorf("missing harness %q exit %d with stdout %q and stderr %q", tc.missing, code, &stdout, &stderr)
 			}
 		})
 	}
