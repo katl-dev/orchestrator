@@ -60,7 +60,7 @@ func ListDecisions(ctx context.Context, store *controlplane.Store) ([]DecisionVi
 	}
 	var views []DecisionView
 	for _, key := range keys {
-		if strings.HasPrefix(key.ID, batchPrefix) {
+		if internalDecision(key.ID) {
 			continue
 		}
 		view, err := GetDecision(ctx, store, key.ID)
@@ -81,8 +81,12 @@ func loadDecision(ctx context.Context, store *controlplane.Store, key controlpla
 	return record, row, err
 }
 
+func internalDecision(id string) bool {
+	return strings.HasPrefix(id, batchPrefix) || strings.HasPrefix(id, holdPrefix)
+}
+
 func loadPublicRecord(ctx context.Context, store *controlplane.Store, key controlplane.Key, data any) (controlplane.Resource, error) {
-	if strings.HasPrefix(key.ID, batchPrefix) {
+	if key.Kind == controlplane.Decision && internalDecision(key.ID) {
 		return controlplane.Resource{}, ErrNotFound
 	}
 	row, err := load(ctx, store, key, data)

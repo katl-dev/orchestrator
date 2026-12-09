@@ -1,0 +1,319 @@
+// Package budget paces plan allowances and reconciles per-item spend holds.
+package budget
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+const pollInterval = time.Minute
+
+type Config struct {
+	Margin float64 // percentage points, defaults to five
+	Cap    func(issue int) (float64, bool)
+	Now    func() time.Time
+}
+
+type snapshot struct {
+	pools   map[string]poolPace
+	blocked map[string]bool // WorkItem IDs
+	level   Level
+}
+
+type Budget struct {
+	store     *controlplane.Store
+	agents    *agent.Config
+	decisions *decisions.Decisions
+	cfg       Config
+
+	passMu sync.Mutex // one pass may advance a hold at a time
+	mu     sync.RWMutex
+	last   snapshot
+}
+
+func New(store *controlplane.Store, agents *agent.Config, gates *decisions.Decisions, cfg Config) (*Budget, error) {
+	if store == nil || agents == nil || (cfg.Cap != nil && gates == nil) ||
+		cfg.Margin < 0 || math.IsNaN(cfg.Margin) || math.IsInf(cfg.Margin, 0) {
+		return nil, errors.New("invalid budget configuration")
+	}
+	if cfg.Margin == 0 {
+		cfg.Margin = 5
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Budget{store: store, agents: agents, decisions: gates, cfg: cfg}, nil
+}
+
+// Level returns the fleet-wide step at the last pass.
+func (b *Budget) Level() Level {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.last.level
+}
+
+func (b *Budget) profileState(p agent.Profile) paceState {
+	name, pool, ok := b.agents.PoolFor(p.Harness)
+	if !ok {
+		return onPace
+	}
+	return b.last.pools[name].forModel(pool, b.agents.Models[p.ModelAlias()])
+}
+
+// Choose selects from the role's list starting at from. When supplied, author
+// is the profile text of the attempt whose work is being judged.
+func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	profiles := b.agents.Roles[role]
+	if from < 0 || from >= len(profiles) {
+		return agent.Profile{}, false
+	}
+	family := func(profile string) string {
+		p, err := agent.ParseProfile(profile)
+		if err != nil {
+			return ""
+		}
+		return b.agents.Families[b.agents.Models[p.ModelAlias()]]
+	}
+	var chosen agent.Profile
+	const noCandidate = int(spent) * 2
+	best := noCandidate
+	for _, profile := range profiles[from:] {
+		state := b.profileState(profile)
+		if state == spent {
+			continue
+		}
+		rank := int(state) * 2
+		if agent.RelateFamilies(author, profile.String(), family) == agent.SameFamily {
+			rank++
+		}
+		if rank < best {
+			chosen, best = profile, rank
+		}
+		if rank == 0 {
+			break
+		}
+	}
+	return chosen, best < noCandidate
+}
+
+// Admits reports whether the last pass allows a new grant for this item and
+// profile. A concurrent usage update takes effect at the next pass.
+func (b *Budget) Admits(grant controlplane.Grant) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.last.blocked[grant.WorkItem] {
+		return false
+	}
+	profile, err := agent.ParseProfile(grant.Profile)
+	return err != nil || b.profileState(profile) != spent
+}
+
+type itemSpend struct {
+	row    controlplane.Resource
+	record itemRecord
+	total  float64
+	cap    float64
+	atCap  bool
+}
+
+// Pass publishes pacing and admission before advancing the durable holds.
+func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
+	b.passMu.Lock()
+	defer b.passMu.Unlock()
+
+	now := b.cfg.Now()
+	// Load readings before attempts so the spend snapshot cannot predate
+	// any mark written by a concurrent reading.
+	readings := make(map[string]poolRecord, len(b.agents.Pools))
+	for name := range b.agents.Pools {
+		var records poolRecord
+		if _, err := b.readRecord(ctx, poolKey(name), &records); err != nil {
+			return 0, err
+		}
+		readings[name] = records
+	}
+	attempts, err := b.store.Attempts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	snap := snapshot{
+		pools:   make(map[string]poolPace, len(b.agents.Pools)),
+		blocked: make(map[string]bool),
+	}
+	for name, pool := range b.agents.Pools {
+		snap.pools[name] = pacePool(now, b.cfg.Margin, pool, readings[name], poolAttempts(pool, attempts))
+	}
+	snap.level = fleetLevel(snap.pools, b.cfg.Margin)
+
+	items, err := b.itemSpends(ctx, attempts)
+	if err != nil {
+		return 0, err
+	}
+	for issue, item := range items {
+		if item.record.Holding || item.atCap {
+			snap.blocked[controlplane.IssueKey(issue).ID] = true
+		}
+	}
+	b.mu.Lock()
+	b.last = snap
+	b.mu.Unlock()
+
+	var after time.Duration
+	var failures []error
+	for _, issue := range slices.Sorted(maps.Keys(items)) {
+		item := items[issue]
+		if !item.record.Holding && !item.atCap {
+			continue
+		}
+		wait, err := b.stepHold(ctx, issue, item)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("spend hold for #%d: %w", issue, err))
+		}
+		if wait > 0 && (after == 0 || wait < after) {
+			after = wait
+		}
+	}
+	return after, errors.Join(failures...)
+}
+
+func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]itemSpend, error) {
+	keys, err := b.store.List(ctx, controlplane.Budget)
+	if err != nil {
+		return nil, err
+	}
+	totals := make(map[int]float64)
+	for _, key := range keys {
+		if number, ok := strings.CutPrefix(key.ID, itemPrefix); ok {
+			issue, err := strconv.Atoi(number)
+			if err != nil || issue <= 0 {
+				return nil, fmt.Errorf("invalid budget item %q", key.ID)
+			}
+			totals[issue] = 0
+		}
+	}
+	for _, attempt := range attempts {
+		if len(attempt.Charged) == 0 {
+			continue
+		}
+		dollars, _ := measures.Spend(attempt.Measure(), nil)
+		share := dollars / float64(len(attempt.Charged))
+		for _, issue := range attempt.Charged {
+			totals[issue] += share
+		}
+	}
+
+	items := make(map[int]itemSpend, len(totals))
+	for issue, total := range totals {
+		item := itemSpend{total: total}
+		row, err := b.readRecord(ctx, itemKey(issue), &item.record)
+		if err != nil {
+			return nil, err
+		}
+		item.row = row
+		if b.cfg.Cap != nil {
+			cap, ok := b.cfg.Cap(issue)
+			item.cap, item.atCap = cap, ok && total-item.record.Baseline >= cap
+		}
+		items[issue] = item
+	}
+	return items, nil
+}
+
+func itemKey(issue int) controlplane.Key {
+	return controlplane.Key{Kind: controlplane.Budget, ID: itemPrefix + strconv.Itoa(issue)}
+}
+
+func (b *Budget) stepHold(ctx context.Context, issue int, item itemSpend) (time.Duration, error) {
+	if b.decisions == nil {
+		return 0, errors.New("spend holds require the decisions service")
+	}
+	key := itemKey(issue)
+	record := item.record
+	if !record.Holding {
+		// Persist the sequence's hold before asking GitHub. A repeat uses the
+		// same cause until release, when a spend baseline starts the next
+		// sequence without comparing any clocks.
+		record.Holding = true
+		if err := b.writeRecord(ctx, key, item.row, record); err != nil {
+			return 0, err
+		}
+		item.row.Revision++
+	}
+	state, after, err := b.decisions.Hold(ctx, decisions.HoldRequest{
+		Number: issue, Category: decisions.HoldSpend, Cause: strconv.Itoa(record.Seq),
+		What: fmt.Sprintf("This item spent $%.2f against its cap of $%.2f.", item.total-record.Baseline, item.cap),
+	})
+	if err != nil || state != decisions.Released {
+		return after, err
+	}
+	record = itemRecord{Seq: record.Seq + 1, Baseline: item.total}
+	if err := b.writeRecord(ctx, key, item.row, record); err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	if item.cap != 0 || !item.atCap {
+		delete(b.last.blocked, controlplane.IssueKey(issue).ID)
+	}
+	b.mu.Unlock()
+	return 0, nil
+}
+
+// Run reconciles on store changes, hold requeues and the minute clock.
+func (b *Budget) Run(ctx context.Context) {
+	wake := make(chan struct{}, 1)
+	unsubscribe := b.store.Subscribe(func(key controlplane.Key) {
+		if key.Kind == controlplane.Attempt || key.Kind == controlplane.Budget {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsubscribe()
+
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
+	var backoff time.Duration
+	for ctx.Err() == nil {
+		after, err := b.Pass(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.Error("reconcile budget", "error", err)
+			backoff = min(pollInterval, max(time.Second, 2*backoff))
+			after = backoff - time.Duration(rand.Int64N(int64(backoff/5)))
+		} else {
+			backoff = 0
+		}
+		if after <= 0 {
+			after = pollInterval
+		}
+		timer.Reset(min(after, pollInterval))
+		changes := wake
+		if backoff > 0 {
+			changes = nil // writes must not spin a failed pass
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+		case <-timer.C:
+		}
+	}
+}

@@ -1,0 +1,310 @@
+package budget
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+func testStore(t *testing.T) *controlplane.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "seter.db")
+	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
+		t.Fatal(err)
+	}
+	store, err := controlplane.Open(t.Context(), path, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func testBudget(t *testing.T, store *controlplane.Store, cfg *agent.Config, gates *decisions.Decisions, config Config) *Budget {
+	t.Helper()
+	b, err := New(store, cfg, gates, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func pass(t *testing.T, b *Budget) {
+	t.Helper()
+	if _, err := b.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testGrant(item, profile string, charged ...int) controlplane.Grant {
+	return controlplane.Grant{
+		WorkItem: item, Role: "implementer", Profile: profile, Runner: "runner",
+		Charged: charged, Rates: map[string]agent.Price{fable: {Input: 2}, sonnet: {Input: 1}, astra: {Input: 1}},
+	}
+}
+
+func demand(t *testing.T, leases *controlplane.Leases, grant controlplane.Grant) {
+	t.Helper()
+	if err := leases.Want(controlplane.Job{Grant: grant}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func syncRunner(t *testing.T, leases *controlplane.Leases) []controlplane.LeaseGrant {
+	t.Helper()
+	answer, err := leases.Sync(t.Context(), "runner", controlplane.SyncReport{Labels: []string{"claude", "codex"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer.Granted
+}
+
+func assertGrant(t *testing.T, leases *controlplane.Leases, item string) controlplane.LeaseGrant {
+	t.Helper()
+	grants := syncRunner(t, leases)
+	if len(grants) != 1 || grants[0].WorkItem != item {
+		t.Fatalf("grants = %+v, want only item %s", grants, item)
+	}
+	return grants[0]
+}
+
+func grantAttempt(t *testing.T, store *controlplane.Store, grant controlplane.Grant) controlplane.AttemptRecord {
+	t.Helper()
+	record, err := store.GrantAttempt(t.Context(), grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func upload(t *testing.T, leases *controlplane.Leases, id string, generation, sequence int64, usage map[string]agent.Tokens) {
+	t.Helper()
+	got, err := leases.RecordUsage(t.Context(), "runner", id, generation, controlplane.UsageSnapshot{Sequence: sequence, Usage: usage})
+	if err != nil || got != sequence {
+		t.Fatalf("upload usage = %d, %v, want %d", got, err, sequence)
+	}
+}
+
+func report(t *testing.T, b *Budget, name string, at time.Time, rows ...agent.LimitRow) {
+	t.Helper()
+	if err := b.RecordReading(t.Context(), name, at, agent.PlanUsage{Limits: rows}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadingPricesUsageSinceMark(t *testing.T) {
+	// Reject marks that omit running usage or include other pools/models,
+	// repeated or late readings that move the mark, and stale reset data.
+	store, cfg := testStore(t), agentConfig(t)
+	now := weekStart.Add(24 * time.Hour)
+	b := testBudget(t, store, cfg, nil, Config{Now: func() time.Time { return now }})
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	fableWork := grantAttempt(t, store, testGrant("1", "claude/fable/medium"))
+	otherWork := grantAttempt(t, store, testGrant("2", "codex/astra/high"))
+	upload(t, leases, fableWork.ID, fableWork.Generation, 1, map[string]agent.Tokens{
+		fable: {Input: 1_000_000}, sonnet: {Input: 3_000_000},
+	})
+	upload(t, leases, otherWork.ID, otherWork.Generation, 1, map[string]agent.Tokens{astra: {Input: 9_000_000}})
+
+	reset := weekStart.Add(164 * time.Hour)
+	observed := now
+	rows := []agent.LimitRow{
+		{Window: "weekly", Used: 20, ResetsAt: reset},
+		{Window: "weekly", Scope: "fable", Used: 90, ResetsAt: reset},
+		{Window: "weekly", Scope: "Fable", Used: 30, ResetsAt: reset},
+		{Window: "session", Used: 80}, // Vendors may omit a reset.
+	}
+	if err := b.RecordCalibration(t.Context(), "claude", "weekly", "", 10); err != nil {
+		t.Fatal(err)
+	}
+	report(t, b, "claude", observed, rows...)
+	upload(t, leases, fableWork.ID, fableWork.Generation, 2, map[string]agent.Tokens{
+		fable: {Input: 2_000_000}, sonnet: {Input: 7_000_000},
+	})
+	report(t, b, "claude", observed, rows...)
+	report(t, b, "claude", observed.Add(-time.Hour), agent.LimitRow{Window: "weekly", Used: 80})
+	now = observed.Add(time.Hour)
+	pass(t, b)
+
+	limits := b.last.pools["claude"].limits
+	for i, want := range []float64{26, 32, 80} {
+		if limits[i].used != want {
+			t.Errorf("limit %d used = %v, want %v", i, limits[i].used, want)
+		}
+	}
+	if limits[0].source != resetReading || !limits[0].reset.Equal(reset) ||
+		limits[2].source != resetAnchor || !limits[2].uncalibrated {
+		t.Fatalf("reported reset sources and calibration = %+v", limits)
+	}
+
+	var records poolRecord
+	if _, err := b.readRecord(t.Context(), poolKey("claude"), &records); err != nil {
+		t.Fatal(err)
+	}
+	if records["weekly|"].Reading.Mark != 5 || records["weekly|Fable"].Reading.Mark != 2 {
+		t.Fatalf("unexpected marks: %+v", records)
+	}
+
+	now = observed.Add(5 * time.Hour)
+	pass(t, b)
+	weekly := b.last.pools["claude"].limits[0]
+	if weekly.used != 0 || weekly.source != resetAnchor || !weekly.reset.Equal(weekStart.Add(168*time.Hour)) {
+		t.Fatalf("stale reading or running spend leaked into anchor fallback: %+v", weekly)
+	}
+}
+
+func TestSpentPoolDefersOnlyItsOwnGrants(t *testing.T) {
+	store, cfg := testStore(t), agentConfig(t)
+	now := weekStart.Add(time.Hour)
+	b := testBudget(t, store, cfg, nil, Config{Now: func() time.Time { return now }})
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
+	reset := now.Add(time.Hour)
+	report(t, b, "claude", now, agent.LimitRow{Window: "session", Used: 90, ResetsAt: reset})
+	pass(t, b)
+
+	demand(t, leases, testGrant("1", "claude/sonnet/medium"))
+	demand(t, leases, testGrant("2", "codex/astra/high"))
+	assertGrant(t, leases, "2")
+
+	// The same demand dispatches after reset, without being posted again.
+	now = reset
+	pass(t, b)
+	assertGrant(t, leases, "1")
+}
+
+type fakeGitHub struct {
+	comments  map[int][]decisions.Comment
+	labels    map[int][]string
+	labelAdds int
+	lastID    int64
+}
+
+func (g *fakeGitHub) Comments(_ context.Context, number int) ([]decisions.Comment, error) {
+	return g.comments[number], nil
+}
+
+func (g *fakeGitHub) CreateComment(_ context.Context, number int, body string) (int64, error) {
+	g.lastID++
+	g.comments[number] = append(g.comments[number], decisions.Comment{ID: g.lastID, Body: body})
+	return g.lastID, nil
+}
+
+func (g *fakeGitHub) DeleteComment(_ context.Context, number int, id int64) error {
+	g.comments[number] = slices.DeleteFunc(g.comments[number], func(c decisions.Comment) bool { return c.ID == id })
+	return nil
+}
+
+func (g *fakeGitHub) Labels(_ context.Context, number int) ([]string, error) {
+	return g.labels[number], nil
+}
+
+func (g *fakeGitHub) AddLabel(_ context.Context, number int, label string) error {
+	g.labelAdds++
+	g.labels[number] = append(g.labels[number], label)
+	return nil
+}
+
+type unusedAsker struct{}
+
+func (unusedAsker) Send(context.Context, decisions.Batch) error { panic("hold must not ask a model") }
+
+func (unusedAsker) Result(context.Context, string) (json.RawMessage, bool, error) {
+	panic("hold must not ask a model")
+}
+
+func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
+	// The batch's $12 grants a $6 share to each issue, then only issue
+	// #1 hits its cap. Restarts and requeues must keep the same hold.
+	store, agents := testStore(t), agentConfig(t)
+	now := weekStart.Add(time.Hour)
+	gh := &fakeGitHub{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)}
+	gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter", Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Now: func() time.Time { return now },
+		Cap: func(issue int) (float64, bool) {
+			if issue == 1 {
+				return 5, true
+			}
+			return 7, issue == 2
+		},
+	}
+	b := testBudget(t, store, agents, gates, cfg)
+	batch := grantAttempt(t, store, testGrant("99", "claude/sonnet/medium", 1, 2))
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	upload(t, leases, batch.ID, batch.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 12_000_000}})
+	pass(t, b)
+
+	// Recreate the controller before publication to exercise the durable cause.
+	b = testBudget(t, store, agents, gates, cfg)
+	pass(t, b)
+	leases = controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: b.Admits})
+	demand(t, leases, testGrant("1", "claude/sonnet/medium", 1))
+	demand(t, leases, testGrant("2", "claude/sonnet/medium", 2))
+	assertGrant(t, leases, "2")
+	if grants := syncRunner(t, leases); len(grants) != 0 {
+		t.Fatalf("granted the capped item: %+v", grants)
+	}
+
+	for range 10 {
+		pass(t, b)
+	}
+	const label = "seter/action-needed"
+	if gh.lastID != 1 || gh.labelAdds != 1 || !slices.Equal(gh.labels[1], []string{label}) {
+		t.Fatalf("writes after ten requeues: comments=%v, labels=%v (adds %d)", gh.comments, gh.labels, gh.labelAdds)
+	}
+	assertStatement(t, gh.comments[1][0].Body, "hold/1/spend/0", "$6.00 against its cap of $5.00")
+	if approvals, err := store.List(t.Context(), controlplane.Approval); err != nil || len(approvals) != 0 {
+		t.Fatalf("approvals = %v, error = %v, want none", approvals, err)
+	}
+	if listed, err := decisions.ListDecisions(t.Context(), store); err != nil || len(listed) != 0 {
+		t.Fatalf("decisions = %v, error = %v, want none", listed, err)
+	}
+
+	delete(gh.labels, 1)
+	pass(t, b)
+	fresh := assertGrant(t, leases, "1")
+	upload(t, leases, fresh.ID, fresh.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 4_000_000}})
+	pass(t, b)
+	if !b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || gh.lastID != 1 {
+		t.Fatal("spend below the new cap re-held the work item")
+	}
+
+	upload(t, leases, fresh.ID, fresh.Generation, 2, map[string]agent.Tokens{sonnet: {Input: 5_000_000}})
+	for range 4 {
+		pass(t, b)
+	}
+	if b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || len(gh.comments[1]) != 2 || gh.labelAdds != 2 {
+		t.Fatalf("second cap did not open a new hold: comments=%v labels=%v", gh.comments, gh.labels)
+	}
+	assertStatement(t, gh.comments[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+}
+
+func assertStatement(t *testing.T, body, key, amount string) {
+	t.Helper()
+	if got, ok := issues.MarkerKey(body, "seter", "action-needed-hold"); !ok || got != key {
+		t.Fatalf("statement has marker %q, want %q", got, key)
+	}
+	for _, fragment := range []string{
+		amount, "**What blocks this issue.**", "**Why the orchestrator cannot resolve it.**",
+		"**What to do.**", "**Then**", "count its spend afresh",
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("statement missing %q: %s", fragment, body)
+		}
+	}
+}

@@ -107,6 +107,8 @@ func TestUploadsRequireLeaseHolder(t *testing.T) {
 func TestRecordUsageKeepsHighestOpenSnapshotAndPreservesResult(t *testing.T) {
 	leases, lease := uploadLease(t)
 	ctx := t.Context()
+	var changes []Key
+	defer leases.store.Subscribe(func(key Key) { changes = append(changes, key) })()
 	want := UsageSnapshot{
 		Sequence: 2, Usage: map[string]agent.Tokens{"m": {Input: 12}},
 		Compactions: 1, CompactionsObserved: true, LoadsObserved: true,
@@ -117,6 +119,9 @@ func TestRecordUsageKeepsHighestOpenSnapshotAndPreservesResult(t *testing.T) {
 	}
 	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, UsageSnapshot{Sequence: 1}); err != nil || held != 2 {
 		t.Fatalf("record older snapshot = (%d, %v), want (2, nil)", held, err)
+	}
+	if want := []Key{{Kind: Attempt, ID: lease.ID}}; !slices.Equal(changes, want) {
+		t.Fatalf("usage notifications = %v, want one for committed usage: %v", changes, want)
 	}
 	record := checkAttempt(t, leases, lease.ID, measures.StateOpen)
 	if record.UsageSequence != 2 || !reflect.DeepEqual(record.Usage, want.Usage) ||

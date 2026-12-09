@@ -69,6 +69,15 @@ func (d *Decisions) renderApproval(r ApprovalRequest) string {
 		codeSpan(r.Requester), codeSpan(r.Head), codeBlock(r.Quote), codeSpan(d.label()))
 }
 
+func (d *Decisions) renderHold(r HoldRequest) string {
+	return fmt.Sprintf("## Action needed: work item reached its spend cap\n\n"+
+		"**What blocks this issue.** %s\n\n"+
+		"**Why the orchestrator cannot resolve it.** The spend limit prevents new attempts on this item.\n\n"+
+		"**What to do.** Review the item's spend.\n\n"+
+		"**Then** remove the %s label to release the item and count its spend afresh.",
+		r.What, codeSpan(d.label()))
+}
+
 func authorises(r ApprovalRequest) string {
 	switch r.Action {
 	case ActionMergeProtectedSection:

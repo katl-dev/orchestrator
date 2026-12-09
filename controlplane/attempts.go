@@ -184,7 +184,8 @@ func (s *Store) Attempt(ctx context.Context, id string) (AttemptRecord, error) {
 	return readAttempt(ctx, s.db, id)
 }
 
-func (r AttemptRecord) measure() measures.Attempt {
+// Measure returns the recorded inputs used for usage and spend calculations.
+func (r AttemptRecord) Measure() measures.Attempt {
 	return measures.Attempt{
 		ID: r.ID, Generation: r.Generation, Role: r.Role, Profile: r.Profile,
 		Lane: r.Lane, Issues: r.Charged, State: r.State, Settlement: r.Settlement,
@@ -196,13 +197,34 @@ func (r AttemptRecord) measure() measures.Attempt {
 }
 
 func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT data FROM attempts")
+	records, err := s.Attempts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var attempts []measures.Attempt
+	for _, record := range records {
+		attempts = append(attempts, record.Measure())
+	}
+	return attempts, nil
+}
+
+// Attempts reads the current records in a stable order for spend sums.
+func (s *Store) Attempts(ctx context.Context) ([]AttemptRecord, error) {
+	return readAttempts(ctx, s.db)
+}
+
+type attemptQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readAttempts(ctx context.Context, q attemptQuerier) ([]AttemptRecord, error) {
+	rows, err := q.QueryContext(ctx, "SELECT data FROM attempts ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var attempts []measures.Attempt
+	var attempts []AttemptRecord
 	for rows.Next() {
 		var data []byte
 		if err := rows.Scan(&data); err != nil {
@@ -212,7 +234,7 @@ func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error)
 		if err != nil {
 			return nil, fmt.Errorf("decode attempt record: %w", err)
 		}
-		attempts = append(attempts, record.measure())
+		attempts = append(attempts, record)
 	}
 	return attempts, rows.Err()
 }

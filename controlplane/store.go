@@ -484,16 +484,49 @@ func (s *Store) Write(ctx context.Context, key Key, change Change) (bool, error)
 	if !key.valid() {
 		return false, fmt.Errorf("invalid resource key %v", key)
 	}
-	if len(change.Data) != 0 && !json.Valid(change.Data) {
-		return false, errors.New("resource data must be JSON")
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	return s.commitChange(ctx, tx, key, change)
+}
+
+// UpdateBudgetFromAttempts writes a budget snapshot using the attempt records
+// from the same transaction. update must not call back into the store, and
+// returning nil data leaves the snapshot unchanged.
+func (s *Store) UpdateBudgetFromAttempts(ctx context.Context, id string, update func(Resource, []AttemptRecord) (json.RawMessage, error)) error {
+	key := Key{Kind: Budget, ID: id}
+	if !key.valid() {
+		return fmt.Errorf("invalid resource key %v", key)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row, err := readResource(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	attempts, err := readAttempts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	data, err := update(row, attempts)
+	if err != nil || data == nil {
+		return err
+	}
+	_, err = s.commitChange(ctx, tx, key, Change{ExpectedRevision: row.Revision, Phase: row.Phase, Data: data})
+	return err
+}
+
+func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Change) (bool, error) {
+	if len(change.Data) != 0 && !json.Valid(change.Data) {
+		return false, errors.New("resource data must be JSON")
+	}
 	if change.Step != "" {
 		recorded, err := stepRecorded(ctx, tx, key, change.Step)
 		if err != nil || recorded {
@@ -573,9 +606,9 @@ func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause 
 	return err
 }
 
-// subscribe registers an enqueue callback. It runs under the store's
+// Subscribe registers an enqueue callback. It runs under the store's
 // subscription lock and must return promptly without calling back into the store.
-func (s *Store) subscribe(enqueue func(Key)) (unsubscribe func()) {
+func (s *Store) Subscribe(enqueue func(Key)) (unsubscribe func()) {
 	sub := &subscriber{enqueue: enqueue}
 	s.mu.Lock()
 	s.subscribers[sub] = struct{}{}

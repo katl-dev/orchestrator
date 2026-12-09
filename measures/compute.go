@@ -419,12 +419,19 @@ func chargeOf(issue int, granted time.Time, merges []MergedPR, closed bool) (Cha
 	return ChargeOpen, 0
 }
 
-// spendOf prices an attempt's usage at its recorded rates. A model without a
-// rate is left out and reported.
 func spendOf(a Attempt) (float64, []Reason) {
+	return Spend(a, nil)
+}
+
+// Spend prices an attempt's usage at its recorded rates. A nil filter counts
+// every model. A counted model without a rate is left out and reported.
+func Spend(a Attempt, counts func(modelID string) bool) (float64, []Reason) {
 	var spend float64
 	var unpriced, retention bool
 	for _, model := range slices.Sorted(maps.Keys(a.Usage)) {
+		if counts != nil && !counts(model) {
+			continue
+		}
 		tokens := a.Usage[model]
 		retention = retention || tokens.CacheWriteUnstated > 0
 		price, ok := a.Rates[model]

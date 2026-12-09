@@ -81,7 +81,7 @@ func (d *Decisions) wait(ctx context.Context, key controlplane.Key, row controlp
 
 	var waiting []waitingDecision
 	for _, candidate := range keys {
-		if strings.HasPrefix(candidate.ID, batchPrefix) {
+		if internalDecision(candidate.ID) {
 			continue
 		}
 		var other decisionRecord

@@ -22,6 +22,8 @@ type LeaseConfig struct {
 	PlanGrace time.Duration
 	LostAfter time.Duration
 	Now       func() time.Time
+	// Admit can defer a grant without consuming its queued demand.
+	Admit func(Grant) bool
 }
 
 // Job describes the demand for one WorkItem's next attempt.
@@ -278,6 +280,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		job.Grace = l.cfg.PlanGrace
 		if job.P0 {
 			job.Grace = l.cfg.P0Grace
+		}
+		if l.cfg.Admit != nil && !l.cfg.Admit(job.Grant) {
+			continue
 		}
 		lease := LeaseGrant{
 			WorkItem: job.WorkItem, Role: job.Role, Profile: job.Profile,
