@@ -543,6 +543,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	pointer := published(114)
 	pointer.Destination = 70
 	pr := pullRequestRecords{
+		LegacyClosingRecorded: true,
 		Scouts: []displayRecord[scoutReport]{{
 			Value: scoutReport{
 				Started: start, Head: "new", Searched: []string{"lease parser"},

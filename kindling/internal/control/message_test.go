@@ -81,4 +81,10 @@ func TestSpikePullRequestReferencesWithoutClosing(t *testing.T) {
 			t.Errorf("delivery contains a closing keyword: %q", text)
 		}
 	}
+	// Reject boilerplate such as "closes the issue", even without a number
+	// immediately after the keyword.
+	keywords := regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b`)
+	if body := deliveryPRBody(7, ""); keywords.MatchString(body) || !strings.Contains(body, "Kindling-Refs: #7") {
+		t.Errorf("delivery body should refer to #7 without a closing keyword: %q", body)
+	}
 }

@@ -538,10 +538,14 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(dependants)
 	case route == "pulls":
 		prs := append([]github.PR{}, st.OtherPRs...)
-		if r.URL.Query().Get("state") == "open" {
+		state := r.URL.Query().Get("state")
+		switch state {
+		case "open":
 			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return pr.State != "open" })
+		case "closed":
+			prs = slices.DeleteFunc(prs, func(pr github.PR) bool { return pr.State != "closed" })
 		}
-		if p := g.pull(st); p != nil && (!st.TrackPR || r.URL.Query().Get("state") != "open" || p.State == "open") {
+		if p := g.pull(st); p != nil && (p.State == state || state == "all" || state == "" || state == "open" && !st.TrackPR) {
 			prs = append(prs, *p)
 		}
 		if head := r.URL.Query().Get("head"); head != "" {

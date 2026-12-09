@@ -2110,11 +2110,11 @@ func (s *Kindling) family(profile string) string {
 }
 
 // deliveryPRBody is the body of kindling's pull request for issue n. The
-// trailer names the issue without closing it, since kindling closes it once the
-// drafts the change leaves are filed. phase.go compares an observed body with
-// this text, so both must use it.
+// trailer and boilerplate refer to the issue without a GitHub closing keyword.
+// Kindling closes the issue after filing the drafts. phase.go compares an
+// observed body with this text, so both must use it.
 func deliveryPRBody(n int, summary string) string {
-	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling closes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issueTrailer(n))
+	return fmt.Sprintf("%s\n\n_Opened by kindling. The ledger of attempts is on the issue. Kindling finishes the issue after the merge, once the issues this change drafts are filed._\n\n%s\n", neutralise(summary), issueTrailer(n))
 }
 
 // ensurePR opens the branch's pull request as a draft, or updates the open one.

@@ -37,11 +37,9 @@ func commitMessage(ctx context.Context, subject, body string, n int) (string, er
 }
 
 // issueTrailer names the issue that a kindling commit or pull request works on.
-// It is kindling's own trailer rather than a plain "Refs #N", so nobody copies
-// it into a change made by hand: such a change has no kindling to close its
-// issue and says "Closes #N" instead. "Kindling-Refs" is no closing keyword,
-// so a merge closes nothing, and kindling closes the issue once the drafts the
-// change leaves are filed.
+// "Kindling-Refs" names the source without a GitHub closing keyword. Kindling
+// closes the issue after filing the drafts. Changes made by hand use their own
+// issue references.
 func issueTrailer(n int) string {
 	return fmt.Sprintf("Kindling-Refs: #%d", n)
 }
