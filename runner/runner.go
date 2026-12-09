@@ -2,10 +2,15 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -35,12 +41,19 @@ type Config struct {
 	Harnesses map[string]agent.Harness
 	Agent     *agent.Config
 	Root      string
+	Remote    string
+	Limits    UnitLimits
+	UsageStep float64
 }
 
-// Runner holds leases and pending results for the lifetime of one process.
+// Runner supervises leased attempts and persists their state across restarts.
 type Runner struct {
 	cfg          Config
-	execute      func(context.Context, *apiv1.Lease) *apiv1.AttemptResult
+	layout       diskLayout
+	db           *sql.DB
+	units        units
+	poll         time.Duration
+	failures     chan error
 	runtimeLimit time.Duration
 
 	mu           sync.Mutex
@@ -52,63 +65,110 @@ type Runner struct {
 }
 
 type attempt struct {
-	lease    *apiv1.Lease
-	timeLeft time.Duration
-	cancel   context.CancelFunc
-	result   *apiv1.AttemptResult
+	lease                    *apiv1.Lease
+	timeLeft                 time.Duration
+	phase                    phase
+	stopRequested            bool
+	eventsTotal, eventsAcked int64
+	logTotal, logAcked       int64
+	usageLatest              *apiv1.UsageSnapshot
+	usageHeld                int64
+	pending                  []*apiv1.AttemptEvent
+	result                   *apiv1.AttemptResult
 }
 
-// New creates a runner with no held leases. Execution capacity stays at zero
-// until there is a launcher that enforces the attempt's access boundary.
-func New(cfg Config) *Runner {
+// New loads held leases from Root. Execution capacity stays at zero until
+// a launcher enforces the attempt's access boundary.
+func New(cfg Config) (*Runner, error) {
+	if cfg.Root == "" {
+		return nil, errors.New("runner root is required")
+	}
+	root, err := filepath.Abs(cfg.Root)
+	if err != nil {
+		return nil, err
+	}
 	cfg.Labels = append(slices.Clone(cfg.Labels), slices.Collect(maps.Keys(cfg.Harnesses))...)
 	slices.Sort(cfg.Labels)
 	cfg.Labels = slices.Compact(cfg.Labels)
 	cfg.Slots = maps.Clone(cfg.Slots)
 	cfg.Harnesses = maps.Clone(cfg.Harnesses)
-	return &Runner{cfg: cfg, runtimeLimit: attemptTimeout, attempts: make(map[string]*attempt), held: make(map[string]int)}
+	cfg.Limits.CPUQuota = cmp.Or(cfg.Limits.CPUQuota, "400%")
+	cfg.Limits.MemoryMax = cmp.Or(cfg.Limits.MemoryMax, "16G")
+	cfg.Limits.TasksMax = cmp.Or(cfg.Limits.TasksMax, 8192)
+	if cfg.UsageStep <= 0 {
+		cfg.UsageStep = 0.50
+	}
+	r := &Runner{
+		cfg: cfg, layout: diskLayout{root: root}, runtimeLimit: attemptTimeout, poll: time.Second,
+		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
+	}
+	r.db, err = openState(r.layout.stateDB())
+	if err != nil {
+		return nil, fmt.Errorf("open runner state: %w", err)
+	}
+	if err := r.loadAttempts(); err != nil {
+		_ = r.db.Close()
+		return nil, fmt.Errorf("load runner attempts: %w", err)
+	}
+	return r, nil
 }
 
-// Run syncs until ctx is cancelled, then waits for its child processes to exit.
-// A runner has one sync loop.
-func (r *Runner) Run(ctx context.Context) {
+// Run adopts existing units and syncs until ctx is cancelled. It waits for
+// watchers and closes the local state database when the sync loop exits.
+func (r *Runner) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		cancel()
 		r.running.Wait()
+		_ = r.db.Close()
 	}()
+	if err := r.adopt(ctx); err != nil {
+		return err
+	}
 
 	backoff := syncInterval
 	for ctx.Err() == nil {
 		delay := syncInterval
 		if err := r.sync(ctx); err != nil {
+			if _, remote := status.FromError(err); !remote {
+				return err
+			}
 			delay = backoff/2 + rand.N(backoff/2)
 			backoff = min(backoff*2, maxBackoff)
 		} else {
 			backoff = syncInterval
+			// A failed upload leaves its cursor eligible for the next pass.
+			_ = r.upload(ctx)
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
+		case err := <-r.failures:
+			return err
 		case <-time.After(delay):
 		}
 	}
+	return nil
 }
 
-func (r *Runner) sync(ctx context.Context) error {
+func (r *Runner) apiContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	call, cancel := context.WithTimeout(ctx, syncTimeout)
-	defer cancel()
 	headers, _ := metadata.FromOutgoingContext(call)
 	if headers == nil {
 		headers = metadata.MD{}
 	}
 	headers.Set("authorization", "Bearer "+r.cfg.Token)
-	response, err := r.cfg.Client.Sync(metadata.NewOutgoingContext(call, headers), r.request())
+	return metadata.NewOutgoingContext(call, headers), cancel
+}
+
+func (r *Runner) sync(ctx context.Context) error {
+	call, cancel := r.apiContext(ctx)
+	defer cancel()
+	response, err := r.cfg.Client.Sync(call, r.request())
 	if err != nil {
 		return err
 	}
-	r.receive(ctx, response)
-	return nil
+	return r.receive(ctx, response)
 }
 
 func (r *Runner) request() *apiv1.SyncRequest {
@@ -118,7 +178,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
-		if r.execute != nil {
+		if r.units != nil {
 			free[slot] = total - r.held[slot]
 		}
 	}
@@ -145,11 +205,12 @@ func (r *Runner) request() *apiv1.SyncRequest {
 
 // Running and ended leases both get an identity report first. Results share
 // the remaining space and rotate so an unacknowledged result cannot monopolize
-// it. A result that needs more space stays in memory for keyed uploads.
+// it. A result that needs more space stays in the local store.
 func (r *Runner) addResults(req *apiv1.SyncRequest) {
 	var pending []*apiv1.AttemptReport
 	for _, report := range req.Attempts {
-		if r.attempts[report.AttemptId].result != nil {
+		a := r.attempts[report.AttemptId]
+		if a.phase == ended && a.result != nil && a.eventsAcked == a.eventsTotal && a.logAcked == a.logTotal {
 			pending = append(pending, report)
 		}
 	}
@@ -173,14 +234,17 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 	}
 }
 
-func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) {
+func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	for _, lease := range response.GetGranted() {
 		id := lease.GetAttemptId()
 		if _, exists := r.attempts[id]; !exists {
-			a := &attempt{lease: lease, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond}
+			a := &attempt{lease: lease, phase: waiting, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond}
+			if err := r.saveAttempt(a); err != nil {
+				return err
+			}
 			r.attempts[id] = a
 			r.waiting = append(r.waiting, a)
 		}
@@ -190,76 +254,89 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) {
 			a.timeLeft = time.Duration(renewal.GetTimeLeftMillis()) * time.Millisecond
 		}
 	}
+	for id, sequence := range response.GetUsageSequence() {
+		if a := r.attempts[id]; a != nil && sequence != a.usageHeld {
+			a.usageHeld = sequence
+			if err := r.saveAttempt(a); err != nil {
+				return err
+			}
+		}
+	}
 	for _, id := range response.GetStop() {
-		r.stop(id)
+		if err := r.stop(ctx, id); err != nil {
+			return err
+		}
 	}
 	for _, id := range response.GetAcknowledged() {
-		r.stop(id)
+		if err := r.stop(ctx, id); err != nil {
+			return err
+		}
+		// Repeating an acknowledgement deletes no additional rows.
+		if _, err := r.db.Exec("DELETE FROM attempts WHERE id = ?", id); err != nil {
+			return err
+		}
 		delete(r.attempts, id)
 	}
-	r.startWaiting(ctx)
+	return r.startWaiting(ctx)
 }
 
-func (r *Runner) stop(id string) {
+func (r *Runner) stop(ctx context.Context, id string) error {
 	a := r.attempts[id]
-	switch {
-	case a == nil || a.result != nil:
-	case a.cancel != nil:
-		a.cancel()
-	default:
-		a.result = &apiv1.AttemptResult{Outcome: string(measures.OutcomeStopped), UsageSequence: 1}
+	if a == nil || a.phase == ended {
+		return nil
 	}
+	if a.phase == waiting {
+		return r.finishAttempt(a, measures.OutcomeStopped)
+	}
+	if a.stopRequested {
+		return nil
+	}
+	if r.units == nil {
+		return fmt.Errorf("cannot stop attempt %s without a supervisor", id)
+	}
+	a.stopRequested = true
+	if err := r.saveAttempt(a); err != nil {
+		return err
+	}
+	// The persisted stop is repeated on adoption. Stopping an absent unit is a no-op.
+	return r.units.stop(ctx, unitPrefix+id)
 }
 
-// startWaiting runs with mu held. Each step acquires all its slots in one
-// operation, and the same slots stay reserved until its process has exited.
-func (r *Runner) startWaiting(ctx context.Context) {
+// startWaiting runs with mu held. Each attempt reserves all its slots until
+// the unit has exited.
+func (r *Runner) startWaiting(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
-	waiting := r.waiting[:0]
+	queued := r.waiting[:0]
 	for _, a := range r.waiting {
-		if a.result != nil {
+		if a.phase != waiting {
 			continue
 		}
-		if r.execute == nil {
-			a.result = &apiv1.AttemptResult{Outcome: string(measures.OutcomeFailed)}
+		if r.units == nil {
+			if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
+				return err
+			}
 			continue
 		}
 		if !r.fits(a.lease.GetSlots()) {
-			waiting = append(waiting, a)
+			queued = append(queued, a)
 			continue
 		}
 
-		for slot, count := range a.lease.GetSlots() {
-			r.held[slot] += int(count)
+		if err := r.startAttempt(ctx, a); err != nil {
+			return err
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, r.runtimeLimit)
-		a.cancel = cancel
-		r.running.Add(1)
-		go r.runAttempt(ctx, attemptCtx, a)
 	}
-	clear(r.waiting[len(waiting):])
-	r.waiting = waiting
+	clear(r.waiting[len(queued):])
+	r.waiting = queued
+	return nil
 }
 
-func (r *Runner) runAttempt(ctx, attemptCtx context.Context, a *attempt) {
-	defer r.running.Done()
-	result := r.execute(attemptCtx, a.lease)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if attemptCtx.Err() != nil {
-		result.Outcome = string(measures.OutcomeStopped)
-		result.UsageFinal = false
-	}
-	a.cancel()
-	a.cancel = nil
-	a.result = result
+func (r *Runner) reserve(a *attempt, direction int) {
 	for slot, count := range a.lease.GetSlots() {
-		r.held[slot] -= int(count)
+		r.held[slot] += direction * int(count)
 	}
-	r.startWaiting(ctx)
 }
 
 func (r *Runner) fits(slots map[string]int32) bool {

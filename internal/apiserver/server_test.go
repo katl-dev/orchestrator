@@ -276,3 +276,62 @@ func TestSyncIgnoresInvalidResultsAndRenewsOtherLeases(t *testing.T) {
 		t.Fatalf("corrected final result = %+v, error = %v", record, err)
 	}
 }
+
+func TestUploadValidatesHolderAndPayload(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "author", StartHead: "start-head"},
+		Slots: map[string]int{"agent": 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
+		func() error { return nil }, func() *controlplane.Leases { return leases })
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	auth := func(token string) context.Context {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	res, err := client.Sync(auth("a-token"), &apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 1}})
+	if err != nil || len(res.GetGranted()) != 1 {
+		t.Fatalf("grant = %v (error %v)", res, err)
+	}
+	lease := res.GetGranted()[0]
+	if lease.GetStartHead() != "start-head" {
+		t.Fatalf("grant start head = %q, want start-head", lease.GetStartHead())
+	}
+
+	for _, tc := range []struct {
+		name, token, kind, data string
+		sequence                int64
+		code                    codes.Code
+	}{
+		{"maintainer", "maintainer-token", "usage", "{}", 1, codes.PermissionDenied},
+		{"other runner", "b-token", "usage", "{}", 1, codes.PermissionDenied},
+		{"unknown kind", "a-token", "unknown", "{}", 1, codes.InvalidArgument},
+		{"malformed JSON", "a-token", "usage", "{", 1, codes.InvalidArgument},
+		{"invalid sequence", "a-token", "usage", "{}", 0, codes.InvalidArgument},
+		{"gap", "a-token", "usage", "{}", 2, codes.FailedPrecondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.Upload(auth(tc.token), &apiv1.UploadRequest{
+				AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(),
+				Body: &apiv1.UploadRequest_Events{Events: &apiv1.EventBatch{Events: []*apiv1.AttemptEvent{{
+					Sequence: tc.sequence, Kind: tc.kind, Data: []byte(tc.data),
+				}}}},
+			})
+			if code := status.Code(err); code != tc.code {
+				t.Fatalf("Upload status = %s, want %s (error %v)", code, tc.code, err)
+			}
+		})
+	}
+	events, err := store.AttemptEvents(ctx, lease.GetAttemptId())
+	if err != nil || len(events) != 0 {
+		t.Fatalf("rejected uploads stored %v (error %v)", events, err)
+	}
+}

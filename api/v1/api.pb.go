@@ -422,6 +422,7 @@ type SyncResponse struct {
 	Renewed       []*Renewal             `protobuf:"bytes,2,rep,name=renewed,proto3" json:"renewed,omitempty"`
 	Stop          []string               `protobuf:"bytes,3,rep,name=stop,proto3" json:"stop,omitempty"`
 	Acknowledged  []string               `protobuf:"bytes,4,rep,name=acknowledged,proto3" json:"acknowledged,omitempty"`
+	UsageSequence map[string]int64       `protobuf:"bytes,5,rep,name=usage_sequence,json=usageSequence,proto3" json:"usage_sequence,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -484,6 +485,13 @@ func (x *SyncResponse) GetAcknowledged() []string {
 	return nil
 }
 
+func (x *SyncResponse) GetUsageSequence() map[string]int64 {
+	if x != nil {
+		return x.UsageSequence
+	}
+	return nil
+}
+
 type Lease struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId      string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
@@ -494,6 +502,7 @@ type Lease struct {
 	Brief          string                 `protobuf:"bytes,6,opt,name=brief,proto3" json:"brief,omitempty"`
 	Slots          map[string]int32       `protobuf:"bytes,7,rep,name=slots,proto3" json:"slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	TimeLeftMillis int64                  `protobuf:"varint,8,opt,name=time_left_millis,json=timeLeftMillis,proto3" json:"time_left_millis,omitempty"`
+	StartHead      string                 `protobuf:"bytes,9,opt,name=start_head,json=startHead,proto3" json:"start_head,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -584,6 +593,13 @@ func (x *Lease) GetTimeLeftMillis() int64 {
 	return 0
 }
 
+func (x *Lease) GetStartHead() string {
+	if x != nil {
+		return x.StartHead
+	}
+	return ""
+}
+
 type Renewal struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId      string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
@@ -636,6 +652,465 @@ func (x *Renewal) GetTimeLeftMillis() int64 {
 	return 0
 }
 
+type UploadRequest struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId  string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	Generation int64                  `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*UploadRequest_Events
+	//	*UploadRequest_Log
+	//	*UploadRequest_Usage
+	Body          isUploadRequest_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UploadRequest) Reset() {
+	*x = UploadRequest{}
+	mi := &file_api_v1_api_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UploadRequest) ProtoMessage() {}
+
+func (x *UploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UploadRequest.ProtoReflect.Descriptor instead.
+func (*UploadRequest) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *UploadRequest) GetAttemptId() string {
+	if x != nil {
+		return x.AttemptId
+	}
+	return ""
+}
+
+func (x *UploadRequest) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *UploadRequest) GetBody() isUploadRequest_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *UploadRequest) GetEvents() *EventBatch {
+	if x != nil {
+		if x, ok := x.Body.(*UploadRequest_Events); ok {
+			return x.Events
+		}
+	}
+	return nil
+}
+
+func (x *UploadRequest) GetLog() *LogChunk {
+	if x != nil {
+		if x, ok := x.Body.(*UploadRequest_Log); ok {
+			return x.Log
+		}
+	}
+	return nil
+}
+
+func (x *UploadRequest) GetUsage() *UsageSnapshot {
+	if x != nil {
+		if x, ok := x.Body.(*UploadRequest_Usage); ok {
+			return x.Usage
+		}
+	}
+	return nil
+}
+
+type isUploadRequest_Body interface {
+	isUploadRequest_Body()
+}
+
+type UploadRequest_Events struct {
+	Events *EventBatch `protobuf:"bytes,3,opt,name=events,proto3,oneof"`
+}
+
+type UploadRequest_Log struct {
+	Log *LogChunk `protobuf:"bytes,4,opt,name=log,proto3,oneof"`
+}
+
+type UploadRequest_Usage struct {
+	Usage *UsageSnapshot `protobuf:"bytes,5,opt,name=usage,proto3,oneof"`
+}
+
+func (*UploadRequest_Events) isUploadRequest_Body() {}
+
+func (*UploadRequest_Log) isUploadRequest_Body() {}
+
+func (*UploadRequest_Usage) isUploadRequest_Body() {}
+
+type EventBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Events        []*AttemptEvent        `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventBatch) Reset() {
+	*x = EventBatch{}
+	mi := &file_api_v1_api_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventBatch) ProtoMessage() {}
+
+func (x *EventBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventBatch.ProtoReflect.Descriptor instead.
+func (*EventBatch) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *EventBatch) GetEvents() []*AttemptEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+type AttemptEvent struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Sequence int64                  `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Kind     string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	// JSON of the agent event.
+	Data          []byte `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttemptEvent) Reset() {
+	*x = AttemptEvent{}
+	mi := &file_api_v1_api_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttemptEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttemptEvent) ProtoMessage() {}
+
+func (x *AttemptEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttemptEvent.ProtoReflect.Descriptor instead.
+func (*AttemptEvent) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AttemptEvent) GetSequence() int64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *AttemptEvent) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *AttemptEvent) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+type LogChunk struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Offset        int64                  `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	Data          []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogChunk) Reset() {
+	*x = LogChunk{}
+	mi := &file_api_v1_api_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogChunk) ProtoMessage() {}
+
+func (x *LogChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
+func (*LogChunk) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *LogChunk) GetOffset() int64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *LogChunk) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+type TokensByModel struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tokens        map[string]*Tokens     `protobuf:"bytes,1,rep,name=tokens,proto3" json:"tokens,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TokensByModel) Reset() {
+	*x = TokensByModel{}
+	mi := &file_api_v1_api_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TokensByModel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TokensByModel) ProtoMessage() {}
+
+func (x *TokensByModel) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TokensByModel.ProtoReflect.Descriptor instead.
+func (*TokensByModel) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *TokensByModel) GetTokens() map[string]*Tokens {
+	if x != nil {
+		return x.Tokens
+	}
+	return nil
+}
+
+type UsageSnapshot struct {
+	state               protoimpl.MessageState    `protogen:"open.v1"`
+	Sequence            int64                     `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Usage               map[string]*Tokens        `protobuf:"bytes,2,rep,name=usage,proto3" json:"usage,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Compactions         int32                     `protobuf:"varint,3,opt,name=compactions,proto3" json:"compactions,omitempty"`
+	CompactionsObserved bool                      `protobuf:"varint,4,opt,name=compactions_observed,json=compactionsObserved,proto3" json:"compactions_observed,omitempty"`
+	Loads               map[string]*TokensByModel `protobuf:"bytes,5,rep,name=loads,proto3" json:"loads,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	LoadsObserved       bool                      `protobuf:"varint,6,opt,name=loads_observed,json=loadsObserved,proto3" json:"loads_observed,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *UsageSnapshot) Reset() {
+	*x = UsageSnapshot{}
+	mi := &file_api_v1_api_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageSnapshot) ProtoMessage() {}
+
+func (x *UsageSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageSnapshot.ProtoReflect.Descriptor instead.
+func (*UsageSnapshot) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *UsageSnapshot) GetSequence() int64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *UsageSnapshot) GetUsage() map[string]*Tokens {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
+}
+
+func (x *UsageSnapshot) GetCompactions() int32 {
+	if x != nil {
+		return x.Compactions
+	}
+	return 0
+}
+
+func (x *UsageSnapshot) GetCompactionsObserved() bool {
+	if x != nil {
+		return x.CompactionsObserved
+	}
+	return false
+}
+
+func (x *UsageSnapshot) GetLoads() map[string]*TokensByModel {
+	if x != nil {
+		return x.Loads
+	}
+	return nil
+}
+
+func (x *UsageSnapshot) GetLoadsObserved() bool {
+	if x != nil {
+		return x.LoadsObserved
+	}
+	return false
+}
+
+type UploadResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EventsEnd     int64                  `protobuf:"varint,1,opt,name=events_end,json=eventsEnd,proto3" json:"events_end,omitempty"`
+	LogEnd        int64                  `protobuf:"varint,2,opt,name=log_end,json=logEnd,proto3" json:"log_end,omitempty"`
+	UsageSequence int64                  `protobuf:"varint,3,opt,name=usage_sequence,json=usageSequence,proto3" json:"usage_sequence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UploadResponse) Reset() {
+	*x = UploadResponse{}
+	mi := &file_api_v1_api_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UploadResponse) ProtoMessage() {}
+
+func (x *UploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UploadResponse.ProtoReflect.Descriptor instead.
+func (*UploadResponse) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *UploadResponse) GetEventsEnd() int64 {
+	if x != nil {
+		return x.EventsEnd
+	}
+	return 0
+}
+
+func (x *UploadResponse) GetLogEnd() int64 {
+	if x != nil {
+		return x.LogEnd
+	}
+	return 0
+}
+
+func (x *UploadResponse) GetUsageSequence() int64 {
+	if x != nil {
+		return x.UsageSequence
+	}
+	return 0
+}
+
 var File_api_v1_api_proto protoreflect.FileDescriptor
 
 const file_api_v1_api_proto_rawDesc = "" +
@@ -682,12 +1157,16 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"cache_read\x18\x03 \x01(\x03R\tcacheRead\x12*\n" +
 	"\x11cache_write_short\x18\x04 \x01(\x03R\x0fcacheWriteShort\x12(\n" +
 	"\x10cache_write_long\x18\x05 \x01(\x03R\x0ecacheWriteLong\x120\n" +
-	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xac\x01\n" +
+	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xc7\x02\n" +
 	"\fSyncResponse\x120\n" +
 	"\agranted\x18\x01 \x03(\v2\x16.orchestrator.v1.LeaseR\agranted\x122\n" +
 	"\arenewed\x18\x02 \x03(\v2\x18.orchestrator.v1.RenewalR\arenewed\x12\x12\n" +
 	"\x04stop\x18\x03 \x03(\tR\x04stop\x12\"\n" +
-	"\facknowledged\x18\x04 \x03(\tR\facknowledged\"\xc4\x02\n" +
+	"\facknowledged\x18\x04 \x03(\tR\facknowledged\x12W\n" +
+	"\x0eusage_sequence\x18\x05 \x03(\v20.orchestrator.v1.SyncResponse.UsageSequenceEntryR\rusageSequence\x1a@\n" +
+	"\x12UsageSequenceEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xe3\x02\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -699,7 +1178,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\aprofile\x18\x05 \x01(\tR\aprofile\x12\x14\n" +
 	"\x05brief\x18\x06 \x01(\tR\x05brief\x127\n" +
 	"\x05slots\x18\a \x03(\v2!.orchestrator.v1.Lease.SlotsEntryR\x05slots\x12(\n" +
-	"\x10time_left_millis\x18\b \x01(\x03R\x0etimeLeftMillis\x1a8\n" +
+	"\x10time_left_millis\x18\b \x01(\x03R\x0etimeLeftMillis\x12\x1d\n" +
+	"\n" +
+	"start_head\x18\t \x01(\tR\tstartHead\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -707,10 +1188,56 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\aRenewal\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis2\x8f\x01\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xf4\x01\n" +
+	"\rUploadRequest\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x03R\n" +
+	"generation\x125\n" +
+	"\x06events\x18\x03 \x01(\v2\x1b.orchestrator.v1.EventBatchH\x00R\x06events\x12-\n" +
+	"\x03log\x18\x04 \x01(\v2\x19.orchestrator.v1.LogChunkH\x00R\x03log\x126\n" +
+	"\x05usage\x18\x05 \x01(\v2\x1e.orchestrator.v1.UsageSnapshotH\x00R\x05usageB\x06\n" +
+	"\x04body\"C\n" +
+	"\n" +
+	"EventBatch\x125\n" +
+	"\x06events\x18\x01 \x03(\v2\x1d.orchestrator.v1.AttemptEventR\x06events\"R\n" +
+	"\fAttemptEvent\x12\x1a\n" +
+	"\bsequence\x18\x01 \x01(\x03R\bsequence\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"6\n" +
+	"\bLogChunk\x12\x16\n" +
+	"\x06offset\x18\x01 \x01(\x03R\x06offset\x12\x12\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xa7\x01\n" +
+	"\rTokensByModel\x12B\n" +
+	"\x06tokens\x18\x01 \x03(\v2*.orchestrator.v1.TokensByModel.TokensEntryR\x06tokens\x1aR\n" +
+	"\vTokensEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.orchestrator.v1.TokensR\x05value:\x028\x01\"\xd6\x03\n" +
+	"\rUsageSnapshot\x12\x1a\n" +
+	"\bsequence\x18\x01 \x01(\x03R\bsequence\x12?\n" +
+	"\x05usage\x18\x02 \x03(\v2).orchestrator.v1.UsageSnapshot.UsageEntryR\x05usage\x12 \n" +
+	"\vcompactions\x18\x03 \x01(\x05R\vcompactions\x121\n" +
+	"\x14compactions_observed\x18\x04 \x01(\bR\x13compactionsObserved\x12?\n" +
+	"\x05loads\x18\x05 \x03(\v2).orchestrator.v1.UsageSnapshot.LoadsEntryR\x05loads\x12%\n" +
+	"\x0eloads_observed\x18\x06 \x01(\bR\rloadsObserved\x1aQ\n" +
+	"\n" +
+	"UsageEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.orchestrator.v1.TokensR\x05value:\x028\x01\x1aX\n" +
+	"\n" +
+	"LoadsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.orchestrator.v1.TokensByModelR\x05value:\x028\x01\"o\n" +
+	"\x0eUploadResponse\x12\x1d\n" +
+	"\n" +
+	"events_end\x18\x01 \x01(\x03R\teventsEnd\x12\x17\n" +
+	"\alog_end\x18\x02 \x01(\x03R\x06logEnd\x12%\n" +
+	"\x0eusage_sequence\x18\x03 \x01(\x03R\rusageSequence2\xda\x01\n" +
 	"\x03API\x12C\n" +
 	"\x04Ping\x12\x1c.orchestrator.v1.PingRequest\x1a\x1d.orchestrator.v1.PingResponse\x12C\n" +
-	"\x04Sync\x12\x1c.orchestrator.v1.SyncRequest\x1a\x1d.orchestrator.v1.SyncResponseB/Z-github.com/katl-dev/orchestrator/api/v1;apiv1b\x06proto3"
+	"\x04Sync\x12\x1c.orchestrator.v1.SyncRequest\x1a\x1d.orchestrator.v1.SyncResponse\x12I\n" +
+	"\x06Upload\x12\x1e.orchestrator.v1.UploadRequest\x1a\x1f.orchestrator.v1.UploadResponseB/Z-github.com/katl-dev/orchestrator/api/v1;apiv1b\x06proto3"
 
 var (
 	file_api_v1_api_proto_rawDescOnce sync.Once
@@ -724,39 +1251,63 @@ func file_api_v1_api_proto_rawDescGZIP() []byte {
 	return file_api_v1_api_proto_rawDescData
 }
 
-var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_api_v1_api_proto_goTypes = []any{
-	(*PingRequest)(nil),   // 0: orchestrator.v1.PingRequest
-	(*PingResponse)(nil),  // 1: orchestrator.v1.PingResponse
-	(*SyncRequest)(nil),   // 2: orchestrator.v1.SyncRequest
-	(*AttemptReport)(nil), // 3: orchestrator.v1.AttemptReport
-	(*AttemptResult)(nil), // 4: orchestrator.v1.AttemptResult
-	(*Tokens)(nil),        // 5: orchestrator.v1.Tokens
-	(*SyncResponse)(nil),  // 6: orchestrator.v1.SyncResponse
-	(*Lease)(nil),         // 7: orchestrator.v1.Lease
-	(*Renewal)(nil),       // 8: orchestrator.v1.Renewal
-	nil,                   // 9: orchestrator.v1.SyncRequest.FreeSlotsEntry
-	nil,                   // 10: orchestrator.v1.AttemptResult.UsageEntry
-	nil,                   // 11: orchestrator.v1.Lease.SlotsEntry
+	(*PingRequest)(nil),    // 0: orchestrator.v1.PingRequest
+	(*PingResponse)(nil),   // 1: orchestrator.v1.PingResponse
+	(*SyncRequest)(nil),    // 2: orchestrator.v1.SyncRequest
+	(*AttemptReport)(nil),  // 3: orchestrator.v1.AttemptReport
+	(*AttemptResult)(nil),  // 4: orchestrator.v1.AttemptResult
+	(*Tokens)(nil),         // 5: orchestrator.v1.Tokens
+	(*SyncResponse)(nil),   // 6: orchestrator.v1.SyncResponse
+	(*Lease)(nil),          // 7: orchestrator.v1.Lease
+	(*Renewal)(nil),        // 8: orchestrator.v1.Renewal
+	(*UploadRequest)(nil),  // 9: orchestrator.v1.UploadRequest
+	(*EventBatch)(nil),     // 10: orchestrator.v1.EventBatch
+	(*AttemptEvent)(nil),   // 11: orchestrator.v1.AttemptEvent
+	(*LogChunk)(nil),       // 12: orchestrator.v1.LogChunk
+	(*TokensByModel)(nil),  // 13: orchestrator.v1.TokensByModel
+	(*UsageSnapshot)(nil),  // 14: orchestrator.v1.UsageSnapshot
+	(*UploadResponse)(nil), // 15: orchestrator.v1.UploadResponse
+	nil,                    // 16: orchestrator.v1.SyncRequest.FreeSlotsEntry
+	nil,                    // 17: orchestrator.v1.AttemptResult.UsageEntry
+	nil,                    // 18: orchestrator.v1.SyncResponse.UsageSequenceEntry
+	nil,                    // 19: orchestrator.v1.Lease.SlotsEntry
+	nil,                    // 20: orchestrator.v1.TokensByModel.TokensEntry
+	nil,                    // 21: orchestrator.v1.UsageSnapshot.UsageEntry
+	nil,                    // 22: orchestrator.v1.UsageSnapshot.LoadsEntry
 }
 var file_api_v1_api_proto_depIdxs = []int32{
-	9,  // 0: orchestrator.v1.SyncRequest.free_slots:type_name -> orchestrator.v1.SyncRequest.FreeSlotsEntry
+	16, // 0: orchestrator.v1.SyncRequest.free_slots:type_name -> orchestrator.v1.SyncRequest.FreeSlotsEntry
 	3,  // 1: orchestrator.v1.SyncRequest.attempts:type_name -> orchestrator.v1.AttemptReport
 	4,  // 2: orchestrator.v1.AttemptReport.result:type_name -> orchestrator.v1.AttemptResult
-	10, // 3: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
+	17, // 3: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
 	7,  // 4: orchestrator.v1.SyncResponse.granted:type_name -> orchestrator.v1.Lease
 	8,  // 5: orchestrator.v1.SyncResponse.renewed:type_name -> orchestrator.v1.Renewal
-	11, // 6: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
-	5,  // 7: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
-	0,  // 8: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
-	2,  // 9: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
-	1,  // 10: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
-	6,  // 11: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
-	10, // [10:12] is the sub-list for method output_type
-	8,  // [8:10] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	18, // 6: orchestrator.v1.SyncResponse.usage_sequence:type_name -> orchestrator.v1.SyncResponse.UsageSequenceEntry
+	19, // 7: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
+	10, // 8: orchestrator.v1.UploadRequest.events:type_name -> orchestrator.v1.EventBatch
+	12, // 9: orchestrator.v1.UploadRequest.log:type_name -> orchestrator.v1.LogChunk
+	14, // 10: orchestrator.v1.UploadRequest.usage:type_name -> orchestrator.v1.UsageSnapshot
+	11, // 11: orchestrator.v1.EventBatch.events:type_name -> orchestrator.v1.AttemptEvent
+	20, // 12: orchestrator.v1.TokensByModel.tokens:type_name -> orchestrator.v1.TokensByModel.TokensEntry
+	21, // 13: orchestrator.v1.UsageSnapshot.usage:type_name -> orchestrator.v1.UsageSnapshot.UsageEntry
+	22, // 14: orchestrator.v1.UsageSnapshot.loads:type_name -> orchestrator.v1.UsageSnapshot.LoadsEntry
+	5,  // 15: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	5,  // 16: orchestrator.v1.TokensByModel.TokensEntry.value:type_name -> orchestrator.v1.Tokens
+	5,  // 17: orchestrator.v1.UsageSnapshot.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	13, // 18: orchestrator.v1.UsageSnapshot.LoadsEntry.value:type_name -> orchestrator.v1.TokensByModel
+	0,  // 19: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
+	2,  // 20: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
+	9,  // 21: orchestrator.v1.API.Upload:input_type -> orchestrator.v1.UploadRequest
+	1,  // 22: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
+	6,  // 23: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
+	15, // 24: orchestrator.v1.API.Upload:output_type -> orchestrator.v1.UploadResponse
+	22, // [22:25] is the sub-list for method output_type
+	19, // [19:22] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_api_v1_api_proto_init() }
@@ -764,13 +1315,18 @@ func file_api_v1_api_proto_init() {
 	if File_api_v1_api_proto != nil {
 		return
 	}
+	file_api_v1_api_proto_msgTypes[9].OneofWrappers = []any{
+		(*UploadRequest_Events)(nil),
+		(*UploadRequest_Log)(nil),
+		(*UploadRequest_Usage)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_v1_api_proto_rawDesc), len(file_api_v1_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

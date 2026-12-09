@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	API_Ping_FullMethodName = "/orchestrator.v1.API/Ping"
-	API_Sync_FullMethodName = "/orchestrator.v1.API/Sync"
+	API_Ping_FullMethodName   = "/orchestrator.v1.API/Ping"
+	API_Sync_FullMethodName   = "/orchestrator.v1.API/Sync"
+	API_Upload_FullMethodName = "/orchestrator.v1.API/Upload"
 )
 
 // APIClient is the client API for API service.
@@ -31,6 +32,8 @@ type APIClient interface {
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 	// Sync registers a runner and exchanges attempt reports for lease decisions.
 	Sync(ctx context.Context, in *SyncRequest, opts ...grpc.CallOption) (*SyncResponse, error)
+	// Upload records a replayable part of an attempt stream.
+	Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (*UploadResponse, error)
 }
 
 type aPIClient struct {
@@ -61,6 +64,16 @@ func (c *aPIClient) Sync(ctx context.Context, in *SyncRequest, opts ...grpc.Call
 	return out, nil
 }
 
+func (c *aPIClient) Upload(ctx context.Context, in *UploadRequest, opts ...grpc.CallOption) (*UploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UploadResponse)
+	err := c.cc.Invoke(ctx, API_Upload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // APIServer is the server API for API service.
 // All implementations must embed UnimplementedAPIServer
 // for forward compatibility.
@@ -69,6 +82,8 @@ type APIServer interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	// Sync registers a runner and exchanges attempt reports for lease decisions.
 	Sync(context.Context, *SyncRequest) (*SyncResponse, error)
+	// Upload records a replayable part of an attempt stream.
+	Upload(context.Context, *UploadRequest) (*UploadResponse, error)
 	mustEmbedUnimplementedAPIServer()
 }
 
@@ -84,6 +99,9 @@ func (UnimplementedAPIServer) Ping(context.Context, *PingRequest) (*PingResponse
 }
 func (UnimplementedAPIServer) Sync(context.Context, *SyncRequest) (*SyncResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Sync not implemented")
+}
+func (UnimplementedAPIServer) Upload(context.Context, *UploadRequest) (*UploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Upload not implemented")
 }
 func (UnimplementedAPIServer) mustEmbedUnimplementedAPIServer() {}
 func (UnimplementedAPIServer) testEmbeddedByValue()             {}
@@ -142,6 +160,24 @@ func _API_Sync_Handler(srv interface{}, ctx context.Context, dec func(interface{
 	return interceptor(ctx, in, info, handler)
 }
 
+func _API_Upload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(APIServer).Upload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: API_Upload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(APIServer).Upload(ctx, req.(*UploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // API_ServiceDesc is the grpc.ServiceDesc for API service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -156,6 +192,10 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Sync",
 			Handler:    _API_Sync_Handler,
+		},
+		{
+			MethodName: "Upload",
+			Handler:    _API_Upload_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

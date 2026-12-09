@@ -1,0 +1,141 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// UnitLimits controls resources available to one attempt.
+type UnitLimits struct {
+	CPUQuota, MemoryMax string
+	TasksMax            int
+}
+
+type units interface {
+	start(context.Context, unitSpec) error
+	state(context.Context, string) (unitState, error)
+	list(context.Context) ([]string, error)
+	stop(context.Context, string) error
+	release(context.Context, string) error
+}
+
+type unitSpec struct {
+	Name, Dir             string
+	Argv, Env             []string
+	Stdin, Stdout, Stderr string
+	Limits                UnitLimits
+	Runtime               time.Duration
+}
+
+type unitState struct {
+	Active, TimedOut bool
+}
+
+const unitPrefix = "seter-attempt-"
+
+var attemptIDPattern = regexp.MustCompile("^[0-9A-Za-z-]+$")
+
+type systemdUnits struct{}
+
+var _ units = systemdUnits{}
+
+func systemdRunArgs(u unitSpec) []string {
+	args := []string{
+		"--user", "--quiet", "--unit=" + u.Name, "--slice=seter-attempt.slice", "--working-directory=" + u.Dir,
+		"-p", "CPUQuota=" + u.Limits.CPUQuota,
+		"-p", "MemoryMax=" + u.Limits.MemoryMax,
+		"-p", "TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
+		"-p", "RuntimeMaxSec=" + strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64),
+		// katl-dev-run runs rootless Podman in delegated scopes. Attempts on katl may need the same.
+		"-p", "Delegate=yes",
+		"-p", "StandardInput=file:" + u.Stdin,
+		"-p", "StandardOutput=truncate:" + u.Stdout,
+		"-p", "StandardError=append:" + u.Stderr,
+	}
+	// The manager's environment reaches the unit until the sandbox uses bwrap --clearenv.
+	for _, env := range u.Env {
+		args = append(args, "--setenv="+env)
+	}
+	return append(append(args, "--"), u.Argv...)
+}
+
+func (systemdUnits) start(ctx context.Context, u unitSpec) error {
+	// The caller records started before this call. The fixed name identifies the unit on adoption.
+	_, err := systemdCommand(ctx, "systemd-run", systemdRunArgs(u)...)
+	return err
+}
+
+func (systemdUnits) state(ctx context.Context, name string) (unitState, error) {
+	out, err := unitCommand(ctx, "show", "-p", "ActiveState,Result", name+".service")
+	return parseUnitState(out), err
+}
+
+func (systemdUnits) list(ctx context.Context) ([]string, error) {
+	out, err := systemdCommand(ctx, "systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", unitPrefix+"*.service")
+	return parseUnitList(out), err
+}
+
+func (systemdUnits) stop(ctx context.Context, name string) error {
+	_, err := unitCommand(ctx, "stop", name+".service")
+	return err
+}
+
+func (systemdUnits) release(ctx context.Context, name string) error {
+	_, err := unitCommand(ctx, "reset-failed", name+".service")
+	return err
+}
+
+func systemdCommand(ctx context.Context, command string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s %s: %w: %s", command, args[0], err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func unitCommand(ctx context.Context, args ...string) (string, error) {
+	out, err := systemdCommand(ctx, "systemctl", append([]string{"--user"}, args...)...)
+	if err != nil && ctx.Err() == nil && (strings.Contains(out, "not loaded") || strings.Contains(out, "could not be found")) {
+		return "", nil
+	}
+	return out, err
+}
+
+func parseUnitState(out string) unitState {
+	var state unitState
+	for line := range strings.Lines(out) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "ActiveState":
+			switch value {
+			case "active", "activating", "deactivating", "reloading":
+				state.Active = true
+			}
+		case "Result":
+			state.TimedOut = value == "timeout"
+		}
+	}
+	return state
+}
+
+func parseUnitList(out string) []string {
+	var names []string
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		name, ok := strings.CutSuffix(fields[0], ".service")
+		if ok && strings.HasPrefix(name, unitPrefix) {
+			names = append(names, name)
+		}
+	}
+	return names
+}

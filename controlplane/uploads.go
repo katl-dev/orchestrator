@@ -1,0 +1,150 @@
+package controlplane
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+var (
+	ErrNotHolder = errors.New("runner does not hold the attempt generation")
+	ErrUploadGap = errors.New("upload is not contiguous")
+)
+
+// AttemptEvent is a numbered event from an attempt's decoded stream.
+type AttemptEvent struct {
+	Sequence int64
+	Kind     agent.EventKind
+	Data     []byte
+}
+
+// UsageSnapshot is cumulative usage observed while an attempt runs.
+type UsageSnapshot struct {
+	Sequence            int64
+	Usage               map[string]agent.Tokens
+	Compactions         int
+	CompactionsObserved bool
+	Loads               map[agent.LoadKind]map[string]agent.Tokens
+	LoadsObserved       bool
+}
+
+func (l *Leases) recordUpload(ctx context.Context, runner, id string, generation int64, recordUpload func(*sql.Tx, AttemptRecord) (int64, error)) (int64, error) {
+	tx, err := l.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	record, err := readAttempt(ctx, tx, id)
+	if err != nil {
+		return 0, err
+	}
+	if record.Runner != runner || record.Generation != generation {
+		return 0, ErrNotHolder
+	}
+	end, err := recordUpload(tx, record)
+	if err != nil {
+		return 0, err
+	}
+	return end, tx.Commit()
+}
+
+// RecordEvents appends the unseen suffix of a contiguous batch.
+func (l *Leases) RecordEvents(ctx context.Context, runner, id string, generation int64, events []AttemptEvent) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
+		var end int64
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence), 0) FROM attempt_events WHERE attempt_id = ?", id).Scan(&end)
+		if err != nil {
+			return 0, err
+		}
+		for i, event := range events {
+			if event.Sequence < 1 || event.Sequence-1 > end || (i > 0 && event.Sequence-1 != events[i-1].Sequence) {
+				return 0, ErrUploadGap
+			}
+			// The attempt and sequence key detects repeats even across different batch boundaries.
+			_, err := tx.ExecContext(ctx, "INSERT INTO attempt_events VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+				id, event.Sequence, event.Kind, event.Data)
+			if err != nil {
+				return 0, err
+			}
+			end = max(end, event.Sequence)
+		}
+		return end, nil
+	})
+}
+
+// RecordLog appends bytes past the end already held for the attempt.
+func (l *Leases) RecordLog(ctx context.Context, runner, id string, generation, offset int64, data []byte) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
+		var end int64
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(offset + length(data)), 0) FROM attempt_logs WHERE attempt_id = ?", id).Scan(&end)
+		if err != nil {
+			return 0, err
+		}
+		if offset < 0 || offset > end {
+			return 0, ErrUploadGap
+		}
+		// The stored end detects repeats, including chunks that overlap it.
+		if skip := end - offset; skip < int64(len(data)) {
+			unseen := data[skip:]
+			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_logs VALUES (?, ?, ?)", id, end, unseen); err != nil {
+				return 0, err
+			}
+			end += int64(len(unseen))
+		}
+		return end, nil
+	})
+}
+
+// RecordUsage replaces an older snapshot while final usage is still pending.
+func (l *Leases) RecordUsage(ctx context.Context, runner, id string, generation int64, s UsageSnapshot) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, record AttemptRecord) (int64, error) {
+		// The held sequence detects repeats and out-of-order snapshots.
+		if s.Sequence <= record.UsageSequence || (record.State != measures.StateOpen && record.State != measures.StateExpired) {
+			return record.UsageSequence, nil
+		}
+		record.UsageSequence = s.Sequence
+		record.Usage = s.Usage
+		record.Compactions, record.CompactionsObserved = s.Compactions, s.CompactionsObserved
+		record.Loads, record.LoadsObserved = s.Loads, s.LoadsObserved
+		return s.Sequence, updateAttempt(ctx, tx, record)
+	})
+}
+
+// AttemptEvents reads the stored events in stream order.
+func (s *Store) AttemptEvents(ctx context.Context, id string) ([]AttemptEvent, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT sequence, kind, data FROM attempt_events WHERE attempt_id = ? ORDER BY sequence", id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var events []AttemptEvent
+	for rows.Next() {
+		var event AttemptEvent
+		if err := rows.Scan(&event.Sequence, &event.Kind, &event.Data); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+// AttemptLog reads the stored stderr bytes in stream order.
+func (s *Store) AttemptLog(ctx context.Context, id string) ([]byte, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT data FROM attempt_logs WHERE attempt_id = ? ORDER BY offset", id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var log []byte
+	for rows.Next() {
+		var chunk []byte
+		if err := rows.Scan(&chunk); err != nil {
+			return nil, err
+		}
+		log = append(log, chunk...)
+	}
+	return log, rows.Err()
+}

@@ -16,6 +16,8 @@ import (
 type Harness struct {
 	executable string
 	script     []byte
+	pauseAfter int
+	release    string
 }
 
 var _ agent.Harness = (*Harness)(nil)
@@ -25,6 +27,13 @@ var _ agent.Harness = (*Harness)(nil)
 // A usage record carries a UsageDelta object with that model's token increments.
 func New(executable string, script []byte) *Harness {
 	return &Harness{executable: executable, script: bytes.Clone(script)}
+}
+
+// WithPause returns a harness that waits for release after copying n lines.
+func (h *Harness) WithPause(n int, release string) *Harness {
+	copy := *h
+	copy.pauseAfter, copy.release = n, release
+	return &copy
 }
 
 func (*Harness) Capabilities() agent.Capabilities {
@@ -38,10 +47,11 @@ func (*Harness) Capabilities() agent.Capabilities {
 
 func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	// Playback takes its input on stdin, so repeated preparation needs no files.
-	return agent.Launch{
-		Argv:  []string{h.executable, "-web=" + strconv.FormatBool(spec.Web)},
-		Stdin: bytes.Clone(h.script),
-	}, nil
+	argv := []string{h.executable, "-web=" + strconv.FormatBool(spec.Web)}
+	if h.release != "" {
+		argv = append(argv, "-pause-after", strconv.Itoa(h.pauseAfter), "-release", h.release)
+	}
+	return agent.Launch{Argv: argv, Stdin: bytes.Clone(h.script)}, nil
 }
 
 type scriptEvent struct {

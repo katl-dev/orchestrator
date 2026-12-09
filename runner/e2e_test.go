@@ -2,12 +2,14 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +27,7 @@ import (
 
 const testProfile = "test/m/default"
 
-func buildHarness(t *testing.T) agent.Harness {
+func buildHarness(t *testing.T) *fake.Harness {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "fake-harness")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../agent/fake/cmd/fake-harness")
@@ -49,9 +51,15 @@ func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness ag
 	}
 }
 
-func testRunner(cfg Config) *Runner {
-	r := New(cfg)
-	r.execute = r.executeTestAttempt
+func testRunner(t *testing.T, cfg Config) *Runner {
+	t.Helper()
+	r, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.units = newProcessUnits(t)
+	r.poll = 10 * time.Millisecond
+	t.Cleanup(func() { _ = r.db.Close() })
 	return r
 }
 
@@ -100,6 +108,14 @@ func waitForAttempts(t *testing.T, r *Runner) {
 func syncOnce(t *testing.T, r *Runner) {
 	t.Helper()
 	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	uploadOnce(t, r)
+}
+
+func uploadOnce(t *testing.T, r *Runner) {
+	t.Helper()
+	if err := r.upload(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -230,9 +246,9 @@ func observeWorkItem(t *testing.T, store *controlplane.Store, key controlplane.K
 	return receive
 }
 
-func assertFakeResult(t *testing.T, record controlplane.AttemptRecord) {
+func assertFakeResult(t *testing.T, record controlplane.AttemptRecord, sequence int64) {
 	t.Helper()
-	if record.Outcome != measures.OutcomeDone || record.UsageSequence != 1 || !record.UsageFinal ||
+	if record.Outcome != measures.OutcomeDone || record.UsageSequence != sequence || !record.UsageFinal ||
 		record.Usage["model-a"] != (agent.Tokens{Input: 13, Output: 11, CacheRead: 10, CacheWriteShort: 14}) ||
 		record.Usage["model-b"] != (agent.Tokens{Input: 4, Output: 1, CacheRead: 6, CacheWriteShort: 2}) ||
 		string(record.Result) != `{"status":"done"}` {
@@ -246,16 +262,17 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 
 	t.Run("result returns within grace", func(t *testing.T) {
 		sys := startLeaseSystem(t)
-		a := testRunner(runnerConfig(t, sys.client, "a-token", harness))
+		a := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
 		sys.want(t, key)
 		syncOnce(t, a)
 		waitForAttempts(t, a)
+		uploadOnce(t, a)
 		id := onlyReport(t, a).GetAttemptId()
 
 		sys.reconcile(t, "a", 4*time.Minute)
 		sys.check(t, id, measures.StateOpen)
 		syncOnce(t, a)
-		assertFakeResult(t, sys.check(t, id, measures.StateEnded))
+		assertFakeResult(t, sys.check(t, id, measures.StateEnded), 1)
 		if onlyReport(t, a).GetResult() == nil {
 			t.Fatal("runner stopped reporting the unapplied result")
 		}
@@ -272,14 +289,15 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 	t.Run("expiry reschedules and fences late result", func(t *testing.T) {
 		sys := startLeaseSystem(t)
 		reconciled := observeWorkItem(t, sys.store, key)
-		a := testRunner(runnerConfig(t, sys.client, "a-token", harness))
+		a := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
 		gate, release := gateDecode(t, harness)
-		b := testRunner(runnerConfig(t, sys.client, "b-token", gate))
+		b := testRunner(t, runnerConfig(t, sys.client, "b-token", gate))
 
 		sys.want(t, key)
 		syncOnce(t, a)
 		reconciled() // Drain the grant notification before observing expiry.
 		waitForAttempts(t, a)
+		uploadOnce(t, a)
 		old := onlyReport(t, a)
 		sys.reconcile(t, "a", 5*time.Minute+time.Second)
 		reconciled()
@@ -301,7 +319,7 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 		if late.Settlement != measures.SettlementFenced {
 			t.Fatalf("late result settled as %s, want fenced", late.Settlement)
 		}
-		assertFakeResult(t, late)
+		assertFakeResult(t, late, 1)
 		if reports := a.request().GetAttempts(); len(reports) != 0 {
 			t.Fatalf("late attempt was not acknowledged: %v", reports)
 		}
@@ -318,7 +336,7 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
 	sys := startLeaseSystem(t)
 	harness := stallWithInheritedStdout(t)
-	r := testRunner(runnerConfig(t, sys.client, "a-token", harness))
+	r := testRunner(t, runnerConfig(t, sys.client, "a-token", harness))
 	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
 	syncOnce(t, r)
 	waitFor(t, harness.started)
@@ -328,6 +346,7 @@ func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
 	sys.check(t, id, measures.StateExpired)
 	syncOnce(t, r)
 	waitForAttempts(t, r)
+	uploadOnce(t, r)
 
 	report := onlyReport(t, r).GetResult()
 	if report.GetOutcome() != "stopped" || report.GetUsageFinal() || report.GetUsage()["model-a"].GetInput() != 7 {
@@ -341,5 +360,283 @@ func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
 	if stored.Settlement != measures.SettlementFenced || stored.Outcome != measures.OutcomeStopped ||
 		stored.UsageFinal || stored.Usage["model-a"].Input != 7 {
 		t.Fatalf("late stopped result = %+v, want fenced with partial usage", stored)
+	}
+}
+
+const (
+	pauseAfter = 3
+	fixtureLog = "fake harness stderr\n"
+)
+
+type stderrHarness struct {
+	agent.Harness
+	bash string
+}
+
+func (h stderrHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	launch, err := h.Harness.Prepare(spec)
+	if err != nil {
+		return launch, err
+	}
+	launch.Argv = append([]string{h.bash, "-c", `printf '%s' "$1" >&2; shift; exec "$@"`, "fixture", fixtureLog}, launch.Argv...)
+	return launch, nil
+}
+
+type observedUploads struct {
+	apiv1.APIClient
+	events, logs atomic.Int64
+}
+
+func (c *observedUploads) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
+	res, err := c.APIClient.Upload(ctx, req, opts...)
+	if err == nil {
+		if events := req.GetEvents().GetEvents(); len(events) > 0 && events[0].GetSequence() == 1 {
+			c.events.Add(1)
+		}
+		if log := req.GetLog(); log != nil && log.GetOffset() == 0 {
+			c.logs.Add(1)
+		}
+	}
+	return res, err
+}
+
+func runInBackground(t *testing.T, r *Runner) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if err := waitFor(t, done); err != nil {
+			t.Errorf("runner exited with %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+func waitUntil(t *testing.T, description string, condition func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for !condition() {
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s", description)
+		}
+	}
+}
+
+func pausedAttempt(t *testing.T) (*leaseTestSystem, Config, *observedUploads, string) {
+	t.Helper()
+	sys := startLeaseSystem(t)
+	client := &observedUploads{APIClient: sys.client}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(t.TempDir(), "release")
+	harness := stderrHarness{Harness: buildHarness(t).WithPause(pauseAfter, release), bash: bash}
+	cfg := runnerConfig(t, client, "a-token", harness)
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	return sys, cfg, client, release
+}
+
+func resetUploadCursors(t *testing.T, r *Runner, id string) {
+	t.Helper()
+	db, err := openState(r.layout.stateDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec("UPDATE attempts SET events_acked = 0, log_acked = 0 WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertStoredStream(t *testing.T, sys *leaseTestSystem, id string) {
+	t.Helper()
+	stream, err := os.Open("../agent/fake/testdata/done.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	var want []controlplane.AttemptEvent
+	err = fake.New("", nil).Decode(nil, stream, func(event agent.Event) error {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		want = append(want, controlplane.AttemptEvent{Sequence: int64(len(want) + 1), Kind: event.Kind, Data: data})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := sys.store.AttemptEvents(t.Context(), id)
+	if err != nil || !reflect.DeepEqual(events, want) {
+		t.Fatalf("stored events = %+v, want %+v (error %v)", events, want, err)
+	}
+	log, err := sys.store.AttemptLog(t.Context(), id)
+	if err != nil || string(log) != fixtureLog {
+		t.Fatalf("stored log = %q, want %q (error %v)", log, fixtureLog, err)
+	}
+}
+
+func TestRestartAdoptsRunningAttempt(t *testing.T) {
+	t.Parallel()
+	sys, cfg, client, release := pausedAttempt(t)
+	cfg.Agent.Prices = map[string]agent.Price{"model-a": {Input: 1e6}}
+	a := testRunner(t, cfg)
+	units := a.units.(*processUnits)
+	stop := runInBackground(t, a)
+	waitUntil(t, "first event batch and stderr upload", func() bool {
+		return client.events.Load() == 1 && client.logs.Load() == 1
+	})
+	old := onlyReport(t, a)
+	id := old.GetAttemptId()
+	events, err := sys.store.AttemptEvents(t.Context(), id)
+	if err != nil || len(events) != pauseAfter {
+		t.Fatalf("paused attempt stored %d events, want %d (error %v)", len(events), pauseAfter, err)
+	}
+	waitUntil(t, "first priced usage snapshot", func() bool {
+		record, err := sys.store.Attempt(t.Context(), id)
+		return err == nil && record.UsageSequence == 1 && record.Usage["model-a"].Input == 11
+	})
+	previous := sys.check(t, id, measures.StateOpen)
+	stop()
+	state, err := units.state(t.Context(), unitPrefix+id)
+	if err != nil || !state.Active || units.startCount(unitPrefix+id) != 1 {
+		t.Fatalf("unit after runner exit = %+v, starts = %d (error %v)", state, units.startCount(unitPrefix+id), err)
+	}
+	resetUploadCursors(t, a, id)
+
+	sys.offset.Store(int64(time.Minute))
+	b := testRunner(t, cfg)
+	b.units = units
+	stopB := runInBackground(t, b)
+	waitUntil(t, "runner B to resend both uploads", func() bool {
+		return client.events.Load() == 2 && client.logs.Load() == 2
+	})
+	report := onlyReport(t, b)
+	renewed := sys.check(t, id, measures.StateOpen)
+	if report.GetAttemptId() != id || report.GetGeneration() != old.GetGeneration() || !renewed.Renewed.After(previous.Renewed) || renewed.UsageSequence != 1 {
+		t.Fatalf("adopted lease = %v, previous = %v, renewed at %v", report, old, renewed.Renewed)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "adopted result to reach the store", func() bool {
+		record, err := sys.store.Attempt(t.Context(), id)
+		return err == nil && record.State == measures.StateEnded
+	})
+	if starts := units.startCount(unitPrefix + id); starts != 1 {
+		t.Fatalf("starts after adoption = %d, want 1", starts)
+	}
+	assertStoredStream(t, sys, id)
+	assertFakeResult(t, sys.check(t, id, measures.StateEnded), 3)
+
+	if settled, err := sys.store.SettleApplied(t.Context(), id); !settled || err != nil {
+		t.Fatalf("settle current result = (%t, %v)", settled, err)
+	}
+	waitUntil(t, "runner to drop the settled lease", func() bool { return len(b.request().GetAttempts()) == 0 })
+	stopB()
+	reloaded := testRunner(t, cfg)
+	if reports := reloaded.request().GetAttempts(); len(reports) != 0 {
+		t.Fatalf("settled leases remained in runner.db: %v", reports)
+	}
+}
+
+func TestRestartAfterUnitEnded(t *testing.T) {
+	t.Parallel()
+	sys, cfg, client, release := pausedAttempt(t)
+	a := testRunner(t, cfg)
+	units := a.units.(*processUnits)
+	stop := runInBackground(t, a)
+	waitUntil(t, "first event batch", func() bool { return client.events.Load() == 1 })
+	id := onlyReport(t, a).GetAttemptId()
+	stop()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "unit to exit while the runner is down", func() bool {
+		state, err := units.state(t.Context(), unitPrefix+id)
+		return err == nil && !state.Active
+	})
+	sys.check(t, id, measures.StateOpen)
+
+	b := testRunner(t, cfg)
+	b.units = units
+	runInBackground(t, b)
+	waitUntil(t, "result from the exited unit", func() bool {
+		record, err := sys.store.Attempt(t.Context(), id)
+		return err == nil && record.State == measures.StateEnded
+	})
+	if starts := units.startCount(unitPrefix + id); starts != 1 {
+		t.Fatalf("starts after adoption = %d, want 1", starts)
+	}
+	assertStoredStream(t, sys, id)
+	assertFakeResult(t, sys.check(t, id, measures.StateEnded), 1)
+}
+
+func TestAdoptionStopsOrphanUnit(t *testing.T) {
+	r := testRunner(t, Config{Root: t.TempDir()})
+	dir := t.TempDir()
+	stdin := filepath.Join(dir, "stdin")
+	if err := os.WriteFile(stdin, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := unitPrefix + "orphan"
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.units.start(t.Context(), unitSpec{
+		Name: name, Dir: dir, Argv: []string{bash, "-c", `exec "$1" 60`, "fixture", sleep}, Runtime: time.Minute,
+		Stdin: stdin, Stdout: filepath.Join(dir, "stdout"), Stderr: filepath.Join(dir, "stderr"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := r.units.list(t.Context()); err != nil || len(names) != 0 {
+		t.Fatalf("units after adoption = %v, want none (error %v)", names, err)
+	}
+}
+
+func TestRestartReplaysUnacknowledgedEventsOfEndedAttempt(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	a := testRunner(t, cfg)
+	if err := a.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, a)
+	id := onlyReport(t, a).GetAttemptId()
+
+	// A persisted the final result but shut down before uploading its events.
+	b := testRunner(t, cfg)
+	b.units = a.units
+	if err := b.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, b)
+	if report := onlyReport(t, b); report.GetResult() != nil {
+		t.Fatalf("reloaded result became eligible before replay uploads: %v", report)
+	}
+	uploadOnce(t, b)
+	syncOnce(t, b)
+	assertFakeResult(t, sys.check(t, id, measures.StateEnded), 1)
+	if starts := a.units.(*processUnits).startCount(unitPrefix + id); starts != 1 {
+		t.Fatalf("locally ended attempt started %d times, want 1", starts)
 	}
 }
