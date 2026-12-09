@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/katl-dev/orchestrator/field"
 )
 
 // Context supplies facts from the brief needed to check a role's result.
@@ -44,6 +47,9 @@ var roleRules = map[string]func(document, Context) []Problem{
 
 // Validate checks the document's shape, conditional fields, and role rules.
 func (t *Template) Validate(result []byte, c Context) error {
+	if !utf8.Valid(result) {
+		return &Invalid{Problems: []Problem{{"$", "expected valid UTF-8"}}}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(result))
 	decoder.UseNumber()
 	var value any
@@ -137,13 +143,21 @@ func (t *Template) validateList(e Entry, value any, path string, invalid *Invali
 
 func (t *Template) validateValue(e Entry, value any, path string, invalid *Invalid) {
 	var message string
+	var fieldErr error
 	switch e.kind() {
 	case jsonString:
 		text, ok := value.(string)
 		if !ok {
 			message = "expected a string"
-		} else if e.Type == choiceType && !slices.Contains(e.Values, text) {
-			message = fmt.Sprintf("expected one of %q", e.Values)
+			break
+		}
+		switch e.Type {
+		case choiceType:
+			_, fieldErr = field.NewChoice(text, e.Values)
+		case lineType:
+			_, fieldErr = field.NewLine(text, e.Cap())
+		case proseType:
+			_, fieldErr = field.NewProse(text, e.Cap())
 		}
 	case jsonInteger:
 		number, ok := value.(json.Number)
@@ -154,10 +168,17 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 		}
 	case jsonObject:
 		if doc, ok := value.(document); ok {
+			before := len(invalid.Problems)
 			t.validateObject(t.fields(e), doc, path, invalid)
+			if e.Type == commitType && len(invalid.Problems) == before {
+				_, fieldErr = field.NewCommitMessage(doc["subject"].(string), doc["body"].(string))
+			}
 		} else {
 			message = "expected an object"
 		}
+	}
+	if fieldErr != nil {
+		message = fieldErr.Error()
 	}
 	if message != "" {
 		invalid.Problems = append(invalid.Problems, Problem{path, message})

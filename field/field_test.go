@@ -1,0 +1,224 @@
+package field_test
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/field"
+)
+
+func TestFieldTypesAreOpaque(t *testing.T) {
+	// A named string or a struct with a public field would let callers bypass validation.
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[field.Choice](), reflect.TypeFor[field.IssueRef](),
+		reflect.TypeFor[field.Location](), reflect.TypeFor[field.Line](),
+		reflect.TypeFor[field.Prose](), reflect.TypeFor[field.File](),
+		reflect.TypeFor[field.CommitMessage](),
+	} {
+		if typ.Kind() != reflect.Struct {
+			t.Errorf("%v is not a struct", typ)
+			continue
+		}
+		for member := range typ.Fields() {
+			if member.IsExported() {
+				t.Errorf("%v exposes %s", typ, member.Name)
+			}
+		}
+	}
+}
+
+func TestChoice(t *testing.T) {
+	allowed := []string{"retry", "split"}
+	choice, err := field.NewChoice("retry", allowed)
+	if err != nil || choice.Value() != "retry" {
+		t.Fatalf("valid choice = %q, %v", choice.Value(), err)
+	}
+	choice, err = field.NewChoice("retry ", allowed)
+	assertRefused(t, choice, err)
+}
+
+func TestIssueRef(t *testing.T) {
+	exists := func(n int) bool { return n == 7 || n == 0 }
+	ref, err := field.NewIssueRef(7, exists)
+	if err != nil || ref.Number() != 7 {
+		t.Fatalf("valid issue reference = %d, %v", ref.Number(), err)
+	}
+	for _, n := range []int{-1, 0, 8} {
+		ref, err := field.NewIssueRef(n, exists)
+		assertRefused(t, ref, err)
+	}
+	ref, err = field.NewIssueRef(7, nil)
+	assertRefused(t, ref, err)
+}
+
+func TestLocation(t *testing.T) {
+	const present = "src/main.go"
+	// A lookup that vouches for malformed paths must not bypass path validation.
+	lines := func(path string) (int, bool) { return 12, path != "missing.go" }
+	location, err := field.NewLocation(present, 12, lines)
+	if err != nil || location.Path() != present || location.Line() != 12 {
+		t.Fatalf("valid location = %q:%d, %v", location.Path(), location.Line(), err)
+	}
+	for _, path := range []string{"", ".", "..", "/main.go", "../main.go", "src/../main.go", "src//main.go", "./main.go", "missing.go", "a\x00.go"} {
+		location, err := field.NewLocation(path, 1, lines)
+		if err == nil || location != (field.Location{}) {
+			t.Errorf("accepted invalid location %q: %+v, %v", path, location, err)
+		}
+	}
+	for _, line := range []int{0, 13} {
+		location, err := field.NewLocation(present, line, lines)
+		assertRefused(t, location, err)
+	}
+	location, err = field.NewLocation(present, 1, nil)
+	assertRefused(t, location, err)
+}
+
+func TestTextCapsAndCharacters(t *testing.T) {
+	t.Run("Line", func(t *testing.T) {
+		checkText(t, field.NewLine, 120, false)
+	})
+	t.Run("Prose", func(t *testing.T) {
+		checkText(t, field.NewProse, 4000, true)
+	})
+	t.Run("File", func(t *testing.T) {
+		declared := []string{"plan.md"}
+		checkText(t, func(s string, max int) (field.File, error) {
+			return field.NewFile("plan.md", declared, s, max)
+		}, 30000, true)
+		file, err := field.NewFile("answer.md", declared, "valid text", 20)
+		assertRefused(t, file, err)
+	})
+}
+
+// Multibyte input at the cap catches byte counting. An input one rune over it
+// must produce a zero value and an error, even if a prefix would be valid.
+func checkText[T interface {
+	comparable
+	Markdown() string
+}](t *testing.T, makeText func(string, int) (T, error), cap int, multiline bool) {
+	t.Helper()
+	limit := strings.Repeat("é", cap)
+	value, err := makeText(limit, cap)
+	if err != nil || value.Markdown() != limit {
+		t.Fatalf("text at the cap changed or was refused: %v", err)
+	}
+	for _, input := range []struct {
+		text string
+		max  int
+	}{
+		{limit + "é", cap},
+		{"éé", 1},
+		{"a", 0},
+		{"a", -1},
+		{"a", cap + 1},
+		{"\xff", cap},
+		{"\x00", cap},
+		{"\r", cap},
+		{"\u0085", cap},
+	} {
+		value, err := makeText(input.text, input.max)
+		assertRefused(t, value, err)
+	}
+	value, err = makeText("a\n\t@user", cap)
+	if multiline {
+		if err != nil || value.Markdown() != "a\n\t@\u200buser" {
+			t.Fatalf("multiline Markdown = %q, %v", value.Markdown(), err)
+		}
+	} else {
+		assertRefused(t, value, err)
+		value, err = makeText("@user", cap)
+		if err != nil || value.Markdown() != "@\u200buser" {
+			t.Fatalf("single-line Markdown = %q, %v", value.Markdown(), err)
+		}
+	}
+}
+
+func assertRefused[T comparable](t *testing.T, value T, err error) {
+	t.Helper()
+	var zero T
+	if err == nil || value != zero {
+		t.Fatalf("want zero value and an error, got %T (zero=%t), %v", value, value == zero, err)
+	}
+}
+
+func TestNeutralise(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"@user", "@\u200buser"},
+		{"@org/team", "@\u200borg/team"},
+		{"Fixes #1", "Fixes \u200b#1"},
+		{"resolved: owner/repo#2", "resolved: \u200bowner/repo#\u200b2"},
+		{"CLOSES https://github.com/o/r/issues/3", "CLOSES \u200bhttps://github.com/o/r/issues/3"},
+		{"fixed https://github.com/o/r/pull/5", "fixed \u200bhttps://github.com/o/r/pull/5"},
+		{"<!--", "&lt;!--"},
+		{"owner/re.po#4", "owner/re.po#\u200b4"},
+		{"See #6 and https://github.com/o/r/issues/3", "See #6 and https://github.com/o/r/issues/3"},
+	} {
+		got := field.Neutralise(tc.in)
+		if got != tc.want {
+			t.Errorf("Neutralise(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if twice := field.Neutralise(got); twice != tc.want {
+			t.Errorf("second Neutralise(%q) = %q, want %q", tc.in, twice, tc.want)
+		}
+	}
+}
+
+func TestCommitMessageCapsAndCharacters(t *testing.T) {
+	subject, body := strings.Repeat("é", 72), strings.Repeat("é", 4000)
+	message, err := field.NewCommitMessage(subject, body)
+	if err != nil || message.Subject() != subject || message.Body() != body {
+		t.Fatalf("commit message at the caps changed or was refused: %v", err)
+	}
+	for _, tc := range []struct{ subject, body string }{
+		{subject + "é", body},
+		{subject, body + "é"},
+		{"subject\xff", ""},
+		{"subject", "body\xff"},
+		{"first\nsecond", ""},
+		{"first\tsecond", ""},
+		{"subject", "first\rsecond"},
+	} {
+		message, err := field.NewCommitMessage(tc.subject, tc.body)
+		assertRefused(t, message, err)
+	}
+}
+
+func TestCommitMessageRefusals(t *testing.T) {
+	const subject = "Change result validation"
+	for _, tc := range []struct {
+		name, subject, body string
+		want                error
+	}{
+		{"mention", subject, "Thanks @org/team.", field.ErrMention},
+		{"local closing reference", "Fixes #9", "", field.ErrClosing},
+		{"URL closing reference", subject, "Closes https://github.com/o/r/pull/4", field.ErrClosing},
+		{"cross-repository reference", subject, "See owner/re.po#12.", field.ErrCrossRepo},
+		{"HTML comment opener", subject, "Some prose.\n\n<!-- marker -->", field.ErrCommentOpener},
+		{"co-author attached to prose", subject, "Some prose.\nCo-authored-by: Name <n@example.com>", field.ErrCoAuthor},
+		{"co-author in subject", "Reject CO-AUTHORED-BY here", "", field.ErrCoAuthor},
+		{"skip-checks mid-body", subject, "First paragraph.\nskip-checks: true\n\nLast paragraph.", field.ErrSkipCI},
+		{"skip-checks in subject", "Configure SKIP-CHECKS: false", "", field.ErrSkipCI},
+		{"skip ci in subject", "Change result [skip ci] validation", "", field.ErrSkipCI},
+		{"ci skip", subject, "Text [CI SKIP] text", field.ErrSkipCI},
+		{"no ci", subject, "Text [no ci] text", field.ErrSkipCI},
+		{"skip actions", subject, "Text [skip actions] text", field.ErrSkipCI},
+		{"actions skip", subject, "Text [actions skip] text", field.ErrSkipCI},
+		{"trailer inside last paragraph", subject, "Some prose.\n\nSigned-off-by: x\nContinuation.\n\t\n", field.ErrTrailer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message, err := field.NewCommitMessage(tc.subject, tc.body)
+			assertRefused(t, message, err)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	// A colon in an earlier paragraph is legitimate prose.
+	const body = "Note: y\n\t\nSee #7 for details.\n"
+	message, err := field.NewCommitMessage(subject, body)
+	if err != nil || message.Subject() != subject || message.Body() != body {
+		t.Fatalf("ordinary prose changed or was refused: %v", err)
+	}
+}

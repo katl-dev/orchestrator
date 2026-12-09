@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -1118,17 +1119,8 @@ func renderReview(r Review) string {
 	return b.String()
 }
 
-var (
-	mentionRE = regexp.MustCompile(`@([A-Za-z0-9])`)
-	closingRE = regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s+)(\S*#\d)`)
-)
-
-// neutralise makes model-written text inert before it is posted: it cannot
-// notify anyone, close an issue or imitate a kindling marker.
 func neutralise(s string) string {
-	s = strings.ReplaceAll(s, "<!--", "&lt;!--")
-	s = mentionRE.ReplaceAllString(s, "@\u200b$1")
-	return closingRE.ReplaceAllString(s, "$1$3\u200b$4")
+	return field.Neutralise(s)
 }
 
 func oneLine(s string, n int) string {

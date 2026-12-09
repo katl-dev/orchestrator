@@ -245,7 +245,7 @@ func TestRenderReviewFamily(t *testing.T) {
 func TestNeutralise(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"thanks @octocat", "thanks @\u200boctocat"},
-		{"Fixes #12 and closes owner/repo#3", "Fixes \u200b#12 and closes \u200bowner/repo#3"},
+		{"Fixes #12 and closes owner/repo#3", "Fixes \u200b#12 and closes \u200bowner/repo#\u200b3"},
 		{"resolved: #4", "resolved: \u200b#4"},
 		{"<!-- kindling:ledger abc -->", "&lt;!-- kindling:ledger abc -->"},
 		{"an email a@b.c is kept apart from mentions", "an email a@\u200bb.c is kept apart from mentions"},

@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/field"
 )
 
 // Template holds a role's declaration and the two parts of its instructions.
@@ -69,10 +70,10 @@ var fieldTypes = map[string]struct{ cap, subjectCap int }{
 	choiceType:   {},
 	issueType:    {},
 	locationType: {},
-	lineType:     {cap: 120},
-	proseType:    {cap: 4000},
-	fileType:     {cap: 30000},
-	commitType:   {cap: 4000, subjectCap: 72},
+	lineType:     {cap: field.LineCap},
+	proseType:    {cap: field.ProseCap},
+	fileType:     {cap: field.FileCap},
+	commitType:   {cap: field.BodyCap, subjectCap: field.SubjectCap},
 }
 
 // Cap returns the field's length cap, or zero for an uncapped field.

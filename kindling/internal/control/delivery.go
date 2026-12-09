@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
@@ -1632,7 +1633,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 				return fmt.Sprintf("Your result's follow-ups cannot be filed: %s. Correct them and end your turn with the result again.", err), nil
 			}
 			problems := validateFollowups(o.spawned, d.dependants, investigation.Followups)
-			if closingRE.MatchString(investigation.CommitSubject) || closingRE.MatchString(investigation.CommitBody) {
+			if field.HasClosingReference(investigation.CommitSubject) || field.HasClosingReference(investigation.CommitBody) {
 				problems = append(problems, "the commit message must refer to issues without closing them")
 			}
 			if investigation.Answer != "answered" && investigation.Answer != "inconclusive" {
