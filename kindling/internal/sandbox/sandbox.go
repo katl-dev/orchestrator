@@ -4,25 +4,28 @@ package sandbox
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
+	"golang.org/x/sys/unix"
 )
 
-// Env is a development shell's exported variables. ID identifies it: two
-// results are comparable only when their commits and IDs match.
+// Env is a realised shell's output path, source tree, closure and exports.
 type Env struct {
-	Vars map[string]string
-	ID   string
+	Vars    map[string]string
+	ID      string
+	Tree    string
+	Closure []string
 }
 
 // Variables nix print-dev-env exports that describe the build that produced
@@ -38,19 +41,45 @@ var buildOnlyVars = map[string]bool{
 // host: evaluating a flake from an untrusted commit is accepted because Nix
 // evaluates it without write access and builds it in its own sandbox
 // (docs/design/runner.md, Hermetic environment).
-func LoadEnv(ctx context.Context, dir string) (Env, error) {
-	// path: because Nix cannot open a Git repository in the SHA-256 format.
-	cmd := proc.Command(ctx, "nix", "print-dev-env", "--json", "path:"+dir)
+func LoadEnv(ctx context.Context, dir, tree, profile string) (Env, error) {
+	lock, err := os.Lstat(filepath.Join(dir, "flake.lock"))
+	if err != nil || !lock.Mode().IsRegular() {
+		return Env{}, fmt.Errorf("the source tree needs a regular flake.lock")
+	}
+	system, err := proc.NixSystem(ctx)
+	if err != nil {
+		return Env{}, err
+	}
+	// A content hash makes the path reference usable in pure getFlake. The
+	// builtin reads the lock without applying nixConfig, even saved approvals.
+	hash, err := proc.NixOutput(ctx, "hash", "path", "--sri", dir)
+	if err != nil {
+		return Env{}, err
+	}
+	query := url.Values{"lastModified": {"1"}, "narHash": {hash}}
+	source := url.URL{Scheme: "path", OmitHost: true, Path: dir, RawQuery: query.Encode()}
+	expr := "builtins.getFlake " + strconv.Quote(source.String())
+	cmd := proc.NixLocalBuild(ctx, "print-dev-env", "--json", "--profile", profile,
+		"--no-update-lock-file", "--no-use-registries", "--option", "accept-flake-config", "false",
+		"--option", "pure-eval", "true", "--expr", expr, "devShells."+system+".default")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		return Env{}, fmt.Errorf("nix print-dev-env: %w: %s", err, tail(stderr.String(), 20))
 	}
-	return parseEnv(out)
+	id, err := filepath.EvalSymlinks(profile)
+	if err != nil {
+		return Env{}, fmt.Errorf("resolve dev shell profile: %w", err)
+	}
+	closure, err := proc.Closure(ctx, id)
+	if err != nil {
+		return Env{}, err
+	}
+	return parseEnv(out, Env{ID: id, Tree: tree, Closure: closure})
 }
 
-func parseEnv(data []byte) (Env, error) {
+func parseEnv(data []byte, env Env) (Env, error) {
 	var doc struct {
 		Variables map[string]struct {
 			Type  string          `json:"type"`
@@ -74,19 +103,23 @@ func parseEnv(data []byte) (Env, error) {
 	if vars["PATH"] == "" {
 		return Env{}, fmt.Errorf("dev env exports no PATH")
 	}
-	h := sha256.New()
-	for _, name := range sortedKeys(vars) {
-		_, _ = fmt.Fprintf(h, "%s=%s\x00", name, vars[name])
+	env.Vars = vars
+	for _, name := range []string{"env", "bash"} {
+		if _, err := lookPath(env, name); err != nil {
+			return Env{}, err
+		}
 	}
-	return Env{Vars: vars, ID: hex.EncodeToString(h.Sum(nil))[:16]}, nil
+	return env, nil
 }
 
 const caBundle = "/etc/ssl/certs/ca-certificates.crt"
 
-// Box describes one sandbox. The host is invisible except for /nix/store, the
-// worktree and what Mounts names.
+// Box describes one sandbox with a shell, optional harness closure, worktree
+// and explicit runtime files.
 type Box struct {
 	Env       Env
+	Harness   []string
+	CA        string
 	Work      string // host worktree, at agent.WorkDir
 	WorkWrite bool
 	Launch    string // host launch directory, read-only at agent.LaunchDir; optional
@@ -96,33 +129,43 @@ type Box struct {
 }
 
 // Command returns the command that runs argv in the box with agent.WorkDir as
-// its working directory. Cancelling ctx kills bubblewrap, and with it every
-// process in the box's PID namespace.
-func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
-	envBin, err := b.Env.lookPath("env")
+// its working directory. The caller closes the returned argument file after
+// running the command. Cancellation kills the box's process group, and with it
+// bubblewrap and every process in the box's PID namespace.
+func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, *os.File, error) {
+	envBin, err := lookPath(b.Env, "env")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	shBin, err := b.Env.lookPath("bash")
+	shBin, err := lookPath(b.Env, "bash")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if fi, err := os.Stat(b.CA); err != nil || !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("missing pinned CA bundle %q", b.CA)
 	}
 
 	args := []string{
 		"--unshare-all", "--die-with-parent", "--new-session",
 		"--hostname", "kindling",
-		"--ro-bind", "/nix/store", "/nix/store",
+		"--tmpfs", proc.NixStore,
 		"--proc", "/proc", "--dev", "/dev",
 		"--tmpfs", "/tmp", "--tmpfs", "/home", "--dir", agent.HomeDir,
 		// Scripts name their interpreter by these paths; both resolve into the
 		// commit's environment.
 		"--symlink", envBin, "/usr/bin/env",
 		"--symlink", shBin, "/bin/sh",
-		// Trust roots are the one host file every box sees, network or not:
-		// some tools, such as lychee even when offline, fail to start without
-		// them, and they cannot change a result that needs no network.
-		"--ro-bind-try", caBundle, caBundle,
+		"--ro-bind", b.CA, caBundle,
 	}
+	closure := append(slices.Clone(b.Env.Closure), b.Harness...)
+	slices.Sort(closure)
+	for _, path := range slices.Compact(closure) {
+		if path == "" || proc.StoreRoot(path) != path {
+			return nil, nil, fmt.Errorf("invalid sandbox closure member %q", path)
+		}
+		args = append(args, "--ro-bind", path, path)
+	}
+	args = append(args, "--remount-ro", proc.NixStore)
 	if b.Network {
 		args = append(args, "--share-net",
 			"--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
@@ -139,7 +182,7 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
 	}
 	for _, m := range b.Mounts {
 		if !filepath.IsAbs(m.Host) {
-			return nil, fmt.Errorf("mount source %q is not absolute", m.Host)
+			return nil, nil, fmt.Errorf("mount source %q is not absolute", m.Host)
 		}
 		if m.Write {
 			args = append(args, "--bind", m.Host, m.Sandbox)
@@ -147,12 +190,34 @@ func (b Box) Command(ctx context.Context, argv []string) (*exec.Cmd, error) {
 			args = append(args, "--ro-bind", m.Host, m.Sandbox)
 		}
 	}
-	args = append(args, "--chdir", agent.WorkDir, "--")
-	args = append(args, argv...)
+	args = append(args, "--chdir", agent.WorkDir)
+	for _, kv := range b.environ() {
+		key, value, _ := strings.Cut(kv, "=")
+		if key == "" || strings.ContainsRune(kv, 0) {
+			return nil, nil, fmt.Errorf("invalid sandbox environment variable name or value")
+		}
+		args = append(args, "--setenv", key, value)
+	}
 
-	cmd := proc.Command(ctx, "bwrap", args...)
-	cmd.Env = b.environ()
-	return cmd, nil
+	// Bubblewrap reads setup arguments through a private FD. Its own exec
+	// environment and argv carry neither the shell variables nor its secrets.
+	fd, err := unix.MemfdCreate("kindling-bwrap", unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, nil, err
+	}
+	argFile := os.NewFile(uintptr(fd), "kindling-bwrap")
+	_, err = argFile.WriteString(strings.Join(args, "\x00") + "\x00")
+	if err == nil {
+		_, err = argFile.Seek(0, 0)
+	}
+	if err != nil {
+		_ = argFile.Close()
+		return nil, nil, err
+	}
+	cmd := proc.Command(ctx, "bwrap", append([]string{"--args", "3", "--"}, argv...)...)
+	cmd.Env = []string{}
+	cmd.ExtraFiles = []*os.File{argFile}
+	return cmd, argFile, nil
 }
 
 // environ is the box's whole environment: the commit's shell plus fixed values,
@@ -165,7 +230,6 @@ func (b Box) environ() []string {
 	fixed := map[string]string{
 		"HOME": agent.HomeDir, "USER": "agent", "LOGNAME": "agent",
 		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp", "TERM": "dumb",
-		"GOTOOLCHAIN": "local", "GOTELEMETRY": "off",
 		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
 		// The shell's own value names a build directory on the host, but
 		// Nix's compiler wrappers fail without one, so cgo needs it set.
@@ -187,18 +251,23 @@ func (b Box) environ() []string {
 
 // Has reports whether name is provided by the development shell.
 func (env Env) Has(name string) bool {
-	_, err := env.lookPath(name)
+	_, err := lookPath(env, name)
 	return err == nil
 }
 
-func (env Env) lookPath(name string) (string, error) {
+// lookPath returns the first executable called name on the shell's PATH that
+// proc.CheckExecutable accepts, so it resolves through the environment's closure.
+func lookPath(env Env, name string) (string, error) {
 	for _, dir := range filepath.SplitList(env.Vars["PATH"]) {
+		if proc.StoreRoot(dir) == "" {
+			continue
+		}
 		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 && strings.HasPrefix(p, "/nix/store/") {
+		if err := proc.CheckExecutable(p, env.Closure); err == nil {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("the dev env provides no %s under /nix/store", name)
+	return "", fmt.Errorf("the dev env provides no executable %s within its Nix closure", name)
 }
 
 func sortedKeys(m map[string]string) []string {

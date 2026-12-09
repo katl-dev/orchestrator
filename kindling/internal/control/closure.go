@@ -134,7 +134,7 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 	if err != nil {
 		return err
 	}
-	env, _, err := s.loadEnv(ctx, n, work)
+	env, _, err := s.loadEnv(ctx, n, work, false)
 	if err != nil {
 		return err
 	}

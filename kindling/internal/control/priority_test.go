@@ -141,6 +141,7 @@ func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 
 // Reject queue-only p0, early release before the child exits, p0 interrupting
 // p0, and a continuation whose checkout, session or allowance is reset wrongly.
+// An interrupted launch must remain visible in the same ledger entry.
 func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 	f := priorityFixture(t, labelTask, labelP1)
 	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
@@ -272,6 +273,9 @@ touch %q
 		t.Fatalf("expected one completed one-round attempt, got %+v", ledger)
 	}
 	a := ledger[0]
+	if len(a.Turns) != 2 {
+		t.Errorf("attempt recorded %d launches, want the interrupted launch and its replacement", len(a.Turns))
+	}
 	if a.Session != "completed" || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != 12 {
 		t.Errorf("session %q, usage %v, want completed session and all 12 reported tokens", a.Session, a.Usage)
 	}

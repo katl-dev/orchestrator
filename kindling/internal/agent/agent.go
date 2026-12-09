@@ -88,10 +88,12 @@ type Capabilities struct {
 // Launch is what the runner executes inside the sandbox, with WorkDir as the
 // working directory.
 type Launch struct {
-	Argv  []string
-	Env   []string
-	Stdin []byte
-	Needs Needs
+	Argv       []string
+	Env        []string
+	Stdin      []byte
+	Needs      Needs
+	Executable string
+	Version    string
 }
 
 // Needs makes a harness's sandbox requirements data, so that the set of host
@@ -99,6 +101,7 @@ type Launch struct {
 type Needs struct {
 	Mounts  []Mount
 	Network bool
+	Closure []string
 }
 
 type Mount struct {

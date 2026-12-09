@@ -1,10 +1,12 @@
 package control
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,11 +37,22 @@ func (w *workspace) issueDir(n int) string {
 // git runs git with the maintainer's gh sign-in as the only credential and with
 // hooks disabled, because worktrees hold agent-written files.
 func (w *workspace) git(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
-	out, err := w.gitOutput(ctx, dir, stdin, args...)
-	return strings.TrimSpace(out), err
+	out, err := w.gitOutput(ctx, dir, "", stdin, args...)
+	return strings.TrimSpace(string(out)), err
 }
 
-func (w *workspace) gitOutput(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
+func (w *workspace) gitOutput(ctx context.Context, dir, index string, stdin []byte, args ...string) ([]byte, error) {
+	cmd := w.gitCommand(ctx, dir, index, stdin, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []byte, args ...string) *exec.Cmd {
 	base := []string{
 		"-c", "credential.helper=",
 		"-c", "credential.helper=!gh auth git-credential",
@@ -49,14 +62,11 @@ func (w *workspace) gitOutput(ctx context.Context, dir string, stdin []byte, arg
 		base = append(base, "-C", dir)
 	}
 	cmd := proc.Command(ctx, "git", append(base, args...)...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	if index != "" {
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
 	}
-	return string(out), nil
+	cmd.Stdin = bytes.NewReader(stdin)
+	return cmd
 }
 
 // sync creates the mirror if needed and fetches every branch into
@@ -112,7 +122,7 @@ func (w *workspace) checkoutAt(ctx context.Context, dir, rev string) (string, er
 // commit records every change in dir and returns the new commit, or "" when
 // the worktree is unchanged.
 func (w *workspace) commit(ctx context.Context, dir, message string) (string, error) {
-	if err := w.stage(ctx, dir); err != nil {
+	if err := w.stage(ctx, dir, ""); err != nil {
 		return "", err
 	}
 	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err == nil {
@@ -258,18 +268,124 @@ func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string,
 	return w.git(ctx, dir, nil, "diff", "-U0", prev, "HEAD")
 }
 
-func (w *workspace) stage(ctx context.Context, dir string) error {
-	_, err := w.git(ctx, dir, nil, "add", "-A")
+func (w *workspace) stage(ctx context.Context, dir, index string) error {
+	_, err := w.gitOutput(ctx, dir, index, nil, "add", "-A")
 	return err
 }
 
 // worktreeTree identifies the files a commit would include, including new files
-// and deletions. It stages those files without moving HEAD.
+// and deletions. Seed a private index from HEAD so even unresolved conflict
+// stages in the worktree's real index survive taking the snapshot.
 func (w *workspace) worktreeTree(ctx context.Context, dir string) (string, error) {
-	if err := w.stage(ctx, dir); err != nil {
+	temp, err := os.MkdirTemp("", "kindling-index-")
+	if err != nil {
 		return "", err
 	}
-	return w.git(ctx, dir, nil, "write-tree")
+	defer func() { _ = os.RemoveAll(temp) }()
+	index := filepath.Join(temp, "index")
+	if _, err := w.gitOutput(ctx, dir, index, nil, "read-tree", "HEAD"); err != nil {
+		return "", err
+	}
+	if err := w.stage(ctx, dir, index); err != nil {
+		return "", err
+	}
+	out, err := w.gitOutput(ctx, dir, index, nil, "write-tree")
+	return strings.TrimSpace(string(out)), err
+}
+
+// materializeTree reconstructs Git's bytes and modes in an empty directory,
+// including files that export-ignore or checkout filters would omit or change.
+func (w *workspace) materializeTree(ctx context.Context, dir, tree, dest string) error {
+	list, err := w.gitOutput(ctx, dir, "", nil, "ls-tree", "-rzt", tree)
+	if err != nil {
+		return err
+	}
+	type entry struct{ path, mode, oid string }
+	var files []entry
+	var objects strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(list), "\x00"), "\x00") {
+		if line == "" {
+			continue
+		}
+		metadata, name, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(metadata)
+		if !ok || len(fields) != 3 || !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
+			return fmt.Errorf("invalid Git tree entry %q", line)
+		}
+		path := filepath.Join(dest, name)
+		switch fields[0] {
+		case "040000", "160000": // Git records only the commit for a submodule.
+			if err := os.Mkdir(path, 0o755); err != nil {
+				return err
+			}
+		case "100644", "100755", "120000":
+			files = append(files, entry{path, fields[0], fields[2]})
+			objects.WriteString(fields[2] + "\n")
+		default:
+			return fmt.Errorf("unsupported Git tree mode %q for %q", fields[0], name)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := w.gitCommand(ctx, dir, "", []byte(objects.String()), "cat-file", "--batch")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	blobs := bufio.NewReader(pipe)
+	for _, file := range files {
+		if err := writeTreeBlob(blobs, file.oid, file.path, file.mode); err != nil {
+			cancel()
+			_ = cmd.Wait()
+			return fmt.Errorf("materialize %s: %w", file.path, err)
+		}
+	}
+	return cmd.Wait()
+}
+
+func writeTreeBlob(blobs *bufio.Reader, oid, path, mode string) error {
+	line, err := blobs.ReadString('\n')
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
+		return fmt.Errorf("unexpected Git blob header %q", line)
+	}
+	size, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || size < 0 {
+		return fmt.Errorf("invalid Git blob size %q", fields[2])
+	}
+	if mode == "120000" {
+		target, err := io.ReadAll(io.LimitReader(blobs, size))
+		if err != nil {
+			return err
+		}
+		if err := os.Symlink(string(target), path); err != nil {
+			return err
+		}
+	} else {
+		perm := os.FileMode(0o644)
+		if mode == "100755" {
+			perm = 0o755
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+		if err != nil {
+			return err
+		}
+		_, err = io.CopyN(f, blobs, size)
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	if end, err := blobs.ReadByte(); err != nil || end != '\n' {
+		return fmt.Errorf("missing Git blob terminator")
+	}
+	return nil
 }
 
 func keptRef(n int) string {
@@ -313,7 +429,8 @@ func (w *workspace) restore(ctx context.Context, dir string, n int) (applied boo
 	}
 	head, parent, _ := strings.Cut(refs, "\n")
 	// Preserve the final newline and any whitespace that belongs to the patch.
-	patch, err = w.gitOutput(ctx, dir, nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", parent, ref)
+	rawPatch, err := w.gitOutput(ctx, dir, "", nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", parent, ref)
+	patch = string(rawPatch)
 	if err != nil || patch == "" {
 		return false, "", err
 	}
@@ -340,7 +457,7 @@ func (w *workspace) drop(ctx context.Context, n int) error {
 // amend folds every uncommitted change in dir into its HEAD commit, keeping
 // the message, and returns the resulting HEAD.
 func (w *workspace) amend(ctx context.Context, dir string) (string, error) {
-	if err := w.stage(ctx, dir); err != nil {
+	if err := w.stage(ctx, dir, ""); err != nil {
 		return "", err
 	}
 	if _, err := w.git(ctx, dir, nil, "diff", "--cached", "--quiet"); err != nil {

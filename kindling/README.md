@@ -10,9 +10,10 @@ its own local store:
   what unblocks an issue and write a design that blocks one.
 - Every model call is one bounded attempt with an explicit `harness/model/effort`
   profile, a brief and a result checked against a JSON Schema.
-- Agents hold no authority. An attempt runs under bubblewrap with its worktree,
-  its harness's sign-in and `/nix/store`. Planner and designer attempts can
-  also read configured reference checkouts. Kindling itself commits, pushes,
+- Agents hold no authority. An attempt runs under bubblewrap and sees only its
+  worktree, its harness's sign-in, explicitly mounted runtime files and the Nix
+  store paths its shell and harness depend on. Planner and designer attempts
+  can also read configured reference checkouts. Kindling itself commits, pushes,
   opens pull requests and posts findings.
 - An attempt's environment comes from the commit's own development shell
   (`nix print-dev-env`), never from the host.
@@ -28,7 +29,7 @@ packages.
 From a checkout of this repository:
 
 ```
-nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling
+nix profile install path:.#kindling
 cp kindling/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
 kindling run -config kindling/kindling.toml
 ```
@@ -57,9 +58,22 @@ reads the configuration from `$KINDLING_CONFIG`, by default
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
 
-`run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and coreutils on `PATH`,
-and each configured harness installed from Nix and signed in. It logs what it does to
-stdout, and every issue it observes too with `kindling run -v`. While it runs:
+`run` needs `gh` signed in as the maintainer, `git`, `nix`, `bwrap` and
+coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
+probes the store at startup and uses its local builder for shell realisation.
+The Kindling package supplies the harness executables. In an existing
+configuration, replace each `[harnesses.<name>].bin` with a `version` string
+matching the installed package, and keep `auth` pointed at the harness's
+sign-in. The example configuration carries the package's version pins.
+Kindling probes every used executable in an offline sandbox at startup and
+reports a missing harness, failed probe or version mismatch before taking jobs.
+
+When upgrading an installation that develops this repository, add
+`cache_variable = "SETER_CACHE"` under `[environment]`. The Go wrapper uses
+that path to keep modules fetched by preparation available to offline checks.
+
+Kindling logs to stdout. Use `kindling run -v` to also log each issue it
+observes. These commands query a running process.
 
 ```
 kindling status -config kindling/kindling.toml      # running jobs, started issues and dependency stalls
@@ -96,14 +110,66 @@ applies if a cancelled job cannot unwind within the shutdown grace period or
 its local write leaves the running record in place. If the store is lost,
 follow the backup and restore procedure below.
 
+### Execution environment
+
+Kindling evaluates `devShells.<system>.default` from a snapshot of the Git tree.
+On a clean checkout it uses the checked-out commit. After restoring kept
+work and on reload, it stages the worktree into a temporary index seeded
+from `HEAD` and snapshots the resulting tree. The snapshot includes tracked
+edits, deletions and new unignored files.
+Git-ignored outputs, repository metadata and the checkout's index are outside
+the snapshot. The flake needs a regular, complete `flake.lock`. Kindling
+evaluates it in pure mode with registry lookup, lock updates and flake-supplied
+Nix configuration disabled. It reads the shell's exported variables without
+running its `shellHook`.
+
+Each sandbox mounts the realised shell's Nix closure read-only. Agent launches
+also mount their verified harness's closure and run the executable by its
+packaged absolute path. Investigator launches also mount the verified closures
+of the other configured harnesses and list their absolute paths in the brief.
+Kindling passes the target shell's `PATH` to the launcher. A harness package
+can supply its own runtime helpers. Both sandbox types receive the package's
+pinned CA bundle. The target shell supplies its own language settings.
+Checks have no network.
+
+The target can expose the writable `/cache` through
+`[environment].cache_variable`. Kindling gives each issue and shell output
+its own cache, so a new output starts with an empty cache. The example
+configuration exposes it as `SETER_CACHE`, which this repository's Go wrapper
+uses to set cache defaults and a default for `GOFLAGS`. The target's
+`commands.prepare` and `commands.refresh` fetch dependencies with network
+access. If refresh or a fix changes the Git tree, Kindling loads and prepares
+the resulting tree before running the offline check. A failed refresh stops
+the check and the next repair turn can use the shell that ran the refresh.
+
+When a work item's shell fails to load, Kindling reports the evaluation error
+and can start a repair or read-only role in the default branch's shell.
+Checks require the work item's shell to load. If the default branch's shell
+also fails, repair that declaration or restore the machine's Nix installation
+before retrying.
+
+Each launch writes an `*.environment.json` file beside its report. The record
+names the worktree commit, the source tree used to realise the shell, the Nix
+output path and the digest of the machine record in
+`<state_dir>/machines/`. Agent launch records also include the verified
+harness path and version. The local attempt ledger retains each turn's record,
+so a resumed turn can be traced to its own shell after a reload.
+
+Kindling keeps Nix profile roots under `<state_dir>/shells/` while it runs.
+After jobs finish on shutdown it removes the roots, and startup clears roots
+left by an interrupted process. If the directory or a root is lost, Kindling
+can realise the same shell again. Nix handles store garbage collection. Stop
+Kindling before removing an issue's disposable cache to repeat preparation
+with an empty cache.
+
 ### Back up, restore, and move the store
 
-Stop Kindling before backing up `<state_dir>/kindling.db` and
-`<state_dir>/kindling.db-wal` if it exists. To restore a backup, stop Kindling,
-set aside the existing database and its sidecars, and copy the backed-up
-files into the state directory. Run Kindling with the same repository
-configuration. A restored backup loses every record written since the
-backup, including attempt counts, spend, and authorship records.
+Stop Kindling before backing up `<state_dir>/kindling.db`, its
+`kindling.db-wal` file if present, and the `machines/` directory if present.
+To restore a backup, stop Kindling, set aside the existing database and its
+sidecars, and copy the backup into the state directory. Run Kindling with the
+same repository configuration. A restored backup loses every record written
+since the backup, including attempt counts, spend, and authorship records.
 
 To move Kindling to another machine, stop it on the old machine and copy
 the same files into the configured state directory on the new one before
@@ -625,10 +691,11 @@ of it kindling does not yet implement is tracked in the sub-issues of #171.
 These are the points of [runner.md](../docs/design/runner.md) that kindling does
 not close:
 
-- Authoring attempts have the network and can read their model sign-in, so it
-  can leave the machine. That sign-in acts on the model account and can be
-  revoked by signing in again. For Codex the whole `CODEX_HOME` is mounted,
-  including its global `AGENTS.md`.
+- Authoring attempts have the whole network, because a filtering proxy is out of
+  scope, and can read their model sign-in, so it can leave the machine. That
+  sign-in acts on the model account and can be revoked by signing in again. For
+  Codex the whole `CODEX_HOME` is mounted, including its global `AGENTS.md`.
+  Checks run with no network.
 - Web content can steer an author's output. Offline checks and review by roles
   without web tools bound the effects of a steered code change. Design changes
   go through the checks and can merge without review.

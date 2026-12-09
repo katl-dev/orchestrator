@@ -120,6 +120,15 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	f.s.config().Roles = map[string]config.RoleSpec{
 		config.RoleInvestigator: {Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}},
 	}
+	corrected := spikeFollowups()[:1]
+	corrected[0].Blocks = []int{10, 11}
+	result := spikeResult(corrected)
+	h := &scriptedReviewer{
+		results: []string{result, result},
+		scripts: []string{"", "printf '## Follow-ups\n\nMeasure cache eviction. Blocks #10 and #11.\n' > " + report},
+	}
+	f.fakeDelivery(h)
+
 	head := f.repo.commit(branchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
@@ -135,15 +144,6 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		Path: report, Line: 3, Severity: severityBlocking, Ground: groundDoneWhen,
 		Body: "Follow-up 1 must also block #11.",
 	}}})
-	corrected := spikeFollowups()[:1]
-	corrected[0].Blocks = []int{10, 11}
-	result := spikeResult(corrected)
-	h := &scriptedReviewer{
-		results: []string{result, result},
-		scripts: []string{"", "printf '## Follow-ups\n\nMeasure cache eviction. Blocks #10 and #11.\n' > " + report},
-	}
-	f.fakeDelivery(h)
-
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {
@@ -178,22 +178,27 @@ type mountHarness struct {
 	*scriptedReviewer
 	name  string
 	mount agent.Mount
+	store string
 }
 
 func (h mountHarness) Name() string { return h.name }
 
 func (h mountHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	if h.scriptedReviewer == nil {
-		return agent.Launch{Needs: agent.Needs{Mounts: []agent.Mount{h.mount}}}, nil
+		return agent.Launch{
+			Executable: h.store + "/bin/harness",
+			Needs:      agent.Needs{Mounts: []agent.Mount{h.mount}, Closure: []string{h.store}},
+		}, nil
 	}
 	launch, err := h.scriptedReviewer.Prepare(spec)
 	launch.Needs.Mounts = []agent.Mount{h.mount}
 	return launch, err
 }
 
-// Reject mounting only the active harness, mounting the other sign-in
-// writable, or giving ordinary authors access to investigation credentials.
+// Reject dropping the secondary runtime, mounting its sign-in writable,
+// or exposing its runtime or sign-in to ordinary authors.
 func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
+	const secondary = "/nix/store/fixture-investigator-secondary"
 	f := newFiling(t)
 	f.s.config().Models, _ = independenceConfig()
 	f.s.config().Roles = map[string]config.RoleSpec{
@@ -207,14 +212,19 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 		scriptedReviewer: &scriptedReviewer{
 			results: []string{spikeResult(nil), replanDelivery},
 			scripts: []string{
-				`test "$KINDLING_TEST_MOUNTS" = "--bind:/sign-in/two --ro-bind:/scratch/a.token --ro-bind:/scratch/b.token --ro-bind:/sign-in/one"`,
-				`test "$KINDLING_TEST_MOUNTS" = "--bind:/sign-in/two"`,
+				`[[ "$KINDLING_TEST_MOUNTS" == "--bind:/sign-in/two --ro-bind:/scratch/a.token --ro-bind:/scratch/b.token --ro-bind:/sign-in/one" &&
+				   "$KINDLING_TEST_STORE_BINDS" == *" --ro-bind:` + secondary + ` "* ]]`,
+				`[[ "$KINDLING_TEST_MOUNTS" == "--bind:/sign-in/two" &&
+				   "$KINDLING_TEST_STORE_BINDS" != *":` + secondary + ` "* ]]`,
 			},
 		},
 	}
 	f.fakeDelivery(active)
 	f.s.config().Slots = 1
-	f.s.harnesses["one"] = mountHarness{name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true}}
+	f.s.harnesses["one"] = mountHarness{
+		name: "one", mount: agent.Mount{Host: root + "/one", Sandbox: "/sign-in/one", Write: true},
+		store: secondary,
+	}
 
 	ctx := context.Background()
 	f.repo.fetch()
@@ -222,9 +232,16 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	brief, _, err := f.s.investigateBrief(ctx, observed{issue: f.state().Issue}, nil, "two/c/low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, secondary+"/bin/harness") {
+		t.Fatal("investigator brief omits the secondary executable")
+	}
 	if err := f.s.withSlot(ctx, 7, func() error {
 		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
-			env, _, err := f.s.loadEnv(ctx, 7, work)
+			env, _, err := f.s.loadEnv(ctx, 7, work, false)
 			if err != nil {
 				return err
 			}

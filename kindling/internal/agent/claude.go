@@ -3,9 +3,14 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
+	"strings"
 )
+
+const trackerTokenVar = "KINDLING_TRACKER_TOKEN"
 
 // Claude drives Claude Code in print mode with a JSON event stream.
 //
@@ -20,6 +25,16 @@ type Claude struct {
 }
 
 func (c *Claude) Name() string { return "claude" }
+
+func (c *Claude) versionCommand() []string { return []string{c.Bin, "--version"} }
+
+func (c *Claude) parseVersion(output string) string {
+	version, ok := strings.CutSuffix(strings.TrimSpace(output), " (Claude Code)")
+	if ok && len(strings.Fields(version)) == 1 {
+		return version
+	}
+	return ""
+}
 
 func (c *Claude) Capabilities() Capabilities {
 	return Capabilities{Efforts: []string{"low", "medium", "high", "xhigh", "max"}, Resume: true}
@@ -50,22 +65,28 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 		"--exclude-dynamic-system-prompt-sections",
 		"--append-system-prompt", s.Instructions,
 	}
+	var trackerEnv []string
 	if s.MCP != nil {
+		const configName = "tracker.mcp.json"
 		cfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{s.MCP.Name: map[string]any{
 			"type": "http", "url": s.MCP.URL,
-			"headers": map[string]string{"Authorization": "Bearer " + s.MCP.Token},
+			"headers": map[string]string{"Authorization": "Bearer ${" + trackerTokenVar + "}"},
 		}}})
 		if err != nil {
 			return Launch{}, err
 		}
-		argv = append(argv, "--mcp-config", string(cfg))
+		if err := os.WriteFile(filepath.Join(s.LaunchHostDir, configName), cfg, 0o600); err != nil {
+			return Launch{}, err
+		}
+		argv = append(argv, "--mcp-config", path.Join(LaunchDir, configName))
+		trackerEnv = []string{trackerTokenVar + "=" + s.MCP.Token}
 	}
 	if s.Resume != "" {
 		argv = append(argv, "--resume", s.Resume)
 	}
 	return Launch{
 		Argv: argv,
-		Env: []string{
+		Env: append([]string{
 			"CLAUDE_CONFIG_DIR=" + configDir,
 			"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
 			"DISABLE_AUTOUPDATER=1",
@@ -75,7 +96,7 @@ func (c *Claude) Prepare(s Spec) (Launch, error) {
 			// pays off only for a fix resumed after CI, which most changes
 			// never need.
 			"CLAUDE_CODE_PROMPT_CACHE_TTL=5m",
-		},
+		}, trackerEnv...),
 		Stdin: []byte(s.Brief),
 		Needs: Needs{
 			Mounts: []Mount{

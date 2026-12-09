@@ -32,6 +32,7 @@ type issueStore struct {
 	legacy    string
 	dbMu      sync.RWMutex // keeps shutdown from closing the database during an operation
 	db        *sql.DB
+	machineMu sync.Mutex
 	locks     sync.Map // issue number to mutex
 	published sync.Map // published GitHub comment IDs, including displays owned by another issue
 }

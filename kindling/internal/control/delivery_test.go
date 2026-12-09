@@ -72,7 +72,10 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Limits.Reloads = 2
-	base := f.approvedPR(write(t, "prior.txt"))
+	base := f.approvedPR(func(dir string) {
+		write(t, "prior.txt")(dir)
+		write(t, "flake.lock")(dir)
+	})
 	n := environmentNeed()
 	h := &scriptedReviewer{
 		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
@@ -116,7 +119,10 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	base := f.approvedPR(write(t, "prior.txt"))
+	base := f.approvedPR(func(dir string) {
+		write(t, "prior.txt")(dir)
+		write(t, "flake.lock")(dir)
+	})
 	n := Need{
 		Kind: needHandover, Summary: "Partial implementation", What: "Wrote the first part",
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
@@ -124,11 +130,13 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	h := &scriptedReviewer{
 		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
 		scripts: []string{
-			"printf unfinished > partial.txt",
-			fmt.Sprintf("test \"$(cat partial.txt)\" = unfinished && test \"$(git rev-parse HEAD)\" = %s && test -z \"$(git ls-files -- partial.txt)\"", base),
+			"printf unfinished > partial.txt && touch updated-shell",
+			fmt.Sprintf(`[[ "$SHELL_SETTING" == new && "$(cat partial.txt)" == unfinished &&
+			    "$(git rev-parse HEAD)" == %s && -z "$(git ls-files -- partial.txt)" ]]`, base),
 		},
 	}
 	f.fakeDelivery(h)
+	f.s.config().Commands.Prepare = []string{"bash", "-ec", `if test -f updated-shell; then test "$SHELL_SETTING" = new; fi`}
 
 	ctx := context.Background()
 	const ref = "refs/kindling/kept/issue-7"

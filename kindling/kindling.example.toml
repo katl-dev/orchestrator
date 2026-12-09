@@ -86,17 +86,21 @@ queue = false
 paths = []
 label = "risk"
 
-# Each harness a profile names: its binary on PATH, which must resolve into
-# /nix/store, and its sign-in. For claude that is the credentials file; the
+# Expose the issue and shell's writable /cache to the target tools.
+[environment]
+cache_variable = "SETER_CACHE"
+
+# Pin each used harness to the version packaged with Kindling. For claude,
+# auth is the credentials file. For codex it is CODEX_HOME, which attempts
+# mount whole because Codex keeps sessions beside the sign-in. For claude,
 # kindling gives attempts their own configuration directory, so the user's hooks,
-# plugins and MCP servers never reach them. For codex it is CODEX_HOME, which
-# attempts mount whole because Codex keeps sessions beside the sign-in.
+# plugins and MCP servers never reach them.
 [harnesses.claude]
-bin = "claude"
+version = "2.1.332"
 auth = "~/.claude/.credentials.json"
 
 [harnesses.codex]
-bin = "codex"
+version = "0.172.0"
 auth = "~/.codex"
 
 # Prices are dollars per million tokens. Claude prices are the list prices on

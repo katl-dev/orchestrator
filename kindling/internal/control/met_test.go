@@ -51,6 +51,8 @@ func TestMetClosesWithEvidence(t *testing.T) {
 				h.scripts = []string{"printf 'local change\\n' > a.txt"}
 			}
 			f.fakeDelivery(h)
+			// fakeDelivery commits a lock file, moving the default branch.
+			tip := f.repo.run(f.repo.origin, "rev-parse", "main")
 			o, err := f.s.observe(ctx, 7)
 			if err != nil {
 				t.Fatal(err)
@@ -67,8 +69,8 @@ func TestMetClosesWithEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				work := filepath.Join(f.s.ws.issueDir(7), "src")
-				if got := f.repo.run(work, "rev-parse", "HEAD"); got != head {
-					t.Errorf("worktree HEAD = %q, want original %q", got, head)
+				if got := f.repo.run(work, "rev-parse", "HEAD"); got != tip {
+					t.Errorf("worktree HEAD = %q, want original %q", got, tip)
 				}
 				if got := f.repo.run(f.repo.origin, "for-each-ref", "refs/heads/"+branchName(7)); got != "" {
 					t.Errorf("implementer pushed a branch: %s", got)

@@ -234,9 +234,20 @@ func TestMCPServerFollowsSpec(t *testing.T) {
 			if (i >= 0) != set {
 				t.Errorf("claude set=%v resume=%q: %q", set, resume, claude.Argv)
 			} else if set {
-				want := `{"mcpServers":{"tracker":{"headers":{"Authorization":"Bearer secret"},"type":"http","url":"http://127.0.0.1:9/mcp"}}}`
-				if claude.Argv[i+1] != want {
-					t.Errorf("claude mcp config = %s", claude.Argv[i+1])
+				// The tracker token must reach Claude without appearing in argv.
+				want := `{"mcpServers":{"tracker":{"headers":{"Authorization":"Bearer ${KINDLING_TRACKER_TOKEN}"},"type":"http","url":"http://127.0.0.1:9/mcp"}}}`
+				config := claude.Argv[i+1]
+				file, ok := strings.CutPrefix(config, LaunchDir+"/")
+				if !ok {
+					t.Fatalf("claude MCP configuration path = %q, want a file in %s", config, LaunchDir)
+				}
+				data, err := os.ReadFile(filepath.Join(s.LaunchHostDir, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != want || !slices.Contains(claude.Env, "KINDLING_TRACKER_TOKEN=secret") ||
+					strings.Contains(strings.Join(claude.Argv, " "), "secret") {
+					t.Errorf("claude tracker configuration did not pass the token through the environment")
 				}
 			}
 

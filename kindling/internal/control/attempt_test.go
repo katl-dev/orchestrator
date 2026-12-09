@@ -46,9 +46,13 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 	checkout := t.TempDir()
 	f.s.config().References = map[string]string{"katl": checkout}
 	f.s.config().Commands.Check = []string{"bash", "-ec", absent}
+	f.repo.fetch()
 	ctx := context.Background()
-	work := t.TempDir()
-	env, report, err := f.s.loadEnv(ctx, 7, work)
+	work, err := f.s.ws.checkout(ctx, 7, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, report, err := f.s.loadEnv(ctx, 7, work, false)
 	if err != nil || report != "" {
 		t.Fatalf("load test shell: %s, %v", report, err)
 	}
@@ -63,7 +67,7 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 			}
 		})
 	}
-	if ok, report, err := f.s.checkWork(ctx, 7, env, work, nil); !ok || err != nil {
+	if ok, report, err := f.s.checkWork(ctx, 7, &env, work, nil); !ok || err != nil {
 		t.Fatalf("check failed mount assertion: %s, %v", report, err)
 	}
 }
@@ -87,8 +91,14 @@ func (f *fixture) readAttemptDocument(n int) issueDocument {
 
 func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck bool) string {
 	f.t.Helper()
-	work := f.t.TempDir()
-	env, report, err := f.s.loadEnv(ctx, n, work)
+	if err := f.s.ws.sync(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	work, err := f.s.ws.checkout(ctx, n, "origin/"+f.s.defaultBranch)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	env, report, err := f.s.loadEnv(ctx, n, work, false)
 	if err != nil || report != "" {
 		f.t.Fatalf("load test shell: %s, %v", report, err)
 	}
@@ -243,6 +253,9 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		if len(live.Running) != 1 || len(live.Ledger.Attempts) != i {
 			t.Fatalf("stop %d: live checkpoint %+v", i+1, live)
 		}
+		if len(live.Running[0].Turns) != i+1 {
+			t.Errorf("stop %d: live checkpoint has %d launches, want %d", i+1, len(live.Running[0].Turns), i+1)
+		}
 		if i == 1 && live.Running[0].Cost != 5 {
 			t.Fatalf("second round lost the completed round's spend: %+v", live.Running[0])
 		}
@@ -261,6 +274,9 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 			a.Cost != float64(want) || len(a.Usage) != 1 || a.Usage[0].Tokens.Input != want {
 			t.Fatalf("stop %d = %+v, want stopped with %d tokens and dollars", i+1, a, want)
 		}
+		if len(a.Turns) != i+1 {
+			t.Errorf("stop %d recorded %d launches, want %d", i+1, len(a.Turns), i+1)
+		}
 		if len(f.state().Writes) != writes {
 			t.Fatal("hard stop made a GitHub write")
 		}
@@ -278,6 +294,7 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.s = New(old.config(), old.gh, old.harnesses, old.log)
+			f.s.CA = old.CA
 			f.s.tracker = old.tracker
 			f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch = old.ws, old.self, old.authors, old.defaultBranch
 			f.reopenStore()

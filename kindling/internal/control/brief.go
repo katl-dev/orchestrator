@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -206,7 +207,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 
 	b.WriteString("\n## Sandbox\n\n")
 	p, _ := s.config().Profile(profile)
-	mounts, err := s.investigatorMounts(p.Harness)
+	access, err := s.investigatorAccess(p.Harness)
 	if err != nil {
 		return "", nil, err
 	}
@@ -215,7 +216,10 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 	} else {
 		b.WriteString("No scratch repository is set up.\n")
 	}
-	for _, mount := range mounts {
+	for _, name := range slices.Sorted(maps.Keys(access.executables)) {
+		fmt.Fprintf(&b, "- Headless executable for %s: `%s`\n", name, access.executables[name])
+	}
+	for _, mount := range access.mounts {
 		fmt.Fprintf(&b, "- Read-only: `%s`\n", mount.Sandbox)
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())

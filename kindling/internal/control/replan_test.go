@@ -113,6 +113,7 @@ func (f *fixture) restartReplan() {
 		f.t.Fatal(err)
 	}
 	f.s = New(old.config(), old.gh, old.harnesses, old.log)
+	f.s.CA = old.CA
 	f.s.ws, f.s.self, f.s.authors, f.s.defaultBranch, f.s.tracker =
 		old.ws, old.self, old.authors, old.defaultBranch, old.tracker
 	f.reopenStore()
