@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // LeaseConfig sets the heartbeat threshold and lease grace by priority.
@@ -32,6 +33,7 @@ type Job struct {
 	Build  bool
 	P0     bool
 	Order  int64
+	Rounds int
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
@@ -64,15 +66,26 @@ type SyncAnswer struct {
 
 // LeaseGrant carries the stored attempt identity and its dispatch data.
 type LeaseGrant struct {
-	ID         string
-	Generation int64
-	WorkItem   string
-	Role       string
-	Profile    string
-	Brief      string
-	Slots      map[string]int
-	TimeLeft   time.Duration
-	StartHead  string
+	ID           string
+	Generation   int64
+	WorkItem     string
+	Role         string
+	Profile      string
+	Brief        string
+	Slots        map[string]int
+	TimeLeft     time.Duration
+	StartHead    string
+	Prepare      []string
+	Refresh      []string
+	Fix          [][]string
+	Context      []string
+	Focused      []string
+	Check        []string
+	Timeout      time.Duration
+	Flakes       string
+	Environment  target.Environment
+	ConfigCommit string
+	Rounds       int
 }
 
 // Renewal reports the remaining grace on a lease.
@@ -106,6 +119,10 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 func (l *Leases) Want(job Job) error {
 	if err := validateGrant(job.Grant); err != nil {
 		return err
+	}
+	job.Rounds = cmp.Or(job.Rounds, 3)
+	if job.Rounds < 0 || job.Rounds > math.MaxInt32 {
+		return fmt.Errorf("invalid round limit %d", job.Rounds)
 	}
 	job.Labels = slices.Clone(job.Labels)
 	if job.Profile != "" {
@@ -224,6 +241,10 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 }
 
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
+	cfg, commit, configured := l.store.Target()
+	if !configured {
+		return nil
+	}
 	free := maps.Clone(report.FreeSlots)
 	labels := make(map[string]bool, len(report.Labels))
 	for _, label := range report.Labels {
@@ -261,6 +282,10 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		lease := LeaseGrant{
 			WorkItem: job.WorkItem, Role: job.Role, Profile: job.Profile,
 			Brief: job.Brief, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
+			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Fix: cfg.Commands.Fix,
+			Context: cfg.Commands.Context, Focused: cfg.Commands.Focused, Check: cfg.Commands.Check,
+			Timeout: cfg.Commands.Timeout.Duration, Flakes: cfg.Check.Flakes, Environment: cfg.Environment,
+			ConfigCommit: commit, Rounds: job.Rounds,
 		}
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation

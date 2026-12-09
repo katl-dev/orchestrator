@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/target"
 	_ "modernc.org/sqlite"
 )
 
@@ -111,8 +112,10 @@ type Store struct {
 	db       *sql.DB
 	identity Identity
 
-	mu          sync.Mutex
-	subscribers map[*subscriber]struct{}
+	mu           sync.Mutex
+	subscribers  map[*subscriber]struct{}
+	target       target.Config
+	targetCommit string
 }
 
 type subscriber struct {
@@ -149,6 +152,31 @@ func Open(ctx context.Context, path, repository string) (*Store, error) {
 
 // Identity returns the store identity observed when the store was opened.
 func (s *Store) Identity() Identity { return s.identity }
+
+// RecordTarget replaces the cached configuration after validating a resync input.
+func (s *Store) RecordTarget(data []byte, commit string) error {
+	if commit == "" {
+		return errors.New("target configuration commit is required")
+	}
+	cfg, err := target.Parse(data)
+	if err != nil {
+		return fmt.Errorf("parse target configuration at %q: %w", commit, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.target, s.targetCommit = cfg, commit
+	return nil
+}
+
+// Target returns a snapshot of the last valid configuration and its commit.
+func (s *Store) Target() (target.Config, string, bool) {
+	s.mu.Lock()
+	cfg, commit := s.target, s.targetCommit
+	s.mu.Unlock()
+	// RecordTarget replaces the snapshot wholesale, so it is safe to clone
+	// the captured configuration after releasing the mutex.
+	return cfg.Clone(), commit, commit != ""
+}
 
 // Init creates a store, optionally setting a held store aside first.
 func Init(ctx context.Context, path, repository string, replace bool) (InitResult, error) {

@@ -16,9 +16,44 @@ import (
 func testLeases(t *testing.T) (*Leases, *time.Duration) {
 	t.Helper()
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now()
 	var offset time.Duration
 	return NewLeases(store, LeaseConfig{Now: func() time.Time { return start.Add(offset) }}), &offset
+}
+
+func TestLeaseRequiresValidTarget(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	leases := NewLeases(store, LeaseConfig{})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, Rounds: 5})
+	if reply := syncRunner(t, leases, "a", SyncReport{}); len(reply.Granted) != 0 {
+		t.Fatalf("granted work without a target: %+v", reply.Granted)
+	}
+	valid := []byte("[commands]\ncheck = [\"check-a\"]\nfix = [[\"fix-a\"]]\ntimeout = \"1m\"\n")
+	if err := store.RecordTarget(valid, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	invalid := []byte("[commands]\ncheck = [\"check-b\"]\ntimeout = \"invalid\"\n")
+	if err := store.RecordTarget(invalid, "c2"); err == nil {
+		t.Fatal("recorded invalid target")
+	}
+	if err := store.RecordTarget(valid, ""); err == nil {
+		t.Fatal("recorded target without a commit")
+	}
+	cfg, commit, ok := store.Target()
+	if !ok || commit != "c1" {
+		t.Fatalf("Target commit = %q, configured = %v, want c1", commit, ok)
+	}
+	cfg.Commands.Check[0] = "modified"
+	cfg.Commands.Fix[0][0] = "modified"
+	grant := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	if grant.ConfigCommit != "c1" || !slices.Equal(grant.Check, []string{"check-a"}) ||
+		len(grant.Fix) != 1 || !slices.Equal(grant.Fix[0], []string{"fix-a"}) ||
+		grant.Timeout != time.Minute || grant.Rounds != 5 {
+		t.Fatalf("grant = %+v, want operations from c1 with a round limit of 5", grant)
+	}
 }
 
 func syncRunner(t *testing.T, leases *Leases, name string, report SyncReport) SyncAnswer {

@@ -145,6 +145,9 @@ func testSyncStore(t *testing.T) *controlplane.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+		t.Fatal(err)
+	}
 	return store
 }
 
@@ -207,6 +210,59 @@ func syncWithLeases(t *testing.T, leases *controlplane.Leases) func(*apiv1.SyncR
 			t.Fatal(err)
 		}
 		return reply
+	}
+}
+
+func TestSyncCarriesTargetConfiguration(t *testing.T) {
+	store := testSyncStore(t)
+	data := []byte(`
+[environment]
+shell = "delivery"
+systems = ["x86_64-linux", "aarch64-linux"]
+cache_variable = "REPO_CACHE"
+paths = ["/dev/kvm"]
+[commands]
+prepare = ["prepare", "argument with spaces"]
+refresh = ["refresh"]
+fix = [["format", "."], ["generate"]]
+context = ["context"]
+focused = ["focused"]
+check = ["check"]
+timeout = "1m500ms"
+[check]
+flakes = "dev/flakes.txt"
+`)
+	if err := store.RecordTarget(data, "config-head"); err != nil {
+		t.Fatal(err)
+	}
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "author", StartHead: "work-head"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := syncWithLeases(t, leases)(&apiv1.SyncRequest{}).GetGranted()
+	if len(got) != 1 {
+		t.Fatalf("granted %d leases, want 1", len(got))
+	}
+	want := &apiv1.Lease{
+		AttemptId: got[0].GetAttemptId(), Generation: 1, WorkItem: "1", Role: "author",
+		TimeLeftMillis: (30 * time.Minute).Milliseconds(), StartHead: "work-head",
+		Prepare:              &apiv1.Command{Args: []string{"prepare", "argument with spaces"}},
+		Refresh:              &apiv1.Command{Args: []string{"refresh"}},
+		Fix:                  []*apiv1.Command{{Args: []string{"format", "."}}, {Args: []string{"generate"}}},
+		Context:              &apiv1.Command{Args: []string{"context"}},
+		Focused:              &apiv1.Command{Args: []string{"focused"}},
+		Check:                &apiv1.Command{Args: []string{"check"}},
+		CommandTimeoutMillis: 60500, Flakes: "dev/flakes.txt",
+		Environment: &apiv1.Environment{
+			Shell: "delivery", Systems: []string{"x86_64-linux", "aarch64-linux"},
+			CacheVariable: "REPO_CACHE", Paths: []string{"/dev/kvm"},
+		},
+		ConfigCommit: "config-head", RoundLimit: 3,
+	}
+	if !proto.Equal(got[0], want) {
+		t.Fatalf("lease = %v, want %v", got[0], want)
 	}
 }
 
@@ -310,6 +366,10 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	lease := res.GetGranted()[0]
 	if lease.GetStartHead() != "start-head" {
 		t.Fatalf("grant start head = %q, want start-head", lease.GetStartHead())
+	}
+	if lease.GetPrepare() != nil || lease.GetRefresh() != nil || len(lease.GetFix()) != 0 ||
+		lease.GetContext() != nil || lease.GetFocused() != nil {
+		t.Fatalf("omitted operations should have no command on the lease: %v", lease)
 	}
 
 	for _, tc := range []struct {
