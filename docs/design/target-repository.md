@@ -192,6 +192,8 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 `[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold, and its keys are defined with that controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) and slices 3 and 4 of the move. The queue is the orchestrator's own, so there is no command to enqueue or report queue state. The checks a merge requires are read from the default branch's rules on GitHub and are not repeated here, so they have one owner.
 
+When the target branch uses GitHub's native merge queue, set its merge method to squash and the repository's `squash_merge_commit_title` and `squash_merge_commit_message` to `PR_TITLE` and `PR_BODY`. These are the inputs the Merge controller validates before enqueueing. A direct squash supplies the validated message itself. [What a result may cause](delivery.md#what-a-result-may-cause).
+
 ### Release
 
 The release tooling stays the target's, and the release design adds its operations to this file under the same rules when it specifies them.
