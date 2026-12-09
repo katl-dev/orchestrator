@@ -120,6 +120,15 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 	f.s.config().Roles = map[string]config.RoleSpec{
 		config.RoleInvestigator: {Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}},
 	}
+	corrected := spikeFollowups()[:1]
+	corrected[0].Blocks = []int{10, 11}
+	result := spikeResult(corrected)
+	h := &scriptedReviewer{
+		results: []string{result, result},
+		scripts: []string{"", "printf '## Follow-ups\n\nMeasure cache eviction. Blocks #10 and #11.\n' > " + report},
+	}
+	f.fakeDelivery(h)
+
 	head := f.repo.commit(branchName(7), map[string]string{report: "## Follow-ups\n\nMeasure cache eviction. Blocks #10.\n"}, "Record the experiment")
 	f.edit(func(st *ghState) {
 		st.PR = openPR(head, true)
@@ -135,15 +144,6 @@ func TestSpikeDeliveryRepairsBlocksOnReviewedReport(t *testing.T) {
 		Path: report, Line: 3, Severity: severityBlocking, Ground: groundDoneWhen,
 		Body: "Follow-up 1 must also block #11.",
 	}}})
-	corrected := spikeFollowups()[:1]
-	corrected[0].Blocks = []int{10, 11}
-	result := spikeResult(corrected)
-	h := &scriptedReviewer{
-		results: []string{result, result},
-		scripts: []string{"", "printf '## Follow-ups\n\nMeasure cache eviction. Blocks #10 and #11.\n' > " + report},
-	}
-	f.fakeDelivery(h)
-
 	ctx := context.Background()
 	o, err := f.s.observe(ctx, 7)
 	if err != nil {
@@ -224,7 +224,7 @@ func TestInvestigatorMountsAreRoleScoped(t *testing.T) {
 	}
 	if err := f.s.withSlot(ctx, 7, func() error {
 		for _, role := range []string{config.RoleInvestigator, config.RoleImplementer} {
-			env, _, err := f.s.loadEnv(ctx, 7, work)
+			env, _, err := f.s.loadEnv(ctx, 7, work, false)
 			if err != nil {
 				return err
 			}

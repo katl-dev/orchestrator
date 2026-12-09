@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // Codex drives `codex exec` with a JSON event stream.
@@ -22,6 +23,16 @@ type Codex struct {
 }
 
 func (c *Codex) Name() string { return "codex" }
+
+func (c *Codex) versionCommand() []string { return []string{c.Bin, "--version"} }
+
+func (c *Codex) parseVersion(output string) string {
+	fields := strings.Fields(output)
+	if len(fields) == 2 && fields[0] == "codex-cli" {
+		return fields[1]
+	}
+	return ""
+}
 
 func (c *Codex) Capabilities() Capabilities {
 	return Capabilities{Efforts: []string{"low", "medium", "high", "xhigh", "max"}, Resume: true}
@@ -52,6 +63,7 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 		"-m", s.ModelID,
 		"-c", "model_reasoning_effort="+s.Profile.Effort,
 		"-c", `web_search="`+search+`"`,
+		"-c", "check_for_update_on_startup=false",
 		// The resumed run must restate the schema: Codex enforces it per run.
 		"--output-schema", path.Join(LaunchDir, schemaName),
 		// The sandbox is the boundary. Codex's own sandbox would need to nest
@@ -64,12 +76,11 @@ func (c *Codex) Prepare(s Spec) (Launch, error) {
 	if s.MCP != nil {
 		// The token travels in the environment so that it is not in the
 		// process list.
-		const tokenVar = "KINDLING_TRACKER_TOKEN"
 		prefix := "mcp_servers." + s.MCP.Name
 		argv = slices.Insert(argv, len(argv)-1,
 			"-c", prefix+`.url="`+s.MCP.URL+`"`,
-			"-c", prefix+`.bearer_token_env_var="`+tokenVar+`"`)
-		env = append(env, tokenVar+"="+s.MCP.Token)
+			"-c", prefix+`.bearer_token_env_var="`+trackerTokenVar+`"`)
+		env = append(env, trackerTokenVar+"="+s.MCP.Token)
 	}
 	return Launch{
 		Argv:  argv,

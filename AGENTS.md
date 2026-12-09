@@ -26,7 +26,7 @@ The orchestrator builds three commands, each a thin `main` under `cmd/<name>/`: 
 
 Build the maintainer's CLI with `nix develop path:. -c go build -o ~/.local/bin/seter ./cmd/seter`. The `seter issue decide` command decides a draft against an issue snapshot with the target's `[intake]` configuration and prints the outcome as JSON. `scripts/check` builds the CLI and runs the command on a fixture.
 
-Build kindling with `nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling`; `scripts/check` covers its tests. Kindling is not a throwaway and is not frozen: what it has was enough to start on the orchestrator, and it is improved as running it shows what is missing. Each such lesson is filed as an issue that names the design it bears on, which is how it reaches the orchestrator (see Documentation). Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
+Install Kindling from the flake's `kindling` package, which supplies its pinned runtime. [Kindling's README](kindling/README.md#running-it) gives the installation steps. `scripts/check` covers its tests. Kindling is not a throwaway and is not frozen: what it has was enough to start on the orchestrator, and it is improved as running it shows what is missing. Each such lesson is filed as an issue that names the design it bears on, which is how it reaches the orchestrator (see Documentation). Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
 
 ## Product boundaries
 

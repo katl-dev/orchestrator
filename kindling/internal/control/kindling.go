@@ -41,6 +41,8 @@ type Kindling struct {
 	ws              *workspace
 	harnesses       map[string]agent.Harness
 	log             *slog.Logger
+	CA              string   // pinned certificate bundle from the installation
+	shells          sync.Map // Git tree to *shellRealization
 
 	self          string   // the gh user kindling acts as
 	authors       []string // whose text may reach a model
@@ -363,7 +365,8 @@ func (s *Kindling) Run(ctx context.Context) error {
 	}
 	defer func() { _ = lock.Close() }() // releases the flock
 	defer func() { _ = s.store.close() }()
-	if err := os.MkdirAll(filepath.Join(s.config().StateDir, "cache"), 0o755); err != nil {
+	// With the state lock held, all roots from previous daemon runs are stale.
+	if err := os.RemoveAll(s.profilesDir()); err != nil {
 		return err
 	}
 
@@ -438,10 +441,14 @@ func (s *Kindling) finish(ctx context.Context) error {
 		case <-done:
 		case <-time.After(hardStopGrace):
 			s.log.Error("kindling stopping; a job ignored the hard stop")
+			return nil // Next startup owns cleanup when a job might still use a root.
 		}
 	}
 	s.log.Info("kindling stopped")
-	return nil
+	if s.config().StateDir == "" {
+		return nil
+	}
+	return os.RemoveAll(s.profilesDir())
 }
 
 func (s *Kindling) resyncLoop(ctx context.Context) {

@@ -72,7 +72,10 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Limits.Reloads = 2
-	base := f.approvedPR(write(t, "prior.txt"))
+	base := f.approvedPR(func(dir string) {
+		write(t, "prior.txt")(dir)
+		write(t, "flake.lock")(dir)
+	})
 	n := environmentNeed()
 	h := &scriptedReviewer{
 		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
@@ -116,7 +119,10 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 	f := newFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	base := f.approvedPR(write(t, "prior.txt"))
+	base := f.approvedPR(func(dir string) {
+		write(t, "prior.txt")(dir)
+		write(t, "flake.lock")(dir)
+	})
 	n := Need{
 		Kind: needHandover, Summary: "Partial implementation", What: "Wrote the first part",
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",

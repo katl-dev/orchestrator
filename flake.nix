@@ -1,5 +1,5 @@
 {
-  description = "seter development shell and control plane image";
+  description = "seter development shell, control plane image and Kindling";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -21,20 +21,40 @@
       packages = forSystems (
         pkgs:
         let
-          controlPlane = pkgs.buildGoModule {
+          goModule =
+            attrs:
+            pkgs.buildGoModule (
+              {
+                version = "0";
+                src = pkgs.lib.cleanSource ./.;
+                vendorHash = "sha256-V1OE8LgYebmT0RqqZ9hze0pP0ZKOlkLfrHIONiy3DBA=";
+                env = {
+                  CGO_ENABLED = 0;
+                  GOFLAGS = "-buildvcs=false";
+                };
+                doCheck = false;
+              }
+              // attrs
+            );
+          controlPlane = goModule {
             pname = "seter-control-plane";
-            version = "0";
-            src = pkgs.lib.cleanSource ./.;
             subPackages = [ "cmd/seter-control-plane" ];
-            vendorHash = "sha256-V1OE8LgYebmT0RqqZ9hze0pP0ZKOlkLfrHIONiy3DBA=";
-            env = {
-              CGO_ENABLED = 0;
-              GOFLAGS = "-buildvcs=false";
+          };
+          kindlingRuntime = import ./kindling/internal/agent/runtime.nix {
+            pkgs = import nixpkgs {
+              inherit (pkgs.stdenv.hostPlatform) system;
+              config.allowUnfreePredicate = pkg: pkgs.lib.getName pkg == "claude-code";
             };
-            doCheck = false;
           };
         in
         {
+          kindling = goModule {
+            pname = "kindling";
+            subPackages = [ "kindling" ];
+            ldflags = [
+              "-X github.com/katl-dev/orchestrator/kindling/internal/agent.runtimeManifest=${kindlingRuntime}"
+            ];
+          };
           seter-control-plane-image =
             pkgs.runCommand "seter-control-plane-image" { nativeBuildInputs = imageTools pkgs; }
               ''
@@ -44,28 +64,52 @@
         }
       );
 
-      devShells = forSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages =
-            imageTools pkgs
-            ++ (with pkgs; [
-              git
-              go
-              gofumpt
-              golangci-lint
-              grpcurl
-              gzip
-              jq
-              lychee
-              nixfmt
-              protobuf
-              protoc-gen-go
-              protoc-gen-go-grpc
-              skopeo
-              (wrapHelm kubernetes-helm { plugins = [ kubernetes-helmPlugins.helm-unittest ]; })
-              sqlite
-            ]);
-        };
-      });
+      devShells = forSystems (
+        pkgs:
+        let
+          goWithCache = pkgs.writeShellScriptBin "go" ''
+            if [ -n "''${SETER_CACHE:-}" ]; then
+              # Git metadata for the linked worktree is outside the sandbox.
+              export GOCACHE="''${GOCACHE-$SETER_CACHE/go-build}"
+              export GOMODCACHE="''${GOMODCACHE-$SETER_CACHE/gomod}"
+              export GOFLAGS="''${GOFLAGS--buildvcs=false}"
+            fi
+            exec ${pkgs.go}/bin/go "$@"
+          '';
+          go = pkgs.symlinkJoin {
+            name = "go-with-seter-cache";
+            paths = [ pkgs.go ];
+            postBuild = ''
+              rm "$out/bin/go"
+              ln -s ${goWithCache}/bin/go "$out/bin/go"
+            '';
+          };
+        in
+        {
+          default = pkgs.mkShell {
+            GOTOOLCHAIN = "local";
+            GOTELEMETRY = "off";
+            packages =
+              imageTools pkgs
+              ++ [ go ]
+              ++ (with pkgs; [
+                git
+                gofumpt
+                golangci-lint
+                grpcurl
+                gzip
+                jq
+                lychee
+                nixfmt
+                protobuf
+                protoc-gen-go
+                protoc-gen-go-grpc
+                skopeo
+                (wrapHelm kubernetes-helm { plugins = [ kubernetes-helmPlugins.helm-unittest ]; })
+                sqlite
+              ]);
+          };
+        }
+      );
     };
 }

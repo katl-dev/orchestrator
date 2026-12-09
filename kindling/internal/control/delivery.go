@@ -382,11 +382,13 @@ type agentRun struct {
 	usage        []modelUsage  // priced deltas for this run
 	cost         float64       // of this run alone
 	other        []string      // models used besides the profile's
+	turns        []executionEvidence
 }
 
 // addRun accumulates the runs billed to one ledger line. Its baseline follows
 // the latest session, while its usage and cost include every run on the line.
 func (a *Attempt) addRun(run agentRun) {
+	a.Turns = append(a.Turns, run.turns...)
 	a.Session, a.SessionUsage = run.session, run.sessionUsage
 	if a.Session == "" {
 		a.Session = run.resume
@@ -485,7 +487,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if err := os.MkdirAll(launches, 0o755); err != nil {
 		return agentRun{}, err
 	}
-	launch, err := os.MkdirTemp(launches, role+"-"+time.Now().UTC().Format("20060102T150405.000")+"-")
+	launch, err := os.MkdirTemp(launches, role+"-"+timeKey(time.Now())+"-")
 	if err != nil {
 		return agentRun{}, err
 	}
@@ -525,7 +527,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	if err != nil {
 		return agentRun{}, err
 	}
-	box := s.box(env, work, writable, l.Needs.Network)
+	box, cache, err := s.box(n, env, work, writable, l.Needs.Network)
+	if err != nil {
+		return agentRun{}, err
+	}
+	box.Harness = l.Needs.Closure
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	if role == config.RoleInvestigator {
@@ -549,6 +555,22 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
 
+	evidencePath := filepath.Join(reports, id+".environment.json")
+	evidenceCtx, stopEvidence := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	evidence, err := s.recordExecution(evidenceCtx, env, work, cache, evidencePath, l.Executable, l.Version)
+	stopEvidence()
+	if err != nil {
+		return agentRun{}, err
+	}
+
+	streamPath := filepath.Join(reports, id+".jsonl")
+	stream, err := os.Create(streamPath)
+	if err != nil {
+		return agentRun{}, err
+	}
+	defer func() { _ = stream.Close() }()
+	// An interrupt can only cancel the harness child. The evidence commands
+	// have finished before the slot can be taken from this launch.
 	child, interrupt := context.WithCancelCause(ctx)
 	defer interrupt(nil)
 	if err := s.beginTurn(ctx, n, interrupt); err != nil {
@@ -560,18 +582,16 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	runCtx, cancel := context.WithTimeout(child, timeout)
 	defer cancel()
-	cmd, err := box.Command(runCtx, l.Argv)
+	cmd, args, err := box.Command(runCtx, l.Argv)
 	if err != nil {
 		s.endTurn(n)
+		if errors.Is(context.Cause(child), errSlotInterrupted) {
+			return agentRun{}, errSlotInterrupted
+		}
 		return agentRun{}, err
 	}
-	streamPath := filepath.Join(reports, id+".jsonl")
-	stream, err := os.Create(streamPath)
-	if err != nil {
-		s.endTurn(n)
-		return agentRun{}, err
-	}
-	defer func() { _ = stream.Close() }()
+	defer func() { _ = args.Close() }()
+
 	var stderr bytes.Buffer
 	cmd.Stdin = bytes.NewReader(l.Stdin)
 	cmd.Stdout = stream
@@ -599,11 +619,14 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
 
 	run := agentRun{resume: resume}
+	if cmd.Process != nil {
+		run.turns = []executionEvidence{evidence}
+	}
 	reported := map[string]agent.Usage{}
 	var ended, failed bool
 	var message string
 	if _, err := stream.Seek(0, 0); err != nil {
-		return agentRun{}, err
+		return run, err
 	}
 	decodeErr := h.Decode(stream, func(e agent.Event) error {
 		switch e.Kind {
@@ -686,20 +709,20 @@ func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel st
 	return entries, cost, other
 }
 
-// box returns the sandbox shared by every command on a work item: the commit's
-// environment, the worktree and the Go caches.
-func (s *Kindling) box(env sandbox.Env, work string, write, network bool) sandbox.Box {
-	cache := filepath.Join(s.config().StateDir, "cache")
-	return sandbox.Box{
-		Env: env, Work: work, WorkWrite: write, Network: network,
-		Mounts: []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
-		ExtraEnv: []string{
-			"GOCACHE=/cache/go-build", "GOMODCACHE=/cache/gomod",
-			"XDG_CACHE_HOME=/cache/xdg",
-			// The worktree's .git names a host path that the box cannot see.
-			"GOFLAGS=-buildvcs=false",
-		},
+// box mounts the cache belonging to the issue and the realised shell output.
+func (s *Kindling) box(n int, env sandbox.Env, work string, write, network bool) (sandbox.Box, string, error) {
+	cache := filepath.Join(s.config().StateDir, "cache", fmt.Sprintf("issue-%d", n), filepath.Base(env.ID))
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return sandbox.Box{}, "", err
 	}
+	b := sandbox.Box{
+		Env: env, CA: s.CA, Work: work, WorkWrite: write, Network: network,
+		Mounts: []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
+	}
+	if name := s.config().Environment.CacheVariable; name != "" {
+		b.ExtraEnv = []string{name + "=/cache"}
+	}
+	return b, cache, nil
 }
 
 // runCommand runs one of the target repository's commands in its environment
@@ -707,18 +730,28 @@ func (s *Kindling) box(env sandbox.Env, work string, write, network bool) sandbo
 func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
 	defer cancel()
-	cmd, err := s.box(env, work, true, network).Command(ctx, argv)
+	box, cache, err := s.box(n, env, work, true, network)
 	if err != nil {
 		return false, "", err
 	}
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	runErr := cmd.Run()
+	cmd, args, err := box.Command(ctx, argv)
+	if err != nil {
+		return false, "", err
+	}
+	defer func() { _ = args.Close() }()
 	reports := filepath.Join(s.ws.issueDir(n), "reports")
 	if err := os.MkdirAll(reports, 0o755); err != nil {
 		return false, "", err
 	}
-	logPath := filepath.Join(reports, fmt.Sprintf("%s-%s.log", name, time.Now().UTC().Format("20060102T150405")))
+	id := name + "-" + timeKey(time.Now())
+	if _, err := s.recordExecution(ctx, env, work, cache, filepath.Join(reports, id+".environment.json"), "", ""); err != nil {
+		return false, "", err
+	}
+
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Run()
+	logPath := filepath.Join(reports, id+".log")
 	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
 		return false, "", err
 	}
@@ -975,7 +1008,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		// The resolver gets the base's environment: conflict markers can keep
 		// the replayed tree's own declarations from loading.
-		if env, _, err = s.loadEnv(ctx, n, work); err != nil {
+		if env, _, err = s.loadEnv(ctx, n, work, false); err != nil {
 			return err
 		}
 		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
@@ -1071,7 +1104,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	// the fixer repairs it in the base's shell.
 	passed, report := false, unloadable
 	if unloadable == "" {
-		passed, report, err = s.checkWork(ctx, n, env, work, nil)
+		passed, report, err = s.checkWork(ctx, n, &env, work, nil)
 		if err != nil {
 			return record(err)
 		}
@@ -1190,34 +1223,12 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	return rec, drafts, err
 }
 
-// loadEnv loads the development shell of work, and every load of a worktree's
-// shell goes through it. A shell that does not load is a defect of the change
-// in work, not a failure of the job: failing the job would repeat it at every
-// resync, and the roles that can repair the declaration need a shell to start
-// in. The environment is then the default branch's, and the report says why
-// work's own does not load. Only a default branch whose shell does not load
-// fails the job.
-func (s *Kindling) loadEnv(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
-	env, err = sandbox.LoadEnv(ctx, work)
-	if err == nil || ctx.Err() != nil {
-		return env, "", err
-	}
-	report = "The development shell no longer loads:\n\n" + err.Error()
-	base, err := s.ws.checkoutBase(ctx, n, "origin/"+s.defaultBranch)
-	if err != nil {
-		return env, "", err
-	}
-	env, err = sandbox.LoadEnv(ctx, base)
-	if err != nil {
-		return env, "", fmt.Errorf("the default branch's development shell: %w", err)
-	}
-	return env, report, nil
-}
-
 // reloadEnvironment changes the shell for the next author turn without
-// running any of the commands that prepare or check a delivery.
+// running any of the commands that prepare or check a delivery. The turn may
+// have left uncommitted edits, so the shell loads the tree the next commit
+// would contain.
 func (s *Kindling) reloadEnvironment(ctx context.Context, n int, work string, env *sandbox.Env, tools []string) (string, error) {
-	next, report, err := s.loadEnv(ctx, n, work)
+	next, report, err := s.loadEnv(ctx, n, work, true)
 	if err != nil {
 		return "", err
 	}
@@ -1245,7 +1256,7 @@ func (s *Kindling) reloadEnvironment(ctx context.Context, n int, work string, en
 // then not run. No model may have run on a failure the caller returns as the
 // job's: the issue then retries at the next resync.
 func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox.Env, report string, err error) {
-	env, report, err = s.loadEnv(ctx, n, work)
+	env, report, err = s.loadEnv(ctx, n, work, false)
 	if err != nil || report != "" || len(s.config().Commands.Prepare) == 0 {
 		return env, report, err
 	}
@@ -1256,33 +1267,52 @@ func (s *Kindling) prepare(ctx context.Context, n int, work string) (env sandbox
 	return env, "", err
 }
 
-// refresh loads the worktree's development shell and fetches what it declares.
-// A non-empty report says why the worktree's own declarations do not work,
-// which is for the agent to fix.
-func (s *Kindling) refresh(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
-	env, report, err := s.loadEnv(ctx, n, work)
-	if err != nil || report != "" || len(s.config().Commands.Refresh) == 0 {
-		return env, report, err
+// refresh selects and prepares the tree the next command will see. When a
+// refresh changes the tree, repeat for the changed source before checking.
+// Retain each usable shell as soon as it loads so a repair can use its tools
+// even when dependency preparation fails.
+func (s *Kindling) refresh(ctx context.Context, n int, env *sandbox.Env, work string, force bool) (string, error) {
+	reload, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	defer cancel()
+	name, argv := "refresh", s.config().Commands.Refresh
+	if len(argv) == 0 {
+		name, argv = "prepare", s.config().Commands.Prepare
 	}
-	_, report, err = s.runCommand(ctx, n, "refresh", s.config().Commands.Refresh, env, work, true)
-	return env, report, err
+	for {
+		next, report, err := s.loadEnv(reload, n, work, true)
+		if err != nil || report != "" {
+			if ctx.Err() == nil && errors.Is(reload.Err(), context.DeadlineExceeded) {
+				return "Preparing the worktree's development shell exceeded the runtime limit.", nil
+			}
+			return report, err
+		}
+		changed := env.Tree != next.Tree
+		*env = next
+		if len(argv) == 0 || (!force && !changed) {
+			return "", nil
+		}
+		_, report, err = s.runCommand(reload, n, name, argv, next, work, true)
+		if err != nil || report != "" {
+			return report, err
+		}
+		force = false
+	}
 }
 
 // checkReloaded loads the shell work declares now, which a fixer may have
 // repaired or broken, and checks work in it. env is left at the last shell that
 // loaded.
 func (s *Kindling) checkReloaded(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
-	next, report, err := s.loadEnv(ctx, n, work)
+	report, err := s.refresh(ctx, n, env, work, true)
 	if err != nil || report != "" {
 		return false, report, err
 	}
-	*env = next
-	return s.checkWork(ctx, n, next, work, conflicted)
+	return s.checkWork(ctx, n, env, work, conflicted)
 }
 
 // checkWork fails on any conflict marker left in conflicted, then runs the fix
 // commands and the check on work.
-func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work string, conflicted []string) (bool, string, error) {
+func (s *Kindling) checkWork(ctx context.Context, n int, env *sandbox.Env, work string, conflicted []string) (bool, string, error) {
 	markers, err := conflictMarkers(work, conflicted)
 	if err != nil {
 		return false, "", err
@@ -1291,7 +1321,7 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 		return false, "Conflict markers remain at:\n\n" + strings.Join(markers, "\n"), nil
 	}
 	for _, fix := range s.config().Commands.Fix {
-		ok, report, err := s.runCommand(ctx, n, "fix", fix, env, work, false)
+		ok, report, err := s.runCommand(ctx, n, "fix", fix, *env, work, false)
 		if err != nil {
 			return false, "", err
 		}
@@ -1299,7 +1329,10 @@ func (s *Kindling) checkWork(ctx context.Context, n int, env sandbox.Env, work s
 			s.log.Info("fix command failed; the check reports it", "issue", n, "command", strings.Join(fix, " "), "report", lastLines(report, 3))
 		}
 	}
-	return s.runCommand(ctx, n, "check", s.config().Commands.Check, env, work, false)
+	if report, err := s.refresh(ctx, n, env, work, false); err != nil || report != "" {
+		return false, report, err
+	}
+	return s.runCommand(ctx, n, "check", s.config().Commands.Check, *env, work, false)
 }
 
 // delivery is one author attempt on a prepared worktree.
@@ -1373,7 +1406,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}()
-	env, unloadable, err := s.loadEnv(ctx, n, d.work)
+	env, unloadable, err := s.loadEnv(ctx, n, d.work, len(d.conflicted) != 0)
 	if err != nil {
 		return err
 	}
@@ -1428,11 +1461,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		check: func() (bool, string, error) {
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
-			next, report, err := s.refresh(ctx, n, d.work)
+			report, err := s.refresh(ctx, n, &env, d.work, true)
 			if err != nil || report != "" {
 				return false, report, err
 			}
-			env = next
 			// A change outside the role's paths is a judgment error, so it goes
 			// back to the author like any other failed round.
 			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
@@ -1458,7 +1490,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 					}
 				}
 			}
-			passed, report, err := s.checkWork(ctx, n, env, d.work, d.conflicted)
+			passed, report, err := s.checkWork(ctx, n, &env, d.work, d.conflicted)
 			if passed || err != nil || !o.design() {
 				return passed, report, err
 			}
@@ -1472,7 +1504,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 					return false, report, err
 				}
-				return s.checkWork(ctx, n, env, d.work, d.conflicted)
+				return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
 			})
 			// The embedded fixer has finished even if the designer is interrupted later.
 			if err == nil || ctx.Err() == nil {
@@ -1952,7 +1984,7 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 		return
 	}
 	// A head whose shell does not load is judged in the base's: the diff shows why.
-	env, _, err = s.loadEnv(ctx, n, work)
+	env, _, err = s.loadEnv(ctx, n, work, false)
 	return
 }
 

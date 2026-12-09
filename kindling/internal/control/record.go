@@ -194,27 +194,28 @@ type Need struct {
 
 // Attempt is one ledger line.
 type Attempt struct {
-	Answer     string       `json:"answer,omitempty"`
-	Followups  []Followup   `json:"followups,omitempty"`
-	Dependants []int        `json:"dependants,omitempty"`
-	Report     string       `json:"report,omitempty"`
-	Filed      []int        `json:"filed,omitempty"`
-	Resumed    bool         `json:"resumed,omitempty"`
-	Need       *Need        `json:"need,omitempty"`
-	Role       string       `json:"role"`
-	Profile    string       `json:"profile"`
-	Session    string       `json:"session,omitempty"`
-	Outcome    string       `json:"outcome"`
-	Detail     string       `json:"detail,omitempty"` // need summary, failure or deferral reason
-	Met        *MetEvidence `json:"met,omitempty"`
-	Rounds     int          `json:"rounds,omitempty"`
-	Plan       bool         `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
-	Head       string       `json:"head,omitempty"` // commit pushed or reviewed
-	From       string       `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
-	EnvID      string       `json:"env,omitempty"`
-	Cost       float64      `json:"cost"`
-	Started    time.Time    `json:"started"`
-	Usage      []modelUsage `json:"usage,omitempty"` // tokens and rates for this attempt
+	Answer     string              `json:"answer,omitempty"`
+	Followups  []Followup          `json:"followups,omitempty"`
+	Dependants []int               `json:"dependants,omitempty"`
+	Report     string              `json:"report,omitempty"`
+	Filed      []int               `json:"filed,omitempty"`
+	Resumed    bool                `json:"resumed,omitempty"`
+	Need       *Need               `json:"need,omitempty"`
+	Role       string              `json:"role"`
+	Profile    string              `json:"profile"`
+	Session    string              `json:"session,omitempty"`
+	Outcome    string              `json:"outcome"`
+	Detail     string              `json:"detail,omitempty"` // need summary, failure or deferral reason
+	Met        *MetEvidence        `json:"met,omitempty"`
+	Rounds     int                 `json:"rounds,omitempty"`
+	Plan       bool                `json:"plan,omitempty"` // reviewer: reviewed a plan, not a head, in an earlier ledger
+	Head       string              `json:"head,omitempty"` // commit pushed or reviewed
+	From       string              `json:"from,omitempty"` // rebased or mechanical: the head it rewrote
+	EnvID      string              `json:"env,omitempty"`
+	Turns      []executionEvidence `json:"turns,omitempty"` // one entry per launch of the attempt
+	Cost       float64             `json:"cost"`
+	Started    time.Time           `json:"started"`
+	Usage      []modelUsage        `json:"usage,omitempty"` // tokens and rates for this attempt
 	// SessionUsage is the session's cumulative usage per model when the
 	// attempt ended: the baseline for pricing a later resume of it.
 	SessionUsage  []agent.Usage     `json:"session_usage,omitempty"`

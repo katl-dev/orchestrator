@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -385,29 +386,77 @@ func (f *fixture) fakeDelivery(h agent.Harness) {
 	f.s.tracker = new(tracker.Server)
 	f.s.config().Limits.AttemptTimeout.Duration = time.Minute
 	f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
+	f.repo.commit("main", map[string]string{"flake.lock": "{\"version\":7}\n"}, "fixture lock")
 
 	bin := f.t.TempDir()
+	f.s.CA = filepath.Join(bin, "fixture-ca")
+	if err := os.WriteFile(f.s.CA, []byte("fixture trust roots\n"), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
 	path := os.Getenv("PATH")
 	quotedPath, err := json.Marshal(path)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	nix := fmt.Sprintf("#!/bin/sh\nif [ -e \"${3#path:}/broken-shell\" ]; then echo 'error: Cannot build the shell' >&2; exit 1; fi\ncat <<'EOF'\n{\"variables\":{\"PATH\":{\"type\":\"exported\",\"value\":%s}}}\nEOF\n", quotedPath)
-	bwrap := `#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --bind|--ro-bind)
-      case "$3" in
-        /work) work=$2; export KINDLING_TEST_WORK_MOUNT=$1;;
-        /references/*) export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }$1:$2:$3";;
-        /scratch/*|/sign-in/*) export KINDLING_TEST_MOUNTS="${KINDLING_TEST_MOUNTS:+$KINDLING_TEST_MOUNTS }$1:$3";;
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	env, err := exec.LookPath("env")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	bashRoot := filepath.Dir(filepath.Dir(bash))
+	envRoot := filepath.Dir(filepath.Dir(env))
+	nix := fmt.Sprintf(`#!%s
+case "$1" in
+  config) printf 'fixture-linux\n' ;;
+  --version) printf 'nix fixture\n' ;;
+  hash) printf 'sha256-fixture\n' ;;
+  path-info) printf '%%s\n' %q %q ;;
+  print-dev-env)
+    shift
+    while (( $# )); do
+      case "$1" in
+        --profile) profile=$2; shift ;;
+        --expr)
+          [[ "$2" == 'builtins.getFlake "path:'* ]] || exit 1
+          source=${2#*path:}; source=${source%%\?*}; shift ;;
       esac
-      shift 3;;
-    --) shift; cd "$work" && exec "$@"; exit 1;;
-    *) shift;;
+      shift
+    done
+    if [[ ! -f "$source/flake.lock" || -e "$source/.git" ]]; then
+      echo 'error: expected a source snapshot' >&2
+      exit 1
+    fi
+    if [[ -e "$source/broken-shell" ]]; then
+      echo 'error: Cannot build the shell' >&2
+      exit 1
+    fi
+    ln -s %q "$profile-1-link" && ln -s profile-1-link "$profile" || exit 1
+    setting=old
+    if [[ -e "$source/updated-shell" ]]; then setting=new; fi
+    printf '{"variables":{"PATH":{"type":"exported","value":%s},"SHELL_SETTING":{"type":"exported","value":"%%s"}}}\n' "$setting"
+    ;;
+  *) exit 1 ;;
+esac
+`, bash, bashRoot, envRoot, bashRoot, quotedPath)
+	bwrap := "#!" + bash + "\n" + `
+[[ "$1:$2:$3" == '--args:3:--' ]] || exit 1
+shift 3
+mapfile -d '' -t options <&3
+exec 3<&-
+for ((i = 0; i < ${#options[@]}; i++)); do
+  case "${options[i]}" in
+    --bind|--ro-bind)
+      if [[ "${options[i+2]}" == /work ]]; then work=${options[i+1]}; export KINDLING_TEST_WORK_MOUNT=${options[i]}; fi
+      if [[ "${options[i+2]}" == /references/* ]]; then export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }${options[i]}:${options[i+1]}:${options[i+2]}"; fi
+      if [[ "${options[i+2]}" == /scratch/* || "${options[i+2]}" == /sign-in/* ]]; then export KINDLING_TEST_MOUNTS="${KINDLING_TEST_MOUNTS:+$KINDLING_TEST_MOUNTS }${options[i]}:${options[i+2]}"; fi
+      ((i += 2)) ;;
+    --setenv) export "${options[i+1]}=${options[i+2]}"; ((i += 2)) ;;
   esac
 done
-exit 1
+cd "$work" && exec "$@"
 `
 	for name, script := range map[string]string{"nix": nix, "bwrap": bwrap} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {

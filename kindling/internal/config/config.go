@@ -22,16 +22,17 @@ type Config struct {
 	PollInterval Duration `toml:"poll_interval"`
 	Slots        int      `toml:"slots"`
 
-	Issues    Issues              `toml:"issues"`
-	Limits    Limits              `toml:"limits"`
-	Commands  Commands            `toml:"commands"`
-	Self      Self                `toml:"self"`
-	Scratch   Scratch             `toml:"scratch"`
-	Merge     Merge               `toml:"merge"`
-	Risk      Risk                `toml:"risk"`
-	Harnesses map[string]Harness  `toml:"harnesses"` // keyed by harness name
-	Models    map[string]Model    `toml:"models"`    // keyed by "harness/alias"
-	Roles     map[string]RoleSpec `toml:"roles"`
+	Issues      Issues              `toml:"issues"`
+	Limits      Limits              `toml:"limits"`
+	Commands    Commands            `toml:"commands"`
+	Environment Environment         `toml:"environment"`
+	Self        Self                `toml:"self"`
+	Scratch     Scratch             `toml:"scratch"`
+	Merge       Merge               `toml:"merge"`
+	Risk        Risk                `toml:"risk"`
+	Harnesses   map[string]Harness  `toml:"harnesses"` // keyed by harness name
+	Models      map[string]Model    `toml:"models"`    // keyed by "harness/alias"
+	Roles       map[string]RoleSpec `toml:"roles"`
 
 	// References maps names to read-only checkouts of other repositories.
 	// Planner and designer attempts see them at /references/<name>.
@@ -149,11 +150,15 @@ type Commands struct {
 	Fix [][]string `toml:"fix"`
 }
 
-// Harness says where one harness is installed and signed in. What auth names
+type Environment struct {
+	CacheVariable string `toml:"cache_variable"`
+}
+
+// Harness pins the installed version and gives the sign-in location. What auth names
 // is the adapter's business.
 type Harness struct {
-	Bin  string `toml:"bin"`
-	Auth string `toml:"auth"`
+	Version string `toml:"version"`
+	Auth    string `toml:"auth"`
 }
 
 type Model struct {
@@ -222,6 +227,9 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		c.Self.Paths = append(c.Self.Paths, selfPath)
 	}
 	for name, h := range c.Harnesses {
+		if meta.IsDefined("harnesses", name, "bin") {
+			return nil, fmt.Errorf("[harnesses.%s] replace bin with version and install the Kindling Nix package", name)
+		}
 		h.Auth = expandHome(h.Auth)
 		c.Harnesses[name] = h
 	}
@@ -378,8 +386,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			if !ok {
 				return fmt.Errorf("role %s: profile %s: unknown harness %q", name, s, p.Harness)
 			}
-			if h := c.Harnesses[p.Harness]; h.Bin == "" || h.Auth == "" {
-				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs bin and auth", name, s, p.Harness)
+			if h := c.Harnesses[p.Harness]; h.Version == "" || h.Auth == "" {
+				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs version and auth", name, s, p.Harness)
 			}
 			m, ok := c.Models[p.ModelAlias()]
 			if !ok {

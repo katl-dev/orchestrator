@@ -33,6 +33,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/control"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
+	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
 )
 
 func main() {
@@ -80,7 +82,18 @@ func run(configPath string, verbose bool) error {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
-	harnesses, err := harnesses(cfg)
+	ctx, kill := context.WithCancel(context.Background())
+	defer kill()
+	startup, cancel := context.WithTimeout(ctx, cfg.Limits.AttemptTimeout.Duration)
+	defer cancel()
+	runtime, err := agent.ReadRuntime()
+	if err != nil {
+		return err
+	}
+	if err := proc.RequireNixSandbox(startup, runtime.ProbeShell); err != nil {
+		return err
+	}
+	harnesses, err := harnesses(startup, cfg, runtime)
 	if err != nil {
 		return err
 	}
@@ -89,8 +102,7 @@ func run(configPath string, verbose bool) error {
 		return err
 	}
 	k := control.New(cfg, gh, harnesses, log)
-	ctx, kill := context.WithCancel(context.Background())
-	defer kill()
+	k.CA = runtime.CA
 
 	// The first signal drains and the second cancels the jobs' context.
 	sigs := make(chan os.Signal, 2)
@@ -106,11 +118,41 @@ func run(configPath string, verbose bool) error {
 }
 
 // harnesses builds an adapter for each harness a role uses.
-func harnesses(cfg *config.Config) (map[string]agent.Harness, error) {
+func harnesses(ctx context.Context, cfg *config.Config, runtime agent.Runtime) (map[string]agent.Harness, error) {
+	closure, err := proc.Closure(ctx, runtime.Tools...)
+	if err != nil {
+		return nil, err
+	}
+	work, err := os.MkdirTemp("", "kindling-probe-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	var path []string
+	for _, tool := range runtime.Tools {
+		path = append(path, filepath.Join(tool, "bin"))
+	}
+	env := sandbox.Env{Vars: map[string]string{"PATH": strings.Join(path, ":")}, Closure: closure}
+	probe := func(ctx context.Context, argv, harnessClosure []string) (string, error) {
+		box := sandbox.Box{Env: env, CA: runtime.CA, Work: work, Harness: harnessClosure}
+		cmd, args, err := box.Command(ctx, argv)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = args.Close() }()
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return string(output), nil
+	}
+
 	hs := map[string]agent.Harness{}
 	for _, name := range cfg.UsedHarnesses() {
 		h := cfg.Harnesses[name]
-		a, err := agent.New(name, h.Bin, h.Auth, filepath.Join(cfg.StateDir, "harness", name))
+		a, err := agent.New(ctx, name, runtime.Harnesses[name], h.Version, h.Auth, filepath.Join(cfg.StateDir, "harness", name), probe)
 		if err != nil {
 			return nil, err
 		}
