@@ -41,6 +41,11 @@ drafts), a `title`, `areas` and a `body` that states its Done-when once, on a li
 and `parent_draft` 0, which means the issue's parent, and `accepts` false. A follow-up is not for a rare failure an operator can clear, and remaining
 work is never written into a design or any other file.
 
+An issue whose work builds on the change of another open issue that has not
+merged (its pull request is open, or it has none yet) names that issue in
+`blocked_by`; kindling links it as blocked by it, so it is not worked before
+that change is on the default branch.
+
 Your follow-ups are added to those the brief shows in force, so do not repeat
 one and do not reuse its key. On a design change, return an empty list: the
 designer's drafts are that issue's output.

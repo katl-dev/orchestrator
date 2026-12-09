@@ -132,6 +132,66 @@ func briefHas(t *testing.T, brief string, present, absent []string) {
 	}
 }
 
+func TestPlannerReportsUnmergedDependencyToTriage(t *testing.T) {
+	const question = "Blocked by #30: needs the typed Need from its change."
+	f, h := replanFixture(t, []string{
+		marshal(t, plannerResult{Status: outcomeStopped, Need: Need{Kind: needPrerequisite, Summary: "Needs the typed Need", What: question, Why: "The change is not merged.", Issue: 30}, Risk: []riskMark{}}),
+		marshal(t, Triage{Action: triageExisting, Issue: 30, Reason: "The plan needs the typed Need.", Defect: defectNone}),
+	})
+	f.add(github.Issue{Number: 30, Title: "Add the typed Need"})
+
+	f.replanStep(actPlan)
+	f.replanStep(actTriage)
+	if len(h.specs) != 2 {
+		t.Fatalf("got %d model calls, want a planner and a triager", len(h.specs))
+	}
+	briefHas(t, h.specs[1].Brief, []string{question}, nil)
+	f.replanStep(actUnblock)
+
+	if got := f.state().Edges[7]; !slices.Equal(got, []int{30}) {
+		t.Errorf("source blockers = %v, want [30]", got)
+	}
+	if next := f.next(); next.kind != actWait || next.reason != "blocked by #30" {
+		t.Errorf("next = %s (%s), want to wait on #30", next.kind, next.reason)
+	}
+}
+
+func TestTriageFilesTaskWithDependency(t *testing.T) {
+	for _, state := range []string{"open", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			f, _ := replanFixture(t, []string{marshal(t, Triage{
+				Action: triageTask, Title: "Adapt the lease parser", Defect: defectNone,
+				Reason:    "The source needs a lease parser that accepts typed needs.",
+				Body:      formBody("Use the typed Need when parsing leases.", "the parser accepts leases with typed needs."),
+				BlockedBy: []int{30},
+			})})
+			f.add(github.Issue{Number: 30, State: state, Title: "Add the typed Need"})
+			f.record(Attempt{Role: config.RoleImplementer, Outcome: "blocked", Detail: "The lease parser needs a separate change."})
+
+			f.replanStep(actTriage)
+			f.replanStep(actUnblock)
+
+			st, filed := f.state(), f.created()
+			if state == "closed" {
+				if !st.Issue.HasLabel(labelActionNeeded) || len(filed) != 0 {
+					t.Fatalf("closed blocker should put the source on hold without filing work: writes %v", st.Writes)
+				}
+				if statements := f.statements(); len(statements) != 1 || !strings.Contains(statements[0], "#30 is not an open issue") {
+					t.Errorf("missing refusal for the closed blocker: %q", statements)
+				}
+				return
+			}
+			if len(filed) != 1 {
+				t.Fatalf("filed %d issues, want 1: writes %v", len(filed), st.Writes)
+			}
+			part := filed[0].Number
+			if !slices.Equal(st.Edges[part], []int{30}) || !slices.Equal(st.Edges[7], []int{part}) {
+				t.Errorf("dependencies = %v, want #%d blocked by #30 and #7 blocked by #%d", st.Edges, part, part)
+			}
+		})
+	}
+}
+
 // A kept pull request may have a new head or the same head. Neither its old
 // approval nor its old design rejection can decide the new plan's delivery.
 func TestReplanKeepStartsFullReview(t *testing.T) {

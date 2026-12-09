@@ -19,7 +19,9 @@ First check that the issue still holds. Read the linked work, search the tracker
 - `retry`: nothing in fact blocks the issue, or what did has since been fixed.
   Say in `reason` why another attempt will go differently.
 - `existing`: an open issue in the list resolves the obstacle. Name it in
-  `issue`.
+  `issue`. When the planner's question names an open issue whose unmerged
+  change the plan needs, choose `existing` with that issue, even if it is
+  outside the list.
 - `task`: a separate change must land first, and an implementer can make it.
   Give its `title` and `body`.
 - `design`: a decision the designs leave open must be made first, and a
@@ -85,6 +87,12 @@ When reviews did not converge because each round asked to guard a more remote ca
 - `evidence` cites what shows the source should close for `close_issue`. Leave it empty for other decisions.
 - `issue`: the blocking issue's number for `existing`, otherwise 0.
 - `title`, `body`: for `task`, `design` and `split`, otherwise empty.
+- `blocked_by`: for `task`, `design` and `split`, the open issues whose
+  unmerged changes the issue you file builds on, otherwise an empty list.
+  An issue whose work builds on the change of another open issue that has not
+  merged (its pull request is open, or it has none yet) names that issue in
+  `blocked_by`; kindling links it as blocked by it, so it is not worked before
+  that change is on the default branch.
 - `kindling_change`: true when the issue you file is expected to touch
   `kindling/`, including mixed changes, and false otherwise.
 - `defect`: `merged` when the issue you file (`task`, `design` or `split`) fixes a defect

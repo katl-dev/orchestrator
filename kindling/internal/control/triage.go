@@ -212,7 +212,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
-			Kind: kind, Areas: areas, Blocks: []int{n}, Defect: t.Defect, Distinct: t.Action == triageSplit,
+			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: []int{n}, Defect: t.Defect, Distinct: t.Action == triageSplit,
 			KindlingChange: t.KindlingChange,
 		}}, markSplit)
 		var refused refusal

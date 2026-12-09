@@ -100,9 +100,12 @@ requirement costs and what relaxing it would allow.
   of the first. A task's body says what to build
   and what is out of scope.
 - Search the tracker first. Do not draft work that an open issue already
-  covers: a task that needs it names that issue in `blocked_by`. When the work
-  belongs to another epic, name the one issue in that epic that the task
-  needs, never the epic.
+  covers: a task that needs it names that issue in `blocked_by`.
+  An issue whose work builds on the change of another open issue that has not
+  merged (its pull request is open, or it has none yet) names that issue in
+  `blocked_by`; kindling links it as blocked by it, so it is not worked before
+  that change is on the default branch. When the work belongs to another epic,
+  name the one issue in that epic that the task needs, never the epic.
 - Work in another epic that no issue covers and that is not yet designed: draft
   three things. An `epic` whose `parent` is the other epic. A `design` draft
   whose `parent_draft` is that epic, with a title and the requirements the task

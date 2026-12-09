@@ -63,8 +63,12 @@ failure an operator can clear, and it is not a style preference.
   end the body, apart from an optional final line that begins `**Design:**`
   (a heading such as `## Done when` is not recognised, and a second Done-when
   becomes part of the first). `parent`
-  is 0, which means this issue's parent; leave `after`, `blocked_by` and
-  `blocks` empty unless an open issue requires them.
+  is 0, which means this issue's parent; leave `after` and `blocks` empty
+  unless an open issue requires them.
+  An issue whose work builds on the change of another open issue that has not
+  merged (its pull request is open, or it has none yet) names that issue in
+  `blocked_by`; kindling links it as blocked by it, so it is not worked before
+  that change is on the default branch.
 - Return at most `limits.review_followups` of them (3 by default). A result with
   more, or with a draft that cannot be filed, is sent back with the reason named.
 - The brief may show the author's follow-ups in force. Do not return one of them

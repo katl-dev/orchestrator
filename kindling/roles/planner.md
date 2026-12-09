@@ -65,6 +65,14 @@ If the decision belongs to the maintainer, because it changes a design's
 requirement, contradicts the north star or picks between options that the
 issue and designs leave open, stop with a `maintainer` need and state the decision and its options. Use `design` for an open design decision that triage can route, and `prerequisite` when other work must land first.
 
+If the plan would rest on code that is not on the default branch, such as a
+type, function or file that an open pull request or another open issue adds,
+do not plan against it. Return `blocked` with a `question` that begins
+`Blocked by #N:`, where #N is the open issue whose change it needs (not the
+pull request), and say in one sentence what it needs from that change. Name
+each such issue. Kindling routes the result to triage, which links the issue
+so this one waits until that change merges.
+
 ## Proportion
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.

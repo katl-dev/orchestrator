@@ -292,6 +292,7 @@ type Triage struct {
 	// Defect applies to filing decisions. An empty value in an older entry
 	// counts as defectNone.
 	Defect          string `json:"defect"`
+	BlockedBy       []int  `json:"blocked_by,omitempty"` // filing decisions: open issues the filed issue waits on
 	Guidance        string `json:"guidance,omitempty"`
 	ReplacementBody string `json:"replacement_body,omitempty"`
 	PRDisposition   string `json:"pr_disposition,omitempty"`

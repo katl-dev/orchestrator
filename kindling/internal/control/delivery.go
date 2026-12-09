@@ -159,7 +159,7 @@ var (
 	triagerSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "issue", "title", "body", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change"],
+  "required": ["action", "reason", "issue", "title", "body", "blocked_by", "defect", "guidance", "replacement_body", "pr_disposition", "evidence", "kindling_change"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer", "change", "redo", "split", "close_issue"]},
     "reason": {"type": "string"},
@@ -167,6 +167,7 @@ var (
     "issue": {"type": "integer"},
     "title": {"type": "string"},
     "body": {"type": "string"},
+    "blocked_by": {"type": "array", "items": {"type": "integer"}},
     "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
     "guidance": {"type": "string"},
     "replacement_body": {"type": "string"},
