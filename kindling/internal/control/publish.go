@@ -178,6 +178,35 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error 
 	})
 }
 
+// carryReview keeps the full review in the store and points its new display
+// to the original comment. As with recordReview, publication uses the stored
+// marker to recover a comment whose create response was lost.
+func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string) error {
+	marker := keyMarker(kindReview, rand.Text())
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		d.editPR(pr, func(p *pullRequestRecords) {
+			origin, url := source.Head, ""
+			for _, record := range slices.Backward(p.Reviews) {
+				value := record.Value
+				if value.Head != source.Head || value.Risky != source.Risky || !value.PlanStarted.Equal(source.PlanStarted) {
+					continue
+				}
+				if value.Carried != nil {
+					origin, url = value.Carried.Origin, value.Carried.URL
+				} else {
+					origin, url = value.Head, record.Display.URL
+				}
+				break
+			}
+
+			r := source
+			r.Head = head
+			r.Carried = &carriedReview{From: source.Head, Note: note, Origin: origin, URL: url}
+			addRecord(&p.Reviews, r, pr, marker, renderReview(r))
+		})
+	})
+}
+
 func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {
 	marker, err := encodeMarker(kindClosing, Closing{})
 	if err != nil {
