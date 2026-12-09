@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/katl-dev/orchestrator/agent/claude"
 	"github.com/katl-dev/orchestrator/agent/codex"
 )
+
+const weeklyLimit = `{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" }`
 
 const agentConfig = `
 [models]
@@ -30,6 +33,10 @@ const agentConfig = `
 
 [roles.implementer]
 profiles = ["runtime/preferred/high", "runtime/fallback/low"]
+
+[pools.runtime]
+harness = "runtime"
+limits = [` + weeklyLimit + `]
 `
 
 func TestLoadConfig(t *testing.T) {
@@ -103,6 +110,68 @@ func TestLoadConfigRequiresLongCacheWriteRate(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRejectsInvalidPools(t *testing.T) {
+	const window = `window = "weekly",`
+	const scoped = window + ` scope = "Scoped",`
+	const limits = "[" + weeklyLimit + "]"
+	const duplicate = limits + "\n[pools.second]\nharness = \"runtime\"\nlimits = " + limits
+	withScopedLimit := func(fields string) string {
+		return "[" + weeklyLimit + ", " + strings.Replace(weeklyLimit, window, scoped+fields, 1) + "]"
+	}
+	for _, tc := range []struct {
+		name, from, to string
+		want           []string
+	}{
+		{"fallback harness without pool", "runtime/fallback", "reserve/fallback", []string{"implementer", "reserve", "no pool"}},
+		{"duplicate harness", limits, duplicate, []string{"runtime", "second", "both name harness"}},
+		{"scope needs models", limits, withScopedLimit(""), []string{"runtime", "Scoped", "no models"}},
+		{"scope rejects alias", limits, withScopedLimit(` models = ["runtime/preferred"],`), []string{"runtime", "unknown model ID", "runtime/preferred"}},
+		{"scope rejects unknown ID", limits, withScopedLimit(` models = ["missing"],`), []string{"runtime", "unknown model ID", "missing"}},
+		{"pool needs whole-account limit", window, scoped + ` models = ["model.v1"],`, []string{"runtime", "no whole-account limit"}},
+		{"whole-account limit rejects models", window, window + ` models = ["model.v1"],`, []string{"runtime", "whole-account limit lists models"}},
+		{"bad window", window, `window = "monthly",`, []string{"runtime", "window", "monthly"}},
+		{"missing length", `length = "168h", `, "", []string{"runtime", "positive duration"}},
+		{"zero length", "168h", "0h", []string{"runtime", "positive duration"}},
+		{"negative length", "168h", "-5h", []string{"runtime", "positive duration"}},
+		{"bad length", "168h", "one week", []string{"runtime", "positive duration"}},
+		{"bad anchor", "2026-12-03T08:00:00Z", "2026-12-03", []string{"runtime", "invalid anchor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := strings.ReplaceAll(agentConfig, tc.from, tc.to)
+			config, err := loadAgentConfig(t, source)
+			if config != nil || err == nil {
+				t.Fatalf("got config %v and error %v, want startup error", config, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadConfigKeepsExplicitPoolSettings(t *testing.T) {
+	source := strings.NewReplacer(
+		"[pools.runtime]", "[pools.account]\noff = true",
+		`window = "weekly"`, `window = "other", target = 0, paced = false, dollars = 25`,
+	).Replace(agentConfig)
+	config, err := loadAgentConfig(t, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, pool, ok := config.PoolFor("runtime")
+	if !ok || name != "account" || !pool.Off || len(pool.Limits) != 1 {
+		t.Fatalf("PoolFor(runtime) = %q, %+v, %v, want the disabled account pool with one limit", name, pool, ok)
+	}
+	limit := pool.Limits[0]
+	wantAnchor := time.Date(2026, time.December, 3, 8, 0, 0, 0, time.UTC)
+	if limit.Window != "other" || limit.Target != 0 || limit.Paced || limit.Dollars != 25 ||
+		limit.Length != 168*time.Hour || !limit.Anchor.Equal(wantAnchor) {
+		t.Errorf("limit = %+v, want the explicit other window settings from the file", limit)
+	}
+}
+
 func TestLoadConfigIndependence(t *testing.T) {
 	const source = `
 [models]
@@ -119,6 +188,14 @@ func TestLoadConfigIndependence(t *testing.T) {
 
 [roles.ROLE]
 profiles = ["one/a/low", "two/c/low"]
+
+[pools.one]
+harness = "one"
+limits = [{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" }]
+
+[pools.two]
+harness = "two"
+limits = [{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" }]
 `
 	load := func(t *testing.T, source string) error {
 		path := filepath.Join(t.TempDir(), "agent.toml")
@@ -154,6 +231,42 @@ func TestCommittedRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := slices.Sorted(maps.Keys(config.Pools)); !slices.Equal(got, []string{"claude", "codex"}) {
+		t.Fatalf("pool names = %v, want [claude codex]", got)
+	}
+	pool := config.Pools["claude"]
+	if len(pool.Limits) != 3 {
+		t.Fatalf("Claude limits = %v, want weekly, Fable and session limits", pool.Limits)
+	}
+	fableLimit := pool.Limits[1]
+	if fableLimit.Window != "weekly" || fableLimit.Scope != "Fable" || fableLimit.Target != 90 ||
+		!fableLimit.Paced || !slices.Equal(fableLimit.Models, []string{"claude-fable-5-2"}) {
+		t.Errorf("Fable limit = %+v, want a paced weekly limit with target 90 for claude-fable-5-2", fableLimit)
+	}
+	if session := pool.Limits[2]; session.Window != "session" || session.Paced {
+		t.Errorf("session limit = %+v, want an unpaced session limit", session)
+	}
+
+	t.Run("Claude limit tokens", func(t *testing.T) {
+		fable := agent.Usage{ModelID: "claude-fable-5-2", Tokens: agent.Tokens{Input: 3, CacheWriteLong: 5}}
+		opus := agent.Usage{ModelID: "claude-opus-5-5", Tokens: agent.Tokens{Input: 7, Output: 11}}
+		unidentified := agent.Usage{Tokens: agent.Tokens{Input: 13, CacheRead: 17}}
+		both := agent.Tokens{Input: 10, Output: 11, CacheWriteLong: 5}
+		all := agent.Tokens{Input: 23, Output: 11, CacheRead: 17, CacheWriteLong: 5}
+		for _, tc := range []struct {
+			usage []agent.Usage
+			want  []agent.Tokens
+		}{
+			{[]agent.Usage{fable, opus}, []agent.Tokens{both, fable.Tokens, both}},
+			{[]agent.Usage{opus}, []agent.Tokens{opus.Tokens, {}, opus.Tokens}},
+			{[]agent.Usage{fable, opus, unidentified}, []agent.Tokens{all, fable.Tokens, all}},
+		} {
+			if got := pool.LimitTokens(tc.usage); !slices.Equal(got, tc.want) {
+				t.Errorf("LimitTokens(%+v) = %+v, want %+v", tc.usage, got, tc.want)
+			}
+		}
+	})
+
 	want := map[string]string{
 		"planner":                    "claude/opus/medium claude/opus/high codex/sol/high",
 		"implementer":                "claude/sonnet/medium claude/opus/medium codex/sol/medium",
@@ -222,5 +335,6 @@ func loadAgentConfig(t *testing.T, source string) (*agent.Config, error) {
 	}
 	return agent.LoadConfig(path, map[string]agent.Capabilities{
 		"runtime": {Efforts: []string{"low", "high"}},
+		"reserve": {Efforts: []string{"low"}},
 	})
 }
