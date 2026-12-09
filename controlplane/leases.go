@@ -55,10 +55,11 @@ type AttemptReport struct {
 
 // SyncAnswer gives the runner its lease decisions and committed acknowledgements.
 type SyncAnswer struct {
-	Granted      []LeaseGrant
-	Renewed      []Renewal
-	Stop         []string
-	Acknowledged []string
+	Granted        []LeaseGrant
+	Renewed        []Renewal
+	Stop           []string
+	Acknowledged   []string
+	UsageSequences map[string]int64
 }
 
 // LeaseGrant carries the stored attempt identity and its dispatch data.
@@ -71,6 +72,7 @@ type LeaseGrant struct {
 	Brief      string
 	Slots      map[string]int
 	TimeLeft   time.Duration
+	StartHead  string
 }
 
 // Renewal reports the remaining grace on a lease.
@@ -155,7 +157,7 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 		return SyncAnswer{}, err
 	}
 
-	var answer SyncAnswer
+	answer := SyncAnswer{UsageSequences: make(map[string]int64)}
 	for _, attempt := range report.Attempts {
 		if err := l.reportAttempt(ctx, runner, attempt, now, &answer); err != nil {
 			return SyncAnswer{}, err
@@ -178,6 +180,8 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		return nil
 	}
 
+	answer.UsageSequences[record.ID] = record.UsageSequence
+
 	// A sync may arrive before the controller processes its deadline wakeup.
 	// Close the lease before admitting that report, using the same clock and
 	// deadline as reconciliation. Expiring an already closed lease is a no-op.
@@ -191,6 +195,7 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		if err != nil {
 			return err
 		}
+		answer.UsageSequences[record.ID] = ended.UsageSequence
 		if ended.State == measures.StateSettled {
 			answer.Stop = append(answer.Stop, report.ID)
 			answer.Acknowledged = append(answer.Acknowledged, report.ID)
@@ -255,7 +260,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		lease := LeaseGrant{
 			WorkItem: job.WorkItem, Role: job.Role, Profile: job.Profile,
-			Brief: job.Brief, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace,
+			Brief: job.Brief, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
 		}
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation

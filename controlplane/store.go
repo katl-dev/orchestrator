@@ -296,6 +296,8 @@ func openDatabase(path, mode string) (*sql.DB, error) {
 		return nil, err
 	}
 	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode}
+	// Deliberate duplication: runner/state.go opens its own SQLite database.
+	// Share the open only if the runner needs this store's checks.
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
@@ -361,6 +363,19 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 		CREATE INDEX IF NOT EXISTS events_by_resource ON events(kind, resource_id, sequence);
 		CREATE UNIQUE INDEX IF NOT EXISTS attempts_generation
 			ON attempts(json_extract(data, '$.work_item'), json_extract(data, '$.generation'));
+		CREATE TABLE IF NOT EXISTS attempt_events (
+			attempt_id TEXT NOT NULL,
+			sequence INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (attempt_id, sequence)
+		);
+		CREATE TABLE IF NOT EXISTS attempt_logs (
+			attempt_id TEXT NOT NULL,
+			offset INTEGER NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (attempt_id, offset)
+		);
 		CREATE TABLE IF NOT EXISTS attempt_pushes (
 			attempt_id TEXT NOT NULL,
 			number INTEGER NOT NULL CHECK (number >= 1),

@@ -1,0 +1,376 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+const maxEventData = 256 << 10
+
+func (r *Runner) attemptHarness(lease *apiv1.Lease) (agent.Profile, agent.Harness, string, error) {
+	profile, err := agent.ParseProfile(lease.GetProfile())
+	if err != nil {
+		return profile, nil, "", err
+	}
+	if r.cfg.Agent == nil {
+		return profile, nil, "", errors.New("agent configuration is missing")
+	}
+	harness := r.cfg.Harnesses[profile.Harness]
+	model := r.cfg.Agent.Models[profile.ModelAlias()]
+	if harness == nil || model == "" {
+		return profile, nil, "", fmt.Errorf("profile %q has no local harness or model", lease.GetProfile())
+	}
+	return profile, harness, model, nil
+}
+
+func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
+	lease := a.lease
+	id, item, role := lease.GetAttemptId(), lease.GetWorkItem(), lease.GetRole()
+	profile, harness, model, err := r.attemptHarness(lease)
+	if err != nil || !attemptIDPattern.MatchString(id) || !pathComponent(item) ||
+		!pathComponent(profile.Harness) || !pathComponent(role) {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+
+	dir := r.layout.roleDir(profile.Harness, role)
+	// The directory is shared by attempts of this harness and role.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	launch, err := harness.Prepare(agent.Spec{
+		Profile: profile, ModelID: model, Brief: lease.GetBrief(), LaunchDir: dir,
+		Access: agent.ReadOnly, ResultSchema: []byte(`{"type":"object"}`),
+	})
+	if err != nil || len(launch.Argv) == 0 {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+
+	files := r.layout.reports(item, id)
+	if err := os.MkdirAll(filepath.Dir(files.stdin), 0o700); err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	// Preparing a waiting attempt again replaces stdin with the same launch input.
+	if err := os.WriteFile(files.stdin, launch.Stdin, 0o600); err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	// Once this row is durable, only adoption can recover it. A failed
+	// or interrupted start cannot leave a row eligible for a second start.
+	a.phase = started
+	if err := r.saveAttempt(a); err != nil {
+		return err
+	}
+	r.reserve(a, 1)
+	_ = r.units.start(ctx, unitSpec{
+		Name: unitPrefix + id, Dir: dir, Argv: launch.Argv, Env: launch.Env,
+		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
+		Limits: r.cfg.Limits, Runtime: r.runtimeLimit,
+	})
+	// Even when start returns an error, the manager may have received the
+	// request. The watcher resolves the outcome from the unit and its files.
+	r.watch(ctx, a, harness, model, false)
+	return nil
+}
+
+func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {
+	a.phase = ended
+	a.result = &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1}
+	return r.saveAttempt(a)
+}
+
+func (r *Runner) adopt(ctx context.Context) error {
+	if r.units == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	names, err := r.units.list(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		a := r.attempts[name[len(unitPrefix):]]
+		if a != nil && a.phase == started {
+			continue
+		}
+		// The loaded unit name identifies orphans across interrupted sweeps.
+		if err := r.units.stop(ctx, name); err != nil {
+			return err
+		}
+		if err := r.units.release(ctx, name); err != nil {
+			return err
+		}
+	}
+
+	for _, a := range r.attempts {
+		replay := a.phase == ended && a.eventsAcked < a.eventsTotal
+		if a.phase != started && !replay {
+			continue
+		}
+		_, harness, model, err := r.attemptHarness(a.lease)
+		if err != nil {
+			return err
+		}
+		if !replay {
+			r.reserve(a, 1)
+			if a.stopRequested {
+				if err := r.units.stop(ctx, unitPrefix+a.lease.GetAttemptId()); err != nil {
+					return err
+				}
+			}
+		}
+		r.watch(ctx, a, harness, model, replay)
+	}
+	return nil
+}
+
+// watch starts with mu held. Decoding and file polling run outside it.
+func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, model string, replay bool) {
+	latest := a.usageLatest
+	r.running.Go(func() {
+		if err := r.decodeAttempt(ctx, a, harness, model, latest, replay); err != nil && ctx.Err() == nil {
+			select {
+			case r.failures <- fmt.Errorf("watch attempt %s: %w", a.lease.GetAttemptId(), err):
+			default:
+			}
+		}
+	})
+}
+
+func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, replay bool) error {
+	id := a.lease.GetAttemptId()
+	files := r.layout.reports(a.lease.GetWorkItem(), id)
+	follow := &followReader{ctx: ctx, units: r.units, name: unitPrefix + id, path: files.stream, poll: r.poll, stopped: replay}
+	defer func() {
+		if follow.file != nil {
+			_ = follow.file.Close()
+		}
+	}()
+
+	usage := agent.NewUsageReport(harness.Capabilities(), model)
+	prices := r.cfg.Agent.Prices
+	previous, valid := apitransport.DecodeTokens(latest.GetUsage())
+	if !valid {
+		return errors.New("persisted usage has negative token counts")
+	}
+	lastCost := usageCost(prices, previous)
+	result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeFailed)}
+	var end agent.EndReason
+	var sequence int64
+	var writeErr error
+	decodeErr := harness.Decode(nil, follow, func(event agent.Event) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		if len(data) > maxEventData {
+			data = fmt.Appendf(nil, `{"Kind":%q,"Truncated":true}`, event.Kind)
+		}
+		sequence++
+		usage.Add(event)
+		switch event.Kind {
+		case agent.EventResult:
+			result.Body = bytes.Clone(event.Result)
+		case agent.EventEnd:
+			end = event.End
+		}
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.attempts[id] != a {
+			return nil
+		}
+		if sequence > a.eventsAcked {
+			a.pending = append(a.pending, &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
+		}
+		if !replay && event.Kind == agent.EventUsage {
+			cost := usageCost(prices, usage.Tokens)
+			if cost-lastCost >= r.cfg.UsageStep {
+				lastCost = cost
+				a.usageLatest = encodeUsage(usage, max(a.usageLatest.GetSequence(), a.usageHeld)+1)
+				writeErr = r.saveAttempt(a)
+				return writeErr
+			}
+		}
+		return nil
+	})
+	if ctx.Err() != nil {
+		return nil
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	if follow.err != nil {
+		return follow.err
+	}
+	// Some adapters return after an end event. Keep the slot until the unit
+	// actually exits and the stderr file has reached its final length.
+	if _, err := io.Copy(io.Discard, follow); err != nil {
+		return err
+	}
+	if replay {
+		if sequence != a.eventsTotal {
+			return fmt.Errorf("replayed %d events, expected %d", sequence, a.eventsTotal)
+		}
+		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	logSize, err := fileSize(files.log)
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if r.attempts[id] == a {
+		result.Usage = encodeTokens(usage.Tokens)
+		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
+		if decodeErr == nil {
+			switch end {
+			case agent.EndDone:
+				result.Outcome = string(measures.OutcomeDone)
+			case agent.EndLimit, agent.EndTimeout:
+				result.Outcome = string(measures.OutcomeStopped)
+			}
+			switch end {
+			case agent.EndDone, agent.EndFailed, agent.EndLimit, agent.EndTimeout:
+				result.UsageFinal = len(usage.Tokens) != 0
+			}
+		}
+		if a.stopRequested || follow.timedOut {
+			result.Outcome = string(measures.OutcomeStopped)
+			result.UsageFinal = false
+		}
+		a.phase, a.result = ended, result
+		a.eventsTotal, a.logTotal = sequence, logSize
+		if err := r.saveAttempt(a); err != nil {
+			return err
+		}
+	}
+	// Persist the outcome before discarding the manager's timeout status.
+	if ctx.Err() == nil {
+		if err := r.units.release(ctx, unitPrefix+id); err != nil {
+			return err
+		}
+	}
+	r.reserve(a, -1)
+	return r.startWaiting(ctx)
+}
+
+func usageCost(prices map[string]agent.Price, usage map[string]agent.Tokens) float64 {
+	var cost float64
+	// Keep the threshold calculation stable across stream replays.
+	for _, name := range slices.Sorted(maps.Keys(usage)) {
+		cost += prices[name].Cost(usage[name])
+	}
+	return cost
+}
+
+func encodeUsage(usage *agent.UsageReport, sequence int64) *apiv1.UsageSnapshot {
+	loads := make(map[string]*apiv1.TokensByModel, len(usage.Loads))
+	for kind, byModel := range usage.Loads {
+		loads[string(kind)] = &apiv1.TokensByModel{Tokens: encodeTokens(byModel)}
+	}
+	return &apiv1.UsageSnapshot{
+		Sequence: sequence, Usage: encodeTokens(usage.Tokens),
+		Compactions: int32(usage.Compactions), CompactionsObserved: usage.CompactionsObserved,
+		Loads: loads, LoadsObserved: usage.LoadsObserved,
+	}
+}
+
+func encodeTokens(byModel map[string]agent.Tokens) map[string]*apiv1.Tokens {
+	tokens := make(map[string]*apiv1.Tokens, len(byModel))
+	for model, t := range byModel {
+		tokens[model] = &apiv1.Tokens{
+			Input: t.Input, Output: t.Output, CacheRead: t.CacheRead,
+			CacheWriteShort: t.CacheWriteShort, CacheWriteLong: t.CacheWriteLong,
+			CacheWriteUnstated: t.CacheWriteUnstated,
+		}
+	}
+	return tokens
+}
+
+type followReader struct {
+	ctx               context.Context
+	units             units
+	name, path        string
+	poll              time.Duration
+	file              *os.File
+	err               error
+	stopped, timedOut bool
+}
+
+func (r *followReader) Read(p []byte) (int, error) {
+	for r.ctx.Err() == nil {
+		if r.file == nil {
+			f, err := os.Open(r.path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				r.err = err
+				return 0, err
+			}
+			r.file = f
+		}
+		if r.file != nil {
+			n, err := r.file.Read(p)
+			if err != nil && !errors.Is(err, io.EOF) {
+				r.err = err
+			}
+			if n != 0 || !errors.Is(err, io.EOF) {
+				return n, err
+			}
+		}
+		if r.stopped {
+			return 0, io.EOF
+		}
+		state, err := r.units.state(r.ctx, r.name)
+		if err != nil {
+			r.err = err
+			return 0, err
+		}
+		if !state.Active {
+			// The unit may have written more bytes after the preceding EOF.
+			r.stopped, r.timedOut = true, state.TimedOut
+			continue
+		}
+		select {
+		case <-r.ctx.Done():
+		case <-time.After(r.poll):
+		}
+	}
+	return 0, r.ctx.Err()
+}
+
+func fileSize(path string) (int64, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}

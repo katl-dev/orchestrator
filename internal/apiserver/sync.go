@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -69,7 +68,7 @@ func (s apiService) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.Sy
 }
 
 func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
-	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged}
+	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences}
 	for _, lease := range answer.Granted {
 		response.Granted = append(response.Granted, encodeLease(lease))
 	}
@@ -89,7 +88,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
-		TimeLeftMillis: lease.TimeLeft.Milliseconds(),
+		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
 	}
 }
 
@@ -105,13 +104,9 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 		// result without delaying the rest of the batch.
 		return nil
 	}
-	usage := make(map[string]agent.Tokens, len(result.GetUsage()))
-	for model, tokens := range result.GetUsage() {
-		usage[model] = agent.Tokens{
-			Input: tokens.GetInput(), Output: tokens.GetOutput(), CacheRead: tokens.GetCacheRead(),
-			CacheWriteShort: tokens.GetCacheWriteShort(), CacheWriteLong: tokens.GetCacheWriteLong(),
-			CacheWriteUnstated: tokens.GetCacheWriteUnstated(),
-		}
+	usage, valid := apitransport.DecodeTokens(result.GetUsage())
+	if !valid {
+		return nil
 	}
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),

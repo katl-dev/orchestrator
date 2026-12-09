@@ -10,6 +10,9 @@ service API {
 
   // Sync registers a runner and exchanges attempt reports for lease decisions.
   rpc Sync(SyncRequest) returns (SyncResponse);
+
+  // Upload records a replayable part of an attempt stream.
+  rpc Upload(UploadRequest) returns (UploadResponse);
 }
 
 message PingRequest {}
@@ -59,6 +62,7 @@ message SyncResponse {
   repeated Renewal renewed = 2;
   repeated string stop = 3;
   repeated string acknowledged = 4;
+  map<string, int64> usage_sequence = 5;
 }
 
 message Lease {
@@ -70,9 +74,55 @@ message Lease {
   string brief = 6;
   map<string, int32> slots = 7;
   int64 time_left_millis = 8;
+  string start_head = 9;
 }
 
 message Renewal {
   string attempt_id = 1;
   int64 time_left_millis = 2;
+}
+
+message UploadRequest {
+  string attempt_id = 1;
+  int64 generation = 2;
+  oneof body {
+    EventBatch events = 3;
+    LogChunk log = 4;
+    UsageSnapshot usage = 5;
+  }
+}
+
+message EventBatch {
+  repeated AttemptEvent events = 1;
+}
+
+message AttemptEvent {
+  int64 sequence = 1;
+  string kind = 2;
+  // JSON of the agent event.
+  bytes data = 3;
+}
+
+message LogChunk {
+  int64 offset = 1;
+  bytes data = 2;
+}
+
+message TokensByModel {
+  map<string, Tokens> tokens = 1;
+}
+
+message UsageSnapshot {
+  int64 sequence = 1;
+  map<string, Tokens> usage = 2;
+  int32 compactions = 3;
+  bool compactions_observed = 4;
+  map<string, TokensByModel> loads = 5;
+  bool loads_observed = 6;
+}
+
+message UploadResponse {
+  int64 events_end = 1;
+  int64 log_end = 2;
+  int64 usage_sequence = 3;
 }

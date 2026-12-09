@@ -1,0 +1,121 @@
+package runner
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"google.golang.org/protobuf/proto"
+	_ "modernc.org/sqlite"
+)
+
+type phase string
+
+const (
+	waiting phase = "waiting"
+	started phase = "started"
+	ended   phase = "ended"
+)
+
+func openState(path string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"}
+	// Deliberate duplication: controlplane/store.go opens its own SQLite database.
+	// Share the open only if the runner needs that store's checks.
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS attempts (
+		id TEXT PRIMARY KEY NOT NULL,
+		lease BLOB NOT NULL,
+		phase TEXT NOT NULL CHECK (phase IN ('waiting', 'started', 'ended')),
+		stop_requested INTEGER NOT NULL,
+		result BLOB,
+		events_total INTEGER NOT NULL,
+		events_acked INTEGER NOT NULL,
+		log_total INTEGER NOT NULL,
+		log_acked INTEGER NOT NULL,
+		usage_latest BLOB,
+		usage_held INTEGER NOT NULL
+	)`)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (r *Runner) loadAttempts() error {
+	rows, err := r.db.Query("SELECT id, lease, phase, stop_requested, result, events_total, events_acked, log_total, log_acked, usage_latest, usage_held FROM attempts ORDER BY id")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		var lease, result, usage []byte
+		a := &attempt{lease: &apiv1.Lease{}}
+		if err := rows.Scan(&id, &lease, &a.phase, &a.stopRequested, &result,
+			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld); err != nil {
+			return err
+		}
+		if err := proto.Unmarshal(lease, a.lease); err != nil {
+			return err
+		}
+		if a.lease.GetAttemptId() != id {
+			return fmt.Errorf("attempt %q has a different lease identity", id)
+		}
+		if a.phase == ended {
+			a.result = &apiv1.AttemptResult{}
+			if err := proto.Unmarshal(result, a.result); err != nil {
+				return err
+			}
+		}
+		if len(usage) > 0 {
+			a.usageLatest = &apiv1.UsageSnapshot{}
+			if err := proto.Unmarshal(usage, a.usageLatest); err != nil {
+				return err
+			}
+		}
+		r.attempts[id] = a
+		if a.phase == waiting {
+			r.waiting = append(r.waiting, a)
+		}
+	}
+	return rows.Err()
+}
+
+// saveAttempt runs under mu. The lease ID identifies the row across every transition and retry.
+func (r *Runner) saveAttempt(a *attempt) error {
+	lease, err := proto.Marshal(a.lease)
+	if err != nil {
+		return err
+	}
+	result, err := proto.Marshal(a.result)
+	if err != nil {
+		return err
+	}
+	usage, err := proto.Marshal(a.usageLatest)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(`
+		INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, stop_requested=excluded.stop_requested,
+			result=excluded.result, events_total=excluded.events_total, events_acked=excluded.events_acked,
+			log_total=excluded.log_total, log_acked=excluded.log_acked, usage_latest=excluded.usage_latest,
+			usage_held=excluded.usage_held`,
+		a.lease.GetAttemptId(), lease, a.phase, a.stopRequested, result,
+		a.eventsTotal, a.eventsAcked, a.logTotal, a.logAcked, usage, a.usageHeld)
+	if err != nil {
+		return fmt.Errorf("save attempt %s: %w", a.lease.GetAttemptId(), err)
+	}
+	return nil
+}
