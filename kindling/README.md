@@ -113,9 +113,10 @@ follow the backup and restore procedure below.
 ### Execution environment
 
 Kindling evaluates `devShells.<system>.default` from a snapshot of the Git tree.
-On a clean checkout it uses the checked-out commit. On reload it stages the
-worktree into a temporary index seeded from `HEAD` and snapshots the resulting
-tree. The snapshot includes tracked edits, deletions and new unignored files.
+On a clean checkout it uses the checked-out commit. After restoring kept
+work and on reload, it stages the worktree into a temporary index seeded
+from `HEAD` and snapshots the resulting tree. The snapshot includes tracked
+edits, deletions and new unignored files.
 Git-ignored outputs, repository metadata and the checkout's index are outside
 the snapshot. The flake needs a regular, complete `flake.lock`. Kindling
 evaluates it in pure mode with registry lookup, lock updates and flake-supplied
@@ -124,10 +125,12 @@ running its `shellHook`.
 
 Each sandbox mounts the realised shell's Nix closure read-only. Agent launches
 also mount their verified harness's closure and run the executable by its
-packaged absolute path. Kindling passes the target shell's `PATH` to the
-launcher. A harness package can supply its own runtime helpers. Both sandbox
-types receive the package's pinned CA bundle. The target shell supplies its
-own language settings. Checks have no network.
+packaged absolute path. Investigator launches also mount the verified closures
+of the other configured harnesses and list their absolute paths in the brief.
+Kindling passes the target shell's `PATH` to the launcher. A harness package
+can supply its own runtime helpers. Both sandbox types receive the package's
+pinned CA bundle. The target shell supplies its own language settings.
+Checks have no network.
 
 The target can expose the writable `/cache` through
 `[environment].cache_variable`. Kindling gives each issue and shell output

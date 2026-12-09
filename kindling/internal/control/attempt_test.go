@@ -253,6 +253,9 @@ func TestSecondSignalSettlesReportedUsageWithoutUsingAnAllowance(t *testing.T) {
 		if len(live.Running) != 1 || len(live.Ledger.Attempts) != i {
 			t.Fatalf("stop %d: live checkpoint %+v", i+1, live)
 		}
+		if len(live.Running[0].Turns) != i+1 {
+			t.Errorf("stop %d: live checkpoint has %d launches, want %d", i+1, len(live.Running[0].Turns), i+1)
+		}
 		if i == 1 && live.Running[0].Cost != 5 {
 			t.Fatalf("second round lost the completed round's spend: %+v", live.Running[0])
 		}

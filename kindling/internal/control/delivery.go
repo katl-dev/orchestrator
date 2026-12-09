@@ -442,33 +442,43 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 	}
 }
 
-func (s *Kindling) investigatorMounts(primary string) ([]agent.Mount, error) {
+type investigatorAccess struct {
+	mounts      []agent.Mount
+	closure     []string
+	executables map[string]string
+}
+
+func (s *Kindling) investigatorAccess(primary string) (investigatorAccess, error) {
 	cfg := s.config()
 	tmp, err := os.MkdirTemp("", "kindling-investigator-")
 	if err != nil {
-		return nil, err
+		return investigatorAccess{}, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	var mounts []agent.Mount
+	access := investigatorAccess{executables: make(map[string]string)}
 	for _, name := range cfg.UsedHarnesses() {
 		if name == primary {
 			continue
 		}
 		launch, err := s.harnesses[name].Prepare(agent.Spec{Profile: agent.Profile{Harness: name}, LaunchHostDir: tmp})
 		if err != nil {
-			return nil, fmt.Errorf("discover mounts for %s: %w", name, err)
+			return investigatorAccess{}, fmt.Errorf("discover sandbox access for %s: %w", name, err)
+		}
+		access.closure = append(access.closure, launch.Needs.Closure...)
+		if launch.Executable != "" {
+			access.executables[name] = launch.Executable
 		}
 		for _, mount := range launch.Needs.Mounts {
 			mount.Write = false
-			mounts = append(mounts, mount)
+			access.mounts = append(access.mounts, mount)
 		}
 	}
 	for name, token := range cfg.Scratch.Tokens {
-		mounts = append(mounts, agent.Mount{Host: token, Sandbox: path.Join("/scratch", name+".token")})
+		access.mounts = append(access.mounts, agent.Mount{Host: token, Sandbox: path.Join("/scratch", name+".token")})
 	}
-	slices.SortStableFunc(mounts, func(a, b agent.Mount) int { return strings.Compare(a.Sandbox, b.Sandbox) })
-	return mounts, nil
+	slices.SortStableFunc(access.mounts, func(a, b agent.Mount) int { return strings.Compare(a.Sandbox, b.Sandbox) })
+	return access, nil
 }
 
 // runAgentTurn waits for the harness child. The baseline holds cumulative
@@ -535,11 +545,12 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	box.Launch = launch
 	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
 	if role == config.RoleInvestigator {
-		mounts, err := s.investigatorMounts(p.Harness)
+		access, err := s.investigatorAccess(p.Harness)
 		if err != nil {
 			return agentRun{}, err
 		}
-		for _, mount := range mounts {
+		box.Harness = append(slices.Clone(box.Harness), access.closure...)
+		for _, mount := range access.mounts {
 			if !slices.ContainsFunc(box.Mounts, func(existing agent.Mount) bool { return existing.Sandbox == mount.Sandbox }) {
 				box.Mounts = append(box.Mounts, mount)
 			}
@@ -604,7 +615,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	// A replacement can reach disk before reporting a sync error. The job
 	// owns this identity even if that write returns an error.
 	s.noteAttempt(n, rec)
-	if err := s.store.saveRunning(n, *rec); err != nil {
+	checkpoint := *rec
+	// Keep the pending launch's evidence on disk across a crash. The next
+	// checkpoint replaces it with the evidence and usage from observed runs.
+	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
+	if err := s.store.saveRunning(n, checkpoint); err != nil {
 		s.endTurn(n)
 		s.noteAttempt(n, nil)
 		s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
@@ -1406,7 +1421,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}()
-	env, unloadable, err := s.loadEnv(ctx, n, d.work, len(d.conflicted) != 0)
+	env, unloadable, err := s.loadEnv(ctx, n, d.work, applied || len(d.conflicted) != 0)
 	if err != nil {
 		return err
 	}

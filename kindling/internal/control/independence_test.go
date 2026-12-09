@@ -452,6 +452,7 @@ for ((i = 0; i < ${#options[@]}; i++)); do
       if [[ "${options[i+2]}" == /work ]]; then work=${options[i+1]}; export KINDLING_TEST_WORK_MOUNT=${options[i]}; fi
       if [[ "${options[i+2]}" == /references/* ]]; then export KINDLING_TEST_REFERENCES="${KINDLING_TEST_REFERENCES:+$KINDLING_TEST_REFERENCES }${options[i]}:${options[i+1]}:${options[i+2]}"; fi
       if [[ "${options[i+2]}" == /scratch/* || "${options[i+2]}" == /sign-in/* ]]; then export KINDLING_TEST_MOUNTS="${KINDLING_TEST_MOUNTS:+$KINDLING_TEST_MOUNTS }${options[i]}:${options[i+2]}"; fi
+      if [[ "${options[i+2]}" == /nix/store/* ]]; then export KINDLING_TEST_STORE_BINDS="${KINDLING_TEST_STORE_BINDS} ${options[i]}:${options[i+2]} "; fi
       ((i += 2)) ;;
     --setenv) export "${options[i+1]}=${options[i+2]}"; ((i += 2)) ;;
   esac

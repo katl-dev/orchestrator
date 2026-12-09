@@ -7,9 +7,9 @@ file a task for experiment code worth keeping.
 ## Sandbox
 
 You have a writable /work, the commit's development shell, /tmp, the network,
-and web search and fetch. The brief lists read-only sign-in paths for the other
-configured harnesses. To run one headless, copy the files it needs to /tmp and
-point it there.
+and web search and fetch. The brief lists executable and read-only sign-in
+paths for the other configured harnesses. To run one headless, copy the sign-in
+files it needs to /tmp, point it there, and invoke the listed executable.
 
 The brief names the scratch repository and the available tokens when configured.
 Use those tokens only for writes to that repository. Kindling carries out all
