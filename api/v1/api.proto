@@ -41,6 +41,20 @@ message SyncRequest {
   map<string, int32> free_slots = 3;
   bool build_queued = 4;
   repeated AttemptReport attempts = 5;
+  repeated PlanUsageReading plan_usage = 6;
+}
+
+message PlanUsageReading {
+  string pool = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  repeated PlanUsageLimit limits = 3;
+}
+
+message PlanUsageLimit {
+  string window = 1;
+  string scope = 2;
+  double used = 3;
+  google.protobuf.Timestamp resets_at = 4;
 }
 
 message AttemptReport {
@@ -76,6 +90,7 @@ message SyncResponse {
   repeated string stop = 3;
   repeated string acknowledged = 4;
   map<string, int64> usage_sequence = 5;
+  repeated string read_plan_usage = 6;
 }
 
 message Lease {

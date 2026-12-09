@@ -82,11 +82,12 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 		}
 	})
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		timer.Stop()
 		p.state.Active = false
+		p.state.Failed = err != nil
 		close(p.done)
 	}()
 	return nil
@@ -167,7 +168,7 @@ func TestSystemdRunArgs(t *testing.T) {
 func TestSystemdUnitOutput(t *testing.T) {
 	for out, want := range map[string]unitState{
 		"Result=success\nActiveState=active\n": {Active: true},
-		"Result=timeout\nActiveState=failed\n": {TimedOut: true},
+		"Result=timeout\nActiveState=failed\n": {TimedOut: true, Failed: true},
 		"ActiveState=inactive\n":               {},
 		"":                                     {},
 	} {

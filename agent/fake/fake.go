@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 )
@@ -22,7 +24,16 @@ type Harness struct {
 	release    string
 }
 
-var _ agent.Harness = (*Harness)(nil)
+var (
+	_ agent.Harness    = (*Harness)(nil)
+	_ agent.Harness    = (*usageHarness)(nil)
+	_ agent.UsageProbe = (*usageHarness)(nil)
+)
+
+type usageHarness struct {
+	Harness
+	usage agent.PlanUsage
+}
 
 // New configures a fake harness with the path to its executable and the bytes
 // it should replay. The script is a stream of JSON objects identified by Kind.
@@ -48,6 +59,35 @@ func (h *Harness) WithResume(session agent.Session, script []byte) *Harness {
 	maps.Copy(copy.resumes, h.resumes)
 	copy.resumes[session] = bytes.Clone(script)
 	return &copy
+}
+
+// WithPlanUsage returns a harness whose probe reports the supplied reading.
+func (h *Harness) WithPlanUsage(usage agent.PlanUsage) *usageHarness {
+	usage.Limits = slices.Clone(usage.Limits)
+	return &usageHarness{Harness: *h, usage: usage}
+}
+
+func (h *usageHarness) Capabilities() agent.Capabilities {
+	caps := h.Harness.Capabilities()
+	caps.PlanUsage = true
+	return caps
+}
+
+func (h *usageHarness) ProbeUsage() (agent.Launch, error) {
+	input, err := json.Marshal(h.usage)
+	if err != nil {
+		return agent.Launch{}, err
+	}
+	return agent.Launch{
+		Argv:  []string{h.executable, "-probe-usage"},
+		Stdin: append(input, '\n'), StdinHold: 10 * time.Second,
+	}, nil
+}
+
+func (*usageHarness) DecodeUsage(stdout io.Reader) (agent.PlanUsage, error) {
+	var usage agent.PlanUsage
+	err := json.NewDecoder(stdout).Decode(&usage)
+	return usage, err
 }
 
 func (*Harness) Capabilities() agent.Capabilities {

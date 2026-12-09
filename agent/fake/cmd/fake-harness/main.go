@@ -21,6 +21,7 @@ func main() {
 	flag.String("resume", "", "record the session being resumed")
 	pauseAfter := flag.Int("pause-after", 0, "pause after processing this many lines")
 	release := flag.String("release", "", "file whose existence releases playback")
+	probe := flag.Bool("probe-usage", false, "respond to a plan usage probe")
 	var dirs []agent.Dir
 	flag.Func("dir", "directory in access=path form, in script index order", func(value string) error {
 		access, path, ok := strings.Cut(value, "=")
@@ -33,6 +34,10 @@ func main() {
 	flag.Parse()
 
 	input := bufio.NewReader(os.Stdin)
+	if *probe {
+		probeUsage(input)
+		return
+	}
 	for n := 0; ; n++ {
 		if *release != "" && n == max(0, *pauseAfter) {
 			waitForRelease(*release)
@@ -47,6 +52,26 @@ func main() {
 			return
 		}
 		if err != nil {
+			log.Fatal(err)
+		}
+	}
+}
+
+func probeUsage(input *bufio.Reader) {
+	line, err := input.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, input)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		return
+	case <-time.After(100 * time.Millisecond):
+		if _, err := os.Stdout.Write(line); err != nil {
 			log.Fatal(err)
 		}
 	}

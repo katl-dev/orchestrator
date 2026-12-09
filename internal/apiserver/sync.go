@@ -3,6 +3,9 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
+	"math"
+
+	"github.com/katl-dev/orchestrator/agent"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -39,6 +42,11 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 			Result: decodeResult(attempt.GetResult()),
 		})
 	}
+	for _, raw := range req.GetPlanUsage() {
+		if reading, ok := decodePlanUsage(raw); ok {
+			report.Readings = append(report.Readings, reading)
+		}
+	}
 	remaining := apitransport.MaxMessageSize
 	firstGrant := true
 	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant controlplane.LeaseGrant) bool {
@@ -64,8 +72,37 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	return encodeAnswer(answer), nil
 }
 
+func decodePlanUsage(raw *apiv1.PlanUsageReading) (controlplane.PlanUsageReading, bool) {
+	observed := raw.GetObservedAt()
+	if observed.CheckValid() != nil || len(raw.GetLimits()) == 0 {
+		return controlplane.PlanUsageReading{}, false
+	}
+	reading := controlplane.PlanUsageReading{Pool: raw.GetPool(), ObservedAt: observed.AsTime()}
+	for _, limit := range raw.GetLimits() {
+		window := agent.Window(limit.GetWindow())
+		switch window {
+		case agent.WindowSession, agent.WindowWeekly, agent.WindowOther:
+		default:
+			return controlplane.PlanUsageReading{}, false
+		}
+		used := limit.GetUsed()
+		if used < 0 || used > 100 || math.IsNaN(used) {
+			return controlplane.PlanUsageReading{}, false
+		}
+		row := agent.LimitRow{Window: window, Scope: limit.GetScope(), Used: used}
+		if reset := limit.GetResetsAt(); reset != nil {
+			if reset.CheckValid() != nil {
+				return controlplane.PlanUsageReading{}, false
+			}
+			row.ResetsAt = reset.AsTime()
+		}
+		reading.Usage.Limits = append(reading.Usage.Limits, row)
+	}
+	return reading, true
+}
+
 func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
-	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences}
+	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences, ReadPlanUsage: answer.ReadPlanUsage}
 	for _, lease := range answer.Granted {
 		response.Granted = append(response.Granted, encodeLease(lease))
 	}

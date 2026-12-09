@@ -60,6 +60,8 @@ type Runner struct {
 	held         map[string]int
 	running      sync.WaitGroup
 	resultOffset int
+	probing      map[string]bool
+	readings     []*apiv1.PlanUsageReading
 }
 
 type attempt struct {
@@ -98,7 +100,7 @@ func New(cfg Config) (*Runner, error) {
 	}
 	r := &Runner{
 		cfg: cfg, layout: diskLayout{root: root}, runtimeLimit: attemptTimeout, poll: time.Second,
-		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
+		probing: make(map[string]bool), attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 	}
 	r.db, err = openState(r.layout.stateDB())
 	if err != nil {
@@ -157,10 +159,16 @@ func (r *Runner) apiContext(ctx context.Context) (context.Context, context.Cance
 func (r *Runner) sync(ctx context.Context) error {
 	call, cancel := r.apiContext(ctx)
 	defer cancel()
-	response, err := r.cfg.Client.Sync(call, r.request())
+	req := r.request()
+	response, err := r.cfg.Client.Sync(call, req)
 	if err != nil {
 		return err
 	}
+	// A probe can finish during the RPC. Retire only the readings sent in it.
+	r.mu.Lock()
+	clear(r.readings[:len(req.PlanUsage)])
+	r.readings = r.readings[len(req.PlanUsage):]
+	r.mu.Unlock()
 	return r.receive(ctx, response)
 }
 
@@ -191,6 +199,14 @@ func (r *Runner) request() *apiv1.SyncRequest {
 		req.Attempts = append(req.Attempts, &apiv1.AttemptReport{
 			AttemptId: id, Generation: a.lease.GetGeneration(),
 		})
+	}
+	remaining := apitransport.MaxMessageSize - proto.Size(req)
+	for _, reading := range r.readings {
+		remaining -= proto.Size(&apiv1.SyncRequest{PlanUsage: []*apiv1.PlanUsageReading{reading}})
+		if remaining < 0 {
+			break
+		}
+		req.PlanUsage = append(req.PlanUsage, reading)
 	}
 	r.addResults(req)
 	return req
@@ -230,6 +246,10 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	for _, pool := range response.GetReadPlanUsage() {
+		r.startProbe(ctx, pool)
+	}
 
 	for _, lease := range response.GetGranted() {
 		id := lease.GetAttemptId()

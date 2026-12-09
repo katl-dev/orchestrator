@@ -38,7 +38,10 @@ type reportFiles struct {
 }
 
 func (d *diskLayout) reports(item, attempt string) reportFiles {
-	dir := d.reportsDir(item, attempt)
+	return reportPaths(d.reportsDir(item, attempt))
+}
+
+func reportPaths(dir string) reportFiles {
 	return reportFiles{filepath.Join(dir, "stdin"), filepath.Join(dir, "stream"), filepath.Join(dir, "log")}
 }
 

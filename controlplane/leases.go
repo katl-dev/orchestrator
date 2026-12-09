@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -23,7 +24,9 @@ type LeaseConfig struct {
 	LostAfter time.Duration
 	Now       func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
-	Admit func(Grant) bool
+	Admit         func(Grant) bool
+	ReadingsDue   func(runner string, labels []string) []string
+	RecordReading func(context.Context, string, time.Time, agent.PlanUsage) error
 }
 
 // Job describes the demand for one WorkItem's next attempt.
@@ -45,9 +48,17 @@ type SyncReport struct {
 	FreeSlots   map[string]int
 	BuildQueued bool
 	Attempts    []AttemptReport
+	Readings    []PlanUsageReading
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
 	AdmitGrant func(SyncAnswer, LeaseGrant) bool
+}
+
+// PlanUsageReading carries one observation of a pool's reported limits.
+type PlanUsageReading struct {
+	Pool       string
+	ObservedAt time.Time
+	Usage      agent.PlanUsage
 }
 
 // AttemptReport identifies a held lease and optionally carries its result.
@@ -64,6 +75,7 @@ type SyncAnswer struct {
 	Stop           []string
 	Acknowledged   []string
 	UsageSequences map[string]int64
+	ReadPlanUsage  []string
 }
 
 // LeaseGrant carries the stored attempt identity and its dispatch data.
@@ -181,6 +193,16 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 		if err := l.reportAttempt(ctx, runner, attempt, now, &answer); err != nil {
 			return SyncAnswer{}, err
 		}
+	}
+	if l.cfg.RecordReading != nil {
+		for _, reading := range report.Readings {
+			if err := l.cfg.RecordReading(ctx, reading.Pool, reading.ObservedAt, reading.Usage); err != nil {
+				slog.Warn("drop plan usage reading", "runner", runner, "pool", reading.Pool, "error", err)
+			}
+		}
+	}
+	if l.cfg.ReadingsDue != nil {
+		answer.ReadPlanUsage = l.cfg.ReadingsDue(runner, report.Labels)
 	}
 	if err := l.grant(ctx, runner, report, now, &answer); err != nil {
 		return SyncAnswer{}, err

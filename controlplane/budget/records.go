@@ -23,6 +23,8 @@ type readingRecord struct {
 type limitRecord struct {
 	Calibration float64
 	Reading     *readingRecord
+	Anchor      *readingRecord
+	Measured    float64
 }
 
 type poolRecord map[string]limitRecord
@@ -96,6 +98,9 @@ func (b *Budget) RecordCalibration(ctx context.Context, name, window, scope stri
 
 // RecordReading stores matching limit rows and their spend marks atomically.
 func (b *Budget) RecordReading(ctx context.Context, name string, observedAt time.Time, usage agent.PlanUsage) error {
+	if b.cfg.Now().Sub(observedAt).Abs() > 5*time.Minute {
+		return nil
+	}
 	pool, ok := b.agents.Pools[name]
 	if !ok {
 		return fmt.Errorf("unknown budget pool %q", name)
@@ -124,6 +129,7 @@ func (b *Budget) RecordReading(ctx context.Context, name string, observedAt time
 					ObservedAt: observedAt, Used: value.Used, ResetsAt: value.ResetsAt,
 					Mark: limitSpend(limit, priced, nil),
 				}
+				record.Anchor, record.Measured = admit(record.Anchor, record.Measured, *record.Reading)
 				records[id] = record
 				changed = true
 				break
@@ -134,4 +140,24 @@ func (b *Budget) RecordReading(ctx context.Context, name string, observedAt time
 		}
 		return json.Marshal(records)
 	})
+}
+
+const (
+	resetTolerance = time.Minute
+	minPairPoints  = 10
+)
+
+func admit(anchor *readingRecord, measured float64, row readingRecord) (*readingRecord, float64) {
+	if row.ResetsAt.IsZero() {
+		return anchor, measured
+	}
+	if anchor == nil || row.ResetsAt.Sub(anchor.ResetsAt).Abs() > resetTolerance ||
+		!row.ObservedAt.Before(anchor.ResetsAt) || row.Used < anchor.Used {
+		return &row, measured
+	}
+	points, dollars := row.Used-anchor.Used, row.Mark-anchor.Mark
+	if points >= minPairPoints && dollars > 0 {
+		return &row, points / dollars
+	}
+	return anchor, measured
 }
