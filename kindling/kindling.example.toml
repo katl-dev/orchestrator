@@ -37,6 +37,7 @@ triages = 2              # times a blocked issue is triaged before it is stuck
 filed_drafts = 20        # the most drafts one filing may hold; a longer batch is refused
 author_followups = 3     # the most follow-ups one implementer or fixer result may carry
 review_followups = 3     # the most follow-up findings one review may carry
+open_prs = 0              # open pull requests kindling merges itself at which no issue without a pull request starts; 0 is no cap
 attempt_timeout = "45m"  # one harness run, and one command run
 
 [commands]

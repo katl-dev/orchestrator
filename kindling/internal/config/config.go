@@ -99,6 +99,9 @@ type Limits struct {
 	// ReviewFollowUps is the most follow-up findings one review may carry; zero
 	// allows none.
 	ReviewFollowUps int `toml:"review_followups"`
+	// OpenPRs caps the open pull requests that kindling would merge itself: at
+	// the cap, no issue without a pull request starts. Zero means no cap.
+	OpenPRs int `toml:"open_prs"`
 }
 
 // Commands are the target repository's own tools, run in its development
@@ -232,6 +235,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if c.Limits.ReviewFollowUps < 0 {
 		return fmt.Errorf("limits.review_followups must not be negative")
+	}
+	if c.Limits.OpenPRs < 0 {
+		return fmt.Errorf("limits.open_prs must not be negative")
 	}
 	if len(c.Commands.Check) == 0 {
 		return fmt.Errorf("commands.check is required")

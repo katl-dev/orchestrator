@@ -35,7 +35,7 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 		}
 	}
 	withSlots := func(n string) string {
-		return strings.Replace(string(example), "slots = 2", "slots = "+n, 1)
+		return strings.Replace(strings.Replace(string(example), "slots = 2", "slots = "+n, 1), "open_prs = 0", "open_prs = 3", 1)
 	}
 	write("kindling.toml", string(example))
 	cfg, err := config.Load(path, agent.Known())
@@ -55,6 +55,9 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	}
 	if got := s.config().Slots; got != 5 {
 		t.Errorf("slots = %d after reload, want 5", got)
+	}
+	if got := s.config().Limits.OpenPRs; got != 3 {
+		t.Errorf("open_prs = %d after reload, want 3", got)
 	}
 	if got := s.config().Instructions[config.RolePlanner]; got != "Plan it anew.\n" {
 		t.Errorf("planner instructions = %q after reload, want the file's new content", got)

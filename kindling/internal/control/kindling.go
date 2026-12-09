@@ -73,6 +73,12 @@ type Kindling struct {
 	seen   map[int]string
 	swept  time.Time
 
+	// lane holds the open pull request of every issue as its last reconcile saw
+	// it, and capped the issues a first implementation is held back from by the
+	// cap on open pull requests. Both are runtime state rebuilt by reconciling.
+	lane   map[int]laneEntry
+	capped map[int]bool
+
 	// awaiting holds the issues the first resync queued that are not yet
 	// reconciled, nil until that resync has chosen them; synced is true once it
 	// is done and every one of them has been reconciled.
@@ -528,6 +534,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	if len(unreadableLineage) == 0 {
 		s.recordStalls(report)
 	}
+	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || i.HasLabel(labelActionNeeded) ||
@@ -541,7 +548,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || i.SubIssues.Total > 0 || s.seen[n] != s.listed[n] {
+		if sweep || withPR[n] || s.capped[n] || i.SubIssues.Total > 0 || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -853,6 +860,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
+	s.noteLane(&o)
 	act := derive(o, s.config().Limits)
 	if o.design() && len(o.blockedBy) > 0 {
 		switch act.kind {
@@ -860,6 +868,17 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
+	capWait, atLimit := atCap(o, s.config().Limits)
+	s.mu.Lock()
+	if atLimit && o.pr == nil && act == capWait {
+		if s.capped == nil {
+			s.capped = map[int]bool{}
+		}
+		s.capped[n] = true
+	} else {
+		delete(s.capped, n)
+	}
+	s.mu.Unlock()
 	if s.setStatus(o, act, nil) {
 		// Waiting and nothing to do are observations; every other step is work.
 		level := slog.LevelInfo
@@ -910,6 +929,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
+		s.requeueAfterMerge(n)
 		return nil
 	case actCloseParent:
 		return s.closeParent(ctx, o)

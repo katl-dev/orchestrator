@@ -1,0 +1,335 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// lanePR is issue n's approved, green pull request, behind the default branch,
+// whose number is 70+n. Lower issue numbers rank first.
+func lanePR(n int, edit ...func(*observed)) observed {
+	o := observed{
+		issue: github.Issue{Number: n, State: "open"}, pr: &github.PR{Number: 70 + n, State: "open"},
+		ci: ciSuccess, behind: true, review: &Review{Head: "h", Verdict: outcomeApprove},
+	}
+	o.pr.Head.SHA = "h"
+	for _, e := range edit {
+		e(&o)
+	}
+	return o
+}
+
+func upToDate(o *observed)    { o.behind = false }
+func ciRunning(o *observed)   { o.ci = ciPending }
+func ciFailing(o *observed)   { o.ci = ciFailure }
+func conflicting(o *observed) { o.conflict = true }
+func maintainers(o *observed) { o.own = []string{"kindling/main.go"} }
+func held(o *observed)        { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
+func rejectedReview(o *observed) {
+	o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeChanges}
+}
+func unreviewed(o *observed) { o.review = nil }
+
+// decideInLane has every pull request reconcile once, as a resync does, then decides
+// the one asked about.
+func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observed) action {
+	var decided action
+	for _, o := range all {
+		s.noteLane(&o)
+	}
+	for _, o := range all {
+		s.noteLane(&o)
+		if o.issue.Number == subject {
+			decided = derive(o, limits)
+		}
+	}
+	return decided
+}
+
+// Reject rebasing every approved, green pull request behind the default branch
+// at once, which sends each through CI and merges only one of them.
+func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
+	for _, subject := range []int{3, 5} {
+		s := &Kindling{}
+		act := decideInLane(s, testLimits, subject, lanePR(5), lanePR(3))
+		switch {
+		case subject == 3 && act.kind != actRebase:
+			t.Errorf("the better ranked PR: %v (%s), want rebase", act.kind, act.reason)
+		case subject == 5 && (act.kind != actWait || !strings.Contains(act.reason, "PR #73")):
+			t.Errorf("the other PR: %v (%s), want a wait naming PR #73", act.kind, act.reason)
+		}
+	}
+}
+
+// Reject ordering the lane by issue rank, under which a low-priority pull
+// request waits for as long as better-ranked ones keep arriving.
+func TestTheOlderPullRequestGoesFirstWhateverItsRank(t *testing.T) {
+	older := func(o *observed) { o.pr.Number = 60 }
+	s := &Kindling{ranks: map[int]rankKey{3: {number: 3, priority: p1}, 5: {number: 5}}}
+
+	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5, older)); act.kind != actRebase {
+		t.Errorf("the older PR of the lower-ranked issue: %v (%s), want rebase", act.kind, act.reason)
+	}
+	if act := decideInLane(s, testLimits, 3, lanePR(3), lanePR(5, older)); act.kind != actWait || !strings.Contains(act.reason, "PR #60") {
+		t.Errorf("the newer PR of the better-ranked issue: %v (%s), want a wait behind PR #60", act.kind, act.reason)
+	}
+}
+
+// Reject making a p0 wait its turn behind older pull requests.
+func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
+	s := &Kindling{ranks: map[int]rankKey{5: {number: 5, priority: p0}}}
+
+	if act := decideInLane(s, testLimits, 5, lanePR(3), lanePR(5)); act.kind != actRebase {
+		t.Errorf("the p0's PR: %v (%s), want rebase", act.kind, act.reason)
+	}
+	if act := decideInLane(s, testLimits, 3, lanePR(3), lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #75") {
+		t.Errorf("the older PR: %v (%s), want a wait behind PR #75", act.kind, act.reason)
+	}
+}
+
+// Reject rebasing whichever pull request reconciles first after a start, before
+// kindling has seen the better-ranked ones.
+func TestNoPullRequestRebasesUntilEveryIssueIsSeen(t *testing.T) {
+	s := &Kindling{}
+	s.awaitFirstSync([]github.Issue{{Number: 3}, {Number: 5}})
+
+	o := lanePR(5)
+	s.noteLane(&o)
+	if act := derive(o, testLimits); act.kind != actWait {
+		t.Errorf("before every issue is seen: %v (%s), want wait", act.kind, act.reason)
+	}
+
+	s.reconciled(3)
+	s.reconciled(5)
+	o = lanePR(5)
+	s.noteLane(&o)
+	if act := derive(o, testLimits); act.kind != actRebase {
+		t.Errorf("once every issue is seen: %v (%s), want rebase", act.kind, act.reason)
+	}
+}
+
+// Reject letting a pull request whose CI is pending after its rebase, or one
+// a recheck still has to carry the review over to, leave the lane, which lets
+// the next one start its own rebase.
+func TestTheLaneHoldsAPullRequestAwaitingCI(t *testing.T) {
+	rewrite := func(o *observed) {
+		o.pr.Head.SHA = "h2"
+		o.ledger = Ledger{Attempts: []Attempt{
+			impl(outcomeDone, "h", 1),
+			{Role: config.RoleResolver, Outcome: outcomeDone, From: "h", Head: "h2"},
+		}}
+	}
+	for name, head := range map[string]observed{
+		"CI pending":               lanePR(3, upToDate, ciRunning),
+		"review not yet rechecked": lanePR(3, upToDate, ciRunning, rewrite),
+	} {
+		t.Run(name, func(t *testing.T) {
+			act := decideInLane(&Kindling{}, testLimits, 5, lanePR(5), head)
+			if act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
+				t.Errorf("%v (%s), want a wait behind PR #73", act.kind, act.reason)
+			}
+		})
+	}
+}
+
+// Reject ranking a pull request that still has to rebase ahead of one that is up
+// to date and in CI: it would rebase while the other awaits its CI, and the two
+// race. The rule is the order, not a stored head, so it holds when either
+// reconciles first.
+func TestAnUpToDatePullRequestKeepsItsPlaceAheadOfABetterRankedOne(t *testing.T) {
+	a := lanePR(5, upToDate, ciRunning) // rebased, awaiting CI
+	b := lanePR(3)                      // ranks first, approved and green, but behind
+	if act := decideInLane(&Kindling{}, testLimits, 3, a, b); act.kind != actWait || !strings.Contains(act.reason, "PR #75") {
+		t.Errorf("better ranked, behind: %v (%s), want a wait behind PR #75", act.kind, act.reason)
+	}
+
+	// Once A merges, B is the head and rebases.
+	if act := decideInLane(&Kindling{}, testLimits, 3, b); act.kind != actRebase {
+		t.Errorf("after A left the lane: %v (%s), want rebase", act.kind, act.reason)
+	}
+}
+
+// Reject letting a pull request that kindling would not merge, or that cannot
+// merge, block the others, however well it ranks.
+func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
+	for name, edit := range map[string]func(*observed){
+		"left to the maintainer": maintainers,
+		"held by action-needed":  held,
+		"conflicting":            conflicting,
+		"CI failed":              ciFailing,
+		"changes requested":      rejectedReview,
+		"not reviewed":           unreviewed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := lanePR(3, upToDate, edit)
+			if act := decideInLane(&Kindling{}, testLimits, 5, first, lanePR(5)); act.kind != actRebase {
+				t.Errorf("%v (%s), want rebase", act.kind, act.reason)
+			}
+		})
+	}
+}
+
+// A pull request outside the lane rebases as before, whatever the lane holds.
+func TestAMaintainerMergedPullRequestIsStillRebased(t *testing.T) {
+	if act := decideInLane(&Kindling{}, testLimits, 5, lanePR(3), lanePR(5, maintainers)); act.kind != actRebase {
+		t.Errorf("%v (%s), want the rebase it always had", act.kind, act.reason)
+	}
+	o := lanePR(5, maintainers)
+	s := &Kindling{}
+	s.noteLane(&o)
+	if o.laneAhead != 0 {
+		t.Errorf("laneAhead = %d for a pull request outside the lane", o.laneAhead)
+	}
+}
+
+// Reject starting a first implementation at the cap, and capping anything but
+// that: a p0, planning and work on an issue that has a pull request. Pull
+// requests the maintainer merges, and held ones, do not count.
+func TestOpenPullRequestCap(t *testing.T) {
+	limits := testLimits
+	limits.OpenPRs = 2
+	withOpen := func(prs ...observed) *Kindling {
+		s := &Kindling{}
+		for _, o := range prs {
+			s.noteLane(&o)
+		}
+		return s
+	}
+	decide := func(s *Kindling, o observed) action {
+		s.noteLane(&o)
+		return derive(o, limits)
+	}
+	fresh := observed{issue: openIssue(), plan: inForce}
+	two := []observed{lanePR(11), lanePR(12)}
+
+	t.Run("an issue without a pull request starts below the cap", func(t *testing.T) {
+		if act := decide(withOpen(two[0]), fresh); act.kind != actImplement {
+			t.Errorf("%v (%s), want implement", act.kind, act.reason)
+		}
+	})
+	t.Run("and waits at it, saying why", func(t *testing.T) {
+		act := decide(withOpen(two...), fresh)
+		if act.kind != actWait || !strings.Contains(act.reason, "limits.open_prs is 2") || !strings.Contains(act.reason, "2 open") {
+			t.Errorf("%v (%s), want a wait naming the cap and the count", act.kind, act.reason)
+		}
+	})
+	t.Run("a pull request the maintainer merges does not count", func(t *testing.T) {
+		if act := decide(withOpen(two[0], lanePR(12, maintainers), lanePR(13, maintainers)), fresh); act.kind != actImplement {
+			t.Errorf("%v (%s), want implement", act.kind, act.reason)
+		}
+	})
+	t.Run("a held pull request does not count", func(t *testing.T) {
+		if act := decide(withOpen(two[0], lanePR(12, held)), fresh); act.kind != actImplement {
+			t.Errorf("%v (%s), want implement", act.kind, act.reason)
+		}
+	})
+	t.Run("an issue with a pull request is worked at the cap", func(t *testing.T) {
+		failing := lanePR(7, ciFailing)
+		failing.plan = inForce
+		if act := decide(withOpen(two...), failing); act.kind != actRebase {
+			t.Errorf("%v (%s), want rebase: a failed head that is behind rebases first, and a rebase opens no pull request", act.kind, act.reason)
+		}
+	})
+	t.Run("a p0 is exempt", func(t *testing.T) {
+		urgent := observed{issue: openIssue(labelP0), plan: inForce}
+		if act := decide(withOpen(two...), urgent); act.kind != actImplement {
+			t.Errorf("%v (%s), want implement", act.kind, act.reason)
+		}
+	})
+	t.Run("planning is not held", func(t *testing.T) {
+		if act := decide(withOpen(two...), observed{issue: openIssue()}); act.kind != actPlan {
+			t.Errorf("%v (%s), want plan", act.kind, act.reason)
+		}
+	})
+	t.Run("zero is no cap", func(t *testing.T) {
+		s := withOpen(two...)
+		o := fresh
+		s.noteLane(&o)
+		if act := derive(o, testLimits); act.kind != actImplement {
+			t.Errorf("%v (%s), want implement", act.kind, act.reason)
+		}
+	})
+}
+
+// Reject leaving the other pull requests to the next resync after a merge: each
+// waits poll_interval to rebase onto the new default branch, and an issue held
+// by the cap waits to start.
+func TestAMergeRequeuesTheOtherPullRequests(t *testing.T) {
+	f := newFixture(t)
+	f.s.config().Self = config.Self{}
+	f.approvedPR(write(t, "docs/a.md"))
+	f.s.lane = map[int]laneEntry{8: {pr: 78, owned: true}, 9: {pr: 79}}
+	f.s.capped = map[int]bool{10: true, 11: false}
+
+	f.must()
+
+	if !merged(f.state()) {
+		t.Fatalf("writes = %q", f.state().Writes)
+	}
+	var queued []int
+	for f.s.queue.len() > 0 {
+		n, _ := f.s.queue.get(context.Background())
+		f.s.queue.done(n)
+		queued = append(queued, n)
+	}
+	if fmt.Sprint(queued) != "[8 9 10]" {
+		t.Errorf("queued %v after the merge, want [8 9 10]", queued)
+	}
+	if _, ok := f.s.lane[7]; ok {
+		t.Error("the merged pull request is still in the lane")
+	}
+}
+
+// Reject asking a model to judge an empty interdiff, and skipping it for a
+// change: the first costs a model run to confirm nothing, the second carries a
+// review over a change nobody read.
+func TestRecheckSkipsTheModelOnlyForAnEmptyInterdiff(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		h := &scriptedReviewer{}
+		f, head := reviewFixture(t, h, false, "")
+		o, err := f.s.observe(context.Background(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.review = &Review{Head: head, Verdict: outcomeApprove, Summary: "fine"}
+
+		if err := f.s.recheckJob(context.Background(), o, "two/c/low"); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(h.specs) != 0 {
+			t.Errorf("the harness ran %d times", len(h.specs))
+		}
+		last := f.lastAttempt(config.RoleRechecker)
+		if last.Outcome != outcomeHolds || !strings.Contains(last.Detail, "No model was asked") || last.Cost != 0 {
+			t.Errorf("attempt = %+v, want holds without a model", last)
+		}
+		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Head != head || !strings.Contains(reviews[0].Summary, "interdiff was empty") {
+			t.Errorf("reviews = %+v, want the review carried over to the head", reviews)
+		}
+	})
+	t.Run("not empty", func(t *testing.T) {
+		h := &scriptedReviewer{results: []string{mustJSON(recheckerResult{Verdict: outcomeStale, Summary: "the change moved"})}}
+		f, _ := reviewFixture(t, h, true, "two/c/low")
+		o, err := f.s.observe(context.Background(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := f.s.recheckJob(context.Background(), o, "two/c/low"); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(h.specs) != 1 {
+			t.Errorf("the harness ran %d times, want once", len(h.specs))
+		}
+		if last := f.lastAttempt(config.RoleRechecker); last.Outcome != outcomeStale {
+			t.Errorf("attempt = %+v, want the model's verdict", last)
+		}
+	})
+}

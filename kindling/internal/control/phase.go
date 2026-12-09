@@ -34,11 +34,21 @@ type observed struct {
 	// pr is the branch's open pull request, else its merged one, else nil. A
 	// pull request closed without merging is ignored, so the next attempt
 	// opens a new one.
-	pr           *github.PR
-	branchHead   string // kindling branch's commit, or empty when it does not exist
-	blockedBy    []int  // open issues GitHub records as blocking this one; read until the PR merges
-	conflict     bool   // the open PR conflicts with its base
-	behind       bool   // the open PR's head lacks commits the default branch has
+	pr         *github.PR
+	branchHead string // kindling branch's commit, or empty when it does not exist
+	blockedBy  []int  // open issues GitHub records as blocking this one; read until the PR merges
+	conflict   bool   // the open PR conflicts with its base
+	behind     bool   // the open PR's head lacks commits the default branch has
+	// laneAhead is the pull request this one waits behind to be rebased, or
+	// zero: it is in the merge lane and another lane member goes first.
+	laneAhead int
+	// laneUnsettled says kindling has not yet seen every issue once since it
+	// started, so the merge order is still incomplete.
+	laneUnsettled bool
+	// openPRs counts the other open pull requests that kindling would merge,
+	// and p0 says the issue is exempt from the cap on them.
+	openPRs      int
+	p0           bool
 	ledger       Ledger
 	reviews      []Review // every review of the PR, oldest first
 	review       *Review  // the latest applicable review, of whichever head
@@ -332,6 +342,11 @@ func step(o observed, limits config.Limits) action {
 			} else if o.pr != nil {
 				return escalation(causeTriage, "a pull request opened before delivery of the replacement plan", "A pull request opened before delivery of the replacement plan.")
 			}
+			if o.pr == nil {
+				if wait, ok := atCap(o, limits); ok {
+					return wait
+				}
+			}
 			return implement(o, limits, nil, "apply the replacement plan")
 		}
 		if o.pendingKeptUpdate() != nil {
@@ -348,6 +363,9 @@ func step(o observed, limits config.Limits) action {
 		}
 		if needsPlan(o) {
 			return plan(o, limits)
+		}
+		if wait, ok := atCap(o, limits); ok {
+			return wait
 		}
 		return implement(o, limits, nil, "no pull request yet")
 	}
@@ -390,7 +408,15 @@ func step(o observed, limits config.Limits) action {
 		return action{kind: actWait, reason: "approved; waiting for CI to report on " + shortSHA(head)}
 	case o.behind:
 		// Failed heads that are behind rebase above. For a green head,
-		// rebasing lets CI check exactly what the merge will produce.
+		// rebasing lets CI check exactly what the merge will produce. Only
+		// the lane's head rebases, or every merge sends all the others to CI
+		// at once.
+		if o.laneUnsettled {
+			return action{kind: actWait, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.pr.Number)}
+		}
+		if o.laneAhead != 0 {
+			return action{kind: actWait, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
+		}
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
 	}
 	if o.design() {
