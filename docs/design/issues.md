@@ -577,7 +577,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 - `queue/`: the pull-request world, merge simulation, enqueueing, stacks, watching, the plan and the pull-request state labels.
 - A command that exposes both to a person and to katl's scripts: subcommands of `seter`, each named when its slice lands ([human-interface.md](human-interface.md#commands)).
 
-The controllers import these packages, and the packages import none of their callers. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because the callers hold different access to GitHub (the control plane its App, the command the sign-in of whoever runs it, and kindling the maintainer's) and because the control loop must make each write repeatable in its own way. This is a place where an interface is accepted, since the GitHub access is substituted.
+The controllers import these packages, and the packages import none of their callers. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because the callers hold different access to GitHub (the control plane its App, the command the sign-in of whoever runs it, and kindling the maintainer's, or its own App as [kindling/github-app.md](../../kindling/github-app.md) proposes) and because the control loop must make each write repeatable in its own way. This is a place where an interface is accepted, since the GitHub access is substituted.
 
 **Slices.** Each slice is moved with its tests, and its katl specifics become configuration.
 

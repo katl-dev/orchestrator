@@ -349,6 +349,9 @@ before kindling runs it.
 | Rebuild and re-execute in place | Rejected for the reason the orchestrator rejects it: nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts. |
 | Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it waits on you and spends nothing. |
 
+[github-app.md](github-app.md) proposes that kindling act as its own GitHub
+App, after which your approving review, not your merge, approves such a change.
+
 ## Action needed
 
 When only you can move an issue, Kindling records a raised hold with its
