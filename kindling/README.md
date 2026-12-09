@@ -245,10 +245,10 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 | Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the plan in force marks boot, disk, update, security or trust. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every blocking finding, and each one names its ground (the issue's Done-when unmet, a regression, or a broken rule in ordinary operation); a result without a ground gets one repair turn in the same session. A later one gets the earlier review, numbered, and the diff since it. Its blocking finding must carry an earlier blocking finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. A finding worth an issue of its own that the Done-when does not ask for may be returned as a follow-up, with a draft: it does not block, so a review with follow-ups and no blocking finding is an approval, at most `limits.review_followups` (3) are allowed, and a result over the limit, with a draft that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
-| Approved and green, but the default branch has moved since | Rebase it as above, if it is the head of the merge lane, so CI runs on exactly what would merge. That run is the merge check: if it fails, the implementer fixes it like any CI failure, told the failure may come from work merged since, and the fix is reviewed again. Only the head of the merge lane rebases for being behind; the others wait, naming the pull request they wait behind, as set out under "Which pull request rebases" |
-| Approved, green and up to date, changing none of kindling's own paths | Squash-merge it, guarded by its head commit. The squash commit takes the head commit's message, which the implementer writes for the whole change, with `(#PR)` on the subject and the `Kindling-Refs: #N` trailer: the merge closes no issue |
+| Approved and green, but the default branch has moved since | With `merge.queue` on, proceed as for an up-to-date pull request. With it off, only the [head of the merge lane](#which-pull-request-rebases) rebases so CI can check exactly what would merge. The other pull requests wait and name the one ahead of them. If the merge check fails, the implementer gets the failing jobs and is told the failure may come from work merged since. The fix is reviewed again |
+| Approved, green and up to date, changing none of kindling's own paths | With `merge.queue` on, [add it to GitHub's queue](#merging-through-githubs-merge-queue), guarded by its head commit. With it off, squash-merge it with the same head guard. The direct squash takes the head commit's message, with `(#PR)` on the subject and a `Kindling-Refs: #N` trailer. Kindling closes the issue after filing |
 | The issue's pull request merged | File the drafts of the author and fixers on the merged head's rewrite chain and, for ordinary issues, the last review of that head. Read every parent and link back, then post the closing comment and close the issue. Action needed when filing is refused, the design's author or draft record is missing, or stored follow-ups need a filing decision |
-| Approved, green and up to date, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait (below) |
+| Approved and green, changing kindling's own paths | Take it out of draft and ask you to merge it, then wait. With `merge.queue` off, it must also be up to date |
 | An author reports an `environment` need | Reload the shell and report which tools it provides. When reloads are spent, send a `prerequisite` need to triage |
 | A `handover` suggests `retry` | Start fresh on the next profile while attempts remain, otherwise triage |
 | Attempt limit, reviews that did not converge, a `prerequisite` or `design` need, or a `handover` that suggests `design` or `split`, or a `met` result with unchecked evidence or an open pull request | Triage it (below) |
@@ -319,9 +319,41 @@ kindling replaces it. Published work is recovered from GitHub.
 
 ### Which pull request rebases
 
+The merge lane governs rebases of green pull requests while `merge.queue` is off.
+
 After a merge every other pull request is behind the default branch, and each rebase runs the check and CI again; whichever finishes first merges and invalidates the rest. So only one pull request rebases for being behind at a time. The merge lane is the open pull requests that kindling would merge itself (not one left to the maintainer by `self.maintainer_merges` because it changes kindling, and not one whose issue is held by `kindling/action-needed`), that hold an approving review of their head or are design changes, that do not conflict, and whose CI has not failed, pending included. A head that a rebase made from an approved one keeps its place while it awaits its recheck. The lane's head is an up-to-date pull request before one that is behind, then a p0 issue's, then the oldest pull request by number. A pull request that has been rebased and awaits CI is therefore not overtaken by one that still has to rebase, and no pull request is overtaken by one opened after it, a p0 aside: it waits only for those already ahead of it. Priority otherwise decides who takes a slot, not who merges first. Kindling derives the head from each pull request's state at its last reconcile and stores no head. After a start it rebases none for being behind until it has seen every issue once, so the order does not depend on which pull request it reads first. A pull request that drops out of the lane, by a failed CI, a rejected review or a conflict, stops being the head, so it never holds the others back. A pull request outside the lane is rebased as before, and a conflict is rebased whatever the lane holds. After kindling merges a pull request it reconsiders the other issues with open pull requests at once instead of at the next `poll_interval`.
 
 `limits.open_prs` caps the open pull requests that kindling would merge itself: at the cap, kindling starts no first implementation for an issue without a pull request, and the issue waits with a reason stating the cap and the count. Planning, triage, work on an issue that has a pull request and a p0 issue are not held. Pull requests waiting on the maintainer do not count, so they cannot stall new work. Zero, the default, is no cap.
+
+### Merging through GitHub's merge queue
+
+Set `merge.queue = true` to send approved or design pull requests with green
+head CI to GitHub's merge queue. Kindling adds ready pull requests in reconcile
+order and reports when they are in the queue. A green pull request that is
+behind keeps its head and its review. A conflict still goes through the usual
+rebase and review process. The squash commit message follows the repository's
+squash-merge setting.
+
+If GitHub removes a pull request and a failed merge-group run belongs to its
+current head, kindling sends the failing jobs to the implementer, or to the
+fixer for a design issue. After other removals, kindling adds the pull request
+again when it qualifies.
+
+`self.maintainer_merges` and `kindling/action-needed` also apply to queueing.
+To stop an already queued pull request, remove it in GitHub and label its issue
+`kindling/action-needed`. If kindling had asked you to merge it, a comment on
+that pull request asking for a change also prevents it from being added again
+as-is. Removing it alone leaves it eligible to be added again.
+
+1. Merge the change that adds queue support with `merge.queue` off, its default.
+2. Set `merge.queue = true` and reload kindling with `kindling reload -config kindling/kindling.toml`.
+3. In GitHub's branch rules for `main`, enable the merge queue with squash
+   merges and require the `CI` check.
+
+Between steps 2 and 3, the issue status says `main` has no merge queue and
+kindling waits for the branch rule. If the rule is on while the key is off,
+the status tells you to set `merge.queue = true`. Kindling waits to merge in
+both cases.
 
 ### What a slot limits
 
@@ -384,9 +416,10 @@ the label `kindling/maintainer-merge` (create it in the repository, as
 `kindling/skip`), which only displays that decision: removing it changes
 nothing and kindling puts it back.
 
-It is otherwise treated like any pull request: checked, reviewed, fixed and
-rebased. When it is approved, green and up to date, kindling takes it out of
-draft and posts one comment on it asking you to merge it with
+Kindling checks, reviews, fixes and rebases this pull request as it would any
+other. When it is approved and green, kindling takes it out of draft and posts
+one comment asking you to merge it. With `merge.queue` off, the pull request
+must also be up to date. The comment asks you to use
 `gh pr merge <number> --repo <repository> --squash`; kindling closes the issue after your merge, once its drafts are filed.
 A rebase posts nothing further, and a head the author changed is asked about
 again. To have it changed instead, comment on the pull request after that
@@ -598,6 +631,6 @@ not close:
 - One build cache is shared by every issue, so an attempt or a check on one
   issue can write what another issue's check reads.
 - Prices for Codex models in the example configuration are placeholders.
-- Kindling acts as the merge queue, which holds only while it is the only
-  merger. A pull request merged by hand between kindling's up-to-date check and
-  its merge lands kindling's change on a default branch its CI never saw.
+- With `merge.queue` off, kindling acts as the merge queue. A pull request
+  merged by hand between kindling's up-to-date check and its merge lands
+  kindling's change on a default branch its CI never saw.

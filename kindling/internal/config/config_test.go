@@ -43,6 +43,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Limits.FiledDrafts != 20 {
 		t.Errorf("filed_drafts = %d", c.Limits.FiledDrafts)
 	}
+	if c.Merge.Queue {
+		t.Error("the example turns on the merge queue")
+	}
 	if c.Limits.AuthorFollowUps != 3 {
 		t.Errorf("author_followups = %d", c.Limits.AuthorFollowUps)
 	}
@@ -63,6 +66,41 @@ func TestExampleLoads(t *testing.T) {
 	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
+}
+
+// A config without the key must preserve direct merges. An explicit true
+// must reach the controller through the same loader used for reloads.
+func TestMergeQueueSetting(t *testing.T) {
+	example, err := os.ReadFile("../../kindling.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "roles"), os.DirFS("../../roles")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kindling.toml")
+	for _, tt := range []struct {
+		name, setting string
+		want          bool
+	}{
+		{"omitted", "", false},
+		{"enabled", "queue = true", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			contents := strings.Replace(string(example), "queue = false", tt.setting, 1)
+			if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path, caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Merge.Queue != tt.want {
+				t.Errorf("merge.queue = %t, want %t", c.Merge.Queue, tt.want)
+			}
+		})
 	}
 }
 

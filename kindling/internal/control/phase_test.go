@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,60 @@ func rejected(plan *Plan, ledger ...Attempt) observed {
 		issue: openIssue(), pr: openPR("h1", true), ci: ciSuccess,
 		review: &Review{Head: "h1", Verdict: verdict},
 		ledger: Ledger{Attempts: ledger}, plan: plan,
+	}
+}
+
+// The queue takes a green head even when it is behind, but a conflict still
+// needs a rebase and only the maintainer can queue a change to kindling.
+func TestMergeQueueDecision(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*observed)
+		want actionKind
+	}{
+		{"behind", func(o *observed) { o.behind = true }, actQueue},
+		{"conflicting", func(o *observed) { o.conflict = true }, actRebase},
+		{"own paths", func(o *observed) { o.own = []string{"kindling/README.md"} }, actAskMerge},
+		{"maintainer already asked", func(o *observed) { o.own, o.ready = []string{"kindling/README.md"}, true }, actWait},
+		{"queued with a change request", func(o *observed) { o.mergeQueue.Queued, o.asked = true, true }, actWait},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{
+				issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess,
+				review:          &Review{Head: "h1", Verdict: outcomeApprove},
+				queueConfigured: true, mergeQueue: github.MergeQueueState{On: true},
+			}
+			tt.edit(&o)
+			if act := derive(o, testLimits); act.kind != tt.want {
+				t.Errorf("action = %s (%s), want %s", act.kind, act.reason, tt.want)
+			}
+		})
+	}
+}
+
+// Treating group failures as head CI failures before checking whether the head
+// is behind would rebase it. Ignoring them would queue the failed head again.
+func TestMergeGroupFailureDecision(t *testing.T) {
+	jobs := []github.Job{{ID: 10, Name: "Integration", Conclusion: "failure"}}
+	for _, tt := range []struct {
+		author string
+		want   actionKind
+	}{
+		{config.RoleImplementer, actImplement},
+		{config.RoleDesigner, actFix},
+	} {
+		t.Run(tt.author, func(t *testing.T) {
+			o := observed{
+				issue: openIssue(), pr: openPR("h1", false), author: tt.author, ci: ciSuccess, behind: true,
+				review:          &Review{Head: "h1", Verdict: outcomeApprove},
+				queueConfigured: true, mergeQueue: github.MergeQueueState{On: true}, groupFailed: jobs,
+			}
+			act := derive(o, testLimits)
+			if act.kind != tt.want || act.fix == nil || act.fix.head != "h1" || !act.fix.group ||
+				act.fix.review != nil || !slices.Equal(act.fix.ci, jobs) {
+				t.Errorf("action = %+v, fix = %+v, want %s on h1 with the merge-group jobs", act, act.fix, tt.want)
+			}
+		})
 	}
 }
 

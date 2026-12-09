@@ -131,6 +131,75 @@ func (c *Client) query(ctx context.Context, query string, vars map[string]any, r
 	return nil
 }
 
+type MergeQueueState struct {
+	On       bool
+	Queued   bool
+	Added    time.Time // newest AddedToMergeQueueEvent, zero if none
+	HeadOID  string
+	HeadDate time.Time // committer date of the PR's last commit
+}
+
+// EntryTested reports whether the latest queue entry tested head. Kindling
+// guards enqueue with expectedHeadOid and commits just before pushing. A
+// push removes the PR from the queue, so an enqueue before the commit belongs
+// to an earlier head. A hand-made commit with an old committer date can make
+// an earlier entry look current and cost one fix attempt or re-add.
+func (s MergeQueueState) EntryTested(head string) bool {
+	return !s.Added.IsZero() && s.HeadOID == head && !s.Added.Before(s.HeadDate)
+}
+
+// MergeQueue reads the branch's queue and the PR's latest entry and head.
+func (c *Client) MergeQueue(ctx context.Context, branch string, n int) (MergeQueueState, error) {
+	const query = `query($owner: String!, $name: String!, $branch: String!, $pr: Int!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: $branch) { id }
+    pullRequest(number: $pr) {
+      isInMergeQueue
+      commits(last: 1) { nodes { commit { oid committedDate } } }
+      timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT]) {
+        nodes { ... on AddedToMergeQueueEvent { createdAt } }
+      }
+    }
+  }
+}`
+	var resp struct {
+		Repository struct {
+			MergeQueue *struct {
+				ID string `json:"id"`
+			} `json:"mergeQueue"`
+			PullRequest struct {
+				IsInMergeQueue bool `json:"isInMergeQueue"`
+				Commits        struct {
+					Nodes []struct {
+						Commit struct {
+							OID           string    `json:"oid"`
+							CommittedDate time.Time `json:"committedDate"`
+						} `json:"commit"`
+					} `json:"nodes"`
+				} `json:"commits"`
+				TimelineItems struct {
+					Nodes []struct {
+						CreatedAt time.Time `json:"createdAt"`
+					} `json:"nodes"`
+				} `json:"timelineItems"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	if err := c.query(ctx, query, map[string]any{"branch": branch, "pr": n}, &resp); err != nil {
+		return MergeQueueState{}, err
+	}
+	pr := resp.Repository.PullRequest
+	state := MergeQueueState{On: resp.Repository.MergeQueue != nil, Queued: pr.IsInMergeQueue}
+	if len(pr.Commits.Nodes) > 0 {
+		commit := pr.Commits.Nodes[0].Commit
+		state.HeadOID, state.HeadDate = commit.OID, commit.CommittedDate
+	}
+	if len(pr.TimelineItems.Nodes) > 0 {
+		state.Added = pr.TimelineItems.Nodes[0].CreatedAt
+	}
+	return state, nil
+}
+
 const openIssueGraphQuery = `query($owner: String!, $name: String!, $labels: [String!], $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $after, states: OPEN, labels: $labels, orderBy: {field: CREATED_AT, direction: DESC}) {

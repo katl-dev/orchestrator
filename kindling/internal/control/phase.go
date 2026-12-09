@@ -48,17 +48,21 @@ type observed struct {
 	laneUnsettled bool
 	// openPRs counts the other open pull requests that kindling would merge,
 	// and p0 says the issue is exempt from the cap on them.
-	openPRs      int
-	p0           bool
-	ledger       Ledger
-	reviews      []Review // every review of the PR, oldest first
-	review       *Review  // the latest applicable review, of whichever head
-	plan         *Plan    // the plan in force, if its comment exists
-	replan       *Attempt // the latest accepted triage decision
-	latestReview *Review  // prior review for triage and profile selection, regardless of plan
-	ci           ciState
-	ciFailed     []github.Job // the failing Actions jobs, when ci is ciFailure
-	spawned      bool         // triage opened this issue
+	openPRs         int
+	p0              bool
+	ledger          Ledger
+	reviews         []Review // every review of the PR, oldest first
+	review          *Review  // the latest applicable review, of whichever head
+	plan            *Plan    // the plan in force, if its comment exists
+	replan          *Attempt // the latest accepted triage decision
+	latestReview    *Review  // prior review for triage and profile selection, regardless of plan
+	ci              ciState
+	ciFailed        []github.Job // the failing Actions jobs, when ci is ciFailure
+	queueConfigured bool
+	mergeQueue      github.MergeQueueState // zero until the queue is read
+	defaultBranch   string
+	groupFailed     []github.Job // failing merge-group jobs for this head after removal
+	spawned         bool         // triage opened this issue
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR the maintainer's to merge.
 	own  []string
@@ -98,6 +102,7 @@ const (
 	actReview                        // run the reviewer on the PR head
 	actRebase                        // the PR conflicts with or is behind its base: rebase it, resolving conflicts if needed
 	actMerge                         // approved, green and up to date: merge it
+	actQueue                         // approved, green and not conflicting: add it to the merge queue
 	actPlan                          // run the planner before the first implementer attempt
 	actRecheck                       // judge whether the review of a mechanically rebased head still holds
 	actTriage                        // run the triager on a stop it may decide
@@ -112,14 +117,14 @@ const (
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom"}[k]
 }
 
 type action struct {
 	kind          actionKind
 	reason        string
 	followClosure bool
-	fix           *fixInput // actImplement on an existing PR
+	fix           *fixInput // actImplement or actFix on an existing PR
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
@@ -171,6 +176,7 @@ func escalation(cause, reason string, facts ...string) action {
 type fixInput struct {
 	head       string
 	ci         []github.Job // failing CI jobs
+	group      bool         // the jobs ran in the merge queue
 	review     *Review      // blocking review of the head, or nil
 	asked      bool         // the maintainer asked for changes in a comment
 	conflict   bool         // the worktree holds a replay of the PR onto the default branch
@@ -225,13 +231,14 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	}
 	act := step(o, limits)
+	merging := act.kind == actMerge || act.kind == actQueue
 	switch {
 	// The triager would meet the same broken harness.
 	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeNeed && triageable(o, limits):
 		return action{kind: actTriage, reason: act.reason}
-	case act.kind == actMerge && len(o.own) > 0 && o.ready:
+	case merging && len(o.own) > 0 && o.ready:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
-	case act.kind == actMerge && len(o.own) > 0:
+	case merging && len(o.own) > 0:
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
@@ -419,16 +426,13 @@ func step(o observed, limits config.Limits) action {
 		// test the change on the current default branch.
 		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
 	case o.ci == ciFailure:
-		if o.design() {
-			return fixChecks(o, limits, head)
-		}
-		fix := &fixInput{head: head, ci: o.ciFailed, asked: o.asked}
-		if reviewed && o.review.Verdict != outcomeApprove {
-			fix.review = o.review
-		}
-		return implement(o, limits, fix, "CI failed on "+shortSHA(head))
+		return ciFix(o, limits, head, o.ciFailed, false, "CI failed on "+shortSHA(head))
+	case len(o.groupFailed) > 0:
+		return ciFix(o, limits, head, o.groupFailed, true, "the merge group of "+shortSHA(head)+" failed")
 	case o.ci == ciPending:
 		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
+	case o.mergeQueue.Queued:
+		return action{kind: actWait, reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	case o.asked:
 		return implement(o, limits, &fixInput{head: head, asked: true}, "the maintainer asked for changes")
 	// A design change is not reviewed, whatever review the PR holds.
@@ -443,7 +447,7 @@ func step(o observed, limits config.Limits) action {
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
 		return action{kind: actWait, reason: "approved; waiting for CI to report on " + shortSHA(head)}
-	case o.behind:
+	case o.behind && !o.queueConfigured:
 		// Failed heads that are behind rebase above. For a green head,
 		// rebasing lets CI check exactly what the merge will produce. Only
 		// the lane's head rebases, or every merge sends all the others to CI
@@ -456,10 +460,20 @@ func step(o observed, limits config.Limits) action {
 		}
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
 	}
+	reason := "approved, green"
 	if o.design() {
-		return action{kind: actMerge, reason: "design change, green and up to date"}
+		reason = "design change, green"
 	}
-	return action{kind: actMerge, reason: "approved, green and up to date"}
+	switch {
+	case o.queueConfigured && !o.mergeQueue.On:
+		return action{kind: actWait, reason: fmt.Sprintf("merge.queue is on, but %s has no merge queue: turn it on in the branch rules for %s; kindling merges nothing until then", o.defaultBranch, o.defaultBranch)}
+	case o.queueConfigured:
+		return action{kind: actQueue, reason: reason + " and not conflicting"}
+	case o.mergeQueue.On:
+		return action{kind: actWait, reason: o.defaultBranch + " merges only through its merge queue, but merge.queue is off: set merge.queue = true"}
+	default:
+		return action{kind: actMerge, reason: reason + " and up to date"}
+	}
 }
 
 // needsPlan reports whether the issue gets a plan before its first implementer
@@ -634,15 +648,29 @@ func escalate(l Ledger, role string, profiles []string) string {
 	return profiles[min(failures, len(profiles)-1)]
 }
 
+func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
+	if o.design() {
+		if !group {
+			reason = "CI failed on design head " + shortSHA(head)
+		}
+		return fixChecks(o, limits, head, jobs, group, reason)
+	}
+	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked}
+	if o.review != nil && o.review.Head == head && o.review.Verdict != outcomeApprove {
+		fix.review = o.review
+	}
+	return implement(o, limits, fix, reason)
+}
+
 // fixChecks sends a design head that fails CI to the fixer, never back to the
 // designer. A failure the fixer already left unfixed on this head, or too many
 // fixer attempts, goes to the maintainer.
-func fixChecks(o observed, limits config.Limits, head string) action {
+func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job, group bool, reason string) action {
 	if n := o.ledger.currentAttempts(config.RoleFixer); n >= limits.Attempts || o.ledger.fixerFailed(head) {
 		reason := fmt.Sprintf("CI still fails on %s after %d fixer attempts", shortSHA(head), n)
 		return escalation(causeBudget, reason, reason)
 	}
-	return action{kind: actFix, reason: "CI failed on design head " + shortSHA(head), fix: &fixInput{head: head, ci: o.ciFailed}}
+	return action{kind: actFix, reason: reason, fix: &fixInput{head: head, ci: jobs, group: group}}
 }
 
 // mergedDrafts returns the drafts filed when the pull request merged: a
