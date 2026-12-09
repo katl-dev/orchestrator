@@ -31,6 +31,62 @@ func designPR(ci ciState, ledger ...Attempt) observed {
 	}
 }
 
+func TestDesignerBriefShowsCurrentLinkedWork(t *testing.T) {
+	f := newFixture(t)
+	f.add(github.Issue{Number: 8, Title: "Open prerequisite"})
+	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
+	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
+	f.edit(func(st *ghState) {
+		st.Edges = map[int][]int{7: {8}, 9: {7}}
+		st.RenderedWork = map[string]any{
+			"author":   map[string]string{"login": "me"},
+			"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a>`,
+		}
+	})
+
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name   string
+		fix    *fixInput
+		replan *Attempt
+	}{
+		{name: "initial"},
+		{name: "fix", fix: &fixInput{head: "h1", asked: true}},
+		{name: "replacement plan", replan: &Attempt{Role: config.RoleTriager}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{author: config.RoleDesigner, issue: f.state().Issue, replan: tt.replan}
+			if tt.fix != nil {
+				o.pr = openPR(tt.fix.head, false)
+			}
+			if tt.replan != nil {
+				o.plan = inForce
+			}
+			brief, err := f.s.implementBrief(ctx, o, tt.fix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeTask, _, ok := strings.Cut(brief, "\n# Task\n")
+			if !ok {
+				t.Fatalf("brief missing task heading:\n%s", brief)
+			}
+			briefHas(t, beforeTask, []string{
+				"## Linked work",
+				"o/r#8 (issue, open; blocker) Open prerequisite",
+				"o/r#9 (issue, open; dependant)",
+				"o/r#10 (issue, closed; outbound reference) Closed predecessor",
+			}, nil)
+			briefHas(t, brief, nil, []string{"Withheld dependant"})
+		})
+	}
+
+	brief, err := f.s.implementBrief(ctx, observed{issue: f.state().Issue}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefHas(t, brief, nil, []string{"## Linked work"})
+}
+
 // A ledger that counts designer attempts as the implementer's, or not at all,
 // leaves a design issue unlimited; counting only entries named designer
 // strands the issues whose designer attempts were recorded as implementer's.

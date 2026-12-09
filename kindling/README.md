@@ -234,6 +234,8 @@ does not pass ends the attempt, or makes the issue Action needed. A role's
 designer's example limits it to documentation. Kindling checks the worktree
 before the checks run, and a change outside them fails the round with a report
 naming the paths, which goes back to the designer.
+Like the triage brief, the designer's brief lists blockers, dependants,
+references, backlinks, and linked pull requests with their current states.
 
 The designer's result also carries drafts for the work the design creates, and
 for each point it leaves undecided as a design or spike issue that blocks the

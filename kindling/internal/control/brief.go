@@ -83,6 +83,11 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	var b strings.Builder
 	b.WriteString(text)
+	if o.design() {
+		if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
+			return "", err
+		}
+	}
 	if o.applyingPlan() {
 		b.WriteString("\n# Task\n\nImplement the replacement plan for this issue.")
 		if o.pr != nil {
