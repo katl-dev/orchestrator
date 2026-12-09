@@ -360,7 +360,7 @@ The Release resource's phase is kept in the store, like a WorkItem's ([control-p
 | The evidence | Recorded in the store before the step; the comment's marker holds the version, the step and the head |
 | A publishing step, a cut and a backport | The target's tooling succeeds without acting when the step is already done, which its contract requires; a backport pull request is found by its branch, a function of the finding and the release |
 | A release blocker filed from a failure | Its origin marker names the release, the step and the head |
-| A lane's issue | Its marker holds the lane's name |
+| A lane's issue | The store's checkpoint names it; its marker holds the lane's name, and after a crash or a lost response it is looked up among the App's open and closed issues before one is opened. A create whose lookups find nothing through the observation window is made again, as [A lane's issue](#a-lanes-issue) says |
 | An advisory update | It writes the fields the tooling computes, so a repeat writes the same values |
 
 An attempt for a release, the Release planner's, the Release-notes check's, and the Journey judge's on a release run, is charged to the release issue.
@@ -403,6 +403,31 @@ An attempt for a release, the Release planner's, the Release-notes check's, and 
 | A notification alone, answered through the API | Rejected. An escalation is answered on GitHub ([Answering off the network](#answering-off-the-network)), and a notification has nothing to remove. |
 | The maintainer opens the release issue by hand | Rejected. An issue the maintainer puts in a milestone is work in that release ([Steering](#steering)), so it could not also be the release issue, and its body is the App's plan. |
 | Action needed on the release lane's issue, whose removal permits one more lookup and one create | Chosen. The lane's issue always exists. The hold costs only that lane's new starts while the new release has no plan to work, and its removal is the permission the maintainer already gives for an issue filed for a source. |
+
+### A lane's issue
+
+**Requirement.** Each lane has one open issue, so that holding the lane has a GitHub form ([Steering](#steering)), and neither the lane nor a release held on it ([An unconfirmed release issue](#an-unconfirmed-release-issue)) stalls without a statement the maintainer can act on. The Scope controller, which watches the lane configuration, opens a lane's issue when the store names none for a configured lane, as a keyed create keyed by the lane's name ([Repeated GitHub writes](control-plane.md#repeated-github-writes)). A lane whose issue the store does not name starts nothing new, because the maintainer could not yet hold it, and work in flight finishes. The release issue's step waits for the release lane's issue for the same reason.
+
+The requirement differs from the release issue's in the way that decides the mechanism. A version must never have two release issues, open or closed, because a second one, even closed, is a second record of that release. A lane needs one *open* issue: a second issue closed as a duplicate holds nothing, is never read, and leaves the lane one issue to hold. A stray lane issue can therefore be retired by closing it, which [When the window closes](control-plane.md#repeated-github-writes) allows for a kind whose stray can be kept from standing beside the one the checkpoint names.
+
+**Where the hold appears.** Nowhere, for every lane, the first included. When the window closes with nothing found, the Scope controller creates the lane's issue again under the same intent and records the checkpoint at once, as for a comment. No escalation is raised, because the maintainer has nothing to decide: whichever history happened, the result is one open issue for the lane. This also settles the first lane, whose issue no other lane's issue precedes and which on a new installation has no issue of the App's on which a hold could appear.
+
+**What removing it permits.** There is no label to remove. The create made again is permitted by the requirement itself, and the lane starts work as soon as the store names its issue. An outcome left unknown again starts a new observation window, after which the issue is created again once more. Each window costs the lane about five minutes, and the event log records every unknown outcome and every create made again, so a GitHub that keeps failing creates shows in `katlop status` as a lane waiting for its issue.
+
+**How a repeat is then detected.** Every create of a lane's issue carries the same marker, keyed by the lane's name.
+
+- The checkpoint names the lane's issue. Steering and every hold on the lane are read from the checkpointed issue alone, so a label, a comment or a closing on a stray steers nothing.
+- A *stray* is an issue the App authored that carries a lane's key and is not the issue that key's checkpoint names. After a create made again, the step looks up its scope at the capped interval for an hour, as [Retiring a stray](control-plane.md#repeated-github-writes) does. A stray that appears later is found by the resync's read of open issues, and is retired whenever it is found, because closing it is safe at any time.
+- Retiring a stray closes it as a duplicate of the lane's issue, reading its state first, with a comment that names the lane's issue and says that a hold on the stray does nothing. The store records the stray as retired, so a stray the maintainer reopens is left open and is still never read.
+- A hold the maintainer put on a stray before it was retired is not carried to the lane's issue. The closing comment notifies whoever acted on the stray and shows where the lane is held.
+
+| Considered | Outcome |
+| --- | --- |
+| Action needed on the preceding lane's issue, as the release issue is held on the release lane's issue | Rejected. The first lane has no preceding issue, and on a new installation the App has no issue of its own on which a hold could appear. Creating the lanes' issues in turn only moves the problem to whichever is created first. |
+| Action needed on the release issue | Rejected. A target that configures no release tooling has no release issue, and the release issue's own unconfirmed create is held on the release lane's issue, so each would wait for the other. |
+| A notification alone, answered through the API | Rejected. An escalation is answered on GitHub ([Answering off the network](#answering-off-the-network)), and here the maintainer has nothing to answer. |
+| The maintainer opens the lane's issue by hand | Rejected. A marker is read only in an issue the App authored, and the App's own create would still need a disposition. |
+| Create again after the window and close a stray as a duplicate whenever it is found | Chosen. A closed stray leaves one open issue per lane, no lane or release waits on the maintainer, and the first lane needs nothing that precedes it. |
 
 ## The target repository's contract
 
