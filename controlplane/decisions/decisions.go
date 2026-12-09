@@ -129,10 +129,15 @@ type decisionRecord struct {
 	AnsweredBy  string                `json:"answered_by,omitempty"`
 	Reason      string                `json:"reason,omitempty"`
 	AnswerCause string                `json:"answer_cause,omitempty"`
+	Choice      string                `json:"choice,omitempty"`
 	Posts       map[string]postRecord `json:"posts,omitempty"`
 }
 
 var ruleName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+func (r decisionRecord) deadline() time.Time { return r.AskedAt.Add(r.Question.Deadline) }
+
+func awaitingAnswer(phase string) bool { return phase == "waiting" || phase == "sent" }
 
 func (q Question) validate() error {
 	if q.Target <= 0 || !ruleName.MatchString(q.Rule) || q.Cause == "" || strings.Contains(q.Cause, "/") ||
@@ -178,8 +183,8 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 		return pending, nextPass, d.write(ctx, key, row, "asked", "asked", "", &record)
 	}
 
-	deadline := record.AskedAt.Add(record.Question.Deadline)
-	if (row.Phase == "waiting" || row.Phase == "sent") && !now.Before(deadline) {
+	deadline := record.deadline()
+	if awaitingAnswer(row.Phase) && !now.Before(deadline) {
 		return pending, nextPass, d.takeDefault(ctx, key, row, &record, "deadline")
 	}
 
@@ -206,6 +211,11 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (Outcome, time.Durat
 		}
 		return pending, nextPass, d.write(ctx, key, row, "escalated", "action-needed label set", "", &record)
 	case "answered", "defaulted", "escalated":
+		if row.Phase == "escalated" && record.Choice != "" {
+			if err := d.post(ctx, key, &row, &record, &record.Posts, record.Question.Target, "decision-choice", key.ID, renderChoice(record)); err != nil {
+				return pending, 0, err
+			}
+		}
 		return Outcome{State: State(row.Phase), Choice: record.Answer}, 0, nil
 	default:
 		return Outcome{}, 0, fmt.Errorf("decision %q has unexpected phase %q", key.ID, row.Phase)
@@ -234,7 +244,11 @@ func (d *Decisions) publishAnswer(ctx context.Context, key controlplane.Key, row
 }
 
 func (d *Decisions) load(ctx context.Context, key controlplane.Key, data any) (controlplane.Resource, error) {
-	row, err := d.store.Get(ctx, key)
+	return load(ctx, d.store, key, data)
+}
+
+func load(ctx context.Context, store *controlplane.Store, key controlplane.Key, data any) (controlplane.Resource, error) {
+	row, err := store.Get(ctx, key)
 	if err != nil || row.Revision == 0 {
 		return row, err
 	}
@@ -245,11 +259,15 @@ func (d *Decisions) load(ctx context.Context, key controlplane.Key, data any) (c
 }
 
 func (d *Decisions) write(ctx context.Context, key controlplane.Key, row controlplane.Resource, phase, cause, step string, data any) error {
+	return write(ctx, d.store, key, row, phase, cause, step, data)
+}
+
+func write(ctx context.Context, store *controlplane.Store, key controlplane.Key, row controlplane.Resource, phase, cause, step string, data any) error {
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	_, err = d.store.Write(ctx, key, controlplane.Change{
+	_, err = store.Write(ctx, key, controlplane.Change{
 		ExpectedRevision: row.Revision, Phase: phase, Cause: cause, Step: step, Data: payload,
 	})
 	return err

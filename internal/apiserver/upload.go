@@ -13,10 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func (s apiService) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.UploadResponse, error) {
-	if err := s.checkReady(); err != nil {
-		return nil, err
-	}
+func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.UploadResponse, error) {
 	caller, _ := CallerFromContext(ctx)
 	if caller.RunnerName == "" {
 		return nil, status.Error(codes.PermissionDenied, "Upload requires a runner token")

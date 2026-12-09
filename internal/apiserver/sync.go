@@ -13,13 +13,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (s apiService) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
+func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
 	caller, _ := CallerFromContext(ctx)
 	if caller.RunnerName == "" {
 		return nil, status.Error(codes.PermissionDenied, "Sync requires a runner token")
-	}
-	if err := s.checkReady(); err != nil {
-		return nil, err
 	}
 	var leases *controlplane.Leases
 	if s.leases != nil {

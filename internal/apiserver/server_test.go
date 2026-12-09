@@ -3,7 +3,6 @@ package apiserver_test
 import (
 	"context"
 	"errors"
-	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,41 +13,19 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 func testClient(t *testing.T, server *grpc.Server) apiv1.APIClient {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	served := make(chan error, 1)
-	go func() {
-		served <- server.Serve(listener)
-	}()
-	t.Cleanup(func() {
-		server.Stop()
-		if err := <-served; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			t.Errorf("serve API: %v", err)
-		}
-	})
-
-	conn, err := grpc.NewClient("passthrough:///"+listener.Addr().String(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return apiv1.NewAPIClient(conn)
+	return apiv1.NewAPIClient(apitest.Connect(t, server))
 }
 
 func TestPing(t *testing.T) {
@@ -56,16 +33,17 @@ func TestPing(t *testing.T) {
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"workstation": "workstation-token",
 		"laptop":      "laptop-token",
-	}, func() error {
+	}, func() (*controlplane.Store, error) {
 		if held.Load() {
-			return errors.New("store is missing")
+			return nil, errors.New("store is missing")
 		}
-		return nil
+		return nil, nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := testClient(t, server)
+	conn := apitest.Connect(t, server)
+	client := apiv1.NewAPIClient(conn)
 
 	for _, tc := range []struct {
 		name       string
@@ -92,6 +70,34 @@ func TestPing(t *testing.T) {
 			}
 			if tc.wantCode == codes.OK && response.GetRunnerName() != tc.wantRunner {
 				t.Errorf("Ping runner = %q, want %q", response.GetRunnerName(), tc.wantRunner)
+			}
+		})
+	}
+
+	// A runner with valid credentials can Ping but cannot use any maintainer RPC.
+	for _, tc := range []struct {
+		method string
+		req    proto.Message
+	}{
+		{apiv1.API_ListDecisions_FullMethodName, &apiv1.ListDecisionsRequest{}},
+		{apiv1.API_GetDecision_FullMethodName, &apiv1.GetDecisionRequest{}},
+		{apiv1.API_AnswerDecision_FullMethodName, &apiv1.AnswerDecisionRequest{}},
+		{apiv1.API_RecordChoice_FullMethodName, &apiv1.RecordChoiceRequest{}},
+		{apiv1.API_ListApprovals_FullMethodName, &apiv1.ListApprovalsRequest{}},
+		{apiv1.API_GetApproval_FullMethodName, &apiv1.GetApprovalRequest{}},
+		{apiv1.API_ListAttempts_FullMethodName, &apiv1.ListAttemptsRequest{}},
+		{apiv1.API_GetAttempt_FullMethodName, &apiv1.GetAttemptRequest{}},
+		{apiv1.API_ListEvents_FullMethodName, &apiv1.ListEventsRequest{}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := conn.Invoke(ctx, tc.method, tc.req, &apiv1.PingResponse{}); status.Code(err) != codes.Unauthenticated {
+				t.Errorf("tokenless call = %v, want Unauthenticated", err)
+			}
+			runner := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer workstation-token")
+			if err := conn.Invoke(runner, tc.method, tc.req, &apiv1.PingResponse{}); status.Code(err) != codes.PermissionDenied {
+				t.Errorf("runner call = %v, want PermissionDenied", err)
 			}
 		})
 	}
@@ -147,7 +153,7 @@ func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
 	var active atomic.Pointer[controlplane.Leases]
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{
 		"a": "a-token", "b": "b-token",
-	}, func() error { return nil }, active.Load)
+	}, func() (*controlplane.Store, error) { return store, nil }, active.Load)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +192,7 @@ func TestSyncUsesAuthenticatedRunnerName(t *testing.T) {
 func syncWithLeases(t *testing.T, leases *controlplane.Leases) func(*apiv1.SyncRequest) *apiv1.SyncResponse {
 	t.Helper()
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token"},
-		func() error { return nil }, func() *controlplane.Leases { return leases })
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return leases })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +293,7 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
-		func() error { return nil }, func() *controlplane.Leases { return leases })
+		func() (*controlplane.Store, error) { return store, nil }, func() *controlplane.Leases { return leases })
 	if err != nil {
 		t.Fatal(err)
 	}

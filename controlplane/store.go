@@ -570,6 +570,9 @@ func (s *Store) List(ctx context.Context, kind Kind) ([]Key, error) {
 
 // Event records one resource phase change.
 type Event struct {
+	Sequence        int64
+	Kind            Kind
+	ResourceID      string
 	From, To, Cause string
 	RecordedAt      time.Time
 }
@@ -579,10 +582,36 @@ func (s *Store) Events(ctx context.Context, key Key) ([]Event, error) {
 	if !key.valid() {
 		return nil, fmt.Errorf("invalid resource key %v", key)
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT from_phase, to_phase, cause, recorded_at
-		FROM events WHERE kind = ? AND resource_id = ? ORDER BY sequence
-	`, key.Kind, key.ID)
+	return s.EventsAfter(ctx, key.Kind, key.ID, 0, 0)
+}
+
+// ErrInvalidEventFilter means the event query names an invalid resource filter.
+var ErrInvalidEventFilter = errors.New("invalid event filter")
+
+// EventsAfter returns phase changes after a sequence, oldest first.
+// An empty kind or ID leaves that filter unset. A nonpositive limit is unbounded.
+func (s *Store) EventsAfter(ctx context.Context, kind Kind, id string, after int64, limit int) ([]Event, error) {
+	if kind == "" && id != "" || kind != "" && !kind.valid() {
+		return nil, fmt.Errorf("%w: kind %q, resource ID %q", ErrInvalidEventFilter, kind, id)
+	}
+
+	query := `SELECT sequence, kind, resource_id, from_phase, to_phase, cause, recorded_at
+		FROM events WHERE sequence > ?`
+	args := []any{after}
+	if kind != "" {
+		query += " AND kind = ?"
+		args = append(args, kind)
+	}
+	if id != "" {
+		query += " AND resource_id = ?"
+		args = append(args, id)
+	}
+	query += " ORDER BY sequence"
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -592,7 +621,8 @@ func (s *Store) Events(ctx context.Context, key Key) ([]Event, error) {
 	for rows.Next() {
 		var event Event
 		var recordedAt int64
-		if err := rows.Scan(&event.From, &event.To, &event.Cause, &recordedAt); err != nil {
+		if err := rows.Scan(&event.Sequence, &event.Kind, &event.ResourceID,
+			&event.From, &event.To, &event.Cause, &recordedAt); err != nil {
 			return nil, err
 		}
 		event.RecordedAt = time.Unix(0, recordedAt).UTC()

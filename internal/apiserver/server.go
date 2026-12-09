@@ -18,8 +18,11 @@ import (
 )
 
 // NewServer registers the API on a server for the dedicated TCP listener
-// behind the internal gateway, which terminates TLS.
-func NewServer(maintainerToken string, runnerTokens map[string]string, ready func() error, leases func() *controlplane.Leases) (*grpc.Server, error) {
+// behind the internal gateway, which terminates TLS. current is consulted on
+// every call that passes authentication: while it reports an error, the call
+// fails with Unavailable naming that error. leases returns the runner lease
+// table once the controller has started.
+func NewServer(maintainerToken string, runnerTokens map[string]string, current func() (*controlplane.Store, error), leases func() *controlplane.Leases) (*grpc.Server, error) {
 	callers := make(map[[sha256.Size]byte]Caller, len(runnerTokens)+1)
 	if !validToken(maintainerToken) {
 		return nil, errors.New("invalid maintainer token")
@@ -43,9 +46,19 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, ready fun
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(apitransport.MaxMessageSize),
 		grpc.MaxSendMsgSize(apitransport.MaxMessageSize),
-		grpc.UnaryInterceptor(authenticator(callers).authenticate),
+		grpc.ChainUnaryInterceptor(
+			authenticator(callers).authenticate,
+			authorize,
+			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				store, err := current()
+				if err != nil {
+					return nil, status.Errorf(codes.Unavailable, "store not in use: %v", err)
+				}
+				return handler(context.WithValue(ctx, storeKey{}, store), req)
+			},
+		),
 	)
-	apiv1.RegisterAPIServer(server, apiService{ready: ready, leases: leases})
+	apiv1.RegisterAPIServer(server, service{leases: leases})
 	return server, nil
 }
 
@@ -83,23 +96,36 @@ func (a authenticator) authenticate(ctx context.Context, req any, _ *grpc.UnaryS
 	return nil, status.Error(codes.Unauthenticated, "invalid bearer credentials")
 }
 
-type apiService struct {
+// runnerMethods are the only methods a runner token may call. Every other
+// method is maintainer-only.
+var runnerMethods = map[string]struct{}{
+	apiv1.API_Ping_FullMethodName:   {},
+	apiv1.API_Sync_FullMethodName:   {},
+	apiv1.API_Upload_FullMethodName: {},
+}
+
+func authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	caller, _ := CallerFromContext(ctx)
+	if caller.RunnerName != "" {
+		if _, allowed := runnerMethods[info.FullMethod]; !allowed {
+			return nil, status.Error(codes.PermissionDenied, "method requires the maintainer token")
+		}
+	}
+	return handler(ctx, req)
+}
+
+type storeKey struct{}
+
+func storeFromContext(ctx context.Context) *controlplane.Store {
+	return ctx.Value(storeKey{}).(*controlplane.Store)
+}
+
+type service struct {
 	apiv1.UnimplementedAPIServer
-	ready  func() error
 	leases func() *controlplane.Leases
 }
 
-func (s apiService) checkReady() error {
-	if err := s.ready(); err != nil {
-		return status.Errorf(codes.Unavailable, "store not in use: %v", err)
-	}
-	return nil
-}
-
-func (s apiService) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {
-	if err := s.checkReady(); err != nil {
-		return nil, err
-	}
+func (service) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {
 	caller, _ := CallerFromContext(ctx)
 	return &apiv1.PingResponse{RunnerName: caller.RunnerName}, nil
 }

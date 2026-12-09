@@ -92,7 +92,7 @@ func (d *Decisions) wait(ctx context.Context, key controlplane.Key, row controlp
 		q := other.Question
 		if otherRow.Phase != "waiting" || other.Alone || q.Urgent ||
 			q.Kind != record.Question.Kind || q.Context != record.Question.Context ||
-			!now.Before(other.AskedAt.Add(q.Deadline)) || claimed[claim{key: candidate.ID, round: other.Round}] != "" {
+			!now.Before(other.deadline()) || claimed[claim{key: candidate.ID, round: other.Round}] != "" {
 			continue
 		}
 		waiting = append(waiting, waitingDecision{key: candidate.ID, record: other})

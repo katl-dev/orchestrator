@@ -153,19 +153,26 @@ func initStore(ctx context.Context, args []string) error {
 
 type readiness struct {
 	mu     sync.Mutex
+	store  *controlplane.Store
 	reason error
 }
 
-func (r *readiness) set(reason error) {
+func (r *readiness) set(store *controlplane.Store, reason error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.store = store
 	r.reason = reason
 }
 
 func (r *readiness) check() error {
+	_, err := r.current()
+	return err
+}
+
+func (r *readiness) current() (*controlplane.Store, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.reason
+	return r.store, r.reason
 }
 
 func (r *readiness) serveHTTP(w http.ResponseWriter, _ *http.Request) {
@@ -185,7 +192,7 @@ func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.L
 				"latest_recorded_at", identity.LatestRecordedAt.Format(time.RFC3339Nano))
 			return store
 		}
-		ready.set(err)
+		ready.set(nil, err)
 		log.Error("store not in use", "reason", err)
 		select {
 		case <-ctx.Done():
@@ -199,7 +206,7 @@ func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.L
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
 	var leases atomic.Pointer[controlplane.Leases]
-	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.check, leases.Load)
+	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.current, leases.Load)
 	if err != nil {
 		return err
 	}
@@ -237,7 +244,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		active := controlplane.NewLeases(store, controlplane.LeaseConfig{})
 		controller, err := controlplane.NewRunnerController(store, active)
 		if err != nil {
-			ready.set(err)
+			ready.set(nil, err)
 			controllerDone <- err
 			return
 		}
@@ -246,7 +253,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			controller.Run(checkCtx)
 			controllerDone <- nil
 		}()
-		ready.set(nil)
+		// Advertise readiness only after Sync can use the active leases.
+		ready.set(store, nil)
 
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
 		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)

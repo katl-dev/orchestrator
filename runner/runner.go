@@ -19,14 +19,12 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
 	syncInterval   = 5 * time.Second
-	syncTimeout    = 10 * time.Second
 	maxBackoff     = time.Minute
 	attemptTimeout = time.Minute
 )
@@ -151,14 +149,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	return nil
 }
 
+// apiContext applies the unary deadline and the runner's credential to a call.
 func (r *Runner) apiContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	call, cancel := context.WithTimeout(ctx, syncTimeout)
-	headers, _ := metadata.FromOutgoingContext(call)
-	if headers == nil {
-		headers = metadata.MD{}
-	}
-	headers.Set("authorization", "Bearer "+r.cfg.Token)
-	return metadata.NewOutgoingContext(call, headers), cancel
+	return apitransport.CallContext(ctx, r.cfg.Token, true)
 }
 
 func (r *Runner) sync(ctx context.Context) error {

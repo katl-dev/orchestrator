@@ -381,7 +381,12 @@ func TestEventsReadsOnlyOneResourceInOrder(t *testing.T) {
 		if event.RecordedAt.IsZero() {
 			t.Fatalf("event has no time: %+v", event)
 		}
+		if event.Sequence <= 0 || i > 0 && event.Sequence <= events[i-1].Sequence ||
+			event.Kind != key.Kind || event.ResourceID != key.ID {
+			t.Errorf("incorrect event identity or order: %+v", event)
+		}
 		event.RecordedAt = time.Time{}
+		event.Sequence, event.Kind, event.ResourceID = 0, "", ""
 		if event != want[i] {
 			t.Errorf("event %d = %+v, want %+v", i, event, want[i])
 		}
@@ -389,5 +394,46 @@ func TestEventsReadsOnlyOneResourceInOrder(t *testing.T) {
 	events, err = store.Events(t.Context(), Key{Kind: Decision, ID: "missing"})
 	if err != nil || len(events) != 0 {
 		t.Fatalf("missing key events = %v, %v", events, err)
+	}
+}
+
+// The cursor excludes its own row, even when intervening events belong to other resources.
+func TestEventsAfter(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "seter.db"))
+	ctx := t.Context()
+	first := Key{Kind: Decision, ID: "same"}
+	for _, key := range []Key{first, {Kind: Approval, ID: first.ID}, {Kind: Decision, ID: "other"}} {
+		writeChange(t, store, key, Change{Phase: "new", Cause: "created"})
+	}
+	writeChange(t, store, first, Change{ExpectedRevision: 1, Phase: "answered", Cause: "maintainer"})
+
+	events, err := store.EventsAfter(ctx, "", "", 0, 0)
+	if err != nil || len(events) != 4 {
+		t.Fatalf("all events = %v, %v, want four events", events, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		kind  Kind
+		id    string
+		after int64
+		limit int
+		want  []Event
+	}{
+		{name: "exclusive cursor", after: events[1].Sequence, want: events[2:]},
+		{name: "limit", after: events[1].Sequence, limit: 1, want: events[2:3]},
+		{name: "kind", kind: Decision, limit: -1, want: []Event{events[0], events[2], events[3]}},
+		{name: "kind and ID", kind: Decision, id: first.ID, after: events[0].Sequence, want: events[3:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := store.EventsAfter(ctx, tc.kind, tc.id, tc.after, tc.limit)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("page = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+	for _, key := range []Key{{Kind: "unknown"}, {ID: first.ID}} {
+		if _, err := store.EventsAfter(ctx, key.Kind, key.ID, 0, 0); !errors.Is(err, ErrInvalidEventFilter) {
+			t.Errorf("filter %v: got %v, want ErrInvalidEventFilter", key, err)
+		}
 	}
 }
