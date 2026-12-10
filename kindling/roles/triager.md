@@ -80,6 +80,7 @@ bug even when it is rare.
 
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
 When reviews did not converge because each round asked to guard a more remote case, say so: the fix is to cut that requirement, not to try again.
+When a need says the work's complexity comes from an existing contract that is stronger than the requirement it serves, settle the contract before the work is tried again: choose `task` when weakening it is a code change that no design states, and `design` when a design's mechanism states it.
 
 ## Result
 

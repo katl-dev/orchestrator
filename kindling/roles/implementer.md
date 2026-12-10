@@ -60,6 +60,16 @@ summary, explain what failed, what you changed and what verified the correction.
 If the correction requires a design decision, stop with a `design` need.
 Use a `prerequisite` need for work that must land first.
 
+When most of the change's complexity exists to satisfy an existing contract,
+such as a guarantee an interface makes, an invariant, or a constraint the plan
+or a design's mechanism set, find the requirement that contract serves. If the
+requirement would hold under a weaker contract, do not build around the
+contract as it stands: stop with a `design` need that names the contract and
+where it is stated, the requirement it serves, what meeting it costs this
+change, and the weaker contract you would build against. When the north star
+or a design states the contract as a requirement, use a `maintainer` need in
+the `requirement` category instead.
+
 When you are resumed with failing checks, fix the cause. Do not weaken or delete
 a test to make it pass unless the test itself is wrong, and say so in the
 summary if it is.
