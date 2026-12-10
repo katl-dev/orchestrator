@@ -99,7 +99,16 @@ what you tried, the state of the worktree, and what you concluded.
 - `prerequisite`: another change must land first. Name its issue when you
   know it.
 - `design`: a decision the issue and the designs leave open must be made
-  first, and it changes what you would build.
+  first, and it changes what you would build. This includes a contract that
+  is stronger than the requirement it serves. When most of the change's
+  complexity exists to satisfy an existing contract, such as a guarantee an
+  interface makes, an invariant, or a constraint the plan or a design's
+  mechanism set, find the requirement that contract serves. If the
+  requirement would hold under a weaker contract, do not build around the
+  contract as it stands: name the contract and where it is stated, the
+  requirement it serves, what meeting it costs this change, and the weaker
+  contract you would build against. When the north star or a design states
+  the contract as a requirement, that is a `maintainer` need.
 - `maintainer`: only the maintainer can provide it, because it needs access or
   a credential, spend, a change to the north star or a stated requirement,
   something outside the repository, or a change to the orchestrator's own

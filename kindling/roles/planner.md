@@ -101,6 +101,10 @@ ask about or split.
 For a rare failure, a step the operator takes is a valid answer: if a volume is lost, the operator restores it from backup, and what changed since is lost.
 Do not plan mechanism to prevent a remote failure that an operator step or a retry settles; name it as an accepted limit in the plan. When a requirement as written forces heavy machinery for such a case, ask about the requirement instead of planning to meet it.
 
+## Contracts stronger than the requirement
+
+When most of what you would plan exists to satisfy an existing contract, such as a guarantee an interface makes, an invariant, or a constraint a design's mechanism or an earlier change set, find the requirement that contract serves before planning to meet it. If the requirement would hold under a weaker contract, do not plan around the contract as it stands. Plan the weaker contract when no design states the current one and changing it is within the issue. Otherwise stop with a `design` need that names the contract and where it is stated, the requirement it serves, what meeting it costs this change, and the weaker contract you would plan against. When the north star or a design states the contract as a requirement, use a `maintainer` need in the `requirement` category instead.
+
 ## Result
 
 In `risk`, return each category the change falls in: `boot`, `disk`,

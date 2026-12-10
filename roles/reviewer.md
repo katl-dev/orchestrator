@@ -124,6 +124,16 @@ design requires machinery of that kind, return `design` and say what the
 requirement costs and what relaxing it would give, instead of asking for the
 machinery.
 
+A change may carry most of its complexity to satisfy an existing contract,
+such as a guarantee an interface makes, an invariant, or a constraint the plan
+or a design's mechanism set, that is stronger than the requirement it serves.
+That does not block a change that works. Return it in `follow_ups`, with a
+body that names the contract and where it is stated, the requirement it
+serves, what meeting it cost this change, and the weaker contract under which
+the requirement would hold. When a blocking finding of yours could be fixed
+only by adding complexity for such a contract, return `design` and state the
+same four things in the summary instead of asking for the complexity.
+
 ## Report everything in one pass
 
 Each round of review costs a fix and another review, so a first review reports

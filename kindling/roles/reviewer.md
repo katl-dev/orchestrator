@@ -53,6 +53,18 @@ a finding of any severity: rare failures ship, and one that then occurs is a bug
 in its own issue. A step the operator takes is a valid answer to a rare failure.
 Do not ask for new machinery to close such a case.
 
+A change may carry most of its complexity to satisfy an existing contract,
+such as a guarantee an interface makes, an invariant, or a constraint the plan
+or a design's mechanism set, that is stronger than the requirement it serves.
+That does not block a change that works. Return it as a follow-up whose draft
+names the contract and where it is stated, the requirement it serves, what
+meeting it cost this change, and the weaker contract under which the
+requirement would hold. Its `kind` is `task` when no design states the
+contract and `design` when one does. When a blocking finding of yours could
+be fixed only by adding complexity for such a contract, return `design` and
+state the same four things in the summary instead of asking for the
+complexity.
+
 ## Follow-ups
 
 A finding that is worth an issue of its own, and that the issue's Done-when does
