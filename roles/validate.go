@@ -18,6 +18,9 @@ import (
 type Context struct {
 	LaterRound      bool
 	EarlierBlocking []int
+	// CallKinds maps each call number of a journey's record to its
+	// position's kind: user, world or setup.
+	CallKinds map[int]string
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -42,7 +45,8 @@ func (e *Invalid) Error() string {
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
-	"reviewer": reviewerProblems,
+	"reviewer":       reviewerProblems,
+	"journey-runner": journeyRunnerProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -204,8 +208,8 @@ func reviewerProblems(doc document, c Context) []Problem {
 			problems = append(problems, Problem{path, "first review findings must be new"})
 		}
 		if carries, ok := finding["carries"].(string); ok && c.LaterRound {
-			number, err := strconv.Atoi(carries)
-			if err != nil || number <= 0 || strings.TrimLeft(carries, "0123456789") != "" || !slices.Contains(c.EarlierBlocking, number) {
+			number, ok := citedNumber(carries)
+			if !ok || !slices.Contains(c.EarlierBlocking, number) {
 				path := fmt.Sprintf("findings[%d].carries", i)
 				problems = append(problems, Problem{path, "must name a blocking finding from the earlier review"})
 			}
@@ -215,4 +219,91 @@ func reviewerProblems(doc document, c Context) []Problem {
 		problems = append(problems, Problem{"verdict", "changes and design require a blocking finding"})
 	}
 	return problems
+}
+
+// citedNumber reads a number a result cites: positive, in decimal digits only.
+func citedNumber(text string) (int, bool) {
+	number, err := strconv.Atoi(text)
+	if err != nil || number <= 0 || strings.TrimLeft(text, "0123456789") != "" {
+		return 0, false
+	}
+	return number, true
+}
+
+// journeyRunnerProblems holds the rule of docs/design/journeys.md#positions:
+// an outcome that passes or fails rests on at least one call of a user
+// position and cites no call of another kind.
+func journeyRunnerProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	needState := false
+	gap := false
+	outcomes, _ := doc["outcomes"].([]any)
+	for i, item := range outcomes {
+		outcome, ok := item.(document)
+		if !ok {
+			continue
+		}
+		status, _ := outcome["status"].(string)
+		decided := status == "pass" || status == "fail"
+		if status == "fail" || status == "unreached" {
+			needState = true
+			gap = true
+		}
+		calls, _ := outcome["calls"].([]any)
+		sawUser := false
+		for j, call := range calls {
+			path := fmt.Sprintf("outcomes[%d].calls[%d]", i, j)
+			text, ok := call.(string)
+			if !ok {
+				continue
+			}
+			kind, ok := c.callKind(text)
+			if !ok {
+				problems = append(problems, Problem{path, "must be the number of a call in the record"})
+				continue
+			}
+			sawUser = sawUser || kind == "user"
+			if decided && kind != "user" {
+				problems = append(problems, Problem{path, "a pass or a fail may cite only calls of a user position"})
+			}
+		}
+		if decided && !sawUser {
+			problems = append(problems, Problem{fmt.Sprintf("outcomes[%d].calls", i), "a pass or a fail must cite a call of a user position"})
+		}
+	}
+	blocking := false
+	if surprises, _ := doc["surprises"].([]any); len(surprises) > 0 {
+		needState = true
+		for i, item := range surprises {
+			surprise, ok := item.(document)
+			if !ok {
+				continue
+			}
+			blocking = blocking || surprise["severity"] == "blocking"
+			if text, ok := surprise["call"].(string); ok {
+				if _, ok := c.callKind(text); !ok {
+					problems = append(problems, Problem{fmt.Sprintf("surprises[%d].call", i), "must be the number of a call in the record"})
+				}
+			}
+		}
+	}
+	// The judge answers surprises, so a fail or an unreached outcome must
+	// reach it as a blocking one.
+	if gap && !blocking {
+		problems = append(problems, Problem{"surprises", "a fail or an unreached outcome requires a blocking surprise"})
+	}
+	if needState && doc["failed_state"] == nil {
+		problems = append(problems, Problem{"failed_state", "a failed journey must report what was read of its state"})
+	}
+	return problems
+}
+
+// callKind returns the position kind of the call that text cites.
+func (c Context) callKind(text string) (string, bool) {
+	number, ok := citedNumber(text)
+	if !ok {
+		return "", false
+	}
+	kind, ok := c.CallKinds[number]
+	return kind, ok
 }
