@@ -158,6 +158,17 @@ func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byt
 	if r.attempts[id] == nil {
 		return fmt.Errorf("record round files: unknown attempt %q", id)
 	}
+	// A round that no call can carry would fail every pass and hold back the
+	// attempts after this one. Refuse it here, before anything is kept, sized as
+	// the request uploadRoundFiles sends.
+	request := &apiv1.UploadRequest{
+		AttemptId:  id,
+		Generation: r.attempts[id].lease.GetGeneration(),
+		Body:       &apiv1.UploadRequest_RoundFiles{RoundFiles: &apiv1.RoundFiles{Round: round, Files: files}},
+	}
+	if size := proto.Size(request); size > apitransport.MaxMessageSize {
+		return fmt.Errorf("round %d files of attempt %s encode to %d bytes, over the %d byte upload limit", round, id, size, apitransport.MaxMessageSize)
+	}
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
