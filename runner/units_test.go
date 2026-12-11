@@ -17,6 +17,7 @@ type processUnits struct {
 	mu        sync.Mutex
 	processes map[string]*testProcess
 	starts    map[string]int
+	order     []string
 	specs     map[string]unitSpec
 }
 
@@ -72,6 +73,7 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.starts[spec.Name]++
+	u.order = append(u.order, spec.Name)
 	u.specs[spec.Name] = spec
 	if _, exists := u.processes[spec.Name]; exists {
 		return errors.New("unit already loaded")
@@ -168,6 +170,13 @@ func (u *processUnits) spec(name string) unitSpec {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.specs[name]
+}
+
+// startOrder returns the names of the units in the order they started.
+func (u *processUnits) startOrder() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.order)
 }
 
 func (u *processUnits) startCount(name string) int {

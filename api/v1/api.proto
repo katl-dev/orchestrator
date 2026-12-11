@@ -116,6 +116,11 @@ message Lease {
   Environment environment = 18;
   string config_commit = 19;
   int32 round_limit = 20;
+  // work_order is the item's place in the work order as the control plane last
+  // computed it (docs/design/control-plane.md#the-work-order): 1 is first and a
+  // lower number ranks higher. Zero means no place and ranks after every placed
+  // lease. Each sync refreshes it through Renewal.
+  int64 work_order = 21;
 }
 
 message Command {
@@ -132,6 +137,8 @@ message Environment {
 message Renewal {
   string attempt_id = 1;
   int64 time_left_millis = 2;
+  // work_order refreshes Lease.work_order.
+  int64 work_order = 3;
 }
 
 message UploadRequest {

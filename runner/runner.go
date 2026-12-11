@@ -65,6 +65,7 @@ type Runner struct {
 	realising    map[string]chan struct{}
 	attempts     map[string]*attempt
 	waiting      []*attempt
+	arrivals     uint64
 	held         map[string]int
 	running      sync.WaitGroup
 	resultOffset int
@@ -87,6 +88,10 @@ type attempt struct {
 	// upload pass sends it. resultUploaded stops later passes resending it.
 	// Neither is persisted: a restart repeats the upload once, which is a no-op.
 	resultDeferred, resultUploaded bool
+
+	// arrival orders waiting attempts that share a place in the work order. It
+	// is kept in memory: after a restart the attempts queue in id order.
+	arrival uint64
 
 	// Preparation is kept in memory. After a restart, a waiting attempt
 	// prepares again using the evaluation cache.
@@ -304,12 +309,15 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 				return err
 			}
 			r.attempts[id] = a
-			r.waiting = append(r.waiting, a)
+			r.enqueue(a)
 		}
 	}
 	for _, renewal := range response.GetRenewed() {
 		if a := r.attempts[renewal.GetAttemptId()]; a != nil {
 			a.timeLeft = time.Duration(renewal.GetTimeLeftMillis()) * time.Millisecond
+			// The refreshed place is kept in memory; a stored lease holds the
+			// place it was granted with until the next sync.
+			a.lease.WorkOrder = renewal.GetWorkOrder()
 		}
 	}
 	for id, sequence := range response.GetUsageSequence() {
@@ -360,13 +368,39 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 	return r.units.stop(ctx, unitPrefix+id)
 }
 
+// enqueue runs with mu held. It adds a granted or reloaded lease to the
+// waiting attempts and notes its place in line among those that tie.
+func (r *Runner) enqueue(a *attempt) {
+	r.arrivals++
+	a.arrival = r.arrivals
+	r.waiting = append(r.waiting, a)
+}
+
 // startWaiting runs with mu held. An attempt first prepares its environment
 // while holding one build slot and nothing else, then waits for the slots of
 // its unit and reserves all of them until the unit has exited.
+//
+// Waiting attempts are considered by their work item's place in the work
+// order, a lease without a place last, then by arrival. A step that cannot
+// start claims the kinds of slot it needs, and no lower-ranked step is given a
+// slot of a claimed kind, so a step that needs several slots is not starved
+// by steps that need one. An attempt that is preparing already holds its slot
+// and claims nothing.
 func (r *Runner) startWaiting(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	slices.SortStableFunc(r.waiting, func(a, b *attempt) int {
+		pa, pb := a.lease.GetWorkOrder(), b.lease.GetWorkOrder()
+		if (pa == 0) != (pb == 0) {
+			if pa == 0 {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(pa, pb), cmp.Compare(a.arrival, b.arrival))
+	})
+	claimed := make(map[string]bool)
 	queued := r.waiting[:0]
 	for _, a := range r.waiting {
 		if a.phase != waiting {
@@ -386,24 +420,41 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 				}
 				continue
 			}
-			if !a.preparing && r.nixReady && r.fits(map[string]int32{"build": 1}) {
-				r.prepare(ctx, a)
+			queued = append(queued, a)
+			if a.preparing {
+				continue
 			}
-			queued = append(queued, a)
+			if !claimed["build"] && r.nixReady && r.fits(map[string]int32{"build": 1}) {
+				r.prepare(ctx, a)
+			} else {
+				claimed["build"] = true
+			}
 			continue
 		}
-		if !r.fits(a.lease.GetSlots()) {
-			queued = append(queued, a)
+		slots := a.lease.GetSlots()
+		if r.fits(slots) && !anyClaimed(claimed, slots) {
+			if err := r.startAttempt(ctx, a); err != nil {
+				return err
+			}
 			continue
 		}
-
-		if err := r.startAttempt(ctx, a); err != nil {
-			return err
+		for slot := range slots {
+			claimed[slot] = true
 		}
+		queued = append(queued, a)
 	}
 	clear(r.waiting[len(queued):])
 	r.waiting = queued
 	return nil
+}
+
+func anyClaimed(claimed map[string]bool, slots map[string]int32) bool {
+	for slot := range slots {
+		if claimed[slot] {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) reserve(a *attempt, direction int) {

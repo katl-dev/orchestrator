@@ -668,8 +668,13 @@ type Lease struct {
 	Environment          *Environment           `protobuf:"bytes,18,opt,name=environment,proto3" json:"environment,omitempty"`
 	ConfigCommit         string                 `protobuf:"bytes,19,opt,name=config_commit,json=configCommit,proto3" json:"config_commit,omitempty"`
 	RoundLimit           int32                  `protobuf:"varint,20,opt,name=round_limit,json=roundLimit,proto3" json:"round_limit,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// work_order is the item's place in the work order as the control plane last
+	// computed it (docs/design/control-plane.md#the-work-order): 1 is first and a
+	// lower number ranks higher. Zero means no place and ranks after every placed
+	// lease. Each sync refreshes it through Renewal.
+	WorkOrder     int64 `protobuf:"varint,21,opt,name=work_order,json=workOrder,proto3" json:"work_order,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Lease) Reset() {
@@ -842,6 +847,13 @@ func (x *Lease) GetRoundLimit() int32 {
 	return 0
 }
 
+func (x *Lease) GetWorkOrder() int64 {
+	if x != nil {
+		return x.WorkOrder
+	}
+	return 0
+}
+
 type Command struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Args          []string               `protobuf:"bytes,1,rep,name=args,proto3" json:"args,omitempty"`
@@ -958,8 +970,10 @@ type Renewal struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId      string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
 	TimeLeftMillis int64                  `protobuf:"varint,2,opt,name=time_left_millis,json=timeLeftMillis,proto3" json:"time_left_millis,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// work_order refreshes Lease.work_order.
+	WorkOrder     int64 `protobuf:"varint,3,opt,name=work_order,json=workOrder,proto3" json:"work_order,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Renewal) Reset() {
@@ -1002,6 +1016,13 @@ func (x *Renewal) GetAttemptId() string {
 func (x *Renewal) GetTimeLeftMillis() int64 {
 	if x != nil {
 		return x.TimeLeftMillis
+	}
+	return 0
+}
+
+func (x *Renewal) GetWorkOrder() int64 {
+	if x != nil {
+		return x.WorkOrder
 	}
 	return 0
 }
@@ -2762,7 +2783,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0fread_plan_usage\x18\x06 \x03(\tR\rreadPlanUsage\x1a@\n" +
 	"\x12UsageSequenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xe3\x06\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x82\a\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -2789,7 +2810,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\venvironment\x18\x12 \x01(\v2\x1c.orchestrator.v1.EnvironmentR\venvironment\x12#\n" +
 	"\rconfig_commit\x18\x13 \x01(\tR\fconfigCommit\x12\x1f\n" +
 	"\vround_limit\x18\x14 \x01(\x05R\n" +
-	"roundLimit\x1a8\n" +
+	"roundLimit\x12\x1d\n" +
+	"\n" +
+	"work_order\x18\x15 \x01(\x03R\tworkOrder\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -2800,11 +2823,13 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05shell\x18\x01 \x01(\tR\x05shell\x12\x18\n" +
 	"\asystems\x18\x02 \x03(\tR\asystems\x12%\n" +
 	"\x0ecache_variable\x18\x03 \x01(\tR\rcacheVariable\x12\x14\n" +
-	"\x05paths\x18\x04 \x03(\tR\x05paths\"R\n" +
+	"\x05paths\x18\x04 \x03(\tR\x05paths\"q\n" +
 	"\aRenewal\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xee\x02\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\x12\x1d\n" +
+	"\n" +
+	"work_order\x18\x03 \x01(\x03R\tworkOrder\"\xee\x02\n" +
 	"\rUploadRequest\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
