@@ -225,6 +225,10 @@ Status: proposal
 
 **Resets.** Only the control plane writes its store. The maintainer resets an item's counters through the API, or by releasing a hold ([issues.md](issues.md#action-needed)), and the reset is an entry in the issue's history. Counters count from the latest reset, and the pool sums ignore it.
 
+### Work items a runner holds
+
+A runner keeps a work item's directory between attempts and removes it once the item has closed ([runner.md](runner.md#work-items-the-runner-holds)). Every sync request lists the work items the runner holds a directory for. The answer names, among them, each one that is released: its WorkItem's phase is done ([Phase](#phase)), or the store holds no WorkItem for it. An item the answer does not name is kept. The answer reads the store alone, never GitHub, so a sync waits on nothing. Because it answers the runner's list rather than announcing a change, a runner that was offline when the item closed hears it in its next sync, and the store keeps no record of which runner holds which item. A release that proves wrong, as for an issue reopened after its merge, costs that runner its build outputs and cache for the item: the next lease records the item again and rebuilds its worktree from the pushed branch.
+
 ### Limits and spend
 
 **Spend is priced at the rates in force.** At the grant, the attempt record takes from the model table in [agent-layer.md](agent-layer.md#configuration) the rates of its profile's model, and the rates of any other model its usage names when that model is first seen. An attempt's spend is its tokens at those rates. The record keeps the rates beside the tokens, so any figure can be checked by hand, and a change to a price applies to the attempts granted after it and never reprices an earlier one. A model that has no rate when it is first seen stays unpriced for that attempt ([budget.md](budget.md#records)).
