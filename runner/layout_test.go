@@ -216,7 +216,19 @@ func TestTrustedMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markerPath := filepath.Join(strings.TrimSpace(fixtureGit(t, f.trusted, "rev-parse", "--absolute-git-dir")), trustedSyncMarker)
+	markerBefore, err := os.Stat(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.mustSync()
+	markerAfter, err := os.Stat(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(markerBefore, markerAfter) || !markerBefore.ModTime().Equal(markerAfter.ModTime()) {
+		t.Fatal("a repeat rewrote the sync marker")
+	}
 	rootAfter, err := os.Stat(f.trusted)
 	if err != nil {
 		t.Fatal(err)
@@ -341,8 +353,9 @@ func TestTrustedMainIgnoresSymlinks(t *testing.T) {
 				if err := makeDirsWritable(f.trusted); err != nil {
 					t.Fatal(err)
 				}
+				target := ""
 				if atParent {
-					target := filepath.Dir(item)
+					target = filepath.Dir(item)
 					if err := os.RemoveAll(filepath.Join(f.layout.root, "trusted")); err != nil {
 						t.Fatal(err)
 					}
@@ -363,8 +376,16 @@ func TestTrustedMainIgnoresSymlinks(t *testing.T) {
 					want = f.push("second")
 				}
 				f.mustSync()
+				if info, err := os.Lstat(filepath.Join(f.layout.root, "trusted")); err != nil || !info.IsDir() {
+					t.Fatalf("trusted is not a real directory: %v (error %v)", info, err)
+				}
 				if info, err := os.Lstat(f.trusted); err != nil || !info.IsDir() {
 					t.Fatalf("trusted/main is not a directory: %v (error %v)", info, err)
+				}
+				if atParent {
+					if _, err := os.Lstat(filepath.Join(target, "main")); !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("sync created main through the symlink: %v", err)
+					}
 				}
 				if f.head() != want {
 					t.Fatalf("trusted/main HEAD = %s, want %s", f.head(), want)
@@ -380,5 +401,51 @@ func TestTrustedMainIgnoresSymlinks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A copy of a work item's worktree names that item's registration in the
+// mirror. Sync must replace it and leave the item's HEAD and index alone.
+func TestTrustedMainReplacesCopyOfWorkItem(t *testing.T) {
+	f := newTrustedFixture(t)
+	f.write("a.txt", "one\n")
+	f.write("dir/b.txt", "bee\n")
+	first := f.push("first")
+	f.mustSync()
+	item, err := f.layout.ensureWorktree(t.Context(), "1", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "--absolute-git-dir"))
+	index, err := os.ReadFile(filepath.Join(gitDir, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := makeDirsWritable(f.trusted); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.trusted); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "cp", "-a", item, f.trusted).CombinedOutput(); err != nil {
+		t.Fatalf("copy: %v\n%s", err, out)
+	}
+	f.write("a.txt", "two\n")
+	second := f.push("second")
+	f.mustSync()
+
+	if f.head() != second || f.content("a.txt") != "two\n" {
+		t.Fatalf("trusted/main HEAD = %s, want %s", f.head(), second)
+	}
+	f.requireReadOnly()
+	if got := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "HEAD")); got != first {
+		t.Fatalf("work item HEAD = %s, want %s", got, first)
+	}
+	if got, err := os.ReadFile(filepath.Join(gitDir, "index")); err != nil || string(got) != string(index) {
+		t.Fatalf("work item index changed (error %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(gitDir, trustedSyncMarker)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sync marker written into the work item's registration: %v", err)
 	}
 }

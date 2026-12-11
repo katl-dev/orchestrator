@@ -126,7 +126,8 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 		return errors.Join(err, makeReadOnly(dir))
 	}
 	// A fresh worktree is complete when worktree add returns, and a synced one needs no work.
-	if !created && (head != commit || string(synced) != commit) {
+	checkedOut := !created && (head != commit || string(synced) != commit)
+	if checkedOut {
 		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return errors.Join(err, makeReadOnly(dir))
 		}
@@ -145,6 +146,10 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	}
 	if err := makeReadOnly(dir); err != nil {
 		return err
+	}
+	// A marker that already names the commit stays untouched, so a repeat writes nothing.
+	if !created && !checkedOut {
+		return nil
 	}
 	return os.WriteFile(marker, []byte(commit), 0o600)
 }
@@ -185,26 +190,33 @@ func makeDirsWritable(dir string) error {
 // adjustModes rewrites the permission bits of every file and directory under
 // dir, keeping the others. It skips symlinks, because chmod follows them and a
 // link in the target's tree can point outside it, and it changes no mode that
-// already matches. A directory is changed before it is read.
+// already matches. A directory is changed before it is read. An entry that
+// fails does not stop the walk, so as much as possible is changed; the errors
+// are returned together.
 func adjustModes(dir string, change func(fs.DirEntry, fs.FileMode) fs.FileMode) error {
-	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	var errs []error
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
-		}
-		mode := info.Mode().Perm()
-		want := change(entry, mode)
-		if want == mode {
+			errs = append(errs, err)
 			return nil
 		}
-		return os.Chmod(path, want)
+		mode := info.Mode().Perm()
+		if want := change(entry, mode); want != mode {
+			if err := os.Chmod(path, want); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return nil
 	})
+	return errors.Join(errs...)
 }
 
 func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (string, error) {
@@ -221,29 +233,28 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 }
 
 // linkWorktree makes dir a detached worktree of the mirror. A directory
-// already linked to the mirror is left as it is and reports created false.
-// The caller holds d.mu.
+// already linked to the mirror, by its own registration there, is left as it
+// is and reports created false. The caller holds d.mu.
 func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (created bool, err error) {
 	mirror := d.mirror()
 	// A worktree already linked to this mirror belongs to its owner.
 	if _, err := os.Lstat(dir); err == nil {
-		commonDir, err := runGit(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		if err == nil {
-			common, commonErr := os.Stat(commonDir)
-			bare, bareErr := os.Stat(mirror)
-			if commonErr == nil && bareErr == nil && os.SameFile(common, bare) {
-				return false, nil
-			}
+		if d.linkedToMirror(ctx, dir) {
+			return false, nil
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		// Removing entries from a read-only directory fails. Files need no change: unlinking one needs only its directory.
-		if err := makeDirsWritable(dir); err != nil {
-			return false, err
-		}
+		// Remove directly what the runner can unlink. Only a read-only directory needs a mode
+		// change, and only directories do: unlinking a file needs just its directory.
 		if err := os.RemoveAll(dir); err != nil {
-			return false, err
+			if !errors.Is(err, fs.ErrPermission) {
+				return false, err
+			}
+			_ = makeDirsWritable(dir) // The removal below reports what still fails.
+			if err := os.RemoveAll(dir); err != nil {
+				return false, err
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -256,6 +267,34 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 		return false, err
 	}
 	return true, nil
+}
+
+// linkedToMirror reports whether dir is a worktree of the mirror whose
+// registration there points back at dir's own .git file. A copy of another
+// worktree passes the first test, and its .git file names that worktree's
+// registration, so git run in the copy would change the other worktree's HEAD
+// and index.
+func (d *diskLayout) linkedToMirror(ctx context.Context, dir string) bool {
+	out, err := runGit(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
+	if err != nil {
+		return false
+	}
+	paths := strings.Split(out, "\n")
+	if len(paths) != 2 {
+		return false
+	}
+	common, commonErr := os.Stat(paths[0])
+	bare, bareErr := os.Stat(d.mirror())
+	if commonErr != nil || bareErr != nil || !os.SameFile(common, bare) {
+		return false
+	}
+	back, err := os.ReadFile(filepath.Join(paths[1], "gitdir"))
+	if err != nil {
+		return false
+	}
+	named, namedErr := os.Stat(strings.TrimSpace(string(back)))
+	own, ownErr := os.Stat(filepath.Join(dir, ".git"))
+	return namedErr == nil && ownErr == nil && os.SameFile(named, own)
 }
 
 func runGit(ctx context.Context, args ...string) (string, error) {
