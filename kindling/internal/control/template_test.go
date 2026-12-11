@@ -530,3 +530,67 @@ func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
 		}
 	}
 }
+
+// A follow-up returned unchanged keeps the recorded classification in both
+// directions, and one whose text changed is classified from its current text.
+// Wrong implementations: ORing the stored mark with the text, which promotes a
+// draft a fixer cleared and keeps a mark whose scope is gone.
+func TestCarriedKindlingMarkFollowsTheRecordedBooleanOnlyWhenUnchanged(t *testing.T) {
+	decode := func(t *testing.T, stored draft, title, body string) bool {
+		t.Helper()
+		raw := doneJSON(t, followUpJSON(stored.Key, draftTask, map[string]any{"title": title, "body": body}))
+		got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []draft{stored})
+		if len(problems) != 0 || len(got.Drafts) != 1 {
+			t.Fatalf("drafts %s, problems %q", marshal(t, got.Drafts), problems)
+		}
+		return got.Drafts[0].KindlingChange
+	}
+	t.Run("a stored false stays false though the body names the path", func(t *testing.T) {
+		d := leaseDraft()
+		d.Body += " Follow the pattern in kindling/internal/control."
+		d.KindlingChange = false
+		if decode(t, d, d.Title, d.Body) {
+			t.Error("promoted a draft the fixer cleared")
+		}
+	})
+	t.Run("a stored true stays true though the text does not name the path", func(t *testing.T) {
+		d := leaseDraft()
+		d.KindlingChange = true
+		if !decode(t, d, d.Title, d.Body) {
+			t.Error("dropped a recorded mark")
+		}
+	})
+	t.Run("a revised body is classified from its text", func(t *testing.T) {
+		d := leaseDraft()
+		d.Body += " Touches kindling/README.md."
+		d.KindlingChange = true
+		if decode(t, d, d.Title, "A body that no longer names the path.") {
+			t.Error("kept a stored mark for revised work")
+		}
+	})
+}
+
+// Two consecutive refusals end the attempt even when different stages refuse
+// them and the example configuration's round limit remains. Wrong
+// implementation: counting only decode refusals, so a repair that decodes and
+// is refused by validate starts a third turn.
+func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
+	unknown := doneJSON(t, followUpJSON("t", draftTask, map[string]any{"parent_draft": "nowhere"}))
+	task := followUpJSON("a", draftTask, nil)
+	epicParent := doneJSON(t, task, followUpJSON("b", draftTask, map[string]any{"parent_draft": "a"}))
+	r, turns := refusingRounds(t, unknown, epicParent, doneJSON(t))
+	r.max = 3
+	r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
+		if len(res.Drafts) > 1 && res.Drafts[1].ParentDraft != 0 {
+			return repairBrief([]string{"follow_ups[1].parent_draft: the parent must be an epic"}, "result"), nil
+		}
+		return "", nil
+	}
+
+	res, err := r.run(Attempt{}, "brief", "")
+
+	if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
+		!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
+		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+	}
+}

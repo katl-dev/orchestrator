@@ -930,7 +930,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 	var repaired bool
 	// refused says whether the report of the current round came from refusing the
 	// result rather than from the checks.
-	var refused, prevDecodeRefused bool
+	var refused, prevRefused bool
 	turn := agentTurn{text: brief, resume: resume}
 	res.record.Rounds = 1
 	for {
@@ -945,16 +945,17 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		res.raw = run.result
 		res.result = implementerResult{}
 		var refusal []string
-		// A result refused by decode gets one repair, whatever rounds remain: a
-		// second refused result ends the attempt.
-		repairing := prevDecodeRefused
+		// A result refused by the template's validation, by translation or by
+		// validate gets one repair, whatever rounds remain: a second refusal in
+		// a row ends the attempt, whichever stage refuses it.
+		repairing := prevRefused
+		prevRefused = false
 		if r.decode != nil {
 			res.result, refusal = r.decode(run.result)
 		} else if err := json.Unmarshal(run.result, &res.result); err != nil {
 			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
 		}
-		prevDecodeRefused = len(refusal) > 0
 		session := run.session
 		if session == "" {
 			session = run.resume
@@ -1025,6 +1026,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			}
 			refused = report != ""
 		}
+		prevRefused = refused
 		if refused && r.refusalRound {
 			r.refusalRound = false
 			r.max++
@@ -1049,7 +1051,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			}
 			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same "+what+" failure twice in a row"
 			return res, nil
-		case res.record.Rounds >= r.max || (len(refusal) > 0 && repairing):
+		case res.record.Rounds >= r.max || (r.decode != nil && refused && repairing):
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
 			if refused {
 				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, oneLine(report, 300))

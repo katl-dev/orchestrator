@@ -164,11 +164,14 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
 			KindlingChange: strings.Contains(f.Title, kindlingPathMention) || strings.Contains(f.Body, kindlingPathMention),
 		}
-		// A follow-up returned unchanged keeps the classification recorded for
-		// its key, which the template cannot carry: a fixer may have set it for
-		// work whose text does not name the path.
-		if i := slices.IndexFunc(inForce, func(k draft) bool { return k.Key == f.Key }); i >= 0 && inForce[i].KindlingChange {
-			d.KindlingChange = true
+		// The template has no field for the classification. A follow-up returned
+		// unchanged keeps what was recorded for its key, true or false, because a
+		// fixer may have set it against the text. Any other follow-up is
+		// classified from its current title and body alone.
+		if i := slices.IndexFunc(inForce, func(k draft) bool {
+			return k.Key == f.Key && k.Title == f.Title && k.Body == f.Body
+		}); i >= 0 {
+			d.KindlingChange = inForce[i].KindlingChange
 		}
 		if f.ParentDraft != nil {
 			d.ParentDraft = earlier("parent_draft", *f.ParentDraft)
