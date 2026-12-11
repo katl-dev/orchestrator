@@ -241,14 +241,27 @@ func (f *fixture) followUp(subs ...github.Issue) {
 	})
 }
 
-// An issue that is not an epic is worked while its follow-up sub-issue is open.
-// An implementation that still derives a parent from the sub-issue count waits.
-func TestIssueWithFollowUpSubIssueIsWorked(t *testing.T) {
-	f := newFixture(t, "kind/task")
+// An issue that is not an epic, with its own Done-when, is planned and then
+// implemented while its follow-up sub-issue is open, and its author is shown the
+// sub-issue. An implementation that still waits on, or never briefs, the
+// sub-issue fails here; one that only derives the plan step fails at the
+// implementer attempt.
+func TestIssueWithFollowUpSubIssueGetsImplementerAttempt(t *testing.T) {
+	f, h := replanFixture(t, []string{planResult(t), replanDelivery})
+	f.edit(func(st *ghState) {
+		st.Issue.Body = formBody("The queue expires leases.", "the queue expires leases.")
+	})
 	f.followUp(subIssue(8, "open", ""))
 
-	if act := f.next(); act.kind != actPlan {
-		t.Errorf("next = %v %q, want a plan", act.kind, act.reason)
+	f.replanStep(actPlan)
+	f.replanStep(actImplement)
+
+	if len(h.specs) != 2 {
+		t.Fatalf("got %d model calls, want a planner and an implementer", len(h.specs))
+	}
+	briefHas(t, h.specs[1].Brief, []string{"the queue expires leases.", "## Linked work", "o/r#8 (issue, open; sub-issue)"}, nil)
+	if st := f.state(); st.Issue.State != "open" || slices.Contains(f.labels(), labelActionNeeded) {
+		t.Errorf("issue is %s with labels %v, want it open and not Action needed", st.Issue.State, f.labels())
 	}
 }
 
@@ -276,7 +289,30 @@ func TestClosingFollowUpSubIssueLeavesIssueWorked(t *testing.T) {
 	}
 }
 
-// The brief names the sub-issue and its state, open or closed.
+// A spike's investigator is shown its sub-issues and their states, so its
+// follow-ups leave their work to them.
+func TestInvestigatorBriefListsSubIssues(t *testing.T) {
+	f := newFiling(t, "kind/spike")
+	f.followUp(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))
+	ctx := context.Background()
+	f.repo.fetch()
+	if _, err := f.s.ws.checkout(ctx, 7, "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	brief, _, err := f.s.investigateBrief(ctx, o, nil, "two/c/low")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	briefHas(t, brief, []string{"o/r#8 (issue, open; sub-issue)", "o/r#9 (issue, closed; sub-issue)"}, nil)
+}
+
+// The author's brief names each sub-issue and its state, open or closed.
 func TestBriefListsSubIssues(t *testing.T) {
 	f := newFixture(t, "kind/task")
 	f.followUp(subIssue(8, "open", ""), subIssue(9, "closed", "completed"))

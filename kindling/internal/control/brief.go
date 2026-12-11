@@ -191,6 +191,14 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 		return "", nil, err
 	}
 
+	// A spike with sub-issues lists them, so that its follow-ups leave their
+	// work to them.
+	if o.issue.SubIssues.Total > 0 {
+		if err := s.writeLinkedWork(ctx, &b, n); err != nil {
+			return "", nil, err
+		}
+	}
+
 	dependants, err := s.openDependants(ctx, n)
 	if err != nil {
 		return "", nil, err
