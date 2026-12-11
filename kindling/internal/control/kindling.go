@@ -1626,6 +1626,11 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				return o, err
 			}
 		}
+		if len(o.own) > 0 {
+			if err := s.observeApproval(ctx, &o, base); err != nil {
+				return o, err
+			}
+		}
 		if !o.design() {
 			if len(s.config().Risk.Paths) > 0 {
 				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
@@ -1868,18 +1873,74 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 	return s.gh.CloseIssue(ctx, n)
 }
 
-// observeReady reads whether the maintainer was asked to merge the head's
+// observeApproval reads the trusted logins' reviews of a pull request that
+// changes kindling's own paths. Nothing it reads is stored: each pass asks
+// GitHub again, so a review that is dismissed or followed by a request for
+// changes withdraws the approval at once. A request for changes after the
+// author began is a request to change the head, unless the head's change has
+// moved on since it was made, which is then the answer to it.
+func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string) error {
+	head := o.pr.Head.SHA
+	var err error
+	if o.change, err = s.ws.changeID(ctx, base, head); err != nil {
+		return err
+	}
+	reviews, err := s.gh.Reviews(ctx, o.pr.Number)
+	if err != nil {
+		return err
+	}
+	v := reviewVerdicts(reviews, s.trusted, s.self)
+	o.requested = v.requests
+	author := o.ledger.authorStarted(head, o.authorRole())
+	for _, r := range v.requests {
+		if r.SubmittedAt.After(author) && s.sameChange(ctx, base, r.CommitID, head, o.change) {
+			o.asked = true
+		}
+	}
+	if len(v.requests) > 0 {
+		return nil
+	}
+	for _, r := range v.approvals {
+		if s.sameChange(ctx, base, r.CommitID, head, o.change) {
+			o.maintainerApproved = true
+			break
+		}
+	}
+	return nil
+}
+
+// sameChange says whether commit is the head or makes the head's change. A
+// commit the mirror lacks, or one whose diff cannot be read, is not the same:
+// the approval it carries then does not hold and the maintainer is asked again.
+func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change string) bool {
+	if commit == "" {
+		return false
+	}
+	if commit == head {
+		return true
+	}
+	other, err := s.ws.changeID(ctx, base, commit)
+	if err != nil {
+		s.log.Warn("compare a review's commit with the head", "commit", commit, "err", err)
+		return false
+	}
+	return other == change
+}
+
+// observeReady reads whether the maintainer was asked to approve the head's
 // change, and whether they have commented on the PR since.
 func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], prComments []github.Comment) {
 	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
 	for _, r := range requests {
-		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) {
+		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) || r.Value.Change != o.change {
 			continue
 		}
 		o.ready = true
-		o.asked = slices.ContainsFunc(prComments, func(later github.Comment) bool {
+		if slices.ContainsFunc(prComments, func(later github.Comment) bool {
 			return s.admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
-		})
+		}) {
+			o.asked = true
+		}
 	}
 }
 
@@ -1899,17 +1960,17 @@ func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
 	return nil
 }
 
-// askMerge takes the PR out of draft and asks the maintainer to merge it, with
-// a new comment so that they are notified. derive calls for it only while the
-// store holds no merge request for the head's change, which detects a repeat. The
-// comment names no head, so it stays true across rebases.
+// askMerge takes the PR out of draft and asks the maintainer to approve it,
+// with a new comment so that they are notified. derive calls for it only while
+// the store holds no request for the head's change, which detects a repeat. The
+// comment names no head, so it stays true across rebases that keep the change.
 func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 	if o.pr.Draft {
 		if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
 			return err
 		}
 	}
-	request := ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope()}
+	request := ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope(), Change: o.change}
 	// A design change is merged unreviewed, so there is no reviewer to name.
 	approval := "not reviewed, as a design change"
 	if !o.design() && o.review != nil {
@@ -1920,16 +1981,16 @@ func (s *Kindling) askMerge(ctx context.Context, o observed) error {
 		paths[i] = "`" + neutralise(p) + "`"
 	}
 	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.issue.Number)
-	body := fmt.Sprintf(`**This pull request changes kindling and is ready for you to merge.** It is approved by `+"`%s`"+` and green. It changes these paths of kindling's own: %s.
+	body := fmt.Sprintf(`**This pull request changes kindling and is ready for your approval.** It is %s and green. It changes these paths of kindling's own: %s.
 
-Kindling runs outside the sandbox with your sign-in, so it never merges a change to itself. It acts as you on GitHub, so GitHub offers you no approving review here: your merge is the approval. Kindling keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
+Kindling runs outside the sandbox, so a change to it needs your approval before it merges. Approve it with an approving review on this pull request, and kindling then merges it. Kindling keeps this pull request rebased, checked and reviewed meanwhile. A rebase that keeps the change keeps your approval and posts nothing here; a head whose change differs needs your approval again, which is asked for in a new comment.
 
-To accept it, squash-merge it:
+To merge it yourself instead, squash-merge it:
 
     gh pr merge %d --repo %s --squash
 
-%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.`, approval, strings.Join(paths, ", "), o.pr.Number, s.config().Repo, merge)
-	s.log.Info("ready for the maintainer to merge", "issue", o.issue.Number, "pr", o.pr.Number)
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.pr.Number, s.config().Repo, merge)
+	s.log.Info("ready for the maintainer to approve", "issue", o.issue.Number, "pr", o.pr.Number)
 	return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) {
 		d.editPR(o.pr.Number, func(p *pullRequestRecords) {
 			addRecord(&p.MergeRequests, request, o.pr.Number, keyMarker(kindReady, request.key()), body)

@@ -31,7 +31,7 @@ const (
 	kindDraft          = "draft"     // in the comment on an issue that a draft repeats
 	kindStatement      = "statement" // each comment saying what the maintainer must do
 	kindPointer        = "pointer"   // points from a pull request to the hold statement
-	kindReady          = "ready"     // a pull request comment asking the maintainer to merge
+	kindReady          = "ready"     // a pull request comment asking the maintainer to approve
 	// kindClosing marks the comment with which kindling closes an issue it
 	// accounts for. On a sub-issue closed as not planned it says the work was
 	// done elsewhere, which keeps the closure from reading as a dropped
@@ -51,19 +51,26 @@ type Closing struct {
 	Moved []int `json:"moved,omitempty"`
 }
 
-// ready marks the request to merge one change. Author is the Started of the
-// attempt that wrote the head, which a rebase keeps, so a rebased head is not
-// asked about again and a changed one is.
+// ready marks the request to approve one change. Author is the Started of the
+// attempt that wrote the head, which a rebase keeps, and Change identifies the
+// diff against the default branch, so a rebase that keeps the diff is not asked
+// about again and a head whose diff differs is. Records written before Change
+// existed have none, so their pull requests are asked about once more.
 type ready struct {
 	PlanStarted time.Time `json:"plan_started,omitzero"`
 	Author      time.Time `json:"author"`
+	Change      string    `json:"change,omitempty"`
 }
 
 func (r ready) key() string {
-	if r.PlanStarted.IsZero() {
-		return timeKey(r.Author)
+	key := timeKey(r.Author)
+	if !r.PlanStarted.IsZero() {
+		key += ":" + timeKey(r.PlanStarted)
 	}
-	return timeKey(r.Author) + ":" + timeKey(r.PlanStarted)
+	if r.Change != "" {
+		key += ":" + r.Change
+	}
+	return key
 }
 
 // labelActionNeeded is the one terminal state: kindling adds it and only the
@@ -71,8 +78,8 @@ func (r ready) key() string {
 const labelActionNeeded = "kindling/action-needed"
 
 // labelMaintainerMerge shows on a pull request that it changes kindling, so
-// only the maintainer merges it. Kindling writes it from the changed paths and
-// never decides anything from it.
+// it merges only once the maintainer approves it. Kindling writes it from the
+// changed paths and never decides anything from it.
 const labelMaintainerMerge = "kindling/maintainer-merge"
 
 func markerPrefix(kind string) string { return "<!-- kindling:" + kind + " " }

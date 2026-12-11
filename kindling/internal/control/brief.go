@@ -59,7 +59,7 @@ func (s *Kindling) admitted(c github.Comment) bool {
 }
 
 // writePRComments adds what admitted authors said on the pull request, which
-// is where the maintainer asks for changes to a PR that is theirs to merge.
+// is where the maintainer asks for changes by comment.
 func (s *Kindling) writePRComments(b *strings.Builder, comments []github.Comment) {
 	header := false
 	for _, c := range comments {
@@ -132,7 +132,17 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 		b.WriteString("\nThis head is the pull request rebased onto the default branch, so a failure may come from how the change combines with work merged since it was written. Keep that work intact.\n")
 	}
 	if fix.asked {
-		b.WriteString("\nThe maintainer read the pull request and asked for changes in a comment on the pull request, above. Make them.\n")
+		b.WriteString("\nThe maintainer read the pull request and asked for changes, in a comment on the pull request above or in a review. Make them.\n")
+		for _, r := range fix.requested {
+			body, admitted := s.render(r.User.Login, r.Body)
+			if !admitted || body == "" {
+				continue
+			}
+			fmt.Fprintf(b, "\n**%s** requested changes in a review:\n\n%s\n", r.User.Login, body)
+		}
+		if len(fix.requested) > 0 {
+			b.WriteString("\nThe review's comments on lines of the diff are not shown here. Read them with the tracker's `read_issue` tool, passing `reviews`.\n")
+		}
 	}
 	if len(fix.ci) > 0 {
 		b.WriteString("\n## CI failures\n")

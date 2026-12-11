@@ -51,7 +51,7 @@ The store belongs to one repository. A second machine with its own store would w
 | Reviews, with findings and follow-ups | The issue's document | One comment per review on the pull request |
 | An author attempt's drafts or follow-ups | The issue's document, in the attempt's record | One comment per attempt whose head was pushed, for every designer attempt and for any other that returned drafts |
 | Triage decisions, holds and their statements, releases | The issue's document | The statement comment and the comment saying what blocks the issue |
-| The request to merge a change, and when it was posted | The issue's document | The comment asking the maintainer to merge |
+| The request to approve a change, with its change ID, and when it was posted | The issue's document | The comment asking the maintainer to approve |
 | Which issue a draft was filed as | The key in the filed issue's body, and the source's document | The filed issue |
 
 Kindling renders its comment displays from stored records. Each display carries a marker that identifies it, including encoded markers used as opaque keys. If a record lacks a published address, a pass searches for the exact marker before posting, so it can find a comment posted before a stop and record its address. The tracker tools and briefs strip markers from text a model reads.

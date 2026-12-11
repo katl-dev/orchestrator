@@ -28,9 +28,13 @@ import (
 )
 
 type ghState struct {
-	Issue           github.Issue
-	PR              *github.PR
-	OtherPRs        []github.PR
+	Issue    github.Issue
+	PR       *github.PR
+	OtherPRs []github.PR
+	// PRReviews are the GitHub reviews of the pull request.
+	PRReviews []github.Review
+	// MergedSHA is the head guard of the last merge request.
+	MergedSHA       string
 	NextComment     int
 	RenderedWork    map[string]any
 	Comments        map[int][]github.Comment
@@ -364,6 +368,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				st.PR, answer = p, p
 			}
+		case r.Method == "PUT" && route == "pulls/70/merge":
+			st.MergedSHA, _ = body["sha"].(string)
 		case r.Method == "PATCH" && parts[0] == "pulls":
 			if state, ok := body["state"].(string); ok {
 				st.PR.Head.SHA = g.pull(st).Head.SHA
@@ -560,6 +566,8 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		out(prs)
 	case route == "pulls/70" || len(parts) == 2 && parts[0] == "pulls" && st.PR != nil && parts[1] == strconv.Itoa(st.PR.Number):
 		out(g.pull(st))
+	case route == "pulls/70/reviews":
+		out(append([]github.Review{}, st.PRReviews...))
 	case parts[0] == "compare":
 		out(map[string]int{"behind_by": st.Behind})
 	case route == "actions/runs" && r.URL.Query().Get("event") == "merge_group":
@@ -925,7 +933,7 @@ func merged(st *ghState) bool {
 	return slices.Contains(st.Writes, "PUT pulls/70/merge")
 }
 
-func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
+func TestKindlingAsksTheMaintainerToApproveItself(t *testing.T) {
 	for name, tt := range map[string]struct {
 		title string
 		edit  func(*testing.T) func(string)
@@ -964,7 +972,7 @@ func TestOnlyTheMaintainerMergesKindling(t *testing.T) {
 			if merged(st) || !f.prLabelled() || st.Issue.HasLabel(labelActionNeeded) || len(f.requests()) != 1 {
 				t.Fatalf("writes = %q", st.Writes)
 			}
-			for _, want := range []string{"`" + tt.path + "`", "gh pr merge 70 --repo o/r --squash", "closes #7", "rebuild"} {
+			for _, want := range []string{"`" + tt.path + "`", "approving review", "gh pr merge 70 --repo o/r --squash", "closes #7", "rebuild"} {
 				if !strings.Contains(f.requests()[0], want) {
 					t.Errorf("request lacks %q:\n%s", want, f.requests()[0])
 				}

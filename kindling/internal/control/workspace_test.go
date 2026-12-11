@@ -524,3 +524,58 @@ func TestArchitectureReadsHeadBlobs(t *testing.T) {
 		}
 	}
 }
+
+// A change keeps its ID through a clean rebase onto a moved default branch and
+// loses it when the head's diff differs. Comparing head commits or trees would
+// void an approval at every rebase.
+func TestChangeIDSurvivesACleanRebaseOnly(t *testing.T) {
+	r := newGitRepo(t)
+	pr := r.commit("kindling/issue-1", map[string]string{"b.txt": "b changed\n"}, "pr")
+	r.commit("main", map[string]string{"a.txt": "one\ntwo\nthree\nfour\n"}, "main moves")
+	// The same file, as a conflicting rebase would resolve it two ways.
+	resolvedOne := r.commit("kindling/one", map[string]string{"b.txt": "b changed\n", "c.txt": "one\n"}, "resolved")
+	resolvedTwo := r.commit("kindling/two", map[string]string{"b.txt": "b changed\n", "c.txt": "two\n"}, "resolved")
+	r.fetch()
+	ctx := context.Background()
+	id := func(rev string) string {
+		t.Helper()
+		got, err := r.ws.changeID(ctx, "origin/main", rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	work, err := r.ws.checkout(ctx, 1, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clean, err := r.ws.rebase(ctx, work, "origin/main"); err != nil || !clean {
+		t.Fatalf("clean=%v err=%v", clean, err)
+	}
+	rebased := r.run(work, "rev-parse", "HEAD")
+	if rebased == pr || id(rebased) != id(pr) {
+		t.Errorf("a clean rebase: head %s, change %s, want a new head with the change of %s", rebased, id(rebased), id(pr))
+	}
+	if id(resolvedOne) == id(pr) || id(resolvedOne) == id(resolvedTwo) {
+		t.Errorf("heads with another diff share a change: %s %s %s", id(pr), id(resolvedOne), id(resolvedTwo))
+	}
+
+	// An amend that changes one byte is another change.
+	r.run(work, "commit", "-q", "--amend", "-m", "reworded")
+	if reworded := r.run(work, "rev-parse", "HEAD"); id(reworded) != id(pr) {
+		t.Errorf("rewording changed the change of %s", reworded)
+	}
+	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("b changed!\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.run(work, "commit", "-q", "-a", "--amend", "-m", "amended")
+	if amended := r.run(work, "rev-parse", "HEAD"); id(amended) == id(pr) {
+		t.Errorf("amending the diff kept the change of %s", amended)
+	}
+
+	// A commit the mirror lacks has no change, so no approval holds on it.
+	if _, err := r.ws.changeID(ctx, "origin/main", strings.Repeat("0", 40)); err == nil {
+		t.Error("a missing commit has a change")
+	}
+}
