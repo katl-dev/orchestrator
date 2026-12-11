@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -90,7 +91,9 @@ func TestUploadsRequireLeaseHolder(t *testing.T) {
 		_, events := leases.RecordEvents(ctx, caller.runner, lease.ID, caller.generation, uploadEvents(1))
 		_, log := leases.RecordLog(ctx, caller.runner, lease.ID, caller.generation, 0, []byte("stderr"))
 		_, usage := leases.RecordUsage(ctx, caller.runner, lease.ID, caller.generation, UsageSnapshot{Sequence: 1})
-		for _, err := range []error{events, log, usage} {
+		_, files := leases.RecordRoundFiles(ctx, caller.runner, lease.ID, caller.generation, 1, map[string][]byte{"f": []byte("x")})
+		result := leases.RecordResult(ctx, caller.runner, lease.ID, caller.generation, AttemptResult{Outcome: measures.OutcomeDone})
+		for _, err := range []error{events, log, usage, files, result} {
 			if !errors.Is(err, ErrNotHolder) {
 				t.Fatalf("upload from %+v returned %v, want ErrNotHolder", caller, err)
 			}
@@ -98,9 +101,11 @@ func TestUploadsRequireLeaseHolder(t *testing.T) {
 	}
 	events, eventErr := leases.store.AttemptEvents(ctx, lease.ID)
 	log, logErr := leases.store.AttemptLog(ctx, lease.ID)
+	files, filesErr := leases.store.AttemptRoundFiles(ctx, lease.ID)
 	record := checkAttempt(t, leases, lease.ID, measures.StateOpen)
-	if eventErr != nil || logErr != nil || len(events) != 0 || len(log) != 0 || record.UsageSequence != 0 {
-		t.Fatalf("rejected uploads left records: events=%v (%v), log=%q (%v), usage sequence=%d", events, eventErr, log, logErr, record.UsageSequence)
+	if eventErr != nil || logErr != nil || filesErr != nil || len(events) != 0 || len(log) != 0 || len(files) != 0 || record.UsageSequence != 0 {
+		t.Fatalf("rejected uploads left records: events=%v (%v), log=%q (%v), files=%v (%v), usage sequence=%d",
+			events, eventErr, log, logErr, files, filesErr, record.UsageSequence)
 	}
 }
 
@@ -157,5 +162,84 @@ func TestRecordUsageKeepsHighestOpenSnapshotAndPreservesResult(t *testing.T) {
 	events, err := leases.store.AttemptEvents(ctx, lease.ID)
 	if err != nil || len(events) != 1 || !slices.Equal(events[0].Data, uploadEvents(1)[0].Data) {
 		t.Fatalf("ended attempt events = %+v (error %v)", events, err)
+	}
+}
+
+func TestRecordRoundFilesStoresEachRoundOnce(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	round1 := map[string][]byte{"failure.md": []byte("first"), "ruled-out": []byte("a")}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 1, round1); err != nil || end != 1 {
+		t.Fatalf("record round 1 = (%d, %v), want (1, nil)", end, err)
+	}
+	// A repeat keeps the first bytes, even when the repeat differs or adds names.
+	repeat := map[string][]byte{"failure.md": []byte("second"), "extra": []byte("x")}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 1, repeat); err != nil || end != 1 {
+		t.Fatalf("repeat round 1 = (%d, %v), want (1, nil)", end, err)
+	}
+	round2 := map[string][]byte{"summary.md": []byte("compacted")}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 2, round2); err != nil || end != 2 {
+		t.Fatalf("record round 2 = (%d, %v), want (2, nil)", end, err)
+	}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 1, round1); err != nil || end != 2 {
+		t.Fatalf("late repeat of round 1 = (%d, %v), want (2, nil)", end, err)
+	}
+	for _, round := range []int64{0, 4} {
+		if _, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, round, round1); !errors.Is(err, ErrUploadGap) {
+			t.Fatalf("round %d returned %v, want ErrUploadGap", round, err)
+		}
+	}
+	got, err := leases.store.AttemptRoundFiles(ctx, lease.ID)
+	want := map[int64]map[string][]byte{1: round1, 2: round2}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored round files = %v, want %v (error %v)", got, want, err)
+	}
+}
+
+func TestRecordResultEndsTheAttemptOnce(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	first := AttemptResult{
+		Outcome: measures.OutcomeDone, Usage: map[string]agent.Tokens{"m": {Input: 7}}, UsageSequence: 3,
+		Body: json.RawMessage(`{"status":"done"}`),
+	}
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, first); err != nil {
+		t.Fatal(err)
+	}
+	record := checkAttempt(t, leases, lease.ID, measures.StateEnded)
+	if string(record.Result) != `{"status":"done"}` || record.UsageSequence != 3 || record.Outcome != measures.OutcomeDone {
+		t.Fatalf("stored result = %+v, want the uploaded result", record)
+	}
+	second := AttemptResult{Outcome: measures.OutcomeFailed, UsageSequence: 9, Body: json.RawMessage(`{"status":"other"}`)}
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, second); err != nil {
+		t.Fatal(err)
+	}
+	if again := checkAttempt(t, leases, lease.ID, measures.StateEnded); !reflect.DeepEqual(again, record) {
+		t.Fatalf("repeated result changed the attempt: %+v, want %+v", again, record)
+	}
+}
+
+func TestRecordResultConsumesDemand(t *testing.T) {
+	leases, lease := uploadLease(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, Slots: map[string]int{"agent": 1}})
+	if err := leases.RecordResult(t.Context(), "a", lease.ID, lease.Generation, AttemptResult{Outcome: measures.OutcomeDone}); err != nil {
+		t.Fatal(err)
+	}
+	if answer := syncRunner(t, leases, "a", SyncReport{FreeSlots: map[string]int{"agent": 1}}); len(answer.Granted) != 0 {
+		t.Fatalf("demand repeated during the lease survived its result: %+v", answer.Granted)
+	}
+}
+
+func TestRecordRoundFilesKeepsAnEmptyFile(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	files := map[string][]byte{"empty": nil, "failure.md": []byte("red")}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 1, files); err != nil || end != 1 {
+		t.Fatalf("record round with an empty file = (%d, %v), want (1, nil)", end, err)
+	}
+	got, err := leases.store.AttemptRoundFiles(ctx, lease.ID)
+	empty, held := got[1]["empty"]
+	if err != nil || !held || len(empty) != 0 || string(got[1]["failure.md"]) != "red" {
+		t.Fatalf("stored round = %v (error %v), want the empty and the nonempty file", got, err)
 	}
 }

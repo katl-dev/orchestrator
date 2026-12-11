@@ -223,16 +223,8 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 
 	answer.UsageSequences[record.ID] = record.UsageSequence
 
-	// A sync may arrive before the controller processes its deadline wakeup.
-	// Close the lease before admitting that report, using the same clock and
-	// deadline as reconciliation. Expiring an already closed lease is a no-op.
-	if record.State == measures.StateOpen && !now.Before(l.deadline(record)) {
-		if _, err := l.store.ExpireAttempt(ctx, record.ID); err != nil {
-			return err
-		}
-	}
 	if report.Result != nil {
-		ended, _, err := l.store.EndAttempt(ctx, report.ID, *report.Result)
+		ended, err := l.endAttempt(ctx, record, *report.Result, now)
 		if err != nil {
 			return err
 		}
@@ -240,15 +232,13 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		if ended.State == measures.StateSettled {
 			answer.Stop = append(answer.Stop, report.ID)
 			answer.Acknowledged = append(answer.Acknowledged, report.ID)
-		} else {
-			// Demand repeated during the open lease can replace an expired
-			// attempt. A current result consumes it and leaves the next
-			// scheduling decision to the WorkItem controller.
-			delete(l.demand, record.WorkItem)
 		}
 		return nil
 	}
 
+	if err := l.expireDue(ctx, record, now); err != nil {
+		return err
+	}
 	renewed, err := l.store.renewAttempt(ctx, report.ID, now)
 	if err != nil {
 		return err
@@ -260,8 +250,46 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 		answer.Renewed = append(answer.Renewed, Renewal{ID: report.ID, TimeLeft: l.deadline(record).Sub(now)})
 	} else {
 		answer.Stop = append(answer.Stop, report.ID)
+		if record.State == measures.StateSettled {
+			// The result reached the control plane by upload, so no report
+			// carries it. Settlement is the acknowledgement.
+			answer.Acknowledged = append(answer.Acknowledged, report.ID)
+		}
 	}
 	return nil
+}
+
+// expireDue closes the lease when its deadline has passed. A sync or upload
+// may arrive before the controller processes its deadline wakeup, so it uses
+// the same clock and deadline as reconciliation. Expiring an already closed
+// lease is a no-op.
+func (l *Leases) expireDue(ctx context.Context, record AttemptRecord, now time.Time) error {
+	if record.State == measures.StateOpen && !now.Before(l.deadline(record)) {
+		if _, err := l.store.ExpireAttempt(ctx, record.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endAttempt records a result from the runner that holds the attempt, whether
+// it arrived in a sync or an upload. Ending an ended attempt changes nothing.
+// l.mu must be held.
+func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result AttemptResult, now time.Time) (AttemptRecord, error) {
+	if err := l.expireDue(ctx, record, now); err != nil {
+		return AttemptRecord{}, err
+	}
+	ended, _, err := l.store.EndAttempt(ctx, record.ID, result)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if ended.State != measures.StateSettled {
+		// Demand repeated during the open lease can replace an expired
+		// attempt. A current result consumes it and leaves the next
+		// scheduling decision to the WorkItem controller.
+		delete(l.demand, record.WorkItem)
+	}
+	return ended, nil
 }
 
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {

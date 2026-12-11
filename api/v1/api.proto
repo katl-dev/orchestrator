@@ -139,7 +139,16 @@ message UploadRequest {
     EventBatch events = 3;
     LogChunk log = 4;
     UsageSnapshot usage = 5;
+    RoundFiles round_files = 6;
+    AttemptResult result = 7;
   }
+}
+
+// RoundFiles holds the small files a replacement needs from one round. Rounds
+// count from 1 and a round is uploaded once, so the round is the sequence.
+message RoundFiles {
+  int64 round = 1;
+  map<string, bytes> files = 2;
 }
 
 message EventBatch {
@@ -175,6 +184,8 @@ message UploadResponse {
   int64 events_end = 1;
   int64 log_end = 2;
   int64 usage_sequence = 3;
+  // The highest round whose files are held.
+  int64 round_files_end = 4;
 }
 
 message ListDecisionsRequest {}

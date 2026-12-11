@@ -408,6 +408,13 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			data BLOB NOT NULL,
 			PRIMARY KEY (attempt_id, offset)
 		);
+		CREATE TABLE IF NOT EXISTS attempt_round_files (
+			attempt_id TEXT NOT NULL,
+			round INTEGER NOT NULL CHECK (round >= 1),
+			name TEXT NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (attempt_id, round, name)
+		);
 		CREATE TABLE IF NOT EXISTS attempt_pushes (
 			attempt_id TEXT NOT NULL,
 			number INTEGER NOT NULL CHECK (number >= 1),

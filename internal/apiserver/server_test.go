@@ -400,4 +400,61 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	if err != nil || len(events) != 0 {
 		t.Fatalf("rejected uploads stored %v (error %v)", events, err)
 	}
+
+	file := map[string][]byte{"failure.md": []byte("x")}
+	for _, tc := range []struct {
+		name  string
+		token string
+		gen   int64
+		body  *apiv1.UploadRequest
+		code  codes.Code
+	}{
+		{"round zero", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_RoundFiles{RoundFiles: &apiv1.RoundFiles{Files: file}}}, codes.InvalidArgument},
+		{"no files", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_RoundFiles{RoundFiles: &apiv1.RoundFiles{Round: 1}}}, codes.InvalidArgument},
+		{"empty name", "a-token", 0, roundFiles(map[string][]byte{"": []byte("x")}), codes.InvalidArgument},
+		{"dot name", "a-token", 0, roundFiles(map[string][]byte{"..": []byte("x")}), codes.InvalidArgument},
+		{"path name", "a-token", 0, roundFiles(map[string][]byte{"a/b": []byte("x")}), codes.InvalidArgument},
+		{"NUL name", "a-token", 0, roundFiles(map[string][]byte{"a\x00b": []byte("x")}), codes.InvalidArgument},
+		{"stale round files", "a-token", 1, roundFiles(file), codes.PermissionDenied},
+		{"other runner round files", "b-token", 0, roundFiles(file), codes.PermissionDenied},
+		{"invalid outcome", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: "bogus"}), codes.InvalidArgument},
+		{"invalid body", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Body: []byte("{")}), codes.InvalidArgument},
+		{"missing result", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{}}, codes.InvalidArgument},
+		{"stale result", "a-token", 1, resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone)}), codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.body.AttemptId, tc.body.Generation = lease.GetAttemptId(), lease.GetGeneration()+tc.gen
+			if _, err := client.Upload(auth(tc.token), tc.body); status.Code(err) != tc.code {
+				t.Fatalf("Upload status = %s, want %s (error %v)", status.Code(err), tc.code, err)
+			}
+		})
+	}
+	if files, err := store.AttemptRoundFiles(ctx, lease.GetAttemptId()); err != nil || len(files) != 0 {
+		t.Fatalf("rejected uploads stored round files %v (error %v)", files, err)
+	}
+	if record, err := store.Attempt(ctx, lease.GetAttemptId()); err != nil || record.State != measures.StateOpen {
+		t.Fatalf("rejected results left attempt %+v (error %v)", record, err)
+	}
+
+	valid := roundFiles(file)
+	valid.AttemptId, valid.Generation = lease.GetAttemptId(), lease.GetGeneration()
+	if res, err := client.Upload(auth("a-token"), valid); err != nil || res.GetRoundFilesEnd() != 1 {
+		t.Fatalf("round files upload = %v (error %v), want end 1", res, err)
+	}
+	done := resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Body: []byte(`{"status":"done"}`)})
+	done.AttemptId, done.Generation = lease.GetAttemptId(), lease.GetGeneration()
+	if _, err := client.Upload(auth("a-token"), done); err != nil {
+		t.Fatalf("result upload: %v", err)
+	}
+	if record, err := store.Attempt(ctx, lease.GetAttemptId()); err != nil || record.State != measures.StateEnded || string(record.Result) != `{"status":"done"}` {
+		t.Fatalf("uploaded result left attempt %+v (error %v)", record, err)
+	}
+}
+
+func roundFiles(files map[string][]byte) *apiv1.UploadRequest {
+	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_RoundFiles{RoundFiles: &apiv1.RoundFiles{Round: 1, Files: files}}}
+}
+
+func resultBody(result *apiv1.AttemptResult) *apiv1.UploadRequest {
+	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{Result: result}}
 }

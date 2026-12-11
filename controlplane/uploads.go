@@ -155,3 +155,80 @@ func (s *Store) AttemptLog(ctx context.Context, id string) ([]byte, error) {
 	}
 	return log, rows.Err()
 }
+
+// RecordRoundFiles stores one round's files. Rounds are contiguous from 1 and a
+// round already held is left as it was.
+func (l *Leases) RecordRoundFiles(ctx context.Context, runner, id string, generation, round int64, files map[string][]byte) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
+		var end int64
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(round), 0) FROM attempt_round_files WHERE attempt_id = ?", id).Scan(&end)
+		if err != nil {
+			return 0, err
+		}
+		if len(files) == 0 {
+			return 0, errors.New("round files are required")
+		}
+		if round < 1 || round > end+1 {
+			return 0, ErrUploadGap
+		}
+		if round <= end {
+			// The attempt and round key detects a repeat. A repeat keeps the
+			// first bytes even when the files differ.
+			return end, nil
+		}
+		for name, data := range files {
+			// An empty file can arrive as a nil slice, which SQLite binds as NULL.
+			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_round_files VALUES (?, ?, ?, ?)", id, round, name, nonNil(data)); err != nil {
+				return 0, err
+			}
+		}
+		return round, nil
+	})
+}
+
+// RecordResult ends the attempt with a result the runner uploaded instead of
+// carrying it in a sync. It takes the same path as a result in a sync report.
+func (l *Leases) RecordResult(ctx context.Context, runner, id string, generation int64, result AttemptResult) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	record, err := l.store.Attempt(ctx, id)
+	if err != nil {
+		return err
+	}
+	if record.Runner != runner || record.Generation != generation {
+		return ErrNotHolder
+	}
+	_, err = l.endAttempt(ctx, record, result, l.cfg.Now())
+	return err
+}
+
+// AttemptRoundFiles reads the stored files by round.
+func (s *Store) AttemptRoundFiles(ctx context.Context, id string) (map[int64]map[string][]byte, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT round, name, data FROM attempt_round_files WHERE attempt_id = ?", id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	rounds := make(map[int64]map[string][]byte)
+	for rows.Next() {
+		var round int64
+		var name string
+		var data []byte
+		if err := rows.Scan(&round, &name, &data); err != nil {
+			return nil, err
+		}
+		if rounds[round] == nil {
+			rounds[round] = make(map[string][]byte)
+		}
+		rounds[round][name] = data
+	}
+	return rounds, rows.Err()
+}
+
+// nonNil makes an empty file a zero-length BLOB rather than NULL.
+func nonNil(data []byte) []byte {
+	if data == nil {
+		return []byte{}
+	}
+	return data
+}

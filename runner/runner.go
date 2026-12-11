@@ -75,6 +75,10 @@ type attempt struct {
 	usageHeld                int64
 	pending                  []*apiv1.AttemptEvent
 	result                   *apiv1.AttemptResult
+	// resultDeferred marks a result the last sync left out for size. The
+	// upload pass sends it. resultUploaded stops later passes resending it.
+	// Neither is persisted: a restart repeats the upload once, which is a no-op.
+	resultDeferred, resultUploaded bool
 }
 
 // New loads held leases from Root. Execution capacity stays at zero until
@@ -214,12 +218,11 @@ func (r *Runner) request() *apiv1.SyncRequest {
 
 // Running and ended leases both get an identity report first. Results share
 // the remaining space and rotate so an unacknowledged result cannot monopolize
-// it. A result that needs more space stays in the local store.
+// it. A result that needs more space is marked deferred and goes by upload.
 func (r *Runner) addResults(req *apiv1.SyncRequest) {
 	var pending []*apiv1.AttemptReport
 	for _, report := range req.Attempts {
-		a := r.attempts[report.AttemptId]
-		if a.phase == ended && a.result != nil && a.eventsAcked == a.eventsTotal && a.logAcked == a.logTotal {
+		if a := r.attempts[report.AttemptId]; r.resultReady(a) && !a.resultUploaded {
 			pending = append(pending, report)
 		}
 	}
@@ -233,14 +236,30 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 		report := pending[(start+i)%len(pending)]
 		wrapped := &apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{report}}
 		base := proto.Size(wrapped)
-		report.Result = r.attempts[report.AttemptId].result
+		a := r.attempts[report.AttemptId]
+		report.Result = a.result
 		extra := proto.Size(wrapped) - base
 		if extra > remaining {
 			report.Result = nil
+			a.resultDeferred = true
 		} else {
 			remaining -= extra
+			a.resultDeferred = false
 		}
 	}
+}
+
+// resultReady reports whether the attempt's result may leave the runner: its
+// events, log and round files have been acknowledged first, because a result
+// can settle the attempt and the acknowledgement then deletes whatever is
+// unsent. It runs with mu held.
+func (r *Runner) resultReady(a *attempt) bool {
+	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
+		return false
+	}
+	var unsent int
+	err := r.db.QueryRow("SELECT count(*) FROM round_files WHERE attempt_id = ?", a.lease.GetAttemptId()).Scan(&unsent)
+	return err == nil && unsent == 0
 }
 
 func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) error {
@@ -285,7 +304,7 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 			return err
 		}
 		// Repeating an acknowledgement deletes no additional rows.
-		if _, err := r.db.Exec("DELETE FROM attempts WHERE id = ?", id); err != nil {
+		if err := r.forgetAttempt(id); err != nil {
 			return err
 		}
 		delete(r.attempts, id)

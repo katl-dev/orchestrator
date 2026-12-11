@@ -59,6 +59,23 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			return nil, status.Error(codes.InvalidArgument, "usage requires a positive sequence and nonnegative counts")
 		}
 		response.UsageSequence, err = leases.RecordUsage(ctx, caller.RunnerName, id, generation, snapshot)
+	case *apiv1.UploadRequest_RoundFiles:
+		files := body.RoundFiles.GetFiles()
+		if body.RoundFiles.GetRound() < 1 || len(files) == 0 {
+			return nil, status.Error(codes.InvalidArgument, "round files require a positive round and at least one file")
+		}
+		for name := range files {
+			if !apitransport.ValidRoundFileName(name) {
+				return nil, status.Error(codes.InvalidArgument, "round file names must be a single path component")
+			}
+		}
+		response.RoundFilesEnd, err = leases.RecordRoundFiles(ctx, caller.RunnerName, id, generation, body.RoundFiles.GetRound(), files)
+	case *apiv1.UploadRequest_Result:
+		result := decodeResult(body.Result)
+		if result == nil {
+			return nil, status.Error(codes.InvalidArgument, "result is not valid")
+		}
+		err = leases.RecordResult(ctx, caller.RunnerName, id, generation, *result)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "upload body is required")
 	}
