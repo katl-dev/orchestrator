@@ -88,12 +88,12 @@ func (a *Admitter) trust(ctx context.Context) (trust, error) {
 
 // lastWriter is who wrote a field last and when. A field with no sign of an
 // edit was written by its author when it was created. Any sign of one, an
-// editor or an edit time, makes the edit the last write: the editor stands even
-// when its time is unknown, and an unknown editor stays unknown rather than
-// falling back to the author. A time GitHub did not give is left zero for the
+// editor GitHub names or an edit time, makes the edit the last write: the
+// editor stands even when its time is unknown, and an editor whose account ID
+// is unknown stays unknown rather than falling back to the author. A time GitHub did not give is left zero for the
 // caller to refuse, never filled in from the creation time.
 func lastWriter(author github.Actor, created time.Time, edit github.Attribution) (github.Actor, time.Time) {
-	if edit.Actor.ID == 0 && edit.At.IsZero() {
+	if !edit.Edited && edit.Actor.ID == 0 && edit.At.IsZero() {
 		return author, created
 	}
 	return edit.Actor, edit.At

@@ -94,7 +94,7 @@ func (c graphComment) comment(kind string) (Comment, error) {
 	}
 	return Comment{
 		ID: id, Kind: kind, Body: c.Body, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
-		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt},
+		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt, Edited: c.Editor.present() || !c.LastEditedAt.IsZero()},
 	}, nil
 }
 

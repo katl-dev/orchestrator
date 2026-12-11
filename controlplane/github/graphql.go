@@ -91,6 +91,10 @@ type graphActor struct {
 	DatabaseID int64
 }
 
+// present reports whether GitHub named an account at all, which is so even
+// when it gave the account no database ID.
+func (a graphActor) present() bool { return a.Type != "" }
+
 func (a graphActor) actor() Actor {
 	return Actor{ID: a.DatabaseID, Bot: a.Type == "Bot"}
 }
@@ -156,7 +160,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	issue := Issue{
 		Number: node.Number, State: node.State, Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
 		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, Author: node.Author.actor(),
-		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt},
+		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
 		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
 		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
 	}
@@ -166,7 +170,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	// A rename can precede the entire mixed window even when all current
 	// labels are found. The alias reads the latest rename in the same request.
 	for _, event := range node.TitleHistory.Nodes {
-		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt}
+		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt, Edited: true}
 	}
 	for _, label := range node.Labels.Nodes {
 		issue.Labels[label.Name] = Attribution{}

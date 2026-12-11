@@ -323,3 +323,24 @@ func TestPRAdmitted(t *testing.T) {
 		})
 	}
 }
+
+// An editor GitHub names without an account ID, and no edit time, is still an
+// edit by someone unknown, never the author's original text.
+func TestEditByAnUnknownAccountIsNotTheAuthors(t *testing.T) {
+	unknownEdit := github.Attribution{Edited: true}
+	if commentAdmitted(github.Comment{Author: user(maintainer), CreatedAt: base, Edit: unknownEdit}, trusts) {
+		t.Error("comment edited by an account with no ID is admitted as the author's")
+	}
+	body := github.Issue{Author: user(maintainer), CreatedAt: base, BodyEdit: unknownEdit}
+	if issueAdmitted(body, trusts, ready) {
+		t.Error("issue body edited by an account with no ID is admitted as the author's")
+	}
+	body.Author, body.Labels = user(outsider), labelled(maintainer, time.Minute)
+	if issueAdmitted(body, trusts, ready) {
+		t.Error("a label vouched past an edit whose time is unknown")
+	}
+	title := github.Issue{Author: user(maintainer), CreatedAt: base, TitleEdit: unknownEdit}
+	if issueAdmitted(title, trusts, ready) {
+		t.Error("title edited by an account with no ID is admitted as the author's")
+	}
+}

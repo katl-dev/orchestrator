@@ -682,3 +682,49 @@ func TestClientReadsCommentEdits(t *testing.T) {
 		t.Errorf("comment = %+v", c)
 	}
 }
+
+// GitHub can name an editor without an account ID and give no edit time.
+func TestEditorWithoutAnIDIsNotTheAuthor(t *testing.T) {
+	unknown := map[string]any{"__typename": "User", "databaseId": nil}
+	e := setup(t)
+	e.issue = issueNode(person(maintainer))
+	e.issue["editor"] = unknown
+	if m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready); err != nil || m.Admitted {
+		t.Fatalf("issue body edited by an unknown account: %+v, %v", m, err)
+	}
+	e.issue = issueNode(person(maintainer))
+	note := commentNode(1, "text", person(maintainer), nil, 0)
+	note["editor"] = unknown
+	e.comments = []any{note}
+	m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+	if err != nil || !m.Admitted || len(m.Comments) != 0 || m.Withheld != 1 {
+		t.Fatalf("comment edited by an unknown account: %+v, %v", m, err)
+	}
+}
+
+// Each of the three comment selections carries its own edit fields, so each
+// gets an edited text that only its own selection can reveal.
+func TestEditsAreSeenInEveryCommentSelection(t *testing.T) {
+	e := setup(t)
+	e.pr = prNode(bot(), "Add admission", "Closes #67")
+	edited := func(id int64) map[string]any {
+		return commentNode(id, "edited", person(maintainer), person(outsider), time.Minute)
+	}
+	review := func(node map[string]any, nested ...any) map[string]any {
+		node["comments"] = map[string]any{"totalCount": len(nested), "nodes": nested}
+		return node
+	}
+	e.prNotes = []any{edited(1)}
+	e.reviews = []any{
+		review(edited(10), commentNode(11, "inline", person(maintainer), nil, 0)),
+		review(commentNode(12, "review", person(maintainer), nil, 0), edited(13)),
+	}
+	m, err := e.admitter(maintainer).PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Withheld: the conversation comment, the review body and the inline comment.
+	if got := ids(m.Comments); !slices.Equal(got, []int64{11, 12}) || m.Withheld != 3 {
+		t.Errorf("comments %v, withheld %d; want [11 12] and 3", got, m.Withheld)
+	}
+}

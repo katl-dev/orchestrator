@@ -414,3 +414,26 @@ func TestPushToBranchRequeuesItemsWaitingOnIt(t *testing.T) {
 		t.Fatalf("requeued %v (%v) after admission, want none", queued, err)
 	}
 }
+
+// The store has one connection, so a trust check that waits on something else,
+// such as the App's account lookup, must not run while the store is held.
+func TestTrustIsCheckedAfterTheStoreIsReleased(t *testing.T) {
+	e := setup(t)
+	e.set(http.StatusOK, move(1, "push", "A", maintainr))
+	if !e.admit(t, "A", trust(maintainr)) {
+		t.Fatal("the trusted move did not admit the commit")
+	}
+	var storeErr error
+	trusted := func(id int64) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, storeErr = e.store.Get(ctx, item)
+		return id == maintainr
+	}
+	if ok, err := e.store.HeadAdmitted(t.Context(), ref, "A", trusted); err != nil || !ok {
+		t.Fatalf("HeadAdmitted = %t, %v", ok, err)
+	}
+	if storeErr != nil {
+		t.Fatalf("the store was unavailable while trust was checked: %v", storeErr)
+	}
+}

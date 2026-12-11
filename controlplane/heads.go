@@ -82,17 +82,31 @@ func (s *Store) HeadAdmitted(ctx context.Context, ref, head string, trusted func
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = rows.Close() }()
+	// The store has one connection, so the rows are read and released before
+	// trusted runs: it may call out, such as for the App's account, and must
+	// not hold every other store operation while it waits.
+	var actors []int64
 	for rows.Next() {
 		var actor int64
 		if err := rows.Scan(&actor); err != nil {
+			_ = rows.Close()
 			return false, err
 		}
+		actors = append(actors, actor)
+	}
+	err = rows.Err()
+	if closeErr := rows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, actor := range actors {
 		if trusted != nil && trusted(actor) {
 			return true, nil
 		}
 	}
-	return false, rows.Err()
+	return false, nil
 }
 
 // SetHeadWait records that the WorkItem waits on attribution of head, the head
