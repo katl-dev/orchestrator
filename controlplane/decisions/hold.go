@@ -14,6 +14,10 @@ import (
 const (
 	holdPrefix = "hold/"
 	holdPost   = "action-needed-hold"
+	// These are the comments on the WorkItem's open pull request that point at
+	// the statement on the issue.
+	holdPointer     = "action-needed-hold-pointer"
+	approvalPointer = "approval-pointer"
 )
 
 type HoldCategory string
@@ -35,8 +39,10 @@ type HoldRequest struct {
 }
 
 type holdRecord struct {
-	Request HoldRequest                   `json:"request"`
-	Posts   map[string]github.KeyedCreate `json:"posts,omitempty"`
+	Request HoldRequest `json:"request"`
+	// PR is the WorkItem's open pull request when the hold was raised, or 0.
+	PR    int                           `json:"pr,omitempty"`
+	Posts map[string]github.KeyedCreate `json:"posts,omitempty"`
 }
 
 // Hold keeps an item held until the maintainer removes its action-needed label.
@@ -57,25 +63,44 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 	}
 	if row.Revision == 0 {
 		record.Request = r
+		// The pull request open at the raise gets the label and the pointer. A
+		// repeat reads it from the row.
+		if record.PR, err = d.gh.OpenPullRequest(ctx, r.Number); err != nil {
+			return Held, 0, err
+		}
 		return Held, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
 
-	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts,
-		record.Request.Number, holdPost, "released", d.renderHold(record.Request))
+	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
+		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
+		terminal: "released", body: d.renderHold(record.Request, record.PR),
+	})
 	if finished {
 		return Released, after, err
 	}
 	return Held, after, err
 }
 
+// labelGate describes one maintainer gate on an issue and, when one was open
+// at the raise, its pull request.
+type labelGate struct {
+	number      int
+	pr          int
+	kind        string
+	pointerKind string
+	terminal    string
+	body        string
+}
+
 // stepLabelGate polls a maintainer gate after posting its statement and setting
-// the label. Both effects are observed on retry through the keyed comment
-// checkpoint and the label's set membership.
+// the label on the issue and on the pull request that was open at the raise.
+// Each effect is observed on retry through a keyed comment checkpoint or the
+// label's set membership, so a repeated pass writes nothing.
 func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row controlplane.Resource, record any,
-	posts *map[string]github.KeyedCreate, number int, kind, terminal, body string,
+	posts *map[string]github.KeyedCreate, g labelGate,
 ) (finished bool, after time.Duration, err error) {
 	now := d.cfg.Now()
-	if err := d.watchPosts(ctx, key, &row, record, posts, now, number, ""); err != nil {
+	if err := d.watchPosts(ctx, key, &row, record, posts, now, g.number, g.pr, ""); err != nil {
 		return false, 0, err
 	}
 	defer func() {
@@ -86,31 +111,82 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 
 	switch row.Phase {
 	case "requested":
-		if (*posts)[kind].ObjectID == 0 {
-			if after, err := d.post(ctx, key, &row, record, posts, now, number, kind, key.ID, body); after > 0 || err != nil {
+		if (*posts)[g.kind].ObjectID == 0 {
+			if after, err := d.post(ctx, key, &row, record, posts, now, g.number, g.kind, key.ID, g.body); after > 0 || err != nil {
 				return false, after, err
 			}
 			return false, nextPass, nil
 		}
-		if err := d.ensureLabel(ctx, number); err != nil {
+		if g.pr != 0 && (*posts)[g.pointerKind].ObjectID == 0 {
+			body, err := d.renderPointerFor(ctx, g.number, (*posts)[g.kind].ObjectID, g.body)
+			if err != nil || body == "" {
+				// Without the statement's link there is nothing to point at.
+				return false, nextPass, err
+			}
+			if after, err := d.post(ctx, key, &row, record, posts, now, g.pr, g.pointerKind, key.ID, body); after > 0 || err != nil {
+				return false, after, err
+			}
+			return false, nextPass, nil
+		}
+		if err := d.ensureLabel(ctx, g.number); err != nil {
 			return false, 0, err
+		}
+		if g.pr != 0 {
+			if err := d.ensureLabel(ctx, g.pr); err != nil {
+				return false, 0, err
+			}
 		}
 		return false, nextPass, d.write(ctx, key, row, "open", "action-needed label set", "", record)
 	case "open":
-		present, err := d.hasLabel(ctx, number)
+		held, err := d.labelHolds(ctx, g.number)
 		if err != nil {
 			return false, 0, err
 		}
-		if present {
+		if held {
 			return false, time.Minute, nil
 		}
-		if err := d.write(ctx, key, row, terminal, "label removed", "", record); err != nil {
+		if err := d.write(ctx, key, row, g.terminal, "label removed", "", record); err != nil {
 			return false, 0, err
 		}
 		return true, 0, nil
-	case terminal:
+	case g.terminal:
 		return true, 0, nil
 	default:
-		return false, 0, fmt.Errorf("%s %q has unexpected phase %q", kind, key.ID, row.Phase)
+		return false, 0, fmt.Errorf("%s %q has unexpected phase %q", g.kind, key.ID, row.Phase)
 	}
+}
+
+// labelHolds reports whether the issue or its open pull request now carries
+// the label. The pull request is read afresh: a label on one that closed holds
+// nothing, and one the maintainer put on a later pull request still holds.
+func (d *Decisions) labelHolds(ctx context.Context, issue int) (bool, error) {
+	present, err := d.hasLabel(ctx, issue)
+	if err != nil || present {
+		return present, err
+	}
+	pr, err := d.gh.OpenPullRequest(ctx, issue)
+	if err != nil || pr == 0 {
+		return false, err
+	}
+	return d.hasLabel(ctx, pr)
+}
+
+// renderPointerFor renders the pointer to the statement comment on the issue.
+// It returns an empty body while the statement is not yet listed.
+func (d *Decisions) renderPointerFor(ctx context.Context, issue int, statementID int64, statement string) (string, error) {
+	first, _, _ := strings.Cut(statement, "\n")
+	heading, ok := strings.CutPrefix(first, statementHeadingPrefix)
+	if !ok {
+		return "", fmt.Errorf("statement for #%d has no %q heading", issue, statementHeadingPrefix)
+	}
+	comments, err := d.gh.Comments(ctx, issue)
+	if err != nil {
+		return "", err
+	}
+	for _, comment := range comments {
+		if comment.ID == statementID && comment.URL != "" {
+			return d.renderPointer(issue, heading, comment.URL), nil
+		}
+	}
+	return "", nil
 }

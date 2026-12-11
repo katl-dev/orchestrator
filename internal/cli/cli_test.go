@@ -476,3 +476,5 @@ func TestLogsPollsAttemptEvents(t *testing.T) {
 		t.Errorf("logs transitions = %q, want %q", transitions, want)
 	}
 }
+
+func (g *fakeGitHub) OpenPullRequest(context.Context, int) (int, error) { return 0, nil }

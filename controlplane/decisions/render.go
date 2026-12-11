@@ -60,22 +60,52 @@ func (d *Decisions) renderEscalation(record decisionRecord) string {
 		record.Question.Text, why, renderOptions(record.Question.Options), codeSpan(record.Question.Default), codeSpan(d.label()), codeBlock(record.Reason))
 }
 
-func (d *Decisions) renderApproval(r ApprovalRequest) string {
-	return fmt.Sprintf("## Action needed: approval to merge a change to a protected section\n\n"+
+// statementHeadingPrefix opens the first line of a statement comment. The
+// pointer repeats the rest of that line as its heading.
+const statementHeadingPrefix = "## Action needed: "
+
+// thenRemove ends a statement: the label comes off the issue, and off its open
+// pull request when that was labelled too.
+func (d *Decisions) thenRemove(pr int, purpose string) string {
+	if pr == 0 {
+		return fmt.Sprintf("**Then** remove the %s label %s.", codeSpan(d.label()), purpose)
+	}
+	return fmt.Sprintf("**Then** remove the %s label from this issue and from #%d %s. Work continues once neither carries it.",
+		codeSpan(d.label()), pr, purpose)
+}
+
+// renderPointer renders the comment on a pull request that points at the
+// statement on its issue (docs/design/issues.md, On the pull request).
+//
+// Deliberate duplication: renderHoldPointer in
+// kindling/internal/control/statement.go renders the same template for the
+// holds kindling raises. Joining them is worth it when the control plane's
+// holds replace kindling's and kindling's copy goes.
+func (d *Decisions) renderPointer(issue int, heading, url string) string {
+	return fmt.Sprintf(`## Action needed on #%d: %s
+
+Work on this pull request has stopped until the maintainer acts: it is not rebased, fixed, reviewed or merged. What blocks it, why, and what to do are in [the statement on #%d](%s). Answer there: comments on the issue go into the next brief.
+
+`+"**Then** remove the %s label from this pull request and from #%d. Work continues once neither carries it.",
+		issue, heading, issue, url, codeSpan(d.label()), issue)
+}
+
+func (d *Decisions) renderApproval(r ApprovalRequest, pr int) string {
+	return fmt.Sprintf(statementHeadingPrefix+"approval to merge a change to a protected section\n\n"+
 		"**What blocks this issue.** %s requested approval to merge head %s.\n\n%s\n\n"+
 		"**Why the orchestrator cannot resolve it.** The head changes a protected section of the north star.\n\n"+
 		"**What to do.** Review the quoted change on this pull request.\n\n"+
-		"**Then** remove the %s label to approve this head.",
-		codeSpan(r.Requester), codeSpan(r.Head), codeBlock(r.Quote), codeSpan(d.label()))
+		"%s",
+		codeSpan(r.Requester), codeSpan(r.Head), codeBlock(r.Quote), d.thenRemove(pr, "to approve this head"))
 }
 
-func (d *Decisions) renderHold(r HoldRequest) string {
-	return fmt.Sprintf("## Action needed: work item reached its spend cap\n\n"+
+func (d *Decisions) renderHold(r HoldRequest, pr int) string {
+	return fmt.Sprintf(statementHeadingPrefix+"work item reached its spend cap\n\n"+
 		"**What blocks this issue.** %s\n\n"+
 		"**Why the orchestrator cannot resolve it.** The spend limit prevents new attempts on this item.\n\n"+
 		"**What to do.** Review the item's spend.\n\n"+
-		"**Then** remove the %s label to release the item and count its spend afresh.",
-		r.What, codeSpan(d.label()))
+		"%s",
+		r.What, d.thenRemove(pr, "to release the item and count its spend afresh"))
 }
 
 func authorises(r ApprovalRequest) string {

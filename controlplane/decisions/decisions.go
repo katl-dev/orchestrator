@@ -25,11 +25,16 @@ type GitHub interface {
 	DeleteComment(ctx context.Context, number int, id int64) error
 	Labels(ctx context.Context, number int) ([]string, error)
 	AddLabel(ctx context.Context, number int, label string) error
+	// OpenPullRequest returns the number of the WorkItem's open pull request
+	// for an issue, or 0 when it has none.
+	OpenPullRequest(ctx context.Context, issue int) (int, error)
 }
 
 type Comment struct {
 	ID   int64
 	Body string
+	// URL is the comment's web address.
+	URL string
 }
 
 type Asker interface {
@@ -184,7 +189,7 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, af
 		record = decisionRecord{Question: q, AskedAt: now, Round: 1}
 		return pending, nextPass, d.write(ctx, key, row, "asked", "asked", "", &record)
 	}
-	if err := d.watchPosts(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, record.AnsweredBy); err != nil {
+	if err := d.watchPosts(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, 0, record.AnsweredBy); err != nil {
 		return pending, 0, err
 	}
 	defer func() {

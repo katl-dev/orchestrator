@@ -308,3 +308,5 @@ func assertStatement(t *testing.T, body, key, amount string) {
 		}
 	}
 }
+
+func (g *fakeGitHub) OpenPullRequest(context.Context, int) (int, error) { return 0, nil }

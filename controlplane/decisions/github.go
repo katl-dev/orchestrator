@@ -12,7 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
-var postKinds = [...]string{"decision", "action-needed", "decision-choice", "decision-answer", "approval", holdPost}
+var postKinds = [...]string{"decision", "action-needed", "decision-choice", "decision-answer", "approval", holdPost, holdPointer, approvalPointer}
 
 func answerKey(id, answeredBy string) string { return id + "/" + answeredBy }
 
@@ -73,7 +73,7 @@ func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *control
 }
 
 func postOwner(kind, markerKey string) controlplane.Key {
-	if kind == "approval" {
+	if kind == "approval" || kind == approvalPointer {
 		return controlplane.Key{Kind: controlplane.Approval, ID: markerKey}
 	}
 	if kind == "decision-answer" {
@@ -97,15 +97,15 @@ func (d *Decisions) commentCheckpoint(ctx context.Context, number int, kind, mar
 	if owner.Kind == controlplane.Approval {
 		var record approvalRecord
 		_, err := d.load(ctx, owner, &record)
-		if err != nil || record.Request.Number != number {
+		if err != nil || !commentsOn(kind, number, record.Request.Number, record.PR) {
 			return github.KeyedCreate{}, err
 		}
 		return record.Posts[kind], nil
 	}
-	if kind == holdPost {
+	if kind == holdPost || kind == holdPointer {
 		var record holdRecord
 		_, err := d.load(ctx, owner, &record)
-		if err != nil || record.Request.Number != number {
+		if err != nil || !commentsOn(kind, number, record.Request.Number, record.PR) {
 			return github.KeyedCreate{}, err
 		}
 		return record.Posts[kind], nil
@@ -119,17 +119,36 @@ func (d *Decisions) commentCheckpoint(ctx context.Context, number int, kind, mar
 	return record.Posts[kind], nil
 }
 
-func (d *Decisions) watchPosts(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number int, answeredBy string) error {
+// commentsOn reports whether a checkpoint of kind applies to a comment on
+// number: a pointer lives on the pull request, every other post on the issue.
+func commentsOn(kind string, number, issue, pr int) bool {
+	if isPointer(kind) {
+		return pr != 0 && number == pr
+	}
+	return number == issue
+}
+
+func isPointer(kind string) bool { return kind == holdPointer || kind == approvalPointer }
+
+// watchPosts watches each recorded post on the issue, and each pointer on pr.
+func (d *Decisions) watchPosts(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number, pr int, answeredBy string) error {
 	for _, kind := range postKinds {
 		post := (*posts)[kind]
 		if !post.Watching(now) || now.Before(post.NextAt) {
 			continue
 		}
+		target := number
+		if isPointer(kind) {
+			if pr == 0 {
+				continue
+			}
+			target = pr
+		}
 		markerKey := key.ID
 		if kind == "decision-answer" {
 			markerKey = answerKey(key.ID, answeredBy)
 		}
-		if _, err := d.post(ctx, key, row, record, posts, now, number, kind, markerKey, ""); err != nil {
+		if _, err := d.post(ctx, key, row, record, posts, now, target, kind, markerKey, ""); err != nil {
 			return err
 		}
 	}
