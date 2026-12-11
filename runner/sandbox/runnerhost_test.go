@@ -109,7 +109,7 @@ func TestNetworkedBoxPrivileges(t *testing.T) {
 	for _, profile := range []Profile{Agent, Fetch} {
 		t.Run(string(profile), func(t *testing.T) {
 			box, probe := hostBox(t, profile)
-			box.Mirror = t.TempDir()
+			box.Mirror = mirrorDir(t)
 			if profile == Agent {
 				box.WorkWrite = false
 				box.Launch = t.TempDir()
@@ -414,4 +414,17 @@ func TestCheckKVM(t *testing.T) {
 	if out != want {
 		t.Fatalf("KVM probe output %q, want %q", out, want)
 	}
+}
+
+// mirrorDir returns a directory under /tmp. The mirror binds at its host path,
+// and t.TempDir follows TMPDIR, which can sit under /run, a path the launcher
+// reserves.
+func mirrorDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "sandbox-mirror-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
