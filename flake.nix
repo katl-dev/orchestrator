@@ -28,7 +28,7 @@
               {
                 version = "0";
                 src = pkgs.lib.cleanSource ./.;
-                vendorHash = "sha256-V1OE8LgYebmT0RqqZ9hze0pP0ZKOlkLfrHIONiy3DBA=";
+                vendorHash = "sha256-V/sAnG+R75II+IxTta3zWYimSsWH44EyguZqpvGlr7I=";
                 env = {
                   CGO_ENABLED = 0;
                   GOFLAGS = "-buildvcs=false";

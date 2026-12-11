@@ -53,9 +53,9 @@ func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 	return harnesses, nil
 }
 
-// knownCapabilities describes all adapters for config validation. Their
+// KnownCapabilities describes all adapters for config validation. Their
 // Capabilities methods are independent of the executable and configuration paths.
-func knownCapabilities() map[string]agent.Capabilities {
+func KnownCapabilities() map[string]agent.Capabilities {
 	capabilities := make(map[string]agent.Capabilities, len(adapters))
 	for _, h := range adapters {
 		capabilities[h.name] = h.newHarness("", "").Capabilities()
@@ -99,7 +99,7 @@ func Load(o Options, getenv func(string) string) (Attempt, error) {
 	if harness == nil {
 		return Attempt{}, fmt.Errorf("harness %q is unavailable on PATH", profile.Harness)
 	}
-	capabilities := knownCapabilities()
+	capabilities := KnownCapabilities()
 	config, err := agent.LoadConfig(o.ConfigFile, capabilities)
 	if err != nil {
 		return Attempt{}, err
