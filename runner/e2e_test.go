@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc"
 )
 
@@ -46,9 +47,14 @@ func buildHarness(t *testing.T) *fake.Harness {
 
 func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness agent.Harness) Config {
 	t.Helper()
+	ca := filepath.Join(t.TempDir(), "ca-bundle.crt")
+	if err := os.WriteFile(ca, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return Config{
 		Client: client, Token: token, Build: "test-build", Labels: []string{"kvm"},
-		Slots: map[string]int{"agent": 1}, Root: t.TempDir(),
+		Slots: map[string]int{"agent": 1, "build": 1}, Root: t.TempDir(), Remote: testRepo(t).remote,
+		Sandbox:   sandbox.Tools{Bwrap: "/tools/bwrap", Pasta: "/tools/pasta", CABundle: ca},
 		Harnesses: map[string]agent.Harness{"test": harness},
 		Agent:     &agent.Config{Models: map[string]string{"test/m": "model-a"}},
 	}
@@ -61,6 +67,11 @@ func testRunner(t *testing.T, cfg Config) *Runner {
 		t.Fatal(err)
 	}
 	r.units = newProcessUnits(t)
+	r.nix = newFakeNix(t).run
+	if err := sandbox.WriteEtc(r.layout.etcDir()); err != nil {
+		t.Fatal(err)
+	}
+	r.checkNix(t.Context())
 	r.poll = 10 * time.Millisecond
 	t.Cleanup(func() { _ = r.db.Close() })
 	return r
@@ -152,7 +163,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[environment]\nshell = \"default\"\n"), "config"); err != nil {
 		t.Fatal(err)
 	}
 	sys.store = store
@@ -172,7 +183,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 func (sys *leaseTestSystem) want(t *testing.T, key controlplane.Key) {
 	t.Helper()
 	err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: key.ID, Role: "author", Profile: testProfile, WritesBranch: true},
+		Grant: controlplane.Grant{WorkItem: key.ID, Role: "implementer", Profile: testProfile, WritesBranch: true, StartHead: testRepo(t).main},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
 	})
 	if err != nil {

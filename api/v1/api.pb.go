@@ -385,9 +385,11 @@ type AttemptResult struct {
 	UsageSequence int64                  `protobuf:"varint,5,opt,name=usage_sequence,json=usageSequence,proto3" json:"usage_sequence,omitempty"`
 	Body          []byte                 `protobuf:"bytes,6,opt,name=body,proto3" json:"body,omitempty"`
 	// True when the runner received the stream's closing usage totals.
-	UsageFinal    bool `protobuf:"varint,7,opt,name=usage_final,json=usageFinal,proto3" json:"usage_final,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	UsageFinal bool `protobuf:"varint,7,opt,name=usage_final,json=usageFinal,proto3" json:"usage_final,omitempty"`
+	// The last 40 lines of Nix's log when the default branch's shell did not realise.
+	EnvironmentError string `protobuf:"bytes,8,opt,name=environment_error,json=environmentError,proto3" json:"environment_error,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *AttemptResult) Reset() {
@@ -467,6 +469,13 @@ func (x *AttemptResult) GetUsageFinal() bool {
 		return x.UsageFinal
 	}
 	return false
+}
+
+func (x *AttemptResult) GetEnvironmentError() string {
+	if x != nil {
+		return x.EnvironmentError
+	}
+	return ""
 }
 
 type Tokens struct {
@@ -2721,7 +2730,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x03R\n" +
 	"generation\x126\n" +
-	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\xc7\x02\n" +
+	"\x06result\x18\x03 \x01(\v2\x1e.orchestrator.v1.AttemptResultR\x06result\"\xf4\x02\n" +
 	"\rAttemptResult\x12\x18\n" +
 	"\aoutcome\x18\x01 \x01(\tR\aoutcome\x12\x12\n" +
 	"\x04need\x18\x02 \x01(\tR\x04need\x12\x18\n" +
@@ -2730,7 +2739,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0eusage_sequence\x18\x05 \x01(\x03R\rusageSequence\x12\x12\n" +
 	"\x04body\x18\x06 \x01(\fR\x04body\x12\x1f\n" +
 	"\vusage_final\x18\a \x01(\bR\n" +
-	"usageFinal\x1aQ\n" +
+	"usageFinal\x12+\n" +
+	"\x11environment_error\x18\b \x01(\tR\x10environmentError\x1aQ\n" +
 	"\n" +
 	"UsageEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +

@@ -95,6 +95,11 @@ func StoreRoot(path string) string {
 	return NixStore + "/" + name
 }
 
+// Deliberate duplication: runner/environment.go (Runner.closure) runs the same
+// path-info query and checks. Join them once kindling launches through
+// runner/sandbox.
+//
+// Closure returns the sorted closure of roots, each a top-level store object.
 func Closure(ctx context.Context, roots ...string) ([]string, error) {
 	for _, root := range roots {
 		if root == "" || StoreRoot(root) != root {

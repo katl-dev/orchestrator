@@ -183,6 +183,22 @@ func TestConfigure(t *testing.T) {
 		}
 	})
 
+	t.Run("sandbox configuration", func(t *testing.T) {
+		_, cfg, err := configure(with(map[string]string{
+			"SETER_RUNNER_REMOTE":    "https://example.test/target.git",
+			"SETER_RUNNER_BWRAP":     "/tools/bwrap",
+			"SETER_RUNNER_PASTA":     "/tools/pasta",
+			"SETER_RUNNER_CA_BUNDLE": "/tools/ca-bundle.crt",
+		}), fakeHarnesses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Remote != "https://example.test/target.git" || cfg.Sandbox.Bwrap != "/tools/bwrap" ||
+			cfg.Sandbox.Pasta != "/tools/pasta" || cfg.Sandbox.CABundle != "/tools/ca-bundle.crt" {
+			t.Fatalf("remote %q, sandbox %+v", cfg.Remote, cfg.Sandbox)
+		}
+	})
+
 	t.Run("positional argument", func(t *testing.T) {
 		var stderr bytes.Buffer
 		if code := run(context.Background(), []string{"vm"}, with(nil), &stderr, deps{harnesses: fakeHarnesses}); code != 2 {

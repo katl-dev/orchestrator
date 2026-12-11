@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
 const maxEventData = 256 << 10
@@ -35,34 +35,53 @@ func (r *Runner) attemptHarness(lease *apiv1.Lease) (agent.Profile, agent.Harnes
 	return profile, harness, model, nil
 }
 
+// startAttempt launches the prepared attempt in a sandbox. It runs with mu held
+// and does file system work only.
 func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
-	lease := a.lease
-	id, item, role := lease.GetAttemptId(), lease.GetWorkItem(), lease.GetRole()
-	profile, harness, model, err := r.attemptHarness(lease)
-	if err != nil || !attemptIDPattern.MatchString(id) || !pathComponent(item) ||
-		!pathComponent(profile.Harness) || !pathComponent(role) {
-		return r.finishAttempt(a, measures.OutcomeFailed)
-	}
-
-	dir := r.layout.roleDir(profile.Harness, role)
-	// The directory is shared by attempts of this harness and role.
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return r.finishAttempt(a, measures.OutcomeFailed)
-	}
-	launch, err := harness.Prepare(agent.Spec{
-		Profile: profile, ModelID: model, Brief: lease.GetBrief(), LaunchDir: dir,
-		Access: agent.ReadOnly, ResultSchema: []byte(`{"type":"object"}`),
-	})
-	if err != nil || len(launch.Argv) == 0 {
-		return r.finishAttempt(a, measures.OutcomeFailed)
-	}
+	lease, p := a.lease, a.prepared
+	id, item := lease.GetAttemptId(), lease.GetWorkItem()
 
 	files := r.layout.reports(item, id)
-	if err := os.MkdirAll(filepath.Dir(files.stdin), 0o700); err != nil {
+	scratch := r.layout.scratchDir(item, id)
+	out := r.layout.outDir(item, id)
+	// A scratch folder left by an interrupted start of this attempt holds
+	// nothing the unit may see.
+	if err := os.RemoveAll(scratch); err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
+	defer func() {
+		if a.phase != started {
+			_ = os.RemoveAll(scratch)
+		}
+	}()
+	for _, dir := range []string{out, scratch, r.layout.cacheDir(item)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return r.finishAttempt(a, measures.OutcomeFailed)
+		}
+	}
 	// Preparing a waiting attempt again replaces stdin with the same launch input.
-	if err := os.WriteFile(files.stdin, launch.Stdin, 0o600); err != nil {
+	if err := os.WriteFile(files.stdin, p.launch.Stdin, 0o600); err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	signIns, err := sandbox.CredentialBinds(p.launch.Needs, r.layout.signIns(p.harnessName))
+	if err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	for _, bind := range signIns {
+		if err := os.MkdirAll(bind.Host, 0o700); err != nil {
+			return r.finishAttempt(a, measures.OutcomeFailed)
+		}
+	}
+	box := sandbox.Box{
+		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
+		Work: p.worktree, WorkWrite: p.role.Access == agent.Write,
+		Cache: r.layout.cacheDir(item), Scratch: scratch, Etc: r.layout.etcDir(),
+		Mirror: r.layout.mirror(), Launch: p.launchDir, Out: out,
+		Harness: p.harnessClosure, SignIns: signIns,
+		ExtraEnv: p.launch.Env, CacheVariable: lease.GetEnvironment().GetCacheVariable(),
+	}
+	argv, err := box.Argv(p.launch.Argv)
+	if err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
 	if ctx.Err() != nil {
@@ -75,20 +94,26 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		return err
 	}
 	r.reserve(a, 1)
+	// The sandbox clears the environment, so nothing passes through the unit.
 	_ = r.units.start(ctx, unitSpec{
-		Name: unitPrefix + id, Dir: dir, Argv: launch.Argv, Env: launch.Env,
+		Name: unitPrefix + id, Slice: attemptSlice, Dir: p.launchDir, Argv: argv,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
-		Limits: r.cfg.Limits, Runtime: r.runtimeLimit, Needs: launch.Needs,
+		Limits: r.cfg.Limits, Runtime: r.runtimeLimit, Needs: p.launch.Needs,
 	})
 	// Even when start returns an error, the manager may have received the
 	// request. The watcher resolves the outcome from the unit and its files.
-	r.watch(ctx, a, harness, model, false)
+	r.watch(ctx, a, p.harness, p.model, false)
 	return nil
 }
 
 func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {
+	return r.endAttempt(a, &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1})
+}
+
+// endAttempt records the result of an attempt that ends before its unit starts.
+func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
 	a.phase = ended
-	a.result = &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1}
+	a.result = result
 	return r.saveAttempt(a)
 }
 
@@ -233,6 +258,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	}
 	if ctx.Err() != nil {
 		return nil
+	}
+	// The unit has exited, so its scratch folder is no one's.
+	if err := os.RemoveAll(r.layout.scratchDir(a.lease.GetWorkItem(), id)); err != nil {
+		return err
 	}
 	logSize, err := fileSize(files.log)
 	if err != nil {

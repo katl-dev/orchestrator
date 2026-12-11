@@ -20,6 +20,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc"
 )
 
@@ -122,6 +123,12 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 		Harnesses: found,
 		Agent:     agentConfig,
 		Root:      root,
+		Remote:    getenv("SETER_RUNNER_REMOTE"),
+		Sandbox: sandbox.Tools{
+			Bwrap:    getenv("SETER_RUNNER_BWRAP"),
+			Pasta:    getenv("SETER_RUNNER_PASTA"),
+			CABundle: getenv("SETER_RUNNER_CA_BUNDLE"),
+		},
 		Limits: runner.UnitLimits{
 			CPUQuota:  getenv("SETER_RUNNER_CPU_QUOTA"),
 			MemoryMax: getenv("SETER_RUNNER_MEMORY_MAX"),

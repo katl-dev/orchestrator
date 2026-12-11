@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type diskLayout struct {
@@ -107,7 +108,13 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 }
 
 func runGit(ctx context.Context, args ...string) (string, error) {
+	return runGitEnv(ctx, nil, args...)
+}
+
+func runGitEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = env
+	cmd.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -116,3 +123,24 @@ func runGit(ctx context.Context, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(string(out)), nil
 }
+
+func (d *diskLayout) cacheDir(item string) string { return filepath.Join(d.workDir(item), "cache") }
+func (d *diskLayout) scratchDir(item, attempt string) string {
+	return filepath.Join(d.workDir(item), "tmp", attempt)
+}
+
+// outDir is the attempt's /out. The runner's own stdin, stream and log files
+// stay beside it, out of the sandbox.
+func (d *diskLayout) outDir(item, attempt string) string {
+	return filepath.Join(d.reportsDir(item, attempt), "out")
+}
+func (d *diskLayout) etcDir() string { return filepath.Join(d.root, "sandbox-etc") }
+
+// signIns is the one sign-in directory of a harness, shared by its attempts.
+func (d *diskLayout) signIns(harness string) string {
+	return filepath.Join(d.root, "signin", harness)
+}
+
+// envProfile is the Nix profile that roots the environment realised for a tree.
+func (d *diskLayout) envProfile(tree string) string { return filepath.Join(d.root, "env", tree) }
+func (d *diskLayout) envTemp() string               { return filepath.Join(d.root, "env") }

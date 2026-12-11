@@ -99,7 +99,7 @@ func (r *Runner) probeUsage(ctx context.Context, pool string, probe agent.UsageP
 		_ = r.units.release(cleanup, name)
 	}()
 	if err := r.units.start(ctx, unitSpec{
-		Name: name, Dir: dir, Argv: launch.Argv, Env: launch.Env, Needs: launch.Needs,
+		Name: name, Slice: attemptSlice, Dir: dir, Argv: launch.Argv, Env: launch.Env, Needs: launch.Needs,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
 		Limits: r.cfg.Limits, Runtime: probeRuntime,
 	}); err != nil {
