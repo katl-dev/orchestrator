@@ -7,14 +7,31 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
+// fixtureWritable records the tests that already have a cleanup making their
+// temporary directories writable.
+var fixtureWritable sync.Map
+
+// fixtureGit runs git for a fixture, with main as the default branch of what it
+// creates. The runner leaves trusted/main read-only, which t.TempDir cannot
+// remove, so the first call of a test registers a cleanup that runs before the
+// removal and makes every directory under the test's temporary root writable.
 func fixtureGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	if _, seen := fixtureWritable.LoadOrStore(t, true); !seen {
+		base := filepath.Dir(t.TempDir())
+		t.Cleanup(func() {
+			fixtureWritable.Delete(t)
+			_ = makeDirsWritable(base)
+		})
+	}
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=init.defaultBranch", "GIT_CONFIG_VALUE_0=main",
 		"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid",
 		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid")
 	out, err := cmd.CombinedOutput()
@@ -28,13 +45,12 @@ func TestRunnerMirrorAndWorktrees(t *testing.T) {
 	ctx := t.Context()
 	parent := t.TempDir()
 	remote, source := filepath.Join(parent, "remote.git"), filepath.Join(parent, "source")
-	fixtureGit(t, parent, "init", "--bare", "--initial-branch=main", remote)
+	fixtureGit(t, parent, "init", "--bare", remote)
 	fixtureGit(t, parent, "init", source)
 	fixtureGit(t, source, "commit", "--allow-empty", "-m", "first")
 	fixtureGit(t, source, "push", remote, "HEAD:refs/heads/main")
 	root := t.TempDir()
 	layout := diskLayout{root: root}
-	t.Cleanup(func() { _ = makeDirsWritable(layout.trustedMain()) })
 	if err := layout.ensureMirror(ctx, remote); err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +108,8 @@ func newTrustedFixture(t *testing.T) *trustedFixture {
 	t.Helper()
 	parent := t.TempDir()
 	f := &trustedFixture{t: t, remote: filepath.Join(parent, "remote.git"), source: filepath.Join(parent, "source")}
-	fixtureGit(t, parent, "init", "--bare", "--initial-branch=main", f.remote)
-	fixtureGit(t, parent, "init", "--initial-branch=main", f.source)
+	fixtureGit(t, parent, "init", "--bare", f.remote)
+	fixtureGit(t, parent, "init", f.source)
 	f.layout = &diskLayout{root: t.TempDir()}
 	f.trusted = f.layout.trustedMain()
 	// A read-only tree cannot be removed by t.TempDir.
@@ -274,7 +290,16 @@ func TestTrustedMainReplacesReadOnlyDirectory(t *testing.T) {
 	f := newTrustedFixture(t)
 	f.write("a.txt", "one\n")
 	f.write("dir/b.txt", "bee\n")
-	commit := f.push("first")
+	f.push("first")
+	f.mustSync()
+
+	// The mirror still registers the worktree that the plain directory replaces.
+	if err := makeDirsWritable(f.trusted); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.trusted); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(f.trusted, "stray"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -283,8 +308,10 @@ func TestTrustedMainReplacesReadOnlyDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	f.write("a.txt", "two\n")
+	commit := f.push("second")
 	f.mustSync()
-	if f.head() != commit || f.content("a.txt") != "one\n" {
+	if f.head() != commit || f.content("a.txt") != "two\n" {
 		t.Fatalf("replaced trusted/main HEAD = %s, want %s", f.head(), commit)
 	}
 	if _, err := os.Stat(filepath.Join(f.trusted, "stray")); !errors.Is(err, fs.ErrNotExist) {

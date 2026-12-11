@@ -87,11 +87,8 @@ const trustedSyncMarker = "seter-trusted-sync"
 // syncTrustedMain keeps trusted/main a read-only worktree at the commit the
 // mirror's HEAD names, which clone --mirror sets to the target's default
 // branch. The caller holds d.mu. A repeat is detected by the linked-mirror
-// check in linkWorktree (the common directory is the mirror) and by comparing
-// the worktree's HEAD and the sync marker with the commit. A matching HEAD alone does not show that checkout
-// finished, so a missing or stale marker forces a checkout of the commit
-// again. The read-only pass sets modes already set, so every exit, a failed
-// one included, leaves the tree read-only.
+// check in linkWorktree (the worktree's common directory is the mirror) and by
+// the worktree's HEAD and the sync marker both matching the commit.
 func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	commit, err := runGit(ctx, "--git-dir", d.mirror(), "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
