@@ -553,6 +553,8 @@ The posted fields, by the role that returns them:
 | Priority of found work | The role that drafts it; Groomer | Choice from the configured priorities without the top one | A label on the filed issue ([releases.md](releases.md#found-work)) |
 | Release plan: issues and reasons | Release planner | Issue references, each with a Line | The release issue's body, rendered by code, and each issue's milestone ([releases.md](releases.md#planning)) |
 | Release summary | Release planner | Prose | The release issue's body, under a heading |
+| Washup draft | Washup | Choice of kind, Line for the title, Prose for the body, Choice of priority, Issue references to at least two distinct items of evidence, and for a task a Choice of `plan` or `direct` with a Line of reason | A new issue from the App, filed as found work with its evidence under a heading code writes ([releases.md](releases.md#the-washup)) |
+| Washup report | Washup | File | A comment on the release issue, or on the control issue for an interval washup, after the table code renders from the record |
 | Correction | Release-notes check | Prose, with an optional Location | One release blocker issue from the App ([releases.md](releases.md#the-release-notes-check)) |
 | Answer and reason | Decision | Choice and Line | The Decision's comment |
 

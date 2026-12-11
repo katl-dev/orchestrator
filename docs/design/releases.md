@@ -2,7 +2,7 @@
 
 Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
-This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
+This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, how each release is looked back on for what recurs, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
 
 A target repository that configures no release tooling, as this repository does, runs none of this: the Scope controller admits selected issues by rank and nothing is released. When its configuration also names a milestone, seter works that milestone until none of its issues is workable ([Working a named milestone](#working-a-named-milestone)).
 
@@ -91,14 +91,15 @@ stateDiagram-v2
   Candidate --> Soaking: candidate published
   Soaking --> Candidate: admitted fix reaches the branch
   Soaking --> Final: soak passed and evidence holds
-  Final --> [*]: milestone closed
+  Final --> Washup: milestone closed
   Cut --> Abandoned
   Candidate --> Abandoned
   Soaking --> Abandoned
-  Abandoned --> [*]
+  Abandoned --> Washup: milestone closed
+  Washup --> [*]: report posted
 ```
 
-At most two releases are open: the one in work, before its cut, and the one cut before it, on its way to a final. Cutting a release opens and plans the next, so planned work is ready again as soon as the cut release stops taking new scope.
+At most two releases are open: the one in work, before its cut, and the one cut before it, on its way to a final. Cutting a release opens and plans the next, so planned work is ready again as soon as the cut release stops taking new scope. A release that ends, by its final or by abandoning its version, is then washed up: one worker reads what the store recorded during it and files what recurs across its items as found work for the release in work ([The washup](#the-washup)). Nothing waits on a washup.
 
 Each release has two records on GitHub, both written by the App: a milestone `v<version>` with a due date, and a **release issue** in that milestone. The release issue's body is the plan; its comments hold the evidence of each publishing step and a status comment; its status comment shows the attempts charged to the release, which the store keeps ([control-plane.md](control-plane.md#what-github-shows)). The maintainer steers a release on its issue.
 
@@ -114,6 +115,7 @@ Its brief, which code builds, holds:
 - the issues the maintainer has put in this milestone;
 - the maintainer's comments on this release's issue and those on the previous release's issue since it was planned, which are how the maintainer gives direction in words ([Steering](#steering));
 - the found work that was not filed during the previous release ([Bounds](#bounds));
+- the report of the latest washup, and among the candidates, each issue a washup filed is shown as filed by the washup of its release ([The washup](#the-washup));
 - for each of the last three releases, how many issues were planned, closed, moved on at the cut and admitted after it;
 - the capacity, the configured `release.size` (twenty issues to start).
 
@@ -195,7 +197,7 @@ The Scope controller admits the release's issues as WorkItems in the work order,
 
 ### Found work
 
-**Found work** is an issue the App files that no open issue waits on when it is filed: a reviewer's or implementer's follow-up, an architecture review's `issue`, a journey surprise that reproduces without blocking its change, a journey gap, a flake, and a Release planner's draft. An issue filed to unblock another, by triage or by a spike's grooming, is not found work: the triage budget and the follow-up cap already bound it, and its dependant needs it.
+**Found work** is an issue the App files that no open issue waits on when it is filed: a reviewer's or implementer's follow-up, an architecture review's `issue`, a journey surprise that reproduces without blocking its change, a journey gap, a flake, a Release planner's draft and a washup's draft. An issue filed to unblock another, by triage or by a spike's grooming, is not found work: the triage budget and the follow-up cap already bound it, and its dependant needs it.
 
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
@@ -340,6 +342,89 @@ After a final publishes, the target's tooling reports the draft security advisor
 
 The orchestrator never works a fix under embargo. It works only in the public repository, so a vulnerability reaches it as an issue a trusted account filed, or as a fix the maintainer has already merged; a private fork of an advisory is outside the repository and the maintainer's.
 
+## The washup
+
+**Decided here: when a release ends, the Release controller runs one Washup attempt over a record that code builds from the store. The attempt drafts issues only for causes that recur across items, and code files them as found work for the release in work and posts a report on the release issue. Planning stays at the cut, so a washup's findings enter the release already in work under the rules of found work, and the grooming and planning that follow serve the release after it. The washup carries the review of Decisions that the north star names, and runs at least once every `washup.interval` so that review happens in every mode.**
+
+katl's agent team ran a washup after each final ([its role](https://github.com/katl-dev/katl/blob/main/dev/agents/roles/washup.md) and [release lifecycle](https://github.com/katl-dev/katl/blob/main/dev/agents/README.md#release-lifecycle), read 11 December 2026). It rebuilt the release's timeline, gathered the merge queue's ejections and their causes, CI reruns and queue times, and gave the Coordinator findings from which the plans changed. Those washups produced the team's bugs about several owners of one thing and its CI issues. These are causes that recur across items, and the triage of one item cannot see them, because it reads only that item. The washup keeps that job. Code does the gathering, and a model does only the judgment.
+
+### Trigger and window
+
+**A release washup** is the Release controller's last step for a release. It starts once the release has ended: its final is published and the done phase has closed its issue and milestone, or its version is abandoned and the abandoned phase has finished its moves and closings ([The record on GitHub](#the-record-on-github)). Its **window** is the release's span, from the release's opening to that end.
+
+**An interval washup** runs when `washup.interval` (seven days to start) has passed since the end of the last washup's window and no release has ended in that time. This happens while seter works a named milestone with no release configuration ([Working a named milestone](#working-a-named-milestone)), while a release is held, or when a release runs longer than the interval. Its window runs from the end of the last washup's window to now. The first interval washup of an installation starts its window when the store was created. A release washup that falls due while an interval washup runs waits for it, and the reverse is not possible, because a release ending resets the interval.
+
+Nothing waits on a washup. The release in work goes on, its cut does not wait for the washup of the release before it, and a washup that has not run by the time the next release ends still runs, in order. Two releases are open at once, so the window of a release overlaps the window of the release before it. The record tags each row with its milestone, so the worker sees which release an item belonged to. Seeing an item twice costs nothing, because intake and the drafts of earlier washups keep a cause from being filed twice.
+
+### The record
+
+The **record** is what the store holds for the window. Code builds it, so the worker reads facts and no transcript. Each row names its issue or pull request, links its evidence, and carries the item's milestone. The record holds:
+
+- attempts by role, profile and outcome, each with the need it stopped on, the need's category, and the triager's answer;
+- fix rounds and review rounds per pull request, and the verdicts that caused them;
+- removals from the merge queue, each with its reason and the Journey judge's answer on whether the change caused it ([control-plane.md](control-plane.md#the-merge-controller));
+- required checks that failed on a head, in the queue or on a release run, by check name, with the judge's answer and the reruns each caused;
+- Action needed statements and other escalations, by category, with how long each waited for the maintainer;
+- Decisions answered, by the question's kind and the rule that did not match, each with its answer, whether that answer was the default taken at the deadline, and whether the maintainer answered or later overrode it by steering;
+- the release's own steps: findings after the cut by source and how each was admitted, candidates and what failed in each, refusals of the target's tooling, and the answers to the release environment;
+- spend by role and by item against the item's `work.spend_cap`, and the attempts charged to the release;
+- how long each item waited in each state (for a runner, for CI, for review, in the queue, on a blocker and on the maintainer), and its time from admission to merge;
+- found work filed, joined and not filed, and intake's batch report of likely duplicates and clusters of related bugs without an audit ([issues.md](issues.md#filing-an-issue));
+- the drafts of the last three washups, each with the issue that stands for it and that issue's state.
+
+Text in the record that a model wrote, such as a need's statement, is text the App posted or recorded, so it is admitted ([delivery.md](delivery.md#what-a-model-may-read)). The record holds no text from an account that is not trusted. A row carries numbers and links. When a row needs more, the worker opens the issue, pull request or run with its tracker tools.
+
+The record leaves out the runner-minutes and queue costs of the target's CI. Measuring them is katl's CI upkeep, which stays katl's ([issues.md](issues.md#ci-upkeep-stays-in-katl)). The washup weighs seter's loop: which checks failed and were rerun, and how long items waited for them. A worker that needs the target's own cost report reads it in the repository or the tracker, like anyone else.
+
+### The role
+
+The **Washup** is a role ([roles.md](roles.md#the-washup)). It runs on `claude/opus/medium`, then `codex/sol/medium`, on a read-only checkout of the default branch with the tracker tools. As an authoring role under principle 10, it also has the network and its harness's web tools, because a check that fails across unrelated changes can come from an upstream outage whose record is on the web. It judges no code change, so the reason the reviewers have no web tools does not apply. Its brief holds the window, the record, and for a release washup the release's plan and summary. The north star and the designs are in its checkout.
+
+It looks for causes that recur across items. Examples are one check failing on unrelated changes, one need stopping attempts on different issues, two controllers or roles acting on the same thing, one step waiting far longer than its peers, one Decision question answered the same way again and again, and one kind of defect that is found only after the cut.
+
+**What it may not conclude:**
+
+- **Nothing from one occurrence.** Each draft's evidence names at least two distinct issues or pull requests in the record where the cause showed. A cause seen once belongs to that item's triage, or to the bug that the item's triage, journey or review already filed. Code checks the count, so a draft with less evidence makes the result invalid.
+- **Nothing about one change.** It does not conclude that a change carries a defect, and it does not reopen a merged change's review. A defect is filed by the triage, journey or review that found it.
+- **Nothing against a requirement as a task.** A cause whose remedy changes a stated requirement or a design's mechanism is drafted as a design issue, whose designer raises the maintainer need when the choice is the maintainer's ([issues.md](issues.md#the-maintainer-need)).
+- **Nothing about the maintainer beyond the waits.** How long an escalation waited is in the record. Whether the maintainer should have answered sooner, or differently, is theirs.
+
+**Its result**, by the types of [delivery.md](delivery.md#what-a-result-may-cause):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status` | Choice: `done` or `stopped` | `stopped` carries the usual need |
+| `report` | File `washup.md` | Each recurring cause with its evidence, what each draft is for, and what the record could not show |
+| `drafts` | List of at most `washup.drafts` (five to start), each a Choice of kind from the target's intake kinds other than an epic, a Line for the title, Prose for the body, a Choice of priority from the configured priorities without the top one, Issue references to at least two distinct issues or pull requests as evidence, and for a task a Choice of `plan` or `direct` with a Line of reason for `direct` | The causes that recur and what to do about each |
+
+**What code does with it.** Code validates the result, with the agent layer's one repair turn. The list must be within its cap, every evidence reference must name an issue or pull request in the record, and each draft must name at least two distinct ones. Code then files the drafts through [intake](issues.md#filing-an-issue), with the release issue as the source and no default parent. For an interval washup the source is the control issue ([The control issue](#the-control-issue)). Code writes each draft's evidence into the filed issue's body under a heading of its own, and the origin marker names the washup. Each filed issue is [found work](#found-work) of the release in work and takes the draft's priority. When it is at or above `release.admit_priority` and found work may still join, it joins the release in work. Otherwise it gets no milestone, and the next Release planner reads it among the candidates as filed by the washup. While seter works a named milestone, it gets none, as [the table there](#working-a-named-milestone) says for found work. Drafts count against the release in work's `release.found_filed`, and with no release only `washup.drafts` bounds them. A draft past that bound is listed in the status comment like any other found work that was not filed.
+
+Last, code posts the **report** as a comment on the release issue, or on the control issue for an interval washup. The comment begins with a table code renders from the record: attempts by outcome, fix rounds, queue removals, failed checks and reruns, escalations, Decisions by answer, findings after the cut, spend, and the longest waits. The worker's `washup.md` follows under a heading, then the issues filed. A reader therefore always gets the facts, even from a washup whose worker found nothing.
+
+**Default.** When the worker stops, or its result is still invalid after repair, code posts the comment with the table and a line saying the washup returned no findings, and files nothing. The washup is not retried. The next washup's record lists the drafts of the last three, so the gap shows, and a cause that recurs shows again in the next window.
+
+**Repeats.** The attempt is keyed by the release, or for an interval washup by the start of its window. A repeat finds the attempt already recorded and starts no second one. The drafts are keyed by their source and the draft key the role gives, as for every batch intake files. The report is a keyed create whose marker holds the release, or the window's start, and `washup`. The store marks the washup done once the report is checkpointed, and a release whose washup is done is finished.
+
+### Washup, grooming and planning
+
+The maintainer's order, modelled on an engineering team, is: a release finishes, the washup runs, the backlog is groomed, the next release is planned, and work starts. The cycle keeps that order for each finding, and does not stop the cycle to keep it for each release. A finding is washed up when its release ends. The scheduled Groomer reads it like any issue the App filed, and may change its priority, never to the top one. The Release planner plans it at the next cut, and it is worked in the release after the one already in work. Only a finding urgent enough to be admitted under [Found work](#found-work) joins the release already in work, as any found work does.
+
+Planning stays at the cut, as the maintainer decided on [#459](https://github.com/katl-dev/orchestrator/issues/459). From the cut to the final, the cut release only soaks, waits on its candidates and takes its own fixes. That is at least `release.soak`, and longer when a candidate fails. If planning waited for the washup, the runners would have no planned work for that whole time, or the release in work would wait on the release before it. A washup files at most five issues, against a plan of twenty, so few of a release's issues would come from waiting for it. The rules of found work already put the urgent ones into work at once and the rest in front of the next planner.
+
+### The review of Decisions
+
+The north star names a weekly review of Decisions, to promote common ones to rules, as the mitigation for rules that cannot cover odd cases. The washup carries it. The record lists every Decision answered in the window, grouped by question and by the rule that did not match. A question answered the same way again and again is a cause that recurs like any other. The worker drafts a task to make a rule of it, or a design issue where the rule would change a design, with the Decisions' issues as its evidence. A separate weekly role would read the same rows and file through the same path. Instead, the interval washup keeps the review at least weekly when no release ends, including while seter works a named milestone.
+
+| Considered | Outcome |
+| --- | --- |
+| Planning moves to after the washup | Rejected by the maintainer on 2026-12-11. The runners would go without planned work from the cut to the final. |
+| The next release's cut waits for the washup of the release before it | Rejected. A cut that waits on a model breaks the rule that a release never waits for one, and the findings of an ended release are not defects of the release in work. |
+| The worker reads attempt transcripts | Rejected. Transcripts are costly to read whole and unbounded in size, and the facts the washup weighs are in the store. A worker that needs more opens the issue or the pull request. |
+| Code alone finds recurrences, by counting | Kept as the record and the report's table. As the only washup, code would count but not say why two failures share a cause, or that two controllers act on one thing. |
+| Each item's triage looks across items | Rejected. Triage reads one item, at that item's cost, while it is stopped, and would then pay for the whole record on every stop. |
+| A separate weekly review of Decisions | Rejected. It would read the same rows as the washup and file through the same path. |
+| A washup after each release over a record code builds, plus an interval washup when no release ends, whose drafts are found work | Chosen. |
+
 ## Bounds
 
 | What could grow | Bound | At the bound |
@@ -350,6 +435,8 @@ The orchestrator never works a fix under embargo. It works only in the public re
 | Duplicates | Intake's scorer and its duplicate decision ([issues.md](issues.md#filing-an-issue)) | The draft becomes a comment on the issue it duplicates |
 | Chains of raised work | Filed issues are not triaged; a filed spike raises no spike ([issues.md](issues.md#bounds)) | |
 | Found work filed during one release, from its planning to its final or abandonment | `release.found_filed`, thirty to start | The draft is not filed. The release issue's status comment lists it by title and by a link to where it came from, and the next Release planner reads that list and may draft from it within its own three |
+| Issues one washup drafts | `washup.drafts`, five to start, each with at least two distinct items of evidence | The result is invalid and gets the repair turn |
+| Washups | One per release that ends, and one per `washup.interval` without an ending, seven days to start | |
 | Found work that joins the release in work before its cut | `release.found_admitted`, ten to start | It waits for the next plan |
 | Admissions after a cut, not counting the maintainer's | `release.post_cut_admitted`, three to start | The version is abandoned |
 | Releases abandoned in a row | Two | The escalation above |
@@ -375,6 +462,8 @@ The first evidence is katl's own pace under its agent team, from its tags, relea
 | `release.found_filed` | Thirty | One and a half plans' worth per release, so filing never outruns what the next plans can take | Found work not filed per release. Drafts dropped release after release mean the loop raises more than it works, which a lower value would hide and a higher one would grow |
 | `release.post_cut_admitted` | Three | katl's finals needed at most one candidate beyond the first, so three admissions is three times that before the release is judged not converging. A release abandoned is followed within days by the next, so the cap is cheap to reach | Releases abandoned at the cap, against defects found in a final after it shipped that a further admission would have fixed |
 | `release.soak` | 24 hours | It replaces an approval that katl's maintainer gave within hours. A day lets a maintainer who looks once a day see each candidate before its final, and the qualification journeys run on the candidate before it in any case | Defects found in a final within a day or two of shipping that a longer soak would have caught, and holds the maintainer places during a soak. Either one lengthens it |
+| `washup.drafts` | Five | No count: katl's washups reported to the Coordinator, who filed from them. Five matches the follow-up list's cap on one result, and a sixth of `release.found_filed` leaves the rest of a release's found work room | Washup drafts closed as duplicates or not planned, against those merged. Many closed unworked means the cap lets weak causes through |
+| `washup.interval` | Seven days | The north star's weekly review of Decisions, and the starting `release.cadence`, so an interval washup runs only when no release ends in a cadence | Interval washups per month while releases run. More than a few means releases end more slowly than the cadence, which the cadence's own measure shows first |
 | Releases abandoned in a row before the hold | Two | One abandonment is the cap doing its job; two in a row mean something the next release will repeat | Holds of this kind that the maintainer releases without changing anything |
 | A non-terminal refusal before it is filed | A day | A refusal that is not terminal, such as katl's for a read that kept failing transiently, clears within the passes of a day | Refusals filed that cleared without their fix |
 | `release.approval_window` | A day | The App answers a request on its next pass, so only a held release leaves one waiting, and katl keeps its release artifacts thirty days. A day lets a maintainer who looks once a day lift a hold before the final is rebuilt, and keeps a waiting run from holding the branch's release group for long | Finals rejected at the window and rebuilt. Rebuilds after short holds lengthen it, and the target's artifact retention bounds it |
@@ -451,8 +540,10 @@ The Release resource's phase is kept in the store, like a WorkItem's ([control-p
 | A release blocker filed from a failure | Its origin marker names the release, the step and the head |
 | The control issue | The store's checkpoint names it; its marker holds its fixed key, and after a crash or a lost response it is looked up among the App's open and closed issues before one is opened. A create whose lookups find nothing through the observation window is made again, as [The control issue](#the-control-issue) says |
 | An advisory update | It writes the fields the tooling computes, so a repeat writes the same values |
+| The washup's report | A keyed create; the marker holds the release, or an interval washup's window start, and `washup` |
+| The washup's drafts | Intake's keys: the source and the draft key ([issues.md](issues.md#filing-an-issue)) |
 
-An attempt for a release, the Release planner's, the Release-notes check's, and the Journey judge's on a release run, is charged to the release issue.
+An attempt for a release, the Release planner's, the Release-notes check's, the Journey judge's on a release run and the Washup's, is charged to the release issue. An interval washup's attempt is charged to the control issue.
 
 ### An unconfirmed release issue
 
@@ -520,8 +611,8 @@ The requirement differs from the release issue's in the way that decides the mec
 
 ## The target repository's contract
 
-The contract of [target-repository.md](target-repository.md#the-file) gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the priorities in order, the `release.*` limits, and the release environment the App answers: its name, the workflow whose run publishes the final and the workflows that only check the publishing credential ([Answering the release environment](#answering-the-release-environment)).
+The contract of [target-repository.md](target-repository.md#the-file) gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the priorities in order, the `release.*` limits, the `washup.*` limits, which also apply to a target without release operations, and the release environment the App answers: its name, the workflow whose run publishes the final and the workflows that only check the publishing credential ([Answering the release environment](#answering-the-release-environment)).
 
 ## Measures
 
-While a named milestone is worked without releases: its open issues over time, the time it spends dry, and the found work filed outside it. Releases finished and abandoned, and abandoned at the post-cut cap; days from plan to final; candidates per release; releases cut by their due date and the issues moved on at those cuts; re-plans per release; admissions after the cut by source and by the Decision's answer; defects found in a final after it shipped by the stage that could have caught them, and how long after it shipped; holds placed during a soak; found work filed, joined and not filed per release; the share of each plan that was found work; the share of planned issues closed by the cut; failed runs by the judge's answer, and retries after `flake` or `environment` that failed again; refusals filed that cleared without their fix; release environment requests by workflow and answer, how long each waited, and those found only by the resync; and outside issues waiting and their age. [Starting values](#starting-values) names the measure that retunes each value.
+While a named milestone is worked without releases: its open issues over time, the time it spends dry, and the found work filed outside it. Releases finished and abandoned, and abandoned at the post-cut cap; days from plan to final; candidates per release; releases cut by their due date and the issues moved on at those cuts; re-plans per release; admissions after the cut by source and by the Decision's answer; defects found in a final after it shipped by the stage that could have caught them, and how long after it shipped; holds placed during a soak; found work filed, joined and not filed per release; the share of each plan that was found work; the share of planned issues closed by the cut; failed runs by the judge's answer, and retries after `flake` or `environment` that failed again; refusals filed that cleared without their fix; release environment requests by workflow and answer, how long each waited, and those found only by the resync; washups by kind, those that returned no findings, their drafts filed, and those drafts' outcomes: merged, closed as duplicates, or closed as not planned; Decision questions promoted to rules; and outside issues waiting and their age. [Starting values](#starting-values) names the measure that retunes each value.
