@@ -24,6 +24,9 @@ func TestParseSchemaExample(t *testing.T) {
 	if cfg.Commands.Timeout.Duration != 30*time.Minute {
 		t.Errorf("timeout = %s, want 30m", cfg.Commands.Timeout.Duration)
 	}
+	if cfg.Scope.Milestone != "next-release" {
+		t.Errorf("scope.milestone = %q, want next-release", cfg.Scope.Milestone)
+	}
 	intake := cfg.Intake
 	if !slices.Equal(intake.Kinds, []string{"kind/bug", "kind/task", "kind/design", "kind/spike"}) ||
 		!slices.Equal(intake.BugKinds, []string{"kind/bug"}) || intake.RequiredSection != "Acceptance criteria" ||
@@ -57,6 +60,12 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"invalid timeout", "[commands]\n" + validCheck + "timeout = \"30 minutes\"\n", "commands.timeout"},
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
+		{"empty scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\n", "scope.milestone"},
+		{"empty scope milestone in another case", "[commands]\n" + validCheck + validTimeout + "[scope]\nMilestone = \"\"\n", "scope.milestone"},
+		{"empty scope milestone in a table of another case", "[commands]\n" + validCheck + validTimeout + "[Scope]\nmilestone = \"\"\n", "scope.milestone"},
+		{"empty and set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\nMilestone = \"next-release\"\n", "scope.milestone"},
+		{"set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"a\"\nMilestone = \"b\"\n", "scope.milestone"},
+		{"non-string scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = 7\n", "scope"},
 		{"missing timeout", "[commands]\n" + validCheck, "commands.timeout"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -64,5 +73,15 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 				t.Fatalf("Parse error = %v, want an error for %s", err, tt.key)
 			}
 		})
+	}
+}
+
+func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
+	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Scope.Milestone != "" {
+		t.Errorf("scope.milestone = %q, want none", cfg.Scope.Milestone)
 	}
 }

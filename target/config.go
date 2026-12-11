@@ -24,6 +24,7 @@ type Config struct {
 	Risk        Risk                `toml:"risk"`
 	Paths       map[string][]string `toml:"paths"`
 	Intake      Intake              `toml:"intake"`
+	Scope       Scope               `toml:"scope"`
 	Queue       struct{}            `toml:"queue"`
 }
 
@@ -78,6 +79,13 @@ type Intake struct {
 	PriorityPrefix string `toml:"priority_prefix"`
 }
 
+// Scope names the work seter does within the target.
+type Scope struct {
+	// Milestone is the title of the milestone seter works. Empty means none is
+	// named, and every selected issue is admissible.
+	Milestone string `toml:"milestone"`
+}
+
 type duration struct{ time.Duration }
 
 func (d *duration) UnmarshalTOML(value any) error {
@@ -106,10 +114,31 @@ func Parse(data []byte) (Config, error) {
 	if keys := metadata.Undecoded(); len(keys) != 0 {
 		return Config{}, fmt.Errorf("unknown target configuration key %s", keys[0])
 	}
+	// A present, empty title is a mistake, not the absence of a milestone, so
+	// the decoded value alone cannot tell the two apart. The decoder matches
+	// keys without regard to case, so presence does too, and spellings that
+	// differ only in case would write the same field in an arbitrary order.
+	switch spellings := scopeMilestoneKeys(metadata); {
+	case spellings > 1:
+		return Config{}, fmt.Errorf("scope.milestone is set more than once")
+	case spellings == 1 && cfg.Scope.Milestone == "":
+		return Config{}, fmt.Errorf("scope.milestone must be a milestone title")
+	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// scopeMilestoneKeys counts the keys the decoder resolves to scope.milestone.
+func scopeMilestoneKeys(metadata toml.MetaData) int {
+	n := 0
+	for _, key := range metadata.Keys() {
+		if len(key) == 2 && strings.EqualFold(key[0], "scope") && strings.EqualFold(key[1], "milestone") {
+			n++
+		}
+	}
+	return n
 }
 
 func (cfg Config) validate() error {

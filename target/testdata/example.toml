@@ -58,6 +58,11 @@ required_section = "Acceptance criteria"
 match_floor = 0.20                  # the lowest score intake reports
 strong_floor = 0.40                 # a score at or above it is a strong match
 
+# The milestone seter works, by title (releases.md, Working a named milestone).
+# Absent: every selected issue is admitted by rank.
+[scope]
+milestone = "next-release"
+
 # Data the Merge controller needs from the repository, defined with #36.
 # There is no queue command.
 [queue]
