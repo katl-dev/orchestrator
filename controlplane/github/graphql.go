@@ -38,7 +38,8 @@ const issueFields = `
 `
 
 const prFields = `
-	number headRefName headRefOid state merged mergedAt updatedAt
+	number headRefName headRefOid state merged mergedAt updatedAt title body
+	author ` + actorFields + `
 	labels(first: 100) { nodes { name } }
 `
 
@@ -124,6 +125,8 @@ type graphIssue struct {
 type graphPR struct {
 	Number                         int
 	HeadRefName, HeadRefOID, State string
+	Title, Body                    string
+	Author                         graphActor
 	Merged                         bool
 	MergedAt, UpdatedAt            time.Time
 	Labels                         connection[graphLabel]
@@ -133,6 +136,7 @@ func (p graphPR) snapshot() PR {
 	result := PR{
 		Number: p.Number, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
 		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
+		Title: p.Title, Body: p.Body, Author: p.Author.actor(),
 	}
 	for _, label := range p.Labels.Nodes {
 		result.Labels = append(result.Labels, label.Name)

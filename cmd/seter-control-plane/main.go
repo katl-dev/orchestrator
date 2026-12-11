@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,9 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -35,6 +38,27 @@ type config struct {
 	storeRecheck    time.Duration
 	maintainerToken string
 	runnerTokens    map[string]string
+	// trustedAccounts are the maintainer's account IDs, whom admission trusts
+	// beside the App.
+	trustedAccounts []int64
+}
+
+// parseTrustedAccounts reads SETER_TRUSTED_ACCOUNTS: comma-separated account
+// IDs, compared as numbers because a login can be renamed. An empty value
+// trusts the App alone.
+func parseTrustedAccounts(raw string) ([]int64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var ids []int64
+	for _, field := range strings.Split(raw, ",") {
+		id, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("SETER_TRUSTED_ACCOUNTS must be comma-separated positive account IDs, got %q", field)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func envDefault(name, fallback string) string {
@@ -99,6 +123,12 @@ func readConfig(args []string) (config, error) {
 		}
 		cfg.githubClient = client
 	}
+
+	trusted, err := parseTrustedAccounts(os.Getenv("SETER_TRUSTED_ACCOUNTS"))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.trustedAccounts = trusted
 
 	cfg.maintainerToken = os.Getenv("SETER_MAINTAINER_TOKEN")
 	cfg.runnerTokens = make(map[string]string)
@@ -246,6 +276,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 
 	var cache *github.Cache
 	var measureLoop atomic.Pointer[controlplane.MeasuresLoop]
+	// The brief builders read the admitter once they exist (#32).
+	var admitter atomic.Pointer[admission.Admitter]
 	if cfg.githubClient == nil {
 		log.Warn("GitHub App credentials are unset")
 	} else {
@@ -303,6 +335,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return
 		}
 		leases.Store(active)
+		if cache != nil {
+			admitter.Store(admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts))
+		}
 		go func() {
 			controller.Run(checkCtx)
 			controllerDone <- nil

@@ -603,3 +603,26 @@ func TestRateLimitStopsResyncAndReads(t *testing.T) {
 		})
 	}
 }
+
+// The admission rule compares a pull request's author and text with the
+// control plane's record, so the snapshot must carry them.
+func TestPRSnapshotCarriesAuthorAndText(t *testing.T) {
+	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		for _, field := range []string{" title body", "author { __typename"} {
+			if !strings.Contains(req.Query, field) {
+				t.Errorf("PR query does not read %q", field)
+			}
+		}
+		repositoryReply(t, w, "pullRequest", map[string]any{
+			"number": 1, "title": "Add it", "body": "Closes #1",
+			"author": map[string]any{"__typename": "Bot", "databaseId": 99},
+		})
+	})
+	pr, err := NewCache(fake.Client, nil).PR(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Title != "Add it" || pr.Body != "Closes #1" || pr.Author != (Actor{ID: 99, Bot: true}) {
+		t.Errorf("snapshot = %+v", pr)
+	}
+}

@@ -38,6 +38,9 @@ type Client struct {
 	baseURL, owner, repo string
 	http                 *http.Client
 	auth                 *appTransport
+
+	accountMu sync.Mutex
+	accountID int64 // The App's bot account, kept once a read succeeds.
 }
 
 const requestTimeout = 30 * time.Second

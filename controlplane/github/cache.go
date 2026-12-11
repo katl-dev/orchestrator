@@ -55,6 +55,8 @@ type Issue struct {
 type PR struct {
 	Number                  int
 	HeadRef, HeadOID, State string
+	Title, Body             string
+	Author                  Actor
 	Merged                  bool
 	MergedAt, UpdatedAt     time.Time
 	Labels                  []string
