@@ -167,7 +167,7 @@ func (r *Runner) prepareLaunch(lease *apiv1.Lease) (*prepared, error) {
 		return nil, err
 	}
 	launch, err := harness.Prepare(agent.Spec{
-		Profile: profile, ModelID: model, Brief: lease.GetBrief(), LaunchDir: dir,
+		Profile: profile, ModelID: model, Brief: lease.GetBrief(), LaunchDir: dir, LaunchPath: sandboxlayout.LaunchDir,
 		Dirs:   []agent.Dir{{Path: sandboxlayout.WorkDir, Access: tmpl.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
 		Access: tmpl.Access, ResultSchema: []byte(`{"type":"object"}`),
 	})

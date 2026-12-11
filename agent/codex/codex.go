@@ -52,7 +52,9 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		return agent.Launch{}, errors.New("valid JSON result schema is required for Codex")
 	}
 
-	schema := filepath.Join(spec.LaunchDir, "result-schema.json")
+	// The file is written where the runner sees the folder and named where the process does.
+	schemaFile := filepath.Join(spec.LaunchDir, "result-schema.json")
+	schema := filepath.Join(spec.LaunchSeen(), "result-schema.json")
 	search := "disabled"
 	if spec.Web {
 		search = "live"
@@ -60,7 +62,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	argv := []string{
 		h.executable, "exec",
 		"--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-		"--cd", spec.LaunchDir,
+		"--cd", spec.LaunchSeen(),
 		"--model=" + spec.ModelID,
 		"--output-schema", schema,
 		"-c", "model_reasoning_effort=" + spec.Profile.Effort,
@@ -103,7 +105,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	}
 	argv = append(argv, "-")
 
-	if err := writeSchema(schema, spec.ResultSchema); err != nil {
+	if err := writeSchema(schemaFile, spec.ResultSchema); err != nil {
 		return agent.Launch{}, fmt.Errorf("write Codex result schema: %w", err)
 	}
 	launch := h.baseLaunch()

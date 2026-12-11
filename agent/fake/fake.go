@@ -33,6 +33,8 @@ var (
 type usageHarness struct {
 	Harness
 	usage agent.PlanUsage
+	env   []string
+	needs agent.SandboxNeeds
 }
 
 // New configures a fake harness with the path to its executable and the bytes
@@ -67,6 +69,14 @@ func (h *Harness) WithPlanUsage(usage agent.PlanUsage) *usageHarness {
 	return &usageHarness{Harness: *h, usage: usage}
 }
 
+// WithProbeSandbox returns a copy whose probe launch carries env and needs, as
+// an adapter's does.
+func (h *usageHarness) WithProbeSandbox(env []string, needs agent.SandboxNeeds) *usageHarness {
+	copy := *h
+	copy.env, copy.needs = slices.Clone(env), needs
+	return &copy
+}
+
 func (h *usageHarness) Capabilities() agent.Capabilities {
 	caps := h.Harness.Capabilities()
 	caps.PlanUsage = true
@@ -79,7 +89,7 @@ func (h *usageHarness) ProbeUsage() (agent.Launch, error) {
 		return agent.Launch{}, err
 	}
 	return agent.Launch{
-		Argv:  []string{h.executable, "-probe-usage"},
+		Argv: []string{h.executable, "-probe-usage"}, Env: slices.Clone(h.env), Needs: h.needs,
 		Stdin: append(input, '\n'), StdinHold: 10 * time.Second,
 	}, nil
 }

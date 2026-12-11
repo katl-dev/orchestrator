@@ -46,7 +46,8 @@ type Spec struct {
 	ModelID      string          // concrete model ID resolved from the profile by configuration
 	Instructions string          // role instructions, identical across attempts of a role
 	Brief        string          // per-job text, placed last
-	LaunchDir    string          // fixed folder for this harness and role
+	LaunchDir    string          // fixed folder for this harness and role, where Prepare writes
+	LaunchPath   string          // where the process sees LaunchDir; empty when it sees LaunchDir itself
 	Dirs         []Dir           // worktree and report folders, each read-only or read-write
 	Access       Access          // ReadOnly or Write
 	ResultSchema json.RawMessage // JSON Schema the result must satisfy
@@ -57,8 +58,9 @@ type Spec struct {
 type Harness interface {
 	Capabilities() Capabilities
 
-	// Prepare writes the harness's own files under spec.LaunchDir and returns
-	// the process to run. It starts nothing.
+	// Prepare writes the harness's own files under spec.LaunchDir, names them
+	// in the process's arguments by spec.LaunchPath, and returns the process to
+	// run. It starts nothing.
 	Prepare(Spec) (Launch, error)
 
 	// Decode translates the harness's output stream into events. Replaying the

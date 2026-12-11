@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -35,7 +36,7 @@ func (r *Runner) startProbe(ctx context.Context, pool string) {
 	}
 	r.probing[pool] = true
 	r.running.Go(func() {
-		reading := r.probeUsage(ctx, pool, probe)
+		reading := r.probeUsage(ctx, pool, config.Harness, probe)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		delete(r.probing, pool)
@@ -45,7 +46,42 @@ func (r *Runner) startProbe(ctx context.Context, pool string) {
 	})
 }
 
-func (r *Runner) probeUsage(ctx context.Context, pool string, probe agent.UsageProbe) *apiv1.PlanUsageReading {
+// probeArgv wraps the probe in the Agent profile with the adapter's declared
+// sign-in and an empty read-only /work. The probe has no commit, so it runs in
+// the newest environment the runner holds; with none, there is no reading and
+// the controller asks again after a first attempt has been prepared.
+func (r *Runner) probeArgv(ctx context.Context, dir, harness string, launch agent.Launch) ([]string, bool) {
+	env, ok, err := r.newestEnvironment(ctx)
+	if err != nil || !ok {
+		return nil, false
+	}
+	signIns, err := r.signInBinds(harness, launch.Needs)
+	if err != nil {
+		return nil, false
+	}
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		return nil, false
+	}
+	scratch := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		return nil, false
+	}
+	var closure []string
+	if root := sandbox.StoreRoot(launch.Argv[0]); root != "" {
+		if closure, err = r.closure(ctx, nil, root); err != nil {
+			return nil, false
+		}
+	}
+	argv, err := sandbox.Box{
+		Env: env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
+		Work: work, Scratch: scratch, Etc: r.layout.etcDir(),
+		Harness: closure, SignIns: signIns, ExtraEnv: launch.Env,
+	}.Argv(launch.Argv)
+	return argv, err == nil
+}
+
+func (r *Runner) probeUsage(ctx context.Context, pool, harness string, probe agent.UsageProbe) *apiv1.PlanUsageReading {
 	launch, err := probe.ProbeUsage()
 	if err != nil || len(launch.Argv) == 0 {
 		return nil
@@ -71,6 +107,11 @@ func (r *Runner) probeUsage(ctx context.Context, pool string, probe agent.UsageP
 
 	ctx, cancel := context.WithTimeout(ctx, probeRuntime)
 	defer cancel()
+	argv, ok := r.probeArgv(ctx, dir, harness, launch)
+	if !ok {
+		return nil
+	}
+
 	var stdin *os.File
 	if launch.StdinHold > 0 {
 		if err := syscall.Mkfifo(files.stdin, 0o600); err != nil {
@@ -99,7 +140,7 @@ func (r *Runner) probeUsage(ctx context.Context, pool string, probe agent.UsageP
 		_ = r.units.release(cleanup, name)
 	}()
 	if err := r.units.start(ctx, unitSpec{
-		Name: name, Slice: attemptSlice, Dir: dir, Argv: launch.Argv, Env: launch.Env, Needs: launch.Needs,
+		Name: name, Slice: attemptSlice, Dir: dir, Argv: argv, Needs: launch.Needs,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
 		Limits: r.cfg.Limits, Runtime: probeRuntime,
 	}); err != nil {

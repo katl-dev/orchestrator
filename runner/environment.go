@@ -352,14 +352,43 @@ func (r *Runner) cachedEnvironment(ctx context.Context, tree, shell string) (san
 	if cachedShell != shell {
 		return sandbox.Env{}, false, nil
 	}
+	env, ok := r.storedEnvironment(tree, id, vars, closure)
+	return env, ok, nil
+}
+
+// newestEnvironment returns the most recently stored environment whose profile
+// still roots its result, for a unit that has no commit of its own. It reports
+// false when the runner holds none.
+func (r *Runner) newestEnvironment(ctx context.Context) (sandbox.Env, bool, error) {
+	rows, err := r.db.QueryContext(ctx, "SELECT tree, id, vars, closure FROM environments ORDER BY rowid DESC")
+	if err != nil {
+		return sandbox.Env{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tree, id string
+		var vars, closure []byte
+		if err := rows.Scan(&tree, &id, &vars, &closure); err != nil {
+			return sandbox.Env{}, false, err
+		}
+		if env, ok := r.storedEnvironment(tree, id, vars, closure); ok {
+			return env, true, nil
+		}
+	}
+	return sandbox.Env{}, false, rows.Err()
+}
+
+// storedEnvironment decodes a row of the environments table. It reports false
+// when the tree's profile no longer resolves to id or the row does not decode.
+func (r *Runner) storedEnvironment(tree, id string, vars, closure []byte) (sandbox.Env, bool) {
 	if resolved, err := filepath.EvalSymlinks(r.layout.envProfile(tree)); err != nil || resolved != id {
-		return sandbox.Env{}, false, nil
+		return sandbox.Env{}, false
 	}
 	env := sandbox.Env{ID: id}
 	if json.Unmarshal(vars, &env.Vars) != nil || json.Unmarshal(closure, &env.Closure) != nil {
-		return sandbox.Env{}, false, nil
+		return sandbox.Env{}, false
 	}
-	return env, true, nil
+	return env, true
 }
 
 // storeEnvironment upserts the row for tree, so a repeat leaves one row.
