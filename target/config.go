@@ -115,14 +115,24 @@ func Parse(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("unknown target configuration key %s", keys[0])
 	}
 	// A present, empty title is a mistake, not the absence of a milestone, so
-	// the decoded value alone cannot tell the two apart.
-	if metadata.IsDefined("scope", "milestone") && cfg.Scope.Milestone == "" {
+	// the decoded value alone cannot tell the two apart. The decoder matches
+	// keys without regard to case, so presence does too.
+	if cfg.Scope.Milestone == "" && definesScopeMilestone(metadata) {
 		return Config{}, fmt.Errorf("scope.milestone must be a milestone title")
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+func definesScopeMilestone(metadata toml.MetaData) bool {
+	for _, key := range metadata.Keys() {
+		if len(key) == 2 && strings.EqualFold(key[0], "scope") && strings.EqualFold(key[1], "milestone") {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg Config) validate() error {

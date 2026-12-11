@@ -52,6 +52,17 @@ func TestScopeAdmitsOutsideIssuesOnlyAsBlockersOrTopPriority(t *testing.T) {
 	}
 }
 
+func TestScopeRejectsUntrustedMilestoneIssuesAndBlockers(t *testing.T) {
+	root := sel(1, named)
+	root.Admitted = false
+	blocker := sel(3, 0)
+	blocker.Admitted = false
+	got := Scope([]ScopeIssue{root, sel(2, named, 3), blocker, sel(4, 0, 3)}, true, named)
+	if want := []int{2}; !slices.Equal(got.Admissible, want) {
+		t.Fatalf("Admissible = %v, want %v", got.Admissible, want)
+	}
+}
+
 func TestScopeStopsAtAnInadmissibleBlocker(t *testing.T) {
 	skipped := sel(2, 0, 3)
 	skipped.Skipped = true
@@ -74,6 +85,8 @@ func TestScopeDry(t *testing.T) {
 	held := func(i ScopeIssue) ScopeIssue { i.Held = true; return i }
 	skipped := func(i ScopeIssue) ScopeIssue { i.Skipped = true; return i }
 	inFlight := func(i ScopeIssue) ScopeIssue { i.InFlight = true; return i }
+	unselected := func(i ScopeIssue) ScopeIssue { i.Selected = false; return i }
+	untrusted := func(i ScopeIssue) ScopeIssue { i.Admitted = false; return i }
 	tests := []struct {
 		name string
 		open []ScopeIssue
@@ -88,6 +101,25 @@ func TestScopeDry(t *testing.T) {
 			held(sel(1, named)), skipped(sel(2, named)), sel(3, named, 4), inFlight(held(sel(4, 0))),
 		}, false},
 		{"a held milestone issue has a WorkItem in flight", []ScopeIssue{inFlight(held(sel(1, named)))}, false},
+		{"a held milestone issue blocked by a design issue in the milestone", []ScopeIssue{
+			held(sel(1, named, 2)), unselected(sel(2, named)),
+		}, false},
+		{"a held milestone issue blocked by a held design issue", []ScopeIssue{
+			held(sel(1, named, 2)), held(unselected(sel(2, named))),
+		}, true},
+		{"an unselected milestone issue is not workable", []ScopeIssue{unselected(sel(1, named))}, true},
+		{"an unselected milestone issue has a WorkItem in flight", []ScopeIssue{inFlight(unselected(sel(1, named)))}, false},
+		{"a skipped blocker has a WorkItem in flight", []ScopeIssue{
+			held(sel(1, named, 2)), inFlight(skipped(sel(2, 0))),
+		}, false},
+		{"a blocker's blocker is in flight though the blocker is skipped", []ScopeIssue{
+			held(sel(1, named, 2)), skipped(sel(2, 0, 3)), inFlight(sel(3, 0)),
+		}, false},
+		{"an untrusted milestone issue is not workable", []ScopeIssue{untrusted(sel(1, named))}, true},
+		{"an untrusted blocker is not workable", []ScopeIssue{held(sel(1, named, 2)), untrusted(sel(2, 0))}, true},
+		{"an in-flight issue outside the milestone and its blockers", []ScopeIssue{
+			held(sel(1, named)), inFlight(sel(2, 0)),
+		}, true},
 		{"mutual blockers", []ScopeIssue{sel(1, named, 2), sel(2, named, 1)}, true},
 		{"one held and one workable blocker", []ScopeIssue{
 			sel(1, named, 2, 3), held(sel(2, 0)), sel(3, 0),

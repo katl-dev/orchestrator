@@ -14,8 +14,11 @@ type ScopeIssue struct {
 	Milestone int
 	// Selected means the issue carries a selecting label.
 	Selected bool
-	// Admitted means the issue's text is admitted: its author is trusted or it
-	// carries the readiness label.
+	// Admitted means the issue's text is admitted, by the rule for issue titles
+	// and bodies in docs/design/delivery.md, "What a model may read": it
+	// checks who authored the issue and last wrote each field, or whether a
+	// qualifying readiness label was applied after both were last written. A
+	// trusted author or a readiness label alone is not enough.
 	Admitted bool
 	// Skipped means the maintainer excluded the issue from the control loop.
 	Skipped bool
@@ -69,13 +72,11 @@ func Scope(open []ScopeIssue, named bool, milestone int) ScopeResult {
 	}
 
 	admitted := map[int]bool{}
-	var roots []int
 	var walk []int
 	if milestone != 0 {
 		for _, issue := range open {
 			if issue.Milestone == milestone && issue.Selected && admissible(issue) {
 				admitted[issue.Number] = true
-				roots = append(roots, issue.Number)
 				walk = append(walk, issue.Number)
 			}
 		}
@@ -93,7 +94,6 @@ func Scope(open []ScopeIssue, named bool, milestone int) ScopeResult {
 			walk = append(walk, b)
 		}
 	}
-	reached := slices.Collect(maps.Keys(admitted))
 	for _, issue := range open {
 		if issue.TopPriority && issue.Selected && admissible(issue) {
 			admitted[issue.Number] = true
@@ -126,14 +126,36 @@ func Scope(open []ScopeIssue, named bool, milestone int) ScopeResult {
 	}
 
 	result := ScopeResult{Admissible: slices.Sorted(maps.Keys(admitted)), Dry: true}
-	for _, n := range roots {
-		if workable[n] {
+	if milestone == 0 {
+		return result
+	}
+	// Admitted blockers in the milestone count as well as its selected issues:
+	// a design issue placed there is worked when it blocks selected work.
+	for n := range admitted {
+		if byNumber[n].Milestone == milestone && workable[n] {
 			result.Dry = false
 		}
 	}
-	for _, n := range reached {
+	// Work in flight finishes whatever the issue's labels have become since,
+	// so the walk from the milestone's issues ignores admission.
+	inFlight := map[int]bool{}
+	for _, issue := range open {
+		if issue.Milestone == milestone {
+			inFlight[issue.Number] = true
+			walk = append(walk, issue.Number)
+		}
+	}
+	for len(walk) > 0 {
+		n := walk[len(walk)-1]
+		walk = walk[:len(walk)-1]
 		if byNumber[n].InFlight {
 			result.Dry = false
+		}
+		for _, b := range byNumber[n].Blockers {
+			if _, isOpen := byNumber[b]; isOpen && !inFlight[b] {
+				inFlight[b] = true
+				walk = append(walk, b)
+			}
 		}
 	}
 	return result

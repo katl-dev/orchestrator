@@ -61,6 +61,8 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
 		{"empty scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\n", "scope.milestone"},
+		{"empty scope milestone in another case", "[commands]\n" + validCheck + validTimeout + "[scope]\nMilestone = \"\"\n", "scope.milestone"},
+		{"empty scope milestone in a table of another case", "[commands]\n" + validCheck + validTimeout + "[Scope]\nmilestone = \"\"\n", "scope.milestone"},
 		{"non-string scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = 7\n", "scope"},
 		{"missing timeout", "[commands]\n" + validCheck, "commands.timeout"},
 	} {
