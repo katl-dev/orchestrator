@@ -9,12 +9,12 @@ The binding limit for an account is its plan allowance, shared by every runner s
 **Pacing.** Target: each paced limit of each pool, the whole account's and any separate model limit inside it, reaches about 90% at its reset ([Pace and headroom](#pace-and-headroom)). When limits run ahead, the controller steps down in this order, which [Step-down across pools](#step-down-across-pools) applies across pools:
 
 1. Proposed: move a role to the next profile in its list whose pool is on pace for that profile's model ([roles.md](roles.md#profiles)). A role with the family preference steps first to a profile of another family that is on pace. If none is, it steps to a profile of the author's family that is on pace, and failing that to the first entry that is ahead but not spent. If every entry is spent, the role waits ([roles.md](roles.md#reading-a-list)).
-2. Lower lane concurrency.
+2. Lower the cap on work in flight ([control-plane.md](control-plane.md#the-work-order)).
 3. Move brief reviews and re-checks to their cheaper profiles; keep the strongest reviewer for risky code review.
 4. Hold new unplanned work; finish work already in flight.
 5. Hold all new work on a spent pool until its limit resets; work in flight finishes. A role with an entry on another pool that is not spent moves there by step 1, so the fleet stops only when every pool its roles reach is spent. Waiting costs nothing, and nobody is asked: a pool's limits are what the vendor sets and the maintainer configures ([releases.md](releases.md#bounds)).
 
-**Per-PR caps.** Each WorkItem has a spend cap set by its lane and risk class. A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
+**Per-PR caps.** Each WorkItem has a spend cap set by its risk class (`work.spend_cap`, [target-repository.md](target-repository.md#the-file)). A worker stops at its attempt limits. Both stop a runaway attempt, like the single fix that took about 7% of the evening's spend over 54 compactions: an attempt limit leads to a handover or triage, and an item at its spend cap becomes Action needed in the spend category, the one budget escalation ([releases.md](releases.md#the-set)).
 
 **Caching by design.**
 
@@ -24,7 +24,7 @@ The binding limit for an account is its plan allowance, shared by every runner s
 - Profile fixed per attempt, never switched inside a session.
 - Cache behaviour specific to a harness is recorded with its adapter ([agent-layer.md](agent-layer.md#harness-notes)).
 
-**Measure.** The orchestrator reports dollars per merged PR by lane and role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead, the part that is not useful work: startup tokens, reload tokens and failed attempts, each as a share of spend. These replace the hand-built cost reports. [Measures](#measures) defines how the first three and the overhead shares are computed and who reports their inputs.
+**Measure.** The orchestrator reports dollars per merged PR by role, cache read to write ratio per role, and compactions per attempt. The inner loop is judged by dollars per merged PR together with the first-check pass rate, rounds per PR and fresh starts per PR, and the architectural review by its share of spend and the fix rounds it causes ([delivery.md](delivery.md#the-inner-loop)). It also reports overhead, the part that is not useful work: startup tokens, reload tokens and failed attempts, each as a share of spend. These replace the hand-built cost reports. [Measures](#measures) defines how the first three and the overhead shares are computed and who reports their inputs.
 
 ## Pools
 
@@ -106,7 +106,7 @@ A pool with no reading and no calibration has no used figure, so it is on pace u
 
 Step 1 is taken per dispatch, and it is the only step that moves work between pools. When the controller grants an attempt, the role reads its list as [roles.md](roles.md#reading-a-list) says: from the entry escalation has reached onward, it takes the first entry on pace, then the first ahead, and waits when every entry is spent. Once granted, an attempt keeps its profile to the end, as the caching rules require, and so does a session it resumes: a later attempt that would resume a session on a pool that is now ahead starts fresh on the new profile instead, with the hand-back as its context ([delivery.md](delivery.md#handing-over)).
 
-Steps 2 to 4 are levels of the whole fleet, because lane concurrency and the holds apply to all work. They are taken only when step 1 has nowhere to go: when no pool is on pace for the models its roles use. A pool's lead is the largest lead among its paced limits, and the level follows the smallest pool lead, so the pool with the most room left decides how hard the fleet slows. A lead over the margin takes step 2, over twice the margin step 3, and over three times the margin step 4. A pool that returns to pace lowers the level on the next pass. Step 5 is per pool: a spent pool takes no new attempt until the limit that is spent resets, and the fleet holds all new work only when every pool is spent for every model its roles' lists name.
+Steps 2 to 4 are levels of the whole fleet, because the cap on work in flight and the holds apply to all work. They are taken only when step 1 has nowhere to go: when no pool is on pace for the models its roles use. A pool's lead is the largest lead among its paced limits, and the level follows the smallest pool lead, so the pool with the most room left decides how hard the fleet slows. A lead over the margin takes step 2, over twice the margin step 3, and over three times the margin step 4. A pool that returns to pace lowers the level on the next pass. Step 5 is per pool: a spent pool takes no new attempt until the limit that is spent resets, and the fleet holds all new work only when every pool is spent for every model its roles' lists name.
 
 The order puts moving work before slowing it because a pool that is on pace is capacity already paid for, and the measures show what each profile costs per merged PR, so a step to the other harness that proves dearer or weaker is seen and the lists reordered ([roles.md](roles.md#where-codex-comes-first)). The fallbacks beyond the subscriptions, plan top-ups, the monthly API credit and API keys, are not pools of this design: whether seter may draw on each, and where it falls in this order, is decided in [#354](https://github.com/katl-dev/orchestrator/issues/354). A pool of one of them would be configured like any other, with `dollars` limits where it has no bars.
 
@@ -281,7 +281,7 @@ The proxy still prices every attempt and the measures are unchanged: dollars per
 
 ## Measures
 
-The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by lane and role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. Three choices depart from the overhead as the hand-built reports framed it, re-read tokens and failed attempts as shares of all spend:
+The section defines the measures that [#34](https://github.com/katl-dev/orchestrator/issues/34) exposes: dollars per merged PR by role, cache read to write ratio per role, compactions per attempt, and the startup, reload and failed-attempt shares. The other inner-loop and review measures named above are not defined here. Three choices depart from the overhead as the hand-built reports framed it, re-read tokens and failed attempts as shares of all spend:
 
 - **Reload tokens replace re-read tokens.** Which files a fresh attempt re-reads cannot be identified behind the agent layer, whose events carry no tool calls; what a reload costs after a resume or a compaction can be ([Startup and reload tokens](#startup-and-reload-tokens)).
 - **The startup and reload shares are shares of the measured spend, shown with coverage.** A harness that reports no per-request usage contributes nothing to either share rather than an estimate, because the measures are measured, not estimated ([north star](../north-star.md)), and an estimate beside measured figures could not be checked by hand. The coverage says how much of the spend the share speaks for.
@@ -297,7 +297,7 @@ Four constraints come from the other designs. Nothing outside the agent layer ma
 
 | Considered | Outcome |
 | --- | --- |
-| Counters incremented as usage arrives (`spend_total{lane,role}`), with rates and ratios computed by the dashboard | Rejected. A counter restarts with the pod, counts a replayed report twice unless it keeps its own record of what it has seen, and attributes spend at the moment it arrives, while dollars per merged PR attributes it at the merge, to attempts that may have ended weeks earlier. |
+| Counters incremented as usage arrives (`spend_total{role}`), with rates and ratios computed by the dashboard | Rejected. A counter restarts with the pod, counts a replayed report twice unless it keeps its own record of what it has seen, and attributes spend at the moment it arrives, while dollars per merged PR attributes it at the merge, to attempts that may have ended weeks earlier. |
 | Dashboard queries over the store's tables | Rejected. The dashboard would hold the formulas, in a query language, where no test in this repository reaches them, and the store's schema would become an interface of the cluster repository. |
 | One pure function from records to figures, whose output is exposed as gauges | Chosen. A repeat is a no-op because the function reads state and counts no events. The same function computes the fixture's expected values in a test, serves the API and fills the gauges. |
 
@@ -307,14 +307,14 @@ The function reads four kinds of record. Each has one producer and one place it 
 
 | Record | Holds | Kept in |
 | --- | --- | --- |
-| Attempt record | One per attempt: attempt ID, generation, role, profile, lane, the issues it is charged to and so their number `n`, state, outcome, kind of need, grant and end times, tokens by model and kind, the rates it is priced at, the usage sequence and whether the usage is final, compactions and whether they were observed, load tokens by kind and whether they were observed | The store ([control-plane.md](control-plane.md#attempts-and-leases)) |
+| Attempt record | One per attempt: attempt ID, generation, role, profile, the issues it is charged to and so their number `n`, state, outcome, kind of need, grant and end times, tokens by model and kind, the rates it is priced at, the usage sequence and whether the usage is final, compactions and whether they were observed, load tokens by kind and whether they were observed | The store ([control-plane.md](control-plane.md#attempts-and-leases)) |
 | Merged pull request | Number, the issue of its WorkItem, merge time | GitHub |
 | Issue state | Open or closed | GitHub |
 | Price table | Rates by model ID, from which an attempt takes its rates at its grant | Configuration ([agent-layer.md](agent-layer.md#configuration)) |
 
 **An attempt has one set of facts.** An attempt charged to several issues is one record with one state, outcome, end time and usage, so it ends at one instant and falls in one window whichever issue a figure reaches it through. Counts of attempts, tokens and compactions are taken once per attempt. Dollars are charged per **share**, an attempt's part on one issue it is charged to, each bearing `1/n` of the attempt's spend. An attempt charged to no issue has one share, with no issue.
 
-**Role, profile and lane come from the record.** The role is the role template the attempt ran as and the profile is the one it ran on, both written at the grant. The lane is the lane the Scope controller's admission rule gave the issue when the lease was granted, written on the record at the grant, so a later label change moves no earlier spend and a rebuild needs no label history. An attempt on an issue that no lane selects, and one that serves no issue, has the lane `none`. The lane of a merged PR is the lane of the latest attempt charged to its issue before the merge, by generation, and all of that PR's spend is reported under it.
+**Role and profile come from the record.** The role is the role template the attempt ran as and the profile is the one it ran on, both written at the grant, so a later change of configuration moves no earlier spend.
 
 **Spend of an attempt.** For attempt `a`, `spend(a)` is the sum over its models and token kinds of tokens × rate ÷ 1,000,000, with the kinds of [Cache writes by retention](#cache-writes-by-retention) and the rates the attempt took at its grant ([control-plane.md](control-plane.md#limits-and-spend)), so a change to a price applies only to attempts granted after it. `spend_r` restricts a sum to attempts of role `r`.
 
@@ -371,24 +371,24 @@ The order makes the charges exclusive. A share that an earlier merge already cla
 
 ### Formulas
 
-A window `W` is a half-open interval of the control plane's clock. Two are computed, the trailing 7 days and the trailing 28 days, each ending now. `A(W)` is the set of attempts that ended in `W`, by their end time, which excludes `running` attempts. `P(W, l)` is the set of PRs merged in `W` whose lane is `l`. For a merged PR `p`, `L(p)` is the set of shares with charge `merged` attributed to `p`.
+A window `W` is a half-open interval of the control plane's clock. Two are computed, the trailing 7 days and the trailing 28 days, each ending now. `A(W)` is the set of attempts that ended in `W`, by their end time, which excludes `running` attempts. `P(W)` is the set of PRs merged in `W`. For a merged PR `p`, `L(p)` is the set of shares with charge `merged` attributed to `p`.
 
 The two cohorts differ on purpose. Dollars per merged PR is grouped by when the PR merged and reaches back to attempts of any age. Every other figure is grouped by when the attempt ended.
 
 | Measure | Numerator | Denominator | Grouping |
 | --- | --- | --- | --- |
 | Dollars of one merged PR, `cost(p)` | Sum over shares in `L(p)` of `spend(a) ÷ n` | 1 | PR, and role |
-| Dollars per merged PR | Sum over `p` in `P(W, l)` of `cost_r(p)` | The number of PRs in `P(W, l)`, the same for every role | Window, lane, role |
+| Dollars per merged PR | Sum over `p` in `P(W)` of `cost_r(p)` | The number of PRs in `P(W)`, the same for every role | Window, role |
 | Cache read to write ratio | Cache-read tokens of the attempts in `A(W)` | Their cache-write tokens of every retention | Window, role, and role with profile |
 | Compactions per attempt | Compactions of the attempts in `A(W)` whose compactions were observed | The number of those attempts | Window, role, and role with profile |
 | Failed-attempt share | `spend` of the attempts in `A(W)` of class `lost`, `superseded` or `failed` | `spend` of all attempts in `A(W)` | Window, and role |
 | Startup share | Startup dollars of the attempts in `S(W)` | `spend` of the attempts in `S(W)` | Window, and role |
 | Reload share | Reload dollars of the attempts in `R(W)`, after a resume and after a compaction | `spend` of the attempts in `R(W)` | Window, and role |
-| Spend by charge | Sum over shares whose attempt is in `A(W)` of `spend(a) ÷ n` | None; it is a sum | Window, lane, charge |
+| Spend by charge | Sum over shares whose attempt is in `A(W)` of `spend(a) ÷ n` | None; it is a sum | Window, charge |
 
 Notes that the table cannot carry:
 
-- **Dollars per merged PR.** Because the denominator counts every merged PR of the lane, a role that ran on only some of them is averaged over all, and the role figures of a lane add up to the lane's dollars per merged PR. A lane with no merged PR in the window has no figure, and its spend is visible in the spend by charge.
+- **Dollars per merged PR.** Because the denominator counts every merged PR, a role that ran on only some of them is averaged over all, and the role figures add up to the dollars per merged PR. A window with no merged PR has no figure, and its spend is visible in the spend by charge.
 - **Cache ratio.** It is a ratio of token counts, not dollars. A role's figure sums the reads and the writes of all its profiles and divides once; it is never an average of per-profile ratios, and a profile with reads and no writes still adds its reads. When the summed writes are zero the ratio is undefined and no value is shown. The two sums are exposed, so the division happens after aggregation wherever it is done.
 - **Compactions.** Observed means the attempt ran on a harness with the compaction events capability and its record holds the count. An observed attempt with none counts as a confirmed zero. The figure is shown with its coverage: observed attempts over all attempts in `A(W)` for the same grouping.
 - **Startup and reload cohorts.** `S(W)` is the attempts in `A(W)` whose loads were observed, whose record holds them and whose spend is exact. `R(W)` is those of `S(W)` whose compactions were also observed, because only then is "no reload after a compaction" a measurement and not an absence. Each share has one cohort for its numerator and its denominator, so an attempt is in a share once or not at all, and each is shown with its coverage: the `spend` of its cohort over the `spend` of `A(W)`. The requirement's "share of all spend" is this share together with its coverage.
@@ -432,7 +432,7 @@ Each field has one producer. Everything travels in the runner's sync and its key
 | Field | Produced by | Reaches the control plane | Kept | A repeat |
 | --- | --- | --- | --- | --- |
 | Role, profile, generation, grant time, rates | Control plane, at the grant | It originates there | Attempt record, written in the transaction that grants the lease | The record is keyed by attempt ID; a field written once is never rewritten |
-| Lane | Scope controller's admission rule, read at the grant | It originates there | Attempt record | As above |
+
 | The issues it is charged to, and so `n` | The controller that batches the ask | It originates there | Attempt record | As above |
 | Tokens by model and kind | Adapter, as cumulative Usage events; the runner fills in the configured model where the stream names none | Usage snapshot | Attempt record, with its sequence | A snapshot at or below the record's sequence is dropped |
 | Usage sequence, and final or not | Runner. The sequence rises with each snapshot of an attempt and is kept in `runner.db`; the snapshot in the result is final and the highest | Usage snapshot | Attempt record | As above |
@@ -458,7 +458,7 @@ Each field has one producer. Everything travels in the runner's sync and its key
 
 **Usage counts once it is in the store.** On a snapshot the control plane updates the attempt record in one transaction. The per-PR cap, the pacing and the measures read the records, so a snapshot that was received and not yet recorded is, to every limit, the same as one the runner has not yet sent, and the runner sends it again because the sync answer still names a lower sequence. When a lease expires the attempt keeps the usage it holds. What can be lost for good is the usage past the store's sequence of an attempt whose runner never returns, which is the loss already accepted for a lost runner, and the attempt is then `partial`.
 
-**Keeping a snapshot.** The snapshot with the higher usage sequence supplies the tokens, whole, never kind by kind. A field written once (role, profile, lane, the issues charged, the rates, the times, the settlement) is never replaced.
+**Keeping a snapshot.** The snapshot with the higher usage sequence supplies the tokens, whole, never kind by kind. A field written once (role, profile, the issues charged, the rates, the times, the settlement) is never replaced.
 
 **When a class becomes final.** The attempt becomes `ended` when the result arrives, and `settled` when what became of the result is known: `fenced` at once for a superseded result, and `applied` in the transaction that records the last effect of a current result, before the acknowledgement. A crash after `ended` leaves the attempt `ended` with its result recorded, and the next pass repeats the effects and then settles it. A result that arrives for a `settled` attempt is acknowledged and not applied. Until then the attempt is `pending` and in no share's numerator.
 
@@ -474,12 +474,12 @@ The API serves the same two windows and the PRs merged in the longer one. A figu
 
 | Gauge | Labels | Value |
 | --- | --- | --- |
-| `katl_orchestrator_pr_dollars` | `pr`, `issue`, `lane`, `role` | `cost_r(p)` for each PR merged in the 28-day window |
-| `katl_orchestrator_merged_prs` | `window`, `lane` | PRs in `P(W, l)` |
-| `katl_orchestrator_merged_pr_dollars` | `window`, `lane`, `role` | Sum of `cost_r(p)` over `P(W, l)` |
+| `katl_orchestrator_pr_dollars` | `pr`, `issue`, `role` | `cost_r(p)` for each PR merged in the 28-day window |
+| `katl_orchestrator_merged_prs` | `window` | PRs in `P(W)` |
+| `katl_orchestrator_merged_pr_dollars` | `window`, `role` | Sum of `cost_r(p)` over `P(W)` |
 | `katl_orchestrator_spend_dollars` | `window`, `role`, `class` | `spend` of the attempts in `A(W)` |
 | `katl_orchestrator_attempts` | `window`, `role`, `profile`, `class` | Attempts in `A(W)` |
-| `katl_orchestrator_charged_dollars` | `window`, `lane`, `charge` | Spend by charge |
+| `katl_orchestrator_charged_dollars` | `window`, `charge` | Spend by charge |
 | `katl_orchestrator_cache_read_tokens`, `katl_orchestrator_cache_write_tokens` | `window`, `role`, `profile` | The two sums of the cache ratio |
 | `katl_orchestrator_compactions`, `katl_orchestrator_compaction_observed_attempts` | `window`, `role`, `profile` | The two sums of compactions per attempt |
 | `katl_orchestrator_startup_dollars`, `katl_orchestrator_startup_cohort_dollars` | `window`, `role` | The two sums of the startup share |
@@ -504,7 +504,7 @@ Sums are exposed and ratios are not, so a panel that groups differently still di
 
 ### Worked example
 
-The fixture is one issue, #500 in lane `b`, whose pull request #510 merged at 2026-12-10T12:00Z, with the window `W` = 2026-12-05T00:00Z to 2026-12-12T00:00Z. Its values are the expected values of the test that #34 writes. The rates are the fixture's own, in dollars per million tokens:
+The fixture is one issue, #500, whose pull request #510 merged at 2026-12-10T12:00Z, with the window `W` = 2026-12-05T00:00Z to 2026-12-12T00:00Z. Its values are the expected values of the test that #34 writes. The rates are the fixture's own, in dollars per million tokens:
 
 | Model ID | `input` | `output` | `cache_read` | `cache_write` | `cache_write_long` |
 | --- | --- | --- | --- | --- | --- |
@@ -522,7 +522,7 @@ Six attempts are charged to #500. Every one ran on a single model, took the fixt
 | A5 | 5 | reviewer | `fake/small/high` | 12-09 15:40 | 12-09 16:10 | `done`, `applied` | `useful` |
 | A6 | 6 | implementer | `fake/large/medium` | 12-11 09:00 | 12-11 09:20 | `done`, `applied` | `useful` |
 
-A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4; the other three issues are open in lane `b` and have no merged PR. A6 was granted after the merge, on the reopened issue, and resumed A4's session.
+A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4; the other three issues are open and have no merged PR. A6 was granted after the merge, on the reopened issue, and resumed A4's session.
 
 | Attempt | Input | Output | Cache read | Write `short` | Write `long` | `spend` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -537,11 +537,11 @@ A3 is a batched ask shared between issues #498, #499, #500 and #501, so `n` is 4
 
 `cost(#510)` = 0.4050 + 0.3050 + 0.0340 ÷ 4 + 3.0000 + 0.1155 = **$3.8340**
 
-By role: planner $0.4050, implementer $3.3050 (A2 and A4), triager $0.0085, reviewer $0.1155. The failed attempt A2 is $0.3050 of it. Lane `b` has one merged PR in `W`, so its dollars per merged PR are $3.8340 and the role figures are the same four numbers. No attempt is inexact. Had A1 and A2 belonged to an earlier pull request that was closed without merging, every figure would be the same.
+By role: planner $0.4050, implementer $3.3050 (A2 and A4), triager $0.0085, reviewer $0.1155. The failed attempt A2 is $0.3050 of it. One PR merged in `W`, so the dollars per merged PR are $3.8340 and the role figures are the same four numbers. No attempt is inexact. Had A1 and A2 belonged to an earlier pull request that was closed without merging, every figure would be the same.
 
 **Windowed figures.** All six attempts ended in `W`, so `A(W)` is A1 to A6 and its `spend` is 0.4050 + 0.3050 + 0.0340 + 3.0000 + 0.1155 + 0.2050 = $4.0645.
 
-- Spend by charge, lane `b`: `merged` $3.8340; `open` $0.2305, which is A6's $0.2050 and the three other shares of A3 at $0.0085 each. Together $4.0645.
+- Spend by charge: `merged` $3.8340; `open` $0.2305, which is A6's $0.2050 and the three other shares of A3 at $0.0085 each. Together $4.0645.
 - Failed-attempt share: 0.3050 ÷ 4.0645 = 7.50%.
 - Cache ratio, implementer (A2, A4, A6): reads 2,200,000, writes 100,000 + 120,000 + 10,000 = 230,000, ratio 9.57. By profile: `fake/small/medium` 600,000 ÷ 100,000 = 6.00; `fake/large/medium` 1,600,000 ÷ 130,000 = 12.31.
 

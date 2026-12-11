@@ -76,7 +76,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Part | Design | Covers |
 | --- | --- | --- |
 | Agent layer | [design/agent-layer.md](design/agent-layer.md) | Harness interface, profiles, attempt spec, events, limits, capability fallbacks |
-| Control plane | [design/control-plane.md](design/control-plane.md) | Resources, where state lives, storage, controllers, lanes, failure handling |
+| Control plane | [design/control-plane.md](design/control-plane.md) | Resources, where state lives, storage, controllers, the work order, failure handling |
 | Runner | [design/runner.md](design/runner.md) | Registration, slots, leases, supervision, sandbox, hermetic environment, disk layout, credentials |
 | Delivery | [design/delivery.md](design/delivery.md) | Delivery job, what an attempt may reach, the inner loop and its handover, architectural review, agent boundary, where mechanical work goes |
 | Issues | [design/issues.md](design/issues.md) | Labels and states, why an attempt stops, triage, what the maintainer is shown, design issues, spikes, intake, the move of `katl-queue` |
@@ -112,6 +112,6 @@ Only runners call models. The control plane never holds a model credential, and 
 - **An agent with the network leaks its model sign-in or is steered by what it reads.** Both are accepted with principle 10 and neither is contained. Mitigation: a leaked sign-in acts on nothing but the model account and is revoked by signing in again; what a steered agent can cause is a typed result, checked offline from what is committed. A code change is also reviewed by roles that have no web access; a design is not reviewed, so a steered or wrong design merges unread and is found when later work stops on it.
 - **It's a system to maintain.** Mitigation: the first migration phase alone pays off; each later phase stands on its own and can be the last.
 - **Session affinity ties fix rounds to laptops.** Mitigation: push early, keep the PR complete, fall back to a fresh attempt.
-- **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated lane compares dollars per PR and merge rate, not just spend.
+- **Fresh attempts can each cost more than a warm long-lived agent.** Fresh attempts lose context that long-lived agents kept. Mitigation: briefs carry decision rules and links, and the exit test of the first orchestrated work compares dollars per PR and merge rate, not just spend.
 - **A subscription's terms may not cover an unattended fleet of headless sessions.** This is unresolved for every harness account and gates the runner phase. A harness-agnostic agent layer limits the damage, because a role can move to another harness or to API billing by changing its profile.
 - **The interface is shaped by the first harness.** Mitigation: two real adapters and a fake one from the start, sharing one conformance suite.

@@ -18,7 +18,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Journey runner | WorkItem and Release | Pass or fail, evidence path |
 | Journey judge | After a failed journey, a required check that failed on a head, a removal from the merge queue for failed checks ([control-plane.md](control-plane.md#the-merge-controller)), or a failed build, qualification or Release run ([releases.md](releases.md#judging-a-failed-run)) | Real failure, flake or environment |
 | Log reader | Any worker or controller with a large log | The ten lines that matter |
-| Groomer | Scope, on a schedule | Issue updates; the priority and lane of issues the App filed, never the top priority or a label the maintainer set ([releases.md](releases.md#found-work)) |
+| Groomer | Scope, on a schedule | Issue updates; the priority of issues the App filed, never the top priority or a label the maintainer set ([releases.md](releases.md#found-work)) |
 | Release planner | Release, when a release is opened, and on the maintainer's comment on its issue before the cut | The release's issues in order, at most three drafts of issues they need, and a summary ([releases.md](releases.md#planning)) |
 | Release-notes check | Release, before each publishing step | At most ten corrections, each Prose with an optional Location ([releases.md](releases.md#the-release-notes-check)) |
 | Decision | Any controller | One answer from a fixed set, with a reason |

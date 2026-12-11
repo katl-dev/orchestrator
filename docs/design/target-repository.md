@@ -25,13 +25,13 @@ What stays the orchestrator's own and is therefore not in the contract: the issu
 
 ## The file
 
-The target repository keeps one TOML file, the **target configuration**, at `.seter/target.toml`, beside the Lane configuration. `.seter/` at the repository root is the folder for what a target repository configures for seter, and it carries the project's name as the identities in [human-interface.md](human-interface.md#names) do.
+The target repository keeps one TOML file, the **target configuration**, at `.seter/target.toml`. `.seter/` at the repository root is the folder for what a target repository configures for seter, and it carries the project's name as the identities in [human-interface.md](human-interface.md#names) do.
 
 The path is fixed, not a setting. There is one target repository, so a setting would serve no second one, and it would give the file's location two owners, the deployment and the repository, which can disagree without either showing it. A folder of seter's own, rather than `.github/` or a file at the repository root, keeps what seter reads apart from what GitHub reads and lets one pattern, such as a CODEOWNERS line or a risk path, name all of it.
 
-**Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is rebuilt from GitHub like the Lane configuration ([control-plane.md](control-plane.md#resources-and-data-model)).
+**Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is read again from GitHub after a restore, like every input on GitHub ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse, a negative count, an unparsable duration or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states.
 
 **Schema.** Every key, with katl's likely values as the example:
 
@@ -118,6 +118,17 @@ strong_floor = 0.40                 # a score at or above it is a strong match
 [scope]
 milestone = "next-release"
 
+# How much work is in flight and what bounds one item (control-plane.md,
+# The work order). The top priority and a cut release's path are admitted
+# beyond `concurrent` and count toward it.
+[work]
+concurrent = 5                      # WorkItems in flight
+review_rounds = 3                   # reviewer attempts asking for changes since the latest plan, before triage
+ready_label = "ready"               # applied by an account on the maintainer's list, it vouches for an outside issue
+spend_cap = { ordinary = 20.0, risky = 40.0 }       # dollars per item since its last release from a hold, by risk class
+grace = { top = "5m", other = "45m" }               # before a lease that stopped renewing is reassigned, by priority
+session_wait = { top = "0s", other = "15m" }        # before a fix attempt may start fresh away from its session
+
 # Data the Merge controller needs from the repository and GitHub does not
 # hold. The first Merge controller needs none. There is no queue command.
 [queue]
@@ -147,8 +158,8 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
 | `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
-| Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)) | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | A Lane may not require it |
-| CI gate | Not run: the control plane waits for the named check on every head whose change its `paths` match | The target's CI, on the head | None in the orchestrator | None | Check report built from the check ([Gates](#gates)) | A Lane may not require it |
+| Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)) | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | Required whenever its `paths` match |
+| CI gate | Not run: the control plane waits for the named check on every head whose change its `paths` match | The target's CI, on the head | None in the orchestrator | None | Check report built from the check ([Gates](#gates)) | Required whenever its `paths` match |
 | `journeys.build` | A journey step | Head commit | Check, with `environment.paths`; a host unit when `build_host` is true | The work item's identifier | Artifacts | No journeys |
 | `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, artifacts, setup | VMs and tools | No journeys |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
@@ -198,7 +209,7 @@ The target repository renders this text itself, so two producers of one form exi
 
 ### Gates
 
-A gate is a named check that is slower or narrower than `check`: VM tests, image builds, an integration suite. A Lane's required gates name gates of this file ([control-plane.md](control-plane.md#lanes)). A gate takes one of two forms. A **runner gate** has a `command`, which the runner runs. A **CI gate** has `checks`, which name a check that the target's own CI reports on the head. The control plane waits for that check and never runs anything. Either form is required on a head when its `paths` match the head's diff against its merge base, and absent `paths` means every head. A failure of either form is a failed required check on the head, which sends the WorkItem to a fix round ([control-plane.md](control-plane.md#phase)).
+A gate is a named check that is slower or narrower than `check`: VM tests, image builds, an integration suite. Every gate is required of a change whose `paths` match, whatever the issue, since which issue a change serves says nothing about what it can break ([control-plane.md](control-plane.md#the-work-order)). A gate takes one of two forms. A **runner gate** has a `command`, which the runner runs. A **CI gate** has `checks`, which name a check that the target's own CI reports on the head. The control plane waits for that check and never runs anything. Either form is required on a head when its `paths` match the head's diff against its merge base, and absent `paths` means every head. A failure of either form is a failed required check on the head, which sends the WorkItem to a fix round ([control-plane.md](control-plane.md#phase)).
 
 **Requirement.** Each gate result is evidence that the head passed something the target runs. No machine runs a suite a second time when its first run already provides that evidence. katl runs its full VM regression plan in its merge queue and runs the affected VM suites on a pull request that carries the `vmtest` label. Its authors run locally only the targeted VM tests of a change that touches boot, installation, updates or disk layout, where the local loop is faster than CI. Running on a runner what CI already runs spends hours of `build` and `vm` slot time and adds no new evidence.
 
@@ -285,7 +296,7 @@ The App posts text a model wrote: commit messages, pull request titles and bodie
 - a workflow on `issue_comment`, `pull_request_review`, `pull_request_review_comment` or `pull_request_target` that runs with write permissions or secrets and takes any decision from the event's text;
 - a directive in a commit message or pull request body that changes which checks run, beyond what the commit message constructor already refuses.
 
-What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set or a CI gate's label, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
+What stays allowed: workflows that act on events and not on text (a push runs CI; a label the target configuration names, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
 
 **Who keeps it.** The maintainer, when connecting a repository and when adding automation to it. The orchestrator does not verify it: installed Apps are invisible to a workflow scan, and judging what a workflow does with text is the kind of edge case it does not encode. The target can check the injection form in its own CI with a workflow linter such as zizmor, whose template-injection audit flags those expansions.
 

@@ -18,7 +18,7 @@ A **delivery job** is the pod spec of this design: the plan step, the worker tem
 
 **Plan before implementing.** Proposed. The implementer is the cheapest profile that can write the change, and it does well only when the issue has already done the thinking. The first planning judgment is made before the implementer writes code. A Planner on a stronger profile runs before the first implementer attempt of every issue that is not marked as needing no plan ([Which issues are planned](#which-issues-are-planned)), and posts a plan on the issue that states the files or packages that change and the approach, decided; the existing code to reuse; Done-when as observable behaviour; the plausible wrong implementation a test must reject; and what is out of scope. An issue so marked, such as each task the Designer drafted ([issues.md](issues.md#design-issues)), already meets that standard or needs none, and goes to the implementer directly. The plan is not reviewed, for the reason a design is not. Its scope, design decisions and Done-when bind the implementer and reviewer. When repository evidence disproves a planned implementation detail, the implementer can correct it within those constraints, test the required behaviour and record the evidence in the change summary for the reviewer to verify. A correction that requires an open design decision goes to triage.
 
-Reviews that reach the lane's limit of rounds or return a `design` verdict stop the item for triage, except on an issue that has had no plan, whose first such stop goes to the planner instead ([Which issues are planned](#which-issues-are-planned)). A decision to change, redo or split the plan sends the issue back to the planner, even when a pull request stays open. The planner works from the default branch. A change uses the old plan as revision material and includes the latest review of the recorded pull request. A redo or split uses the rewritten issue and triage guidance to plan afresh. Once the replacement plan is posted, the first author attempt starts a fresh session with that plan. It checks out the kept pull request or starts from the default branch after closure. The implementer's profiles stay an escalation list, and a list of one never escalates.
+Reviews that reach the limit of rounds, `work.review_rounds` ([target-repository.md](target-repository.md#the-file)), or return a `design` verdict stop the item for triage, except on an issue that has had no plan, whose first such stop goes to the planner instead ([Which issues are planned](#which-issues-are-planned)). A decision to change, redo or split the plan sends the issue back to the planner, even when a pull request stays open. The planner works from the default branch. A change uses the old plan as revision material and includes the latest review of the recorded pull request. A redo or split uses the rewritten issue and triage guidance to plan afresh. Once the replacement plan is posted, the first author attempt starts a fresh session with that plan. It checks out the kept pull request or starts from the default branch after closure. The implementer's profiles stay an escalation list, and a list of one never escalates.
 
 **Implement efficiently**
 
@@ -445,7 +445,7 @@ Text is **admitted** by the rule for its kind, and only admitted text reaches a 
 
 | Text | Admitted when |
 | --- | --- |
-| Issue title and body | A trusted account authored the issue and last wrote each field, or an account on the maintainer's list applied the lane's readiness label after both fields were last written. A label the App applied never vouches. |
+| Issue title and body | A trusted account authored the issue and last wrote each field, or an account on the maintainer's list applied the readiness label, `work.ready_label`, after both fields were last written. A label the App applied never vouches. |
 | Comment, review comment or review body | A trusted account authored it and last wrote it |
 | Pull request title and body | The App opened the pull request for a WorkItem and the text matches the control plane's recorded text |
 | Diff, check report, CI log and journey evidence of a head | A runner pushed the head's commit under a lease, which the store's record of a push with the commit's hash establishes ([runner.md](runner.md#pushes-and-fencing)), or the store holds a move of the pull request's branch to that commit by the App or an account on the maintainer's list, recorded from GitHub's repository activity ([Head attribution](#head-attribution)) |
@@ -506,7 +506,7 @@ A result field is data of a declared type, and a role's result is declared in it
 
 | Type | Valid when | Rendered as |
 | --- | --- | --- |
-| Choice | It is one of the values the schema lists | The orchestrator's own wording, or a label from the lane's configured set |
+| Choice | It is one of the values the schema lists | The orchestrator's own wording, or a label the target configuration names |
 | Issue reference | It is the number of an issue or pull request in the target repository | `#N`, written by the orchestrator |
 | Location | The path is relative, clean and present in the head's tree, and the line is in the file | An inline review comment where the line is in the diff, otherwise code text in the body |
 | Line | One line of at most 120 characters, with no control characters | Neutralised Markdown |

@@ -2,15 +2,14 @@
 
 Status: draft · Part of [seter](../north-star.md)
 
-The control plane is the part that runs in Kubernetes: the resources, the store, the controllers that reconcile them, and the lanes that partition scheduling.
+The control plane is the part that runs in Kubernetes: the resources, the store, the controllers that reconcile them, and the order in which ready work is taken.
 
 ## Resources and data model
 
-The orchestrator works with nine resource kinds. None of them is a Kubernetes object: the cluster only hosts the orchestrator and its volume, and the operator owns backup and restore ([deployment.md](deployment.md#store-initialisation)).
+The orchestrator works with eight resource kinds. None of them is a Kubernetes object: the cluster only hosts the orchestrator and its volume, and the operator owns backup and restore ([deployment.md](deployment.md#store-initialisation)).
 
 | Resource | Holds | Owned by | Created by |
 | --- | --- | --- | --- |
-| Lane | Issue selector, concurrency cap, required gates, review rules, worker templates | Maintainer (config) | Config file in the repo |
 | WorkItem | One issue: phase, brief, plan, PR and stack position, the issue's history, spend so far, cap | WorkItem controller | Scope controller, when an issue is admitted and ready |
 | Attempt | One agent run: role, profile, runner, worktree, session ID, lease and generation, pushes, usage and spend, result | Runner, via its lease | Any controller that needs a worker |
 | Review | PR head, risk class, reviewer attempt, findings, verdict | Review controller | WorkItem controller, when a PR opens or its head changes |
@@ -26,7 +25,7 @@ Every phase change is an event row with a timestamp and the cause. That log repl
 
 | Class | State | Kept in | After a restore from backup |
 | --- | --- | --- | --- |
-| Inputs on GitHub | Issues with their state, title, body and type; labels, milestones and assignees; blocked-by and sub-issue links; pull requests with their heads, state and merges; check results and the queue's state; Lane config and target configuration ([target-repository.md](target-repository.md#the-file)) in the repo | GitHub and the repo | Read again by the resync |
+| Inputs on GitHub | Issues with their state, title, body and type; labels, milestones and assignees; blocked-by and sub-issue links; pull requests with their heads, state and merges; check results and the queue's state; the target configuration ([target-repository.md](target-repository.md#the-file)) in the repo | GitHub and the repo | Read again by the resync |
 | The control plane's own | WorkItems and their phase; each issue's history; attempts with their leases, generations, pushes, usage and spend; plans, reviews' verdicts, Decisions, Approvals and their answers; drafts in force; release evidence; the maintainer's writes through the API; step intents and checkpoints; the event log, plan usage readings and calibration | The store | Restored from the backup. What changed after the backup was taken is lost |
 | Runners' | What is running now, sessions, worktrees, results not yet acknowledged, round reports of open work items | Each runner's `runner.db` and `reports/` | Reported in the next sync |
 | Written for people | The status comment with its attempts table, plans, reviews and the review check, statements, Decisions and their answers, evidence, drafts and closing comments | GitHub comments, reviews and check runs | Nothing to restore: no controller reads them back |
@@ -47,7 +46,7 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 
 | Controller | Watches | Steps it takes | Calls a model when |
 | --- | --- | --- | --- |
-| Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; with no release configured, admits only the configured milestone's issues, their blockers and the top priority, and notifies once when none is workable ([releases.md](releases.md#working-a-named-milestone)); gives found work its release or milestone; applies the admission rule after a cut ([releases.md](releases.md#admission)); opens and keeps each lane's issue ([releases.md](releases.md#a-lanes-issue)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
+| Scope | Milestones, issue labels, the target configuration | Admits issues as WorkItems once their GitHub blocked-by links have merged, in [the work order](#the-work-order) and within the cap on work in flight; with no release configured, admits only the configured milestone's issues, their blockers and the top priority, and notifies once when none is workable ([releases.md](releases.md#working-a-named-milestone)); gives found work its release; applies the admission rule after a cut ([releases.md](releases.md#admission)); opens and keeps the control issue ([releases.md](releases.md#the-control-issue)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
 | WorkItem | WorkItems, PRs, gate results, removals from the queue | Requests a plan, starts an implementer, resumes it for fix rounds, hands a merge-ready head to the Merge controller, settles a removal from the queue ([The Merge controller](#the-merge-controller)), closes on merge | Planning, implementing, debugging; a third fix round (Decision); a removal for failed checks (Journey judge) |
 | Review | PR heads, risk labels, plans, review results | Classifies each head's risk from its paths, the risk label and the plan in force ([Risk class](#risk-class)), starts the reviewer, posts each review and the head's review check ([Reviews and plans](#reviews-and-plans)), routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
 | Merge | Merge-ready PRs, the target branch's merge queue and its removals, the maintainer's reviews | Enqueues a merge-ready head in GitHub's native merge queue, or squash-merges it where the branch has none; records whether it merged or was removed, with the reason and the failing jobs, for the WorkItem controller ([The Merge controller](#the-merge-controller)); enqueues a head that changes the orchestrator's own paths only once the maintainer's approval covers it, and removes it from the queue when that approval no longer does ([issues.md](issues.md#the-maintainer-approves-them)) | Never; the WorkItem controller decides what a removal needs |
@@ -112,34 +111,64 @@ The controller records what decides these: the time from ready to merged, remova
 | Enqueue again after every failed-checks removal, without judging it | Rejected. It masks flakes and cycles a broken change through the queue. |
 | Enqueue the checked head directly, judge each failed-checks removal and retry once per head | Chosen. |
 
-## Lanes
+## The work order
 
-Team A and Team B become lanes: scheduling partitions defined in config, with no agent behind them. Moving an issue between lanes is a label change.
+Status: proposal
 
-| Setting | Lane A: release and extension publishing | Lane B: extension nodes, CI and tooling |
-| --- | --- | --- |
-| Selects | Issues labelled `lane/a`, release blockers | Issues labelled `lane/b` |
-| Concurrent WorkItems | 2 | 3 |
-| Required gates | `ci`; `vm-targeted`; VM journeys | `ci`; `vm-targeted`; VM journeys when paths touch nodes |
-| Runner labels | `kvm`, `mkosi` | `kvm` for VM journeys |
-| Release controller may claim | Yes | No |
-| Default implementer role | Planned implementer | Planned implementer; mechanical implementer for mechanical steps |
+**Requirement.** What is worked next follows from what the maintainer already sets on an issue, its priority and the release whose milestone holds it, and from no label kept for scheduling alone. From the cut of a release, that release's blockers go ahead of other work. A running step is never interrupted.
 
-A required gate names a gate of the target configuration in either of its forms ([target-repository.md](target-repository.md#gates)). A **runner gate** is a command that the runner runs on the head, and a pass carries forward to a later head whose diff misses its `paths`. A **CI gate** names a check that the target's CI reports on the head. The WorkItem controller waits for that check and requeues, and the check's conclusion is the gate's result. The App applies the gate's optional label when it publishes a head whose diff matches the label's paths. In katl's configuration, `ci` is the check `CI`, and its `vmtest` label selects the affected VM suites when a change touches the VM paths. `vm-targeted` runs on a runner only the VM tests of a change to boot, installation, updates or disk layout, on both kernel flavours. The fast checks and unit tests are the runner's `check` and run on every head. A lane requires no gate for them. Either form is required only on a head whose diff its `paths` match, so a lane lists the gate and the gate decides when it applies.
+**No lanes.** The agent team split into Team A and Team B because of the team's shape, not the work: a lead and its tasks held capacity for hours and priority was applied unevenly, so release blockers got capacity only from a team reserved for them. Here an attempt is finite and a slot is held only while a step runs ([runner.md](runner.md#slots-and-leases)), so slots free many times an hour and each goes to the highest-ranked work that is ready for it. A release blocker reaches a slot within about one turn from the order alone, so no partition of the work is configured and no issue carries a label that places it in one.
 
-Lanes never interrupt work: a running task always finishes, and the next task a lane starts is a P0 if one is ready, otherwise the next ready task from the plan. The caps above are starting values to tune against dollars per PR. The Budget controller can lower them all at once when the weekly limit runs ahead of the week.
+**The order.** Ready work is the admitted WorkItems whose blockers have merged and that are neither held nor skipped, the issues ready to be admitted, and the Release controller's own attempts. It is ranked by the first of these keys that differs:
 
-A lane names roles, never models: the profiles behind each role are set once, in the configuration that binds each role to its list ([roles.md](roles.md#profiles)). A harness is a runner label derived from the adapters a runner has signed in, so a lane does not select it.
+1. **The release path.** From a release's cut until its final publishes or it is abandoned, the release path is its admitted findings ([releases.md](releases.md#after-the-cut)) with their open blockers, its backports, and the Release controller's attempts for it and for the release its cut opened. The release path goes ahead of all other work.
+2. **The top priority.** An issue whose effective priority is the top one. An issue's effective priority is the highest of its own priority and those of the open issues that wait on it, directly or through other issues, so a blocker of a top-priority issue is worked as top priority.
+3. **Started.** An issue whose work has started, with a pull request or an attempt in its history, comes before one whose work has not, so work in progress finishes before more begins.
+4. **Priority.** The effective priority, highest first. An issue with none comes after any with one.
+5. **The release in work.** An issue in the milestone of the release in work comes before one outside it, and within the milestone the plan's order, which is the release issue's body ([releases.md](releases.md#planning)), decides. The plan already places a planned issue's open blockers before it.
+6. **Waiting work.** More open selected issues waiting on it, directly or through other issues, before fewer.
+7. **The issue number.** The lower first.
+
+A target that configures no release tooling has no release path and no release in work, so its order is keys 2, 3, 4, 6 and 7, which is the rank of [issues.md](issues.md#states) and the one kindling's scheduler keeps.
+
+**Where it applies.** One pure function in the control plane computes the order on each pass, and three decisions follow it: the Scope controller admits ready issues as WorkItems in this order; the control plane places a new lease for the highest-ranked work a runner's labels and free slots can take; and a runner grants a freed slot to its waiting steps in this order, then by how long each has waited ([runner.md](runner.md#slots-and-leases)). A lease carries its item's place in the order as the control plane last computed it, refreshed at each sync, so a runner's local grants follow the order without asking the control plane first.
+
+**Work in flight.** At most `work.concurrent` WorkItems are in flight at once (five to start, the sum of the two teams' caps it replaces), set in the target configuration ([target-repository.md](target-repository.md#the-file)). An issue on the release path or at the top priority is admitted beyond the cap and counts toward it, so it never waits for another item to merge, and nothing else is admitted until the count is back under the cap. The cap is a starting value to tune against dollars per merged PR, and the Budget controller lowers it when a pool runs ahead of its pace ([budget.md](budget.md)). Nothing preempts: a running step finishes, and an admitted WorkItem stays admitted when its rank falls.
+
+**Feature work while a release is cut.** Between a cut and the final, the release path takes each freed slot that one of its steps is ready for, so the release in work's items wait longer for slots, and while the path fills the cap no new item of the release in work is admitted. That is wanted: the cut is the moment the maintainer chose for blockers to go ahead. It is also bounded. The path holds at most `release.post_cut_admitted` admitted findings beyond those the maintainer adds, a release that keeps finding defects is abandoned at that cap, and during a soak the path has no step ready unless a finding is admitted. A share reserved for feature work would delay the release's fixes by that share, the opposite of the requirement.
+
+**The measure.** The slot wait of the steps of the release in work's items ([runner.md](runner.md#slots-and-leases)) while a release is in flight against while none is, and the release in work's merged pull requests per day over the same two states. A wait above one turn's runtime limit through whole in-flight periods says the release path holds more than its blockers need. The response is then a cap on concurrent work for a selector over priority and milestone, set in configuration, never a label the maintainer sets.
+
+**Where the teams' settings went.**
+
+| Setting a lane held | Now |
+| --- | --- |
+| Selector: `lane/a`, `lane/b`, release blockers | The order above, from priority and milestone, with the release path from a cut |
+| Concurrent WorkItems | One cap over all work, `work.concurrent` |
+| Required gates | Every gate whose `paths` match the change ([target-repository.md](target-repository.md#gates)); katl's VM tests on node paths are a gate's `paths`. A user-facing change needs its journey whatever its issue ([journeys.md](journeys.md)) |
+| Runner labels | The `requires` of the gate or the journeys that need them, which bound where that step is leased ([target-repository.md](target-repository.md#gates)). A harness is a runner label derived from the adapters a runner has signed in |
+| Whether the Release controller may claim work | Its attempts and the backports and admitted findings of a cut release are the release path, first in the order |
+| Default implementer role | The planned implementer for every issue, and the mechanical implementer for steps the plan marks mechanical ([delivery.md](delivery.md#delivery-loop)). The profiles behind each role are set once ([roles.md](roles.md#profiles)) |
+| Spend cap by risk class, the limit of review rounds, the grace period and the session wait | The `[work]` table of the target configuration, the grace period and the session wait by priority ([runner.md](runner.md#slots-and-leases)) |
+| The readiness label and the labels the App applies by rule | `work.ready_label`, and the labels the target configuration names |
+| Pausing a lane | A hold on the control issue pauses all new work ([releases.md](releases.md#the-control-issue)) |
+
+| Considered | Outcome |
+| --- | --- |
+| Two configured lanes that issues join by a `lane/*` label, each with its cap, gates and runner labels | Rejected. The maintainer does not manage issues by lane labels, and the cause of the split, capacity held for hours by a lead and its tasks, does not exist when a slot is held for one step. |
+| Partitions selected by priority and milestone, each with its own cap | Rejected while the measure above shows no need. A cap on feature work idles slots the release path cannot use, and a cap on the release path delays the fixes the cut is for. It is the response the measure names if the release path is seen to crowd out more than its blockers. |
+| Slots reserved for the release path | Rejected, for the reason a slot reserved for P0s was ([Agent slots](#agent-slots)): it idles almost all the time. |
+| One order over all ready work, with the release path first from a cut, and one cap on work in flight that the release path and the top priority may exceed | Chosen. |
 
 ## Risk, capacity and the batch window
 
 Status: proposal
 
-Three choices fix how the controllers treat a change and how fast they move it: which heads are risky, how much model capacity the lanes share, and how long an ask waits to be batched. Each is a starting value or a rule that the measures named below can move.
+Three choices fix how the controllers treat a change and how fast they move it: which heads are risky, how much model capacity the work in flight shares, and how long an ask waits to be batched. Each is a starting value or a rule that the measures named below can move.
 
 ### Risk class
 
-**Requirement.** A change to boot, disk, update, security or trust is reviewed by the risky-change reviewer ([roles.md](roles.md)) and spends against its lane's cap for risky work. These are katl's categories, and katl's security includes code that parses input from outside the trust boundary, such as an image or a bundle from a registry, wherever that code lives. The two errors are unequal: a missed mark merges a change that is hard to undo on the ordinary review, while a needless one costs one review on a stronger profile.
+**Requirement.** A change to boot, disk, update, security or trust is reviewed by the risky-change reviewer ([roles.md](roles.md)) and spends against the spend cap for risky work. These are katl's categories, and katl's security includes code that parses input from outside the trust boundary, such as an image or a bundle from a registry, wherever that code lives. The two errors are unequal: a missed mark merges a change that is hard to undo on the ordinary review, while a needless one costs one review on a stronger profile.
 
 **The rule.** A head is risky when any of three marks holds, and no mark can clear another:
 
@@ -161,13 +190,13 @@ The Review controller computes the class for every head it reviews and records i
 
 ### Agent slots
 
-**The value.** 4 `agent` slots across all runners, the sum of what each runner's configuration advertises ([runner.md](runner.md#slots-and-leases)). They are shared by three tracks: Lane A with 2 concurrent WorkItems, Lane B with 3, and the release in flight, whose Release planner, release-notes check, qualification journeys and backports take slots like any other attempt. Asks such as Decisions, triage and the scout take them too.
+**The value.** 4 `agent` slots across all runners, the sum of what each runner's configuration advertises ([runner.md](runner.md#slots-and-leases)). They are shared by up to five WorkItems in flight ([The work order](#the-work-order)) and the release in flight, whose Release planner, release-notes check, qualification journeys and backports take slots like any other attempt. Asks such as Decisions, triage and the scout take them too.
 
 **Why 4 serve five WorkItems and a release.** A slot is held only while a model step runs. A WorkItem spends most of its time in steps that hold no `agent` slot: the runner's checks, gates such as katl's VM tests on each kernel flavour, which take `build` and `vm` slots for up to the gate's timeout, waiting for review, and the merge queue. katl's `implementation_jobs = 7` per host held its capacity through all of that, which is why it needed more. The budget is the tighter limit: the running attempts are the smallest of free slots, ready work and what the budget allows ([runner.md](runner.md)), and more slots under a throttling budget spend the week sooner without merging more.
 
 **A P0 waits for a slot as the runner's rule says.** Under [runner.md](runner.md#slots-and-leases) it waits until a slot frees that no running job's next step needs, or starts at once on a runner with one free. With 4 slots that wait is the rest of the shortest of up to four running steps, each bounded by its turn's runtime limit, so a P0 waits at most about one turn. That is acceptable for a rare P0, and its lease's short grace period ([runner.md](runner.md)) governs a lost runner, not a slot. A rule that lets a P0 interrupt a lower-priority step only shortens that wait, so 4 holds under either rule. A slot reserved for P0s was rejected, because it would sit idle almost all the time and take a quarter of the capacity.
 
-**When to change it.** The runner's slot wait ([runner.md](runner.md#slots-and-leases)) says when 4 is too few: long waits before fix turns, or a P0's wait above its turn length, while the budget is not throttling. When the budget throttles, lowering the lanes' caps is the lever, not adding slots.
+**When to change it.** The runner's slot wait ([runner.md](runner.md#slots-and-leases)) says when 4 is too few: long waits before fix turns, or a P0's wait above its turn length, while the budget is not throttling. When the budget throttles, lowering the cap on work in flight is the lever, not adding slots.
 
 ### The batch window
 
@@ -209,7 +238,7 @@ Status: proposal
 
 ### Attempts and leases
 
-**An attempt record** holds the attempt's ID, which is random and at least 128 bits long; its WorkItem and generation; its role, with the digest of the role template it was leased with ([roles.md](roles.md#the-format)); its profile; the lane its issue was in at the grant; the issues it is charged to; the head it started from; its pushes; its state, outcome and kind of need; its verdict, if its role returns one; the times it was granted and ended on the control plane's clock; its latest usage snapshot with its sequence; the rates it is priced at; and its result. The record is written in the transaction that grants the lease, so no attempt runs without one.
+**An attempt record** holds the attempt's ID, which is random and at least 128 bits long; its WorkItem and generation; its role, with the digest of the role template it was leased with ([roles.md](roles.md#the-format)); its profile; the issues it is charged to; the head it started from; its pushes; its state, outcome and kind of need; its verdict, if its role returns one; the times it was granted and ended on the control plane's clock; its latest usage snapshot with its sequence; the rates it is priced at; and its result. The record is written in the transaction that grants the lease, so no attempt runs without one.
 
 **Generations.** Each grant on a WorkItem gets a generation one more than the highest the store holds for that item, in the grant's transaction. Generations order an item's attempts inside the store and name nothing outside it: a runner's attempt ref is named by the attempt ID ([runner.md](runner.md#pushes-and-fencing)), so a generation that a restored store gives out again collides with nothing.
 
@@ -235,7 +264,7 @@ A runner keeps a work item's directory between attempts and removes it once the 
 
 **Usage counts once it is in the store.** A usage snapshot is recorded on its attempt when it arrives, and the one with the highest sequence is kept whole. The sync answer names, for every attempt the runner reports, the sequence the store holds, and while that is below the runner's latest the runner sends its latest again. An expired attempt keeps the usage it holds. The per-PR cap, each pool's pacing and the measures read the store's attempts and nothing else.
 
-**What the limits read.** An item's spend is the spend of the attempts charged to it since its latest reset, each at its share, against the lane's cap for its risk class. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
+**What the limits read.** An item's spend is the spend of the attempts charged to it since its latest reset, each at its share, against the spend cap for its risk class. A pool's usage in a window is the spend of the attempts that ended inside the window, each counted once, or, where a runner can read plan usage from a harness ([budget.md](budget.md#plan-usage)), the newest reading plus the calibrated spend of the pool since it, counted from the spend mark stored with the reading ([budget.md](budget.md#pacing-from-a-reading)).
 
 ### Phase
 
@@ -257,7 +286,7 @@ The first rule that holds gives the phase:
 10. The target branch's merge queue holds the pull request: queued.
 11. The store records a removal of the head from the queue that the WorkItem controller has not settled: settle it by its reason ([The Merge controller](#the-merge-controller)). A removal for failed checks waits for the Journey judge's verdict, and one it judges `real` makes the head to fix, with the failing jobs, until the head changes.
 12. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once the store records it ([delivery.md](delivery.md#delivery-loop)).
-13. The review in force has the `design` verdict, or reviewer attempts asking for changes since the latest Planner attempt reach the lane's limit: stopped, to triage.
+13. The review in force has the `design` verdict, or reviewer attempts asking for changes since the latest Planner attempt reach `work.review_rounds`: stopped, to triage.
 14. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment: to fix.
 15. The review in force approves, the head's required checks passed, and, when the head changes the orchestrator's own paths, an approving review of the maintainer's covers its change ([issues.md](issues.md#the-maintainer-approves-them)): ready to merge.
 16. A pull request exists: waiting for its checks or its review.
@@ -271,7 +300,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 
 | Field | Kept in | How |
 | --- | --- | --- |
-| Admission, lane and order | GitHub | The Scope controller's admission rule over the issue, its labels, milestone and blocked-by links |
+| Admission and order | GitHub and the store | The Scope controller's admission rule over the issue, its labels, milestone and blocked-by links, and [the work order](#the-work-order) |
 | Phase | Store | The function above |
 | Brief | Rendered at each dispatch | From admitted text, the plan and the hand-back; never read back as state |
 | Plan | Store | The Planner attempt's plan, with the head it was made from. No role reviews a plan ([roles.md](roles.md)). The plan comment on the issue is written for people ([Reviews and plans](#reviews-and-plans)) |
@@ -282,7 +311,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Reviews asking for changes since the last plan | Store | Reviewer attempts with that verdict and a generation above the latest Planner attempt's |
 | Attempts by role and outcome, failed fixes, Planner attempts, triages | Store | The issue's history since the latest reset, and since the entry the rule counts from ([issues.md](issues.md#triage)) |
 | Spend so far | Store | As in [Limits and spend](#limits-and-spend) |
-| Spend cap | Configuration and GitHub | The lane's cap for the item's risk class, against the spend since the item was last released from a hold ([releases.md](releases.md#the-set)) |
+| Spend cap | Configuration and GitHub | `work.spend_cap` for the item's risk class, against the spend since the item was last released from a hold ([releases.md](releases.md#the-set)) |
 | Open Decision or Approval | Store | With its answer; for an advisory, the draft's state on GitHub |
 | Lease and its generation | Store and runners | The item's `open` attempt, and the runner's report of it in its next sync |
 | Result not yet acknowledged | Runner | Reported in every sync until acknowledged |
@@ -299,7 +328,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Pools, allowances and resets | Configuration | Read at start |
 | Plan usage readings and the calibration of the list-price proxy | Store | Read and computed as [budget.md](budget.md#pacing-from-a-reading) states |
 
-**The maintainer's writes.** The maintainer steers through GitHub's native forms, which the control plane reads as inputs: labels for holds, lanes, priority and readiness, milestones, blocked-by and sub-issue links, and closing an issue. Pausing a lane or a release is a hold on the lane's issue or the release issue ([releases.md](releases.md#steering)), and an item's cap is raised by releasing its spend hold. A write through the API that has a native form is made in that form. One that has none, such as an answer to a Decision, a choice that an escalation's statement offers or a counter reset, is recorded in the store, and the App posts it on the issue for people to read. A comment the maintainer writes is admitted text that goes into the next brief ([issues.md](issues.md#action-needed)), never state.
+**The maintainer's writes.** The maintainer steers through GitHub's native forms, which the control plane reads as inputs: labels for holds, priority and readiness, milestones, blocked-by and sub-issue links, and closing an issue. Pausing new work or a release is a hold on the control issue or the release issue ([releases.md](releases.md#steering)), and an item's cap is raised by releasing its spend hold. A write through the API that has a native form is made in that form. One that has none, such as an answer to a Decision, a choice that an escalation's statement offers or a counter reset, is recorded in the store, and the App posts it on the issue for people to read. A comment the maintainer writes is admitted text that goes into the next brief ([issues.md](issues.md#action-needed)), never state.
 
 ### What GitHub shows
 
@@ -364,7 +393,7 @@ This section is the rule that [Acknowledgement is the commit point](#attempts-an
 | Look up through the resync cache | Rejected for the lookup. The cache may predate the create it must find. It still serves a set's first read, where a stale value costs one more pass. |
 | Match by title, as bots such as Renovate find their own dashboard issue | Rejected. A title is model text and anyone with triage rights can edit it. |
 | Wait longer before the lookup, sized from measurements of how soon a list endpoint shows a created object ([#180](https://github.com/katl-dev/orchestrator/issues/180)) | Rejected. A lookup that finds nothing after any wait still cannot tell a request that never reached GitHub from an object not yet listed, so the measurement would decide nothing. |
-| Create again after the window for every kind, and close a stray issue as a duplicate | Rejected for filed issues. The App cannot delete an issue, so a closed duplicate would remain. Chosen for the kinds whose stray can be deleted, kept unseen or written alike, and for a lane's issue, of which one must be open and whose stray can be closed. |
+| Create again after the window for every kind, and close a stray issue as a duplicate | Rejected for filed issues. The App cannot delete an issue, so a closed duplicate would remain. Chosen for the kinds whose stray can be deleted, kept unseen or written alike, and for the control issue, of which one must be open and whose stray can be closed. |
 | Never create again without the maintainer | Rejected. A crash between the intent and the call leaves nothing to find, and asking the maintainer each time costs a read and a label removal for a comment whose stray the App can delete. |
 | An intent in the store before the call, a checkpoint naming the object after it, a lookup by a marker keyed by the step only for an intent without a checkpoint, and after an inconclusive window a repeat only where a stray can be retired | Chosen. |
 
@@ -402,8 +431,8 @@ A marker is read only in an object the App authored, compared by account ID, so 
 | Pull request | Created again | GitHub refuses a second open pull request for one head and base, and the refusal shows that the earlier create landed |
 | Check run | Created again | A check run cannot be deleted, so every write of the record goes to each of the App's check runs on the head that carries its key, a stray included, and whichever run GitHub shows for the name says the same |
 | Issue filed for a source, through intake or as a release blocker | Not created again. The source issue becomes Action needed with a fixed statement ([issues.md](issues.md#action-needed)) naming the draft's key and title, where the lookups read and when | The App cannot delete an issue, and a stray closed as a duplicate would still be the second issue that [Filing an issue](issues.md#filing-an-issue) forbids. Removing the label is the maintainer's permission: the next pass looks up once more, makes a found issue the checkpoint, and otherwise files the draft again. The statement says that if a second issue with the draft's title then appears, the maintainer closes the later one as a duplicate |
-| A lane's issue, which has no source and of which one is open per lane | Created again under the same intent, and the checkpoint recorded at once ([releases.md](releases.md#a-lanes-issue)) | A stray is closed as a duplicate whenever a lookup or the resync finds it, which leaves one open issue for the lane, and it is never read |
-| The release issue, which has no source | Not created again. The release lane's issue becomes Action needed with a fixed statement, and removing the label permits one more lookup and one create ([releases.md](releases.md#an-unconfirmed-release-issue)) | As for an issue filed for a source. A stray found within the hour after a permitted create is closed as a duplicate and is never read |
+| The control issue, which has no source and of which one is open | Created again under the same intent, and the checkpoint recorded at once ([releases.md](releases.md#the-control-issue)) | A stray is closed as a duplicate whenever a lookup or the resync finds it, which leaves one open control issue, and it is never read |
+| The release issue, which has no source | Not created again. The control issue becomes Action needed with a fixed statement, and removing the label permits one more lookup and one create ([releases.md](releases.md#an-unconfirmed-release-issue)) | As for an issue filed for a source. A stray found within the hour after a permitted create is closed as a duplicate and is never read |
 
 **Retiring a stray.** A stray is an object the App authored that carries a step's key and is not the object that step's checkpoint names. Nothing in the store refers to it, because the store never knew it. A create made after the window records its checkpoint at once, so later steps and the work item do not wait. The step then keeps looking up its scope at the capped interval for an hour after that create and retires each stray it finds: it deletes a comment or a pending review, and absence counts as done, as a *set* write's does. A lookup that any step makes on a scope also retires a stray whose key the store has checkpointed to another object. A stray that appears after both is a duplicate comment left on GitHub, which ships as a rare failure. The event log records every stray retired, with its delay after the intent, so a GitHub that lists objects later than the watch can be seen.
 
