@@ -13,7 +13,7 @@ The orchestrator develops one target repository and calls that repository's tool
 - **The repository's settings confine what a runner's push token can do** ([Repository settings](#repository-settings)).
 - **One target repository.** The file describes one repository; nothing here is keyed by repository.
 
-What stays the orchestrator's own and is therefore not in the contract: the issue graph, intake's scoring and decisions, and the merge queue ([issues.md](issues.md#moving-katl-queue)). The contract carries only their repository-specific data.
+What stays the orchestrator's own and is therefore not in the contract: the issue graph, intake's scoring and decisions, the merge queue ([issues.md](issues.md#moving-katl-queue)), and the course of a release around the target's release workflows ([releases.md](releases.md#the-release-loop)). The contract carries only their repository-specific data.
 
 | Considered | Outcome |
 | --- | --- |
@@ -302,7 +302,50 @@ When the target branch uses GitHub's native merge queue, set its merge method to
 
 ### Release
 
-The release tooling stays the target's, and the release design adds its operations to this file under the same rules when it specifies them.
+There is no release command. Running a release is the Release controller's own loop, which dispatches the target's workflows through the App and reads their runs and releases over GitHub's API ([releases.md](releases.md#the-release-loop)); a command could not do it, because no profile and no host unit holds a GitHub credential ([How a command runs](#how-a-command-runs)). What the target keeps is the workflows that build, qualify, sign and publish, the decision each run of its release workflow makes, and the credentials its environments hold. The `[release]` table names them, as data, and its presence is what turns the release cycle on. With katl's values:
+
+```toml
+[release]
+scheme = "calendar"                    # <year>.<month>.<patch> (releases.md, Versions); the only scheme
+branch = "release/{version}"           # the release branch of a version
+environment = "release"                # the environment the App's protection rule guards
+notes_asset = "RELEASE_NOTES.md"       # the asset that holds a release's notes; absent: the release's body
+checksums_asset = "SHA256SUMS"         # the asset that lists every other asset's SHA-256; absent: not checked
+cadence = "7d"                         # the release.* limits of releases.md, Bounds
+size = 20
+soak = "24h"
+approval_window = "24h"
+
+[release.cut]                          # dispatched on `ref` with the version and the cut revision
+workflow = ".github/workflows/cut-release.yml"
+ref = "main"
+inputs = { version = "{version}", revision = "{revision}" }
+
+[release.publish]                      # dispatched on the release branch; takes the next step itself
+workflow = ".github/workflows/release.yml"
+retry_input = "retry"                  # the input that carries a retry reason
+decide_job = "Decide"                  # a run that fails in this job refused
+
+[[release.credential]]                 # dispatched on the release branch after each cut
+workflow = ".github/workflows/release-credential.yml"
+
+[[release.after_final]]                # the change after a final (releases.md, After the final)
+write = "scripts/production-upgrade-baseline.txt"
+content = "v{version}\n"
+
+[[release.after_final]]
+move = "docs/releases/next.md"         # moved only when it exists
+to = "docs/releases/{version}.md"
+
+[[release.admission]]                  # the admission Decision's categories
+name = "data-loss"
+text = "Shipped code causes data loss."
+```
+
+- **Templates.** `{version}` and `{revision}` are the only placeholders, filled by the Release controller. A workflow input or a file's content holds nothing else, so neither a model nor a pull request supplies a value the workflows receive.
+- **Validated whole**, as the rest of the file is. A scheme other than `calendar`, a workflow path outside `.github/workflows/`, a branch pattern without `{version}`, an `after_final` entry that is neither a `write` with `content` nor a `move` with `to`, or a path in one that leaves the repository is an error.
+- **Read from the default branch** like every key, so a pull request cannot change which workflow is dispatched, which job counts as a refusal or which files the change after a final writes until it merges.
+- **The workflows are the contract.** Each must behave as [releases.md](releases.md#what-the-target-provides) says. The orchestrator does not inspect them, for the reason it does not inspect what a workflow does with the App's text ([Workflows and the App's text](#workflows-and-the-apps-text)); a workflow that does not behave so shows as failed runs and refusals.
 
 ## Trust
 

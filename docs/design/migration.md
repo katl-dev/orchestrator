@@ -11,7 +11,7 @@ This design maps what replaces each part of katl's agent team and of the tooling
 | Main (front desk, relay) | `seter` and `seter mcp`; reads on request, never woken |
 | Coordinator | Scope, Budget and Release controllers, the Release planner, Decisions, and the escalation set of [releases.md](releases.md#the-escalation-set) in place of its approvals |
 | Team A and Team B leads | WorkItem and Review controllers over one work order, with no lanes ([control-plane.md](control-plane.md#the-work-order)) |
-| Release agent | Release controller plus Decision, release-notes and implementer workers |
+| Release agent | Release controller plus the admission and fix-release Decisions, the Journey judge, the Release-notes check and implementer workers |
 | The Coordinator's washup with the Release agent | The Release controller's washup: a record code builds from the store and a Washup worker whose drafts are found work ([releases.md](releases.md#the-washup)) |
 | Engineers, debuggers, reviewers, journeys, planner | Worker templates; the Engineer itself splits into the WorkItem controller, the runner's delivery job and implementer workers |
 | `policy.toml`, `katl-policy` and the spawn hook | Role templates and profiles; policy holds by construction |
