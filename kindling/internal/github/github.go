@@ -237,6 +237,10 @@ var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
 // list fetches every page of a list endpoint, following each response's Link
 // header to the next.
+//
+// Deliberate duplication: controlplane/github/activity.go follows Link headers
+// for the repository activity read, bounded and through the App transport.
+// Revisit sharing if a third paged REST read appears.
 func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	var all []T
 	for path != "" {
