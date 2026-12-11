@@ -350,3 +350,22 @@ func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, sta
 	}
 	return changed
 }
+
+// RefreshIssue reads the issue from GitHub now, whatever the cache holds, and
+// keeps the result. A caller that decides from an issue's authorship or edits
+// uses it, because a webhook for an edit can arrive after the decision. It does
+// not requeue the issue, so a reconcile that calls it does not call itself.
+func (c *Cache) RefreshIssue(ctx context.Context, n int) (Issue, error) {
+	c.mu.Lock()
+	invalidate(c, c.issues, []int{n})
+	c.mu.Unlock()
+	return c.Issue(ctx, n)
+}
+
+// RefreshPR is RefreshIssue for a pull request.
+func (c *Cache) RefreshPR(ctx context.Context, n int) (PR, error) {
+	c.mu.Lock()
+	invalidate(c, c.prs, []int{n})
+	c.mu.Unlock()
+	return c.PR(ctx, n)
+}

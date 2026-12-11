@@ -86,10 +86,14 @@ func (a *Admitter) trust(ctx context.Context) (trust, error) {
 	return trust{app: app, maintainers: a.maintainers}, nil
 }
 
-// lastWriter is who wrote a field last and when. A field never edited was
-// written by its author when it was created.
+// lastWriter is who wrote a field last and when. A field with no sign of an
+// edit was written by its author when it was created. Any sign of one, an
+// editor or an edit time, makes the edit the last write: the editor stands even
+// when its time is unknown, and an unknown editor stays unknown rather than
+// falling back to the author. A time GitHub did not give is left zero for the
+// caller to refuse, never filled in from the creation time.
 func lastWriter(author github.Actor, created time.Time, edit github.Attribution) (github.Actor, time.Time) {
-	if edit.At.IsZero() {
+	if edit.Actor.ID == 0 && edit.At.IsZero() {
 		return author, created
 	}
 	return edit.Actor, edit.At
@@ -159,7 +163,9 @@ func (a *Admitter) IssueMaterial(ctx context.Context, n int, readyLabel string) 
 	if err != nil {
 		return Material{}, err
 	}
-	issue, err := a.cache.Issue(ctx, n)
+	// A webhook for an outsider's edit can arrive after this call, so the
+	// decision is made from a read made now and never from the cache.
+	issue, err := a.cache.RefreshIssue(ctx, n)
 	if err != nil {
 		return Material{}, err
 	}
@@ -185,7 +191,7 @@ func (a *Admitter) PRMaterial(ctx context.Context, n int, recordedTitle, recorde
 	if err != nil {
 		return Material{}, err
 	}
-	pr, err := a.cache.PR(ctx, n)
+	pr, err := a.cache.RefreshPR(ctx, n)
 	if err != nil {
 		return Material{}, err
 	}
@@ -201,6 +207,9 @@ func (a *Admitter) PRMaterial(ctx context.Context, n int, recordedTitle, recorde
 	m := Material{Admitted: prAdmitted(pr, t.app, recordedTitle, recordedBody), Comments: admitted, Withheld: withheld + reviews.Unread}
 	if m.Admitted {
 		m.Title, m.Body = Text{pr.Title}, Text{pr.Body}
+	} else {
+		// The pull request's title and body are one text the brief goes without.
+		m.Withheld++
 	}
 	return m, nil
 }
@@ -208,21 +217,42 @@ func (a *Admitter) PRMaterial(ctx context.Context, n int, recordedTitle, recorde
 // HeadAdmitted reports whether the head commit of the WorkItem's branch may
 // reach a model, by the head-attribution case of the rule. The attributor owns
 // the record of pushes and branch moves.
+//
+// A commit the store records a runner's push of is admitted without the App's
+// account, so an unavailable lookup does not reject it. The account is looked
+// up only when the attributor asks whether an activity entry's actor is
+// trusted. Until it is known the App's entries are not trusted, and a head not
+// admitted for that reason returns the lookup's error, so the caller tries
+// again and the item is not shown as waiting on attribution.
 func (a *Admitter) HeadAdmitted(ctx context.Context, workItem controlplane.Key, branch, head string) (bool, error) {
-	t, err := a.trust(ctx)
-	if err != nil {
-		return false, err
+	var app int64
+	var lookupErr error
+	trusted := func(id int64) bool {
+		if app == 0 && lookupErr == nil {
+			app, lookupErr = a.client.AppAccountID(ctx)
+		}
+		return trust{app: app, maintainers: a.maintainers}.account(id)
 	}
-	return a.heads.Admit(ctx, workItem, branch, head, t.account)
+	admitted, err := a.heads.Admit(ctx, workItem, branch, head, trusted)
+	if err == nil && !admitted && lookupErr != nil {
+		return false, fmt.Errorf("establish the App's account: %w", lookupErr)
+	}
+	return admitted, err
 }
 
-// RecordWithheld records on key that a brief left texts out, so the maintainer
-// can see that an agent did not read them. A brief with none records nothing.
-// A builder calls it once per brief it builds; building again appends one more
-// observation, which is harmless because nothing reads the events back.
-func RecordWithheld(ctx context.Context, store *controlplane.Store, key controlplane.Key, m Material) error {
+// RecordWithheld records on key that the brief named brief left texts out, so
+// the maintainer can see that an agent did not read them. A brief with none
+// records nothing. brief identifies the brief being built, such as the attempt
+// it is for, and is the repeat detection: recording again for the same brief,
+// after a restart or a repeated reconcile, is a no-op, while a later brief
+// records its own count even when it equals this one.
+func RecordWithheld(ctx context.Context, store *controlplane.Store, key controlplane.Key, brief string, m Material) error {
 	if m.Withheld == 0 {
 		return nil
 	}
-	return store.RecordEvent(ctx, key, fmt.Sprintf("withheld %d texts from the brief", m.Withheld))
+	if brief == "" {
+		return errors.New("a withheld count needs the brief it belongs to")
+	}
+	_, err := store.RecordEventOnce(ctx, key, "withheld:"+brief, fmt.Sprintf("withheld %d texts from the brief", m.Withheld))
+	return err
 }

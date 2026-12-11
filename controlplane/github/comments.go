@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,13 +36,9 @@ type Reviews struct {
 	Unread   int
 }
 
-const (
-	commentPageSize = 100
-	// A thread with more comments than this is an error, never a partial read.
-	commentMaxPages = 20
-)
-
-const commentFields = `databaseId body createdAt lastEditedAt author ` + actorFields + ` editor ` + actorFields
+// commentFields reads the full-width ID, because databaseId is a 32-bit Int
+// and GitHub's comment IDs exceed it.
+const commentFields = `fullDatabaseId body createdAt lastEditedAt author ` + actorFields + ` editor ` + actorFields
 
 const issueCommentsQuery = `query IssueComments($owner: String!, $repo: String!, $number: Int!, $after: String) {
 	repository(owner: $owner, name: $repo) {
@@ -80,7 +77,7 @@ const reviewsQuery = `query Reviews($owner: String!, $repo: String!, $number: In
 }`
 
 type graphComment struct {
-	DatabaseID     int64
+	FullDatabaseID json.Number // A BigInt, which GraphQL serialises as a string.
 	Body           string
 	CreatedAt      time.Time
 	LastEditedAt   time.Time
@@ -88,11 +85,17 @@ type graphComment struct {
 	Comments       connection[graphComment]
 }
 
-func (c graphComment) comment(kind string) Comment {
-	return Comment{
-		ID: c.DatabaseID, Kind: kind, Body: c.Body, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
-		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt},
+// comment converts a node. A node with no usable ID is an error, because a
+// comment that cannot be identified cannot be told apart from another.
+func (c graphComment) comment(kind string) (Comment, error) {
+	id, err := c.FullDatabaseID.Int64()
+	if err != nil || id <= 0 {
+		return Comment{}, fmt.Errorf("GitHub %s has no usable ID", kind)
 	}
+	return Comment{
+		ID: id, Kind: kind, Body: c.Body, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
+		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt},
+	}, nil
 }
 
 // IssueComments reads every comment of an issue. It reads GitHub at the time
@@ -113,9 +116,10 @@ func (c *Client) conversation(ctx context.Context, n int, pr bool) ([]Comment, e
 	}
 	var comments []Comment
 	var after *string
-	for page := 0; ; page++ {
-		if page == commentMaxPages {
-			return nil, fmt.Errorf("#%d has more than %d comments", n, commentMaxPages*commentPageSize)
+	cursors := make(map[string]bool)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		data, err := graphQuery[struct {
 			Issue, PullRequest *struct{ Comments connection[graphComment] }
@@ -131,9 +135,13 @@ func (c *Client) conversation(ctx context.Context, n int, pr bool) ([]Comment, e
 			return nil, ErrNotFound
 		}
 		for _, node := range thread.Comments.Nodes {
-			comments = append(comments, node.comment(KindIssueComment))
+			comment, err := node.comment(KindIssueComment)
+			if err != nil {
+				return nil, err
+			}
+			comments = append(comments, comment)
 		}
-		next, err := nextPage(thread.Comments.PageInfo, after)
+		next, err := nextPage(thread.Comments.PageInfo, cursors)
 		if err != nil || next == nil {
 			return comments, err
 		}
@@ -145,9 +153,10 @@ func (c *Client) conversation(ctx context.Context, n int, pr bool) ([]Comment, e
 func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 	var result Reviews
 	var after *string
-	for page := 0; ; page++ {
-		if page == commentMaxPages {
-			return Reviews{}, fmt.Errorf("pull request #%d has more than %d reviews", n, commentMaxPages*commentPageSize)
+	cursors := make(map[string]bool)
+	for {
+		if err := ctx.Err(); err != nil {
+			return Reviews{}, err
 		}
 		data, err := graphQuery[struct {
 			PullRequest *struct{ Reviews connection[graphComment] }
@@ -159,16 +168,24 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 			return Reviews{}, ErrNotFound
 		}
 		for _, review := range data.PullRequest.Reviews.Nodes {
-			result.Comments = append(result.Comments, review.comment(KindReview))
-			for _, nested := range review.Comments.Nodes {
-				result.Comments = append(result.Comments, nested.comment(KindReviewComment))
+			body, err := review.comment(KindReview)
+			if err != nil {
+				return Reviews{}, err
+			}
+			result.Comments = append(result.Comments, body)
+			for _, node := range review.Comments.Nodes {
+				nested, err := node.comment(KindReviewComment)
+				if err != nil {
+					return Reviews{}, err
+				}
+				result.Comments = append(result.Comments, nested)
 			}
 			// A count above the nodes returned is text this read did not see.
 			if missing := review.Comments.TotalCount - len(review.Comments.Nodes); missing > 0 {
 				result.Unread += missing
 			}
 		}
-		next, err := nextPage(data.PullRequest.Reviews.PageInfo, after)
+		next, err := nextPage(data.PullRequest.Reviews.PageInfo, cursors)
 		if err != nil || next == nil {
 			return result, err
 		}
@@ -176,14 +193,17 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 	}
 }
 
-// nextPage returns the cursor of the following page, or nil after the last.
-func nextPage(info pageInfo, current *string) (*string, error) {
+// nextPage returns the cursor of the following page, or nil after the last. A
+// thread is read to its end, however long, because a missing page would hide
+// text the rule must judge. A cursor seen before means the pages loop.
+func nextPage(info pageInfo, seen map[string]bool) (*string, error) {
 	if !info.HasNextPage {
 		return nil, nil
 	}
-	if info.EndCursor == "" || (current != nil && *current == info.EndCursor) {
+	if info.EndCursor == "" || seen[info.EndCursor] {
 		return nil, errors.New("GitHub comment cursor did not advance")
 	}
+	seen[info.EndCursor] = true
 	return &info.EndCursor, nil
 }
 
@@ -212,8 +232,11 @@ func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
 	if app.Slug == "" {
 		return 0, errors.New("GitHub returned no App slug")
 	}
+	// The user lookup is not an App endpoint: it takes the installation token,
+	// which the client's transport attaches.
 	var bot struct{ ID int64 }
-	if err := c.auth.appRequest(ctx, http.MethodGet, "/users/"+url.PathEscape(app.Slug+"[bot]"), jwt, nil, &bot); err != nil {
+	target := c.baseURL + "/users/" + url.PathEscape(app.Slug+"[bot]")
+	if err := c.getJSON(ctx, target, &bot); err != nil {
 		return 0, err
 	}
 	if bot.ID <= 0 {
@@ -221,4 +244,21 @@ func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
 	}
 	c.accountID = bot.ID
 	return bot.ID, nil
+}
+
+func (c *Client) getJSON(ctx context.Context, target string, result any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	response, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if err := c.auth.responseError(response); err != nil {
+		return err
+	}
+	return json.NewDecoder(response.Body).Decode(result)
 }

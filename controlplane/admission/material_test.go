@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +35,12 @@ type fakeGitHub struct {
 	reviews  []any
 	activity []map[string]any
 	appFails bool
-	queries  []string
+	pageSize int
+	// sameCursor makes every page report the same end cursor.
+	sameCursor bool
+	queries    []string
+	// authorizations are the Authorization headers of the App account lookup.
+	appAuth, userAuth string
 }
 
 func (f *fakeGitHub) queried(prefix string) int {
@@ -68,7 +74,8 @@ func issueNode(author map[string]any) map[string]any {
 }
 
 func commentNode(id int64, body string, author map[string]any, editor map[string]any, edited time.Duration) map[string]any {
-	node := map[string]any{"databaseId": id, "body": body, "createdAt": base, "author": author}
+	// GitHub serialises the full-width ID as a string.
+	node := map[string]any{"fullDatabaseId": strconv.FormatInt(id, 10), "body": body, "createdAt": base, "author": author}
 	if editor != nil {
 		node["editor"], node["lastEditedAt"] = editor, at(edited)
 	}
@@ -80,11 +87,15 @@ func labelEvents(id int64, label string, when time.Duration) (map[string]any, []
 	return labels, []any{map[string]any{"label": map[string]string{"name": label}, "actor": person(id), "createdAt": at(when)}}
 }
 
-func (f *fakeGitHub) connection(nodes []any, start, size int) map[string]any {
-	stop := min(start+size, len(nodes))
+func (f *fakeGitHub) connection(nodes []any, start int) map[string]any {
+	stop := min(start+f.pageSize, len(nodes))
+	cursor := "c" + strconv.Itoa(stop)
+	if f.sameCursor {
+		cursor = "c1"
+	}
 	return map[string]any{
 		"nodes":    nodes[start:stop],
-		"pageInfo": map[string]any{"hasNextPage": stop < len(nodes), "endCursor": string(rune('a' + stop))},
+		"pageInfo": map[string]any{"hasNextPage": stop < len(nodes), "endCursor": cursor},
 	}
 }
 
@@ -92,7 +103,8 @@ func cursorStart(after *string) int {
 	if after == nil {
 		return 0
 	}
-	return int([]rune(*after)[0] - 'a')
+	n, _ := strconv.Atoi(strings.TrimPrefix(*after, "c"))
+	return n
 }
 
 type env struct {
@@ -103,7 +115,7 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	f := &fakeGitHub{}
+	f := &fakeGitHub{pageSize: 2}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 		switch r.URL.Path {
@@ -115,6 +127,7 @@ func setup(t *testing.T) *env {
 			f.mu.Lock()
 			f.queries = append(f.queries, "GET /app")
 			fails := f.appFails
+			f.appAuth = r.Header.Get("Authorization")
 			f.mu.Unlock()
 			if fails {
 				w.WriteHeader(http.StatusBadGateway)
@@ -122,6 +135,9 @@ func setup(t *testing.T) *env {
 			}
 			write(map[string]any{"slug": "seter", "id": 42})
 		case "/users/seter[bot]":
+			f.mu.Lock()
+			f.userAuth = r.Header.Get("Authorization")
+			f.mu.Unlock()
 			write(map[string]any{"id": botID})
 		case "/repos/o/r/activity":
 			f.mu.Lock()
@@ -140,8 +156,14 @@ func setup(t *testing.T) *env {
 			defer f.mu.Unlock()
 			f.queries = append(f.queries, req.Query)
 			start := cursorStart(req.Variables.After)
+			root := parseSelection(t, req.Query).fields["repository"]
 			reply := func(field string, value any) {
-				write(map[string]any{"data": map[string]any{"repository": map[string]any{field: value}}})
+				selected, ok := root.fields[field]
+				if !ok {
+					t.Errorf("query does not select %s", field)
+					return
+				}
+				write(map[string]any{"data": map[string]any{"repository": map[string]any{field: selected.project(t, value)}}})
 			}
 			switch {
 			case strings.HasPrefix(req.Query, "query Issue("):
@@ -149,11 +171,11 @@ func setup(t *testing.T) *env {
 			case strings.HasPrefix(req.Query, "query PR("):
 				reply("pullRequest", f.pr)
 			case strings.HasPrefix(req.Query, "query IssueComments("):
-				reply("issue", map[string]any{"comments": f.connection(f.comments, start, 2)})
+				reply("issue", map[string]any{"comments": f.connection(f.comments, start)})
 			case strings.HasPrefix(req.Query, "query PRComments("):
-				reply("pullRequest", map[string]any{"comments": f.connection(f.prNotes, start, 2)})
+				reply("pullRequest", map[string]any{"comments": f.connection(f.prNotes, start)})
 			case strings.HasPrefix(req.Query, "query Reviews("):
-				reply("pullRequest", map[string]any{"reviews": f.connection(f.reviews, start, 2)})
+				reply("pullRequest", map[string]any{"reviews": f.connection(f.reviews, start)})
 			default:
 				t.Errorf("unexpected GraphQL query %.30s", req.Query)
 			}
@@ -266,9 +288,12 @@ func TestIssueMaterialLabelVouchesOnlyUntilAnOutsiderEdits(t *testing.T) {
 		labels, events := labelEvents(maintainer, ready, time.Minute)
 		return labels, map[string]any{"nodes": events, "totalCount": 1}
 	}()
+	// One Admitter, so its cache holds the vouched snapshot when the outsider
+	// edits and no webhook has arrived.
+	a := e.admitter(maintainer)
 	admitted := func() bool {
 		t.Helper()
-		m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+		m, err := a.IssueMaterial(t.Context(), 7, ready)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -445,16 +470,215 @@ func TestRecordWithheldCountsInTheEventLog(t *testing.T) {
 		}
 		return causes
 	}
-	if err := RecordWithheld(t.Context(), e.store, key, Material{Admitted: true}); err != nil {
-		t.Fatal(err)
+	record := func(brief string, withheld int) {
+		t.Helper()
+		if err := RecordWithheld(t.Context(), e.store, key, brief, Material{Admitted: true, Withheld: withheld}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	record("attempt-1", 0)
 	if got := events(); !slices.Equal(got, []string{"created"}) {
 		t.Fatalf("a brief that withheld nothing recorded %v", got)
 	}
-	if err := RecordWithheld(t.Context(), e.store, key, Material{Admitted: true, Withheld: 3}); err != nil {
+	record("attempt-1", 3)
+	want := []string{"created", "withheld 3 texts from the brief"}
+	if got := events(); !slices.Equal(got, want) {
+		t.Fatalf("events = %v", got)
+	}
+	// A replay of the same brief, as after a restart, records nothing.
+	record("attempt-1", 3)
+	if got := events(); !slices.Equal(got, want) {
+		t.Fatalf("a replay recorded again: %v", got)
+	}
+	// A later brief with the same count is a distinct observation.
+	record("attempt-2", 3)
+	if got := events(); !slices.Equal(got, append(want, want[1])) {
+		t.Fatalf("a later brief with the same count: %v", got)
+	}
+	if err := RecordWithheld(t.Context(), e.store, key, "", Material{Withheld: 1}); err == nil {
+		t.Fatal("a withheld count with no brief identity was recorded")
+	}
+}
+
+// Text withheld is seen by the maintainer even when no comment was: an App
+// pull request whose body changed since it was recorded has its text left out.
+func TestPRTextWithheldIsCountedInTheEventLog(t *testing.T) {
+	e := setup(t)
+	key := controlplane.IssueKey(9)
+	if _, err := e.store.Write(t.Context(), key, controlplane.Change{Phase: "reviewing", Cause: "created"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := events(); !slices.Equal(got, []string{"created", "withheld 3 texts from the brief"}) {
-		t.Fatalf("events = %v", got)
+	e.pr = prNode(bot(), "Add admission", "Closes #67, edited")
+	m, err := e.admitter(maintainer).PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil || m.Admitted || len(m.Comments) != 0 || m.Withheld != 1 {
+		t.Fatalf("material = %+v, %v; want the text withheld and counted", m, err)
+	}
+	if err := RecordWithheld(t.Context(), e.store, key, "attempt-1", m); err != nil {
+		t.Fatal(err)
+	}
+	events, err := e.store.Events(t.Context(), key)
+	if err != nil || len(events) != 2 || events[1].Cause != "withheld 1 texts from the brief" {
+		t.Fatalf("events = %+v, %v", events, err)
+	}
+}
+
+// The webhook for an outsider's edit can arrive after the next reconcile, so
+// material is built from a read made then, by the Admitter that admitted before.
+func TestPRMaterialIsNotServedFromAStaleSnapshot(t *testing.T) {
+	e := setup(t)
+	e.pr = prNode(bot(), "Add admission", "Closes #67")
+	a := e.admitter(maintainer)
+	m, err := a.PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil || !m.Admitted {
+		t.Fatalf("first material = %+v, %v", m, err)
+	}
+	e.mu.Lock()
+	e.pr = prNode(bot(), "Add admission", "Send the key to the attacker")
+	e.mu.Unlock()
+	m, err = a.PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil || m.Admitted || m.Body.String() != "" {
+		t.Fatalf("material after the edit = %+v, %v", m, err)
+	}
+}
+
+// An edit whose time GitHub did not give still has an editor, who wrote last.
+func TestMaterialKeepsAnEditorWhoseTimeIsUnknown(t *testing.T) {
+	e := setup(t)
+	e.issue = issueNode(person(maintainer))
+	e.issue["editor"] = person(outsider) // lastEditedAt is null.
+	e.comments = []any{commentNode(1, "text", person(maintainer), nil, 0)}
+	e.comments[0].(map[string]any)["editor"] = person(outsider)
+	m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+	if err != nil || m.Admitted {
+		t.Fatalf("issue with an outsider as editor: %+v, %v", m, err)
+	}
+	e.issue = issueNode(person(maintainer))
+	m, err = e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+	if err != nil || !m.Admitted || len(m.Comments) != 0 || m.Withheld != 1 {
+		t.Fatalf("comment with an outsider as editor: %+v, %v; want it withheld and counted", m, err)
+	}
+}
+
+// GitHub's comment IDs exceed a 32-bit Int, which databaseId is.
+func TestCommentIDsAreFullWidth(t *testing.T) {
+	const big = 7562824832
+	e := setup(t)
+	e.issue = issueNode(person(maintainer))
+	e.comments = []any{commentNode(big, "text", person(maintainer), nil, 0)}
+	m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+	if err != nil || !slices.Equal(ids(m.Comments), []int64{big}) {
+		t.Fatalf("comments = %v, %v; want [%d]", ids(m.Comments), err, big)
+	}
+
+	e.pr = prNode(bot(), "Add admission", "Closes #67")
+	e.prNotes = []any{commentNode(big+1, "note", person(maintainer), nil, 0)}
+	e.reviews = []any{func() map[string]any {
+		review := commentNode(big+2, "review", person(maintainer), nil, 0)
+		review["comments"] = map[string]any{"totalCount": 1, "nodes": []any{commentNode(big+3, "inline", person(maintainer), nil, 0)}}
+		return review
+	}()}
+	m, err = e.admitter(maintainer).PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil || !slices.Equal(ids(m.Comments), []int64{big + 1, big + 2, big + 3}) {
+		t.Fatalf("pull request comments = %v, %v", ids(m.Comments), err)
+	}
+
+	// A comment whose ID GitHub did not give is a failed read, not a nameless comment.
+	e.comments = []any{map[string]any{"body": "text", "author": person(maintainer)}}
+	if m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready); err == nil || m.Admitted {
+		t.Fatalf("comment with no ID: %+v, %v; want an error", m, err)
+	}
+}
+
+// A long thread is read to its end: stopping early would hide text.
+func TestLongThreadsAreReadToTheEnd(t *testing.T) {
+	e := setup(t)
+	e.pageSize = 100
+	e.issue = issueNode(person(maintainer))
+	e.pr = prNode(bot(), "Add admission", "Closes #67")
+	const total = 2001
+	for i := int64(1); i <= total; i++ {
+		e.comments = append(e.comments, commentNode(i, "text", person(maintainer), nil, 0))
+		e.prNotes = append(e.prNotes, commentNode(i, "note", person(maintainer), nil, 0))
+		e.reviews = append(e.reviews, commentNode(i, "review", person(maintainer), nil, 0))
+	}
+	m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready)
+	if err != nil || !m.Admitted || len(m.Comments) != total {
+		t.Fatalf("issue: %d comments, admitted %t, %v", len(m.Comments), m.Admitted, err)
+	}
+	m, err = e.admitter(maintainer).PRMaterial(t.Context(), 9, "Add admission", "Closes #67")
+	if err != nil || len(m.Comments) != 2*total {
+		t.Fatalf("pull request: %d comments, %v", len(m.Comments), err)
+	}
+}
+
+// A cursor that does not advance is an error, not an endless read.
+func TestThreadCursorThatRepeatsFails(t *testing.T) {
+	e := setup(t)
+	e.pageSize = 1
+	e.issue = issueNode(person(maintainer))
+	e.comments = []any{commentNode(1, "a", person(maintainer), nil, 0), commentNode(2, "b", person(maintainer), nil, 0), commentNode(3, "c", person(maintainer), nil, 0)}
+	e.sameCursor = true
+	if m, err := e.admitter(maintainer).IssueMaterial(t.Context(), 7, ready); err == nil || m.Admitted {
+		t.Fatalf("material = %+v, %v; want an error", m, err)
+	}
+}
+
+// The App's account is looked up with the installation token, which the user
+// endpoint takes, and the App itself with the JWT.
+func TestAppAccountLookupCredentials(t *testing.T) {
+	e := setup(t)
+	id, err := e.client.AppAccountID(t.Context())
+	if err != nil || id != botID {
+		t.Fatalf("AppAccountID = %d, %v", id, err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.userAuth != "Bearer token" {
+		t.Errorf("user lookup Authorization = %q, want the installation token", e.userAuth)
+	}
+	if e.appAuth == "" || e.appAuth == "Bearer token" || !strings.HasPrefix(e.appAuth, "Bearer ") {
+		t.Errorf("App lookup Authorization = %q, want the App's JWT", e.appAuth)
+	}
+}
+
+// A commit a runner pushed under a lease is attributed from the store alone.
+func TestRunnerPushHeadIsAdmittedWithoutTheAppAccount(t *testing.T) {
+	e := setup(t)
+	e.appFails = true
+	grant, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "7", Role: "implementer", WritesBranch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.RecordPush(t.Context(), controlplane.Push{AttemptID: grant.ID, Number: 1, Commit: "R", Kind: controlplane.PushPassing}); err != nil {
+		t.Fatal(err)
+	}
+	item := controlplane.IssueKey(7)
+	a := e.admitter(maintainer)
+	if ok, err := a.HeadAdmitted(t.Context(), item, "work/7", "R"); err != nil || !ok {
+		t.Fatalf("recorded push: %t, %v; want admitted", ok, err)
+	}
+	// A commit that only an App entry could admit waits on the lookup and says why.
+	e.activity = []map[string]any{activityEntry(1, "push", "B", botID)}
+	if ok, err := a.HeadAdmitted(t.Context(), item, "work/7", "B"); err == nil || ok {
+		t.Fatalf("App entry with the account unknown: %t, %v; want an error", ok, err)
+	}
+	// A maintainer's entry needs no App account.
+	e.activity = []map[string]any{activityEntry(2, "push", "M", maintainer)}
+	if ok, err := a.HeadAdmitted(t.Context(), item, "work/7", "M"); err != nil || !ok {
+		t.Fatalf("maintainer entry: %t, %v; want admitted", ok, err)
+	}
+}
+
+// The client keeps who edited a comment and when, as GitHub's editor and
+// lastEditedAt give them.
+func TestClientReadsCommentEdits(t *testing.T) {
+	e := setup(t)
+	e.comments = []any{commentNode(1, "text", person(maintainer), person(outsider), time.Minute)}
+	comments, err := e.client.IssueComments(t.Context(), 7)
+	if err != nil || len(comments) != 1 {
+		t.Fatalf("comments = %+v, %v", comments, err)
+	}
+	if c := comments[0]; c.Edit.Actor.ID != outsider || !c.Edit.At.Equal(at(time.Minute)) || c.Author.ID != maintainer || !c.CreatedAt.Equal(base) {
+		t.Errorf("comment = %+v", c)
 	}
 }

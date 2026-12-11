@@ -85,6 +85,32 @@ func TestIssueAdmitted(t *testing.T) {
 		},
 		{"null author", github.Issue{CreatedAt: base}, trusts, ready, false},
 		{
+			// Rejects crediting an edit with no time to the author.
+			"outsider edited the body and its time is unknown",
+			github.Issue{Author: user(maintainer), CreatedAt: base, BodyEdit: github.Attribution{Actor: user(outsider)}},
+			trusts, ready, false,
+		},
+		{
+			"outsider renamed the title and its time is unknown",
+			github.Issue{Author: user(maintainer), CreatedAt: base, TitleEdit: github.Attribution{Actor: user(outsider)}},
+			trusts, ready, false,
+		},
+		{
+			"maintainer edited the body and its time is unknown",
+			github.Issue{Author: user(maintainer), CreatedAt: base, BodyEdit: github.Attribution{Actor: user(maintainer)}},
+			trusts, ready, true,
+		},
+		{
+			// Rejects reading an edit with no time as the creation time, which
+			// would let a later label look as if it followed the edit.
+			"label cannot vouch past an edit whose time is unknown",
+			github.Issue{
+				Author: user(outsider), CreatedAt: base, BodyEdit: github.Attribution{Actor: user(outsider)},
+				Labels: labelled(maintainer, time.Minute),
+			},
+			trusts, ready, false,
+		},
+		{
 			"a trusted account that is removed from the list",
 			github.Issue{Author: user(maintainer), CreatedAt: base},
 			trust{app: appID},
@@ -250,6 +276,12 @@ func TestCommentAdmitted(t *testing.T) {
 			false,
 		},
 		{"null author", github.Comment{CreatedAt: base}, false},
+		{
+			// Rejects crediting an edit with no time to the author.
+			"maintainer's comment edited by an outsider at an unknown time",
+			github.Comment{Author: user(maintainer), CreatedAt: base, Edit: github.Attribution{Actor: user(outsider)}},
+			false,
+		},
 		{
 			"edit time set and editor null",
 			github.Comment{Author: user(maintainer), Edit: github.Attribution{At: base.Add(time.Minute)}},
