@@ -1,0 +1,27 @@
+# Changes katl needs
+
+seter is built in this repository. What `katl-dev/katl` changes so that seter can develop it, and what it removes once seter does, is a migration job on katl. This file records each such change in the change that creates the need, so the job starts from a complete list.
+
+Paths are in `katl-dev/katl`.
+
+## Before seter develops katl
+
+| Change | Why |
+| --- | --- |
+| Add `.seter/target.toml` and the commands it names: the check with its report, the focused check, the context command and the gate wrappers | [The target contract](design/target-repository.md#the-file). katl's `scripts/check-fast` prints text and no command emits the check report |
+| Set the development shell's variables as attributes of the shell instead of in its `shellHook` (`flake.nix`) | The runner reads a shell's exported variables and never runs its hook ([runner.md](design/runner.md#naming-the-environment)) |
+| Remove from `AGENTS.md` the instructions to commit, push, label, call `katl-queue` and write `Fixes #N` ("Task and Delivery Workflow") | Every role reads the target's guidance, and the runner and control plane carry out those side effects ([delivery.md](design/delivery.md)) |
+| Install the orchestrator and runner GitHub Apps, and add the ruleset that confines the runner App with Renovate, the release Apps and the kernel automation on its bypass list | [Repository settings](design/target-repository.md#repository-settings) |
+| Switch the `release` environment from a required reviewer to the App's deployment protection rule | The Release controller answers the environment, so a final needs no approval click ([releases.md](design/releases.md#answering-the-release-environment)) |
+| Until seter runs releases: decide who records a journey and adds `journey: passed` for a `user-facing` pull request seter merged | `scripts/katl-release journeys` refuses a release that holds one without the label |
+
+## Cleanups once seter develops katl
+
+| Remove | Replaced by |
+| --- | --- |
+| `scripts/katl-queue`, `scripts/katl-issue`, and the queue watcher service and labels timer of the `katl-dev` Home Manager module | The `issues` and `queue` packages and the Merge controller |
+| The issue and queue commands of `cmd/katl-queue`. Its CI upkeep (`prune-runs`, `ci-cost`, `cache`) moves to a command of katl's own first | The same. CI upkeep stays katl's ([issues.md](design/issues.md#ci-upkeep-stays-in-katl)) |
+| `scripts/katl-release` and `cmd/katl-release` | The Release controller. The Cut release and Release workflows stay |
+| `katl-policy`, `policy.toml` and the spawn hook | Role templates and profiles |
+| `scripts/codex-role` | The agent layer |
+| The role files under `dev/agents/` | The role templates under `roles/` |
