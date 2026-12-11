@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -65,7 +66,7 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 		grant := Grant{
 			WorkItem: test.item, Role: "implementer", TemplateDigest: "template",
 			Profile: "harness/model/effort", WritesBranch: true,
-			Lane: "lane", Charged: []int{7, 8}, StartHead: "head",
+			Charged: []int{7, 8}, StartHead: "head",
 			Rates: map[string]agent.Price{"model": {Input: 2}},
 		}
 		attempt := grantAttempt(t, store, grant)
@@ -330,4 +331,31 @@ func TestGenericWriteRejectsAttempt(t *testing.T) {
 		t.Fatalf("generic attempt write = (%t, %v), want error", changed, err)
 	}
 	assertAttemptSnapshot(t, store, id, before)
+}
+
+// Records stored while attempts carried a lane still load; the lane is ignored.
+func TestAttemptStoredWithLaneLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orchestrator.db")
+	store := openStore(t, path)
+	ctx := t.Context()
+	want := grantAttempt(t, store, Grant{
+		WorkItem: "A", Role: "implementer", Profile: "harness/model/effort", Charged: []int{7},
+	})
+	if _, err := store.db.ExecContext(ctx, "UPDATE attempts SET data = json_set(data, '$.lane', 'b')"); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := store.db.QueryRowContext(ctx, "SELECT data FROM attempts WHERE id = ?", want.ID).Scan(&stored); err != nil ||
+		!strings.Contains(stored, `"lane":"b"`) {
+		t.Fatalf("stored row = (%q, %v), want a lane field", stored, err)
+	}
+
+	loaded, err := store.Attempt(ctx, want.ID)
+	if err != nil || !reflect.DeepEqual(loaded, want) {
+		t.Fatalf("attempt = (%+v, %v), want %+v", loaded, err, want)
+	}
+	all, err := store.Attempts(ctx)
+	if err != nil || len(all) != 1 || !reflect.DeepEqual(all[0], want) {
+		t.Fatalf("attempts = (%+v, %v), want [%+v]", all, err, want)
+	}
 }

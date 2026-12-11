@@ -46,10 +46,10 @@ func TestReopenedIssueChargesEachAttemptOnce(t *testing.T) {
 		},
 	})
 	for _, pr := range []int{10, 11} {
-		near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: pr, Issue: 1, Lane: "b", Role: "implementer"}], 1)
+		near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: pr, Issue: 1, Role: "implementer"}], 1)
 	}
 	charged := func(charge measures.Charge) float64 {
-		return figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: charge}]
+		return figures.ChargedDollars[measures.WindowCharge{Window: measures.Window7Days, Charge: charge}]
 	}
 	near(t, "merged", charged(measures.ChargeMerged), 2)
 	near(t, "open", charged(measures.ChargeOpen), 1)
@@ -57,7 +57,7 @@ func TestReopenedIssueChargesEachAttemptOnce(t *testing.T) {
 
 func TestChargeWithoutMerge(t *testing.T) {
 	unattributed := attempt("none", 2, 1, at(7, 0, 0), at(7, 1, 0))
-	unattributed.Issues, unattributed.Lane = nil, ""
+	unattributed.Issues = nil
 	figures := compute(t, measures.Records{
 		Attempts: []measures.Attempt{
 			attempt("closed", 1, 1, at(7, 0, 0), at(7, 1, 0)),
@@ -65,11 +65,11 @@ func TestChargeWithoutMerge(t *testing.T) {
 		},
 		Closed: map[int]bool{1: true},
 	})
-	near(t, "abandoned", figures.ChargedDollars[measures.WindowLaneCharge{
-		Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeAbandoned,
+	near(t, "abandoned", figures.ChargedDollars[measures.WindowCharge{
+		Window: measures.Window7Days, Charge: measures.ChargeAbandoned,
 	}], 1)
-	near(t, "unattributed", figures.ChargedDollars[measures.WindowLaneCharge{
-		Window: measures.Window7Days, Lane: measures.LaneNone, Charge: measures.ChargeUnattributed,
+	near(t, "unattributed", figures.ChargedDollars[measures.WindowCharge{
+		Window: measures.Window7Days, Charge: measures.ChargeUnattributed,
 	}], 1)
 }
 
@@ -95,9 +95,9 @@ func TestBatchedAttemptCountsOnceAndSplitsSpend(t *testing.T) {
 	if count != 1 {
 		t.Errorf("attempts = %d, want 1", count)
 	}
-	near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: 510, Issue: 500, Lane: "b", Role: "implementer"}], 0.250000175)
-	near(t, "open dollars", figures.ChargedDollars[measures.WindowLaneCharge{
-		Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen,
+	near(t, "PR dollars", figures.PRDollars[measures.PRRole{PR: 510, Issue: 500, Role: "implementer"}], 0.250000175)
+	near(t, "open dollars", figures.ChargedDollars[measures.WindowCharge{
+		Window: measures.Window7Days, Charge: measures.ChargeOpen,
 	}], 0.750000525)
 }
 
@@ -178,8 +178,8 @@ func TestBatchedAttemptUsesGrantTimeForEachShare(t *testing.T) {
 		Attempts:  []measures.Attempt{batch},
 		MergedPRs: []measures.MergedPR{{Number: 20, Issue: 2, Merged: at(8, 0, 0)}},
 	})
-	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2, Lane: measures.LaneNone}], 0)
-	near(t, "open", figures.ChargedDollars[measures.WindowLaneCharge{Window: measures.Window7Days, Lane: "b", Charge: measures.ChargeOpen}], 1)
+	near(t, "earlier PR", figures.PRDollars[measures.PRRole{PR: 20, Issue: 2}], 0)
+	near(t, "open", figures.ChargedDollars[measures.WindowCharge{Window: measures.Window7Days, Charge: measures.ChargeOpen}], 1)
 }
 
 func TestAttemptUsesRecordedRatesForSpendAndLoads(t *testing.T) {
@@ -226,4 +226,22 @@ func TestComputeRejectsDuplicateAttribution(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The figures of the worked example in docs/design/budget.md are keyed by
+// window, role and charge alone.
+func TestWorkedExampleWithoutLanes(t *testing.T) {
+	figures := compute(t, exampleRecords())
+	if got := figures.MergedPRs[measures.Window7Days]; got != 1 {
+		t.Errorf("merged PRs = %d, want 1", got)
+	}
+	var perPR float64
+	for k, v := range figures.MergedPRDollars {
+		if k.Window == measures.Window7Days {
+			perPR += v
+		}
+	}
+	near(t, "dollars per merged PR", perPR, 3.8340)
+	near(t, "merged", figures.ChargedDollars[measures.WindowCharge{Window: measures.Window7Days, Charge: measures.ChargeMerged}], 3.8340)
+	near(t, "open", figures.ChargedDollars[measures.WindowCharge{Window: measures.Window7Days, Charge: measures.ChargeOpen}], 0.2305)
 }

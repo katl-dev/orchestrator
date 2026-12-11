@@ -127,7 +127,7 @@ func (service) GetApproval(ctx context.Context, req *apiv1.GetApprovalRequest) (
 
 func attemptMessage(r controlplane.AttemptRecord) *apiv1.Attempt {
 	a := &apiv1.Attempt{
-		Id: r.ID, WorkItem: r.WorkItem, Role: r.Role, Profile: r.Profile, Lane: r.Lane,
+		Id: r.ID, WorkItem: r.WorkItem, Role: r.Role, Profile: r.Profile,
 		Generation: r.Generation, State: string(r.State), Settlement: string(r.Settlement),
 		Outcome: string(r.Outcome), Need: r.Need, Verdict: r.Verdict, Stop: r.Stop,
 		Granted: timestamppb.New(r.Granted),

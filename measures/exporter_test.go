@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,7 +83,7 @@ func TestWorkedExample(t *testing.T) {
 	samples := scrape(t, exporter)
 
 	type labels = map[string]string
-	pr := func(role string) labels { return labels{"pr": "510", "issue": "500", "lane": "b", "role": role} }
+	pr := func(role string) labels { return labels{"pr": "510", "issue": "500", "role": role} }
 	week := func(more ...string) labels {
 		l := labels{"window": "7d"}
 		for i := 0; i < len(more); i += 2 {
@@ -100,12 +101,12 @@ func TestWorkedExample(t *testing.T) {
 		{"pr_dollars", pr("triager"), 0.0085},
 		{"pr_dollars", pr("reviewer"), 0.1155},
 		{"pr_dollars", labels{"pr": "510"}, 3.8340},
-		{"merged_prs", week("lane", "b"), 1},
-		{"merged_pr_dollars", week("lane", "b"), 3.8340},
+		{"merged_prs", week(), 1},
+		{"merged_pr_dollars", week(), 3.8340},
 		{"spend_dollars", week(), 4.0645},
 		{"spend_dollars", week("class", "failed"), 0.3050},
-		{"charged_dollars", week("lane", "b", "charge", "merged"), 3.8340},
-		{"charged_dollars", week("lane", "b", "charge", "open"), 0.2305},
+		{"charged_dollars", week("charge", "merged"), 3.8340},
+		{"charged_dollars", week("charge", "open"), 0.2305},
 		{"charged_dollars", week(), 4.0645},
 		{"cache_read_tokens", week("role", "implementer"), 2200000},
 		{"cache_write_tokens", week("role", "implementer"), 230000},
@@ -203,8 +204,8 @@ func TestDashboard(t *testing.T) {
 			continue
 		}
 		for _, target := range panel.Targets {
-			byRole = byRole || strings.Contains(target.Expr, "sum by (pr, issue, lane, role) (katl_orchestrator_pr_dollars)")
-			total = total || strings.Contains(target.Expr, `label_replace(sum by (pr, issue, lane) (katl_orchestrator_pr_dollars), "role", "total", "", "")`)
+			byRole = byRole || strings.Contains(target.Expr, "sum by (pr, issue, role) (katl_orchestrator_pr_dollars)")
+			total = total || strings.Contains(target.Expr, `label_replace(sum by (pr, issue) (katl_orchestrator_pr_dollars), "role", "total", "", "")`)
 		}
 	}
 	if !byRole || !total {
@@ -226,11 +227,81 @@ func TestMergedPRWithoutAttemptsShowsZeroDollars(t *testing.T) {
 	}
 	samples := scrape(t, exporter)
 	for gauge, labels := range map[string]map[string]string{
-		"pr_dollars":        {"pr": "7", "issue": "6", "lane": measures.LaneNone, "role": ""},
-		"merged_pr_dollars": {"window": "7d", "lane": measures.LaneNone, "role": ""},
+		"pr_dollars":        {"pr": "7", "issue": "6", "role": ""},
+		"merged_pr_dollars": {"window": "7d", "role": ""},
 	} {
 		if got, count := sum(t, samples, gauge, labels); count != 1 || got != 0 {
 			t.Errorf("%s = %v over %d series, want one zero", gauge, got, count)
 		}
+	}
+}
+
+// The gauges that replaced the lane figures carry exactly the labels the
+// design lists: a constant label value would still pass a subset match.
+func TestGaugeLabelSets(t *testing.T) {
+	exporter := measures.NewExporter()
+	if err := exporter.Update(exampleRecords(), now); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"pr_dollars":        {"issue", "pr", "role"},
+		"merged_prs":        {"window"},
+		"merged_pr_dollars": {"role", "window"},
+		"charged_dollars":   {"charge", "window"},
+	}
+	seen := map[string]bool{}
+	for _, s := range scrape(t, exporter) {
+		gauge := strings.TrimPrefix(s.name, "katl_orchestrator_")
+		if _, ok := s.labels["lane"]; ok {
+			t.Errorf("%s has a lane label", gauge)
+		}
+		keys, ok := want[gauge]
+		if !ok {
+			continue
+		}
+		seen[gauge] = true
+		var got []string
+		for k := range s.labels {
+			got = append(got, k)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, keys) {
+			t.Errorf("%s labels = %v, want %v", gauge, got, keys)
+		}
+	}
+	for gauge := range want {
+		if !seen[gauge] {
+			t.Errorf("no %s series", gauge)
+		}
+	}
+}
+
+// The dashboard queries and legends name no lane.
+func TestDashboardNamesNoLane(t *testing.T) {
+	exporter := measures.NewExporter()
+	if err := exporter.Update(exampleRecords(), now); err != nil {
+		t.Fatal(err)
+	}
+	_, _, body := get(t, exporter, "/grafana/measures.json")
+	var dashboard struct {
+		Panels []struct {
+			Targets []struct{ Expr, LegendFormat string }
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	word := regexp.MustCompile(`(?i)\blane\b`)
+	targets := 0
+	for _, panel := range dashboard.Panels {
+		for _, target := range panel.Targets {
+			targets++
+			if word.MatchString(target.Expr) || word.MatchString(target.LegendFormat) {
+				t.Errorf("target %q (legend %q) names a lane", target.Expr, target.LegendFormat)
+			}
+		}
+	}
+	if targets == 0 {
+		t.Error("dashboard has no targets")
 	}
 }

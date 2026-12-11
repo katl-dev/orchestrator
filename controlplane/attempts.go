@@ -24,7 +24,6 @@ type Grant struct {
 	TemplateDigest string                 `json:"template_digest"`
 	Profile        string                 `json:"profile"`
 	WritesBranch   bool                   `json:"writes_branch"`
-	Lane           string                 `json:"lane"`
 	Charged        []int                  `json:"charged"`
 	StartHead      string                 `json:"start_head"`
 	Rates          map[string]agent.Price `json:"rates"`
@@ -188,7 +187,7 @@ func (s *Store) Attempt(ctx context.Context, id string) (AttemptRecord, error) {
 func (r AttemptRecord) Measure() measures.Attempt {
 	return measures.Attempt{
 		ID: r.ID, Generation: r.Generation, Role: r.Role, Profile: r.Profile,
-		Lane: r.Lane, Issues: r.Charged, State: r.State, Settlement: r.Settlement,
+		Issues: r.Charged, State: r.State, Settlement: r.Settlement,
 		Outcome: r.Outcome, Need: r.Need, Granted: r.Granted, Ended: r.Ended,
 		Usage: r.Usage, UsageSequence: r.UsageSequence, UsageFinal: r.UsageFinal, Rates: r.Rates,
 		Compactions: r.Compactions, CompactionsObserved: r.CompactionsObserved,

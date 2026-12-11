@@ -9,9 +9,6 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 )
 
-// LaneNone is the lane of an attempt without a selected lane.
-const LaneNone = "none"
-
 // State is how far an attempt has moved.
 type State string
 
@@ -58,7 +55,6 @@ type Attempt struct {
 	Generation          int64
 	Role                string
 	Profile             string
-	Lane                string
 	Issues              []int // issues charged, if any
 	State               State
 	Settlement          Settlement
