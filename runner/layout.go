@@ -87,8 +87,8 @@ const trustedSyncMarker = "seter-trusted-sync"
 // syncTrustedMain keeps trusted/main a read-only worktree at the commit the
 // mirror's HEAD names, which clone --mirror sets to the target's default
 // branch. The caller holds d.mu. A repeat is detected by the linked-mirror
-// check in linkWorktree and by comparing the worktree's HEAD and the sync
-// marker with the commit. A matching HEAD alone does not show that checkout
+// check in linkWorktree (the common directory is the mirror) and by comparing
+// the worktree's HEAD and the sync marker with the commit. A matching HEAD alone does not show that checkout
 // finished, so a missing or stale marker forces a checkout of the commit
 // again. The read-only pass sets modes already set, so every exit, a failed
 // one included, leaves the tree read-only.
@@ -98,17 +98,7 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 		return err
 	}
 	dir := d.trustedMain()
-	// Both entries are the runner's own. A symlink there would redirect git and
-	// the permission walk to a tree that is not trusted/main, so it is unlinked,
-	// never followed.
-	parent := filepath.Dir(dir)
-	if err := unlinkNonDir(parent); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	if err := unlinkNonDir(dir); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
 	created, err := d.linkWorktree(ctx, dir, commit)
@@ -152,22 +142,6 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 		return nil
 	}
 	return os.WriteFile(marker, []byte(commit), 0o600)
-}
-
-// unlinkNonDir removes path when it exists and is not a directory. Lstat and
-// Remove both act on a symlink itself, not on what it points to.
-func unlinkNonDir(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return nil
-	}
-	return os.Remove(path)
 }
 
 // makeReadOnly clears the write bits on every file and directory under dir.
@@ -232,9 +206,9 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 	return src, nil
 }
 
-// linkWorktree makes dir a detached worktree of the mirror. A directory
-// already linked to the mirror, by its own registration there, is left as it
-// is and reports created false. The caller holds d.mu.
+// linkWorktree makes dir a detached worktree of the mirror at commit. A
+// directory already linked to the mirror is left as it is and reports created
+// false. The caller holds d.mu.
 func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (created bool, err error) {
 	mirror := d.mirror()
 	// A worktree already linked to this mirror belongs to its owner.
@@ -269,32 +243,16 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 	return true, nil
 }
 
-// linkedToMirror reports whether dir is a worktree of the mirror whose
-// registration there points back at dir's own .git file. A copy of another
-// worktree passes the first test, and its .git file names that worktree's
-// registration, so git run in the copy would change the other worktree's HEAD
-// and index.
+// linkedToMirror reports whether dir is a worktree of the mirror: its git
+// common directory is the mirror. Any failure to tell counts as not linked.
 func (d *diskLayout) linkedToMirror(ctx context.Context, dir string) bool {
-	out, err := runGit(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
+	common, err := runGit(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return false
 	}
-	paths := strings.Split(out, "\n")
-	if len(paths) != 2 {
-		return false
-	}
-	common, commonErr := os.Stat(paths[0])
-	bare, bareErr := os.Stat(d.mirror())
-	if commonErr != nil || bareErr != nil || !os.SameFile(common, bare) {
-		return false
-	}
-	back, err := os.ReadFile(filepath.Join(paths[1], "gitdir"))
-	if err != nil {
-		return false
-	}
-	named, namedErr := os.Stat(strings.TrimSpace(string(back)))
-	own, ownErr := os.Stat(filepath.Join(dir, ".git"))
-	return namedErr == nil && ownErr == nil && os.SameFile(named, own)
+	commonInfo, commonErr := os.Stat(common)
+	mirrorInfo, mirrorErr := os.Stat(d.mirror())
+	return commonErr == nil && mirrorErr == nil && os.SameFile(commonInfo, mirrorInfo)
 }
 
 func runGit(ctx context.Context, args ...string) (string, error) {

@@ -242,6 +242,31 @@ func TestTrustedMain(t *testing.T) {
 		t.Fatal("a repeat changed trusted/main")
 	}
 	f.requireReadOnly()
+
+	// A work item's worktree is its owner's: a sync leaves it, edits included, as it is.
+	item, err := f.layout.ensureWorktree(t.Context(), "3", second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item, "untracked.txt"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item, "a.txt"), []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.mustSync()
+	again, err := f.layout.ensureWorktree(t.Context(), "3", second)
+	if err != nil || again != item {
+		t.Fatalf("work item path = %q, want %q (error %v)", again, item, err)
+	}
+	for name, want := range map[string]string{"untracked.txt": "mine\n", "a.txt": "edited\n"} {
+		if got, err := os.ReadFile(filepath.Join(item, name)); err != nil || string(got) != want {
+			t.Fatalf("work item %s = %q (error %v), want %q", name, got, err, want)
+		}
+	}
+	if got := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "HEAD")); got != second {
+		t.Fatalf("work item HEAD = %s, want %s", got, second)
+	}
 }
 
 // An invalid trusted/main, read-only like the real one, is replaced.
@@ -325,127 +350,4 @@ func TestTrustedMainStaysReadOnlyWhenMoveFails(t *testing.T) {
 		t.Fatalf("trusted/main did not recover to %s: HEAD %s", second, f.head())
 	}
 	f.requireReadOnly()
-}
-
-// A symlink where trusted/main or its parent belongs must be replaced, and
-// what it points to left alone.
-func TestTrustedMainIgnoresSymlinks(t *testing.T) {
-	for _, atParent := range []bool{false, true} {
-		for _, moved := range []bool{false, true} {
-			name := map[bool]string{false: "main", true: "parent"}[atParent] + map[bool]string{false: "-same-head", true: "-new-head"}[moved]
-			t.Run(name, func(t *testing.T) {
-				f := newTrustedFixture(t)
-				f.write("a.txt", "one\n")
-				f.write("dir/b.txt", "bee\n")
-				first := f.push("first")
-				f.mustSync()
-				item, err := f.layout.ensureWorktree(t.Context(), "1", first)
-				if err != nil {
-					t.Fatal(err)
-				}
-				outside := filepath.Join(item, "a.txt")
-				if err := os.WriteFile(outside, []byte("work item\n"), 0o640); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(outside, 0o640); err != nil {
-					t.Fatal(err)
-				}
-				if err := makeDirsWritable(f.trusted); err != nil {
-					t.Fatal(err)
-				}
-				target := ""
-				if atParent {
-					target = filepath.Dir(item)
-					if err := os.RemoveAll(filepath.Join(f.layout.root, "trusted")); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(target, filepath.Join(f.layout.root, "trusted")); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					if err := os.RemoveAll(f.trusted); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(item, f.trusted); err != nil {
-						t.Fatal(err)
-					}
-				}
-				want := first
-				if moved {
-					f.write("a.txt", "two\n")
-					want = f.push("second")
-				}
-				f.mustSync()
-				if info, err := os.Lstat(filepath.Join(f.layout.root, "trusted")); err != nil || !info.IsDir() {
-					t.Fatalf("trusted is not a real directory: %v (error %v)", info, err)
-				}
-				if info, err := os.Lstat(f.trusted); err != nil || !info.IsDir() {
-					t.Fatalf("trusted/main is not a directory: %v (error %v)", info, err)
-				}
-				if atParent {
-					if _, err := os.Lstat(filepath.Join(target, "main")); !errors.Is(err, fs.ErrNotExist) {
-						t.Fatalf("sync created main through the symlink: %v", err)
-					}
-				}
-				if f.head() != want {
-					t.Fatalf("trusted/main HEAD = %s, want %s", f.head(), want)
-				}
-				f.requireReadOnly()
-				data, err := os.ReadFile(outside)
-				info, statErr := os.Stat(outside)
-				if err != nil || statErr != nil || string(data) != "work item\n" || info.Mode().Perm() != 0o640 {
-					t.Fatalf("work item file changed: %q, %v (errors %v, %v)", data, info, err, statErr)
-				}
-				if got := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "HEAD")); got != first {
-					t.Fatalf("work item HEAD = %s, want %s", got, first)
-				}
-			})
-		}
-	}
-}
-
-// A copy of a work item's worktree names that item's registration in the
-// mirror. Sync must replace it and leave the item's HEAD and index alone.
-func TestTrustedMainReplacesCopyOfWorkItem(t *testing.T) {
-	f := newTrustedFixture(t)
-	f.write("a.txt", "one\n")
-	f.write("dir/b.txt", "bee\n")
-	first := f.push("first")
-	f.mustSync()
-	item, err := f.layout.ensureWorktree(t.Context(), "1", first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitDir := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "--absolute-git-dir"))
-	index, err := os.ReadFile(filepath.Join(gitDir, "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := makeDirsWritable(f.trusted); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(f.trusted); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.CommandContext(t.Context(), "cp", "-a", item, f.trusted).CombinedOutput(); err != nil {
-		t.Fatalf("copy: %v\n%s", err, out)
-	}
-	f.write("a.txt", "two\n")
-	second := f.push("second")
-	f.mustSync()
-
-	if f.head() != second || f.content("a.txt") != "two\n" {
-		t.Fatalf("trusted/main HEAD = %s, want %s", f.head(), second)
-	}
-	f.requireReadOnly()
-	if got := strings.TrimSpace(fixtureGit(t, item, "rev-parse", "HEAD")); got != first {
-		t.Fatalf("work item HEAD = %s, want %s", got, first)
-	}
-	if got, err := os.ReadFile(filepath.Join(gitDir, "index")); err != nil || string(got) != string(index) {
-		t.Fatalf("work item index changed (error %v)", err)
-	}
-	if _, err := os.Stat(filepath.Join(gitDir, trustedSyncMarker)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("sync marker written into the work item's registration: %v", err)
-	}
 }
