@@ -306,7 +306,11 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		21: {labelTask},
 		22: {"unselected"},
 	} {
-		f.add(labelled(n, labels...))
+		issue := labelled(n, labels...)
+		if n == 22 {
+			issue.Type = typed(typeEpic) // the parent of #11 and #13
+		}
+		f.add(issue)
 	}
 	outsider := labelled(16, design, labelP0)
 	outsider.User.Login = "outsider"

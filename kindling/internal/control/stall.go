@@ -161,7 +161,7 @@ func (s *Kindling) stallsOf(chosen []github.Issue, local map[int]github.Issue, b
 		onHold := held(i, pr)
 		// A running job or an unheld open PR can progress despite its blockers.
 		inProgress := running[n] || (pr != nil && !onHold)
-		if i.SubIssues.Total == 0 && !onHold && (pr != nil || len(blockers) == 0) {
+		if !isParent(i) && !onHold && (pr != nil || len(blockers) == 0) {
 			r.ready = true
 		}
 		for _, b := range blockers {

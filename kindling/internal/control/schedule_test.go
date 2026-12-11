@@ -180,7 +180,8 @@ func TestSubIssuesRankByWhatWaitsOnTheirParent(t *testing.T) {
 	selected := []github.Issue{labelled(parent), labelled(waiter), labelled(other), subIssue}
 	blockedBy := map[int][]int{waiter: {parent}}
 
-	edges := withSubIssueEdges(blockedBy, selected)
+	isParentNumber := func(n int) bool { return n == parent }
+	edges := withSubIssueEdges(blockedBy, selected, isParentNumber)
 	keys := rankKeys(selected, map[int]bool{waiter: true}, nil, edges)
 
 	if !keys[sub].before(keys[other]) {
@@ -188,5 +189,11 @@ func TestSubIssuesRankByWhatWaitsOnTheirParent(t *testing.T) {
 	}
 	if len(blockedBy[parent]) != 0 {
 		t.Errorf("the input map gained edges: %v", blockedBy)
+	}
+
+	// An issue that is not a parent does not wait on its sub-issues, so
+	// nothing ranks the sub-issue by what waits on it.
+	if edges := withSubIssueEdges(blockedBy, selected, func(int) bool { return false }); len(edges[parent]) != 0 {
+		t.Errorf("a non-parent gained edges %v", edges[parent])
 	}
 }

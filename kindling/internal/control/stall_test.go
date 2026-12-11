@@ -68,6 +68,7 @@ func TestStallsStopsAtInFlightBlockers(t *testing.T) {
 	root, prIssue, jobIssue := stallIssue(30, labelTask), stallIssue(25, labelTask), stallIssue(20, "kindling/skip")
 	b := stallIssue(13, "kindling/skip")
 	parent := stallIssue(15)
+	parent.Type = typed(typeEpic)
 	parent.SubIssues.Total = 1
 	list := []github.Issue{root, prIssue, jobIssue, parent}
 	local := map[int]github.Issue{13: b, 15: parent, 20: jobIssue, 25: prIssue, 30: root}

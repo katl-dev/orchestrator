@@ -16,6 +16,10 @@ func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n in
 	if err != nil {
 		return err
 	}
+	subs, err := s.gh.SubIssues(ctx, n)
+	if err != nil {
+		return err
+	}
 	links, err := s.gh.LinkedWork(ctx, n, s.trusts, s.admitted)
 	if err != nil {
 		return err
@@ -35,7 +39,7 @@ func (s *Kindling) writeLinkedWork(ctx context.Context, b *strings.Builder, n in
 	for _, group := range []struct {
 		label  string
 		issues []github.Issue
-	}{{"blocker", deps.blockers}, {"dependant", deps.dependants}} {
+	}{{"blocker", deps.blockers}, {"dependant", deps.dependants}, {"sub-issue", subs}} {
 		for _, i := range group.issues {
 			ref := github.WorkRef{Repo: s.gh.RepositoryOf(i), Number: i.Number}
 			items[ref] = i

@@ -83,7 +83,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if o.design() {
+	// An issue with sub-issues lists them, so that the author leaves their work
+	// to them.
+	if o.design() || o.issue.SubIssues.Total > 0 {
 		if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
 			return "", err
 		}
@@ -187,6 +189,14 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 		writeConflict(&b, o.pr.Number, fix.conflicted)
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", nil, err
+	}
+
+	// A spike with sub-issues lists them, so that its follow-ups leave their
+	// work to them.
+	if o.issue.SubIssues.Total > 0 {
+		if err := s.writeLinkedWork(ctx, &b, n); err != nil {
+			return "", nil, err
+		}
 	}
 
 	dependants, err := s.openDependants(ctx, n)

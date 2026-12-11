@@ -594,7 +594,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		i := chosen[k]
 		for _, n := range blockedBy[i.Number] {
 			b := lineages[n].issue
-			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || b.SubIssues.Total > 0 {
+			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || isParent(b) {
 				pick(b)
 			}
 		}
@@ -658,7 +658,10 @@ func (s *Kindling) resync(ctx context.Context) {
 		ready[n] = true
 	}
 	// Ranked before anything is queued, so the queue never orders by stale keys.
-	keys := rankKeys(issues, selected, withPR, withSubIssueEdges(blockedBy, issues))
+	keys := rankKeys(issues, selected, withPR, withSubIssueEdges(blockedBy, issues, func(n int) bool {
+		p, ok := lineages[n]
+		return ok && p.issue.State == "open" && isParent(p.issue)
+	}))
 	if ctx.Err() != nil {
 		return
 	}
@@ -692,7 +695,7 @@ func (s *Kindling) resync(ctx context.Context) {
 	for n := range ready {
 		i := lineages[n].issue
 		s.listed[n] = fingerprint(i, blockersOf[n])
-		if sweep || withPR[n] || s.capped[n] || i.SubIssues.Total > 0 || s.seen[n] != s.listed[n] {
+		if sweep || withPR[n] || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
 			s.queue.add(n)
 		}
 	}
@@ -779,23 +782,27 @@ func (s *Kindling) reconciled(n int) {
 // GitHub only to wait again. An issue with a pull request is always
 // reconciled so it can take steps that do not need agent admission.
 // A held issue is reconciled too, so that its hold is recorded.
-// inherited says an ancestor's blocker holds the issue, which its own count
-// does not show. A parent is always reconciled, because its status and its
-// closing are derived from its sub-issues and not from its blockers. A split
+// inherited says an open epic above the issue has a blocker that holds it,
+// which its own count does not show. A parent (an epic with a sub-issue) is
+// always reconciled, because its status and its closing are derived from its
+// sub-issues and not from its blockers; any other issue with sub-issues idles
+// on its blockers like one without. A split
 // marker schedules recovery until the ledger records completion or refusal.
 func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
 	blocked := i.Dependencies.BlockedBy > 0 || inherited
-	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && i.SubIssues.Total == 0 && !hasPR && !i.HasLabel(labelActionNeeded)
+	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(labelActionNeeded)
 }
 
-// ancestor is an open issue that has sub-issues, with its open blockers.
+// ancestor is an issue read by the lineage walk, with its open blockers.
 type ancestor struct {
 	issue    github.Issue
 	blockers []github.Issue
 }
 
-// lineage returns the open ancestors of an issue whose parent is n, nearest
-// first, with their open blockers; n is 0 for an issue with no parent. memo
+// lineage returns the open epics above an issue whose parent is n, nearest
+// first, with their open blockers; n is 0 for an issue with no parent. The walk
+// follows parent links through every issue, open or closed, epic or not, but
+// only an open epic is returned, so only its blockers hold the issue. memo
 // holds the issues already read, by number, and gains those this walk reads; a
 // nil memo starts empty. The walk stops at an issue it has seen.
 func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([]ancestor, error) {
@@ -814,7 +821,7 @@ func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([
 			a = ancestor{i, blockers}
 			memo[n] = a
 		}
-		if a.issue.State == "open" {
+		if a.issue.State == "open" && isEpic(a.issue) {
 			found = append(found, a)
 		}
 		n = a.issue.Parent
@@ -822,13 +829,14 @@ func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([
 	return found, nil
 }
 
-// withSubIssueEdges adds to blockedBy, for each issue with a parent, that the
-// parent waits on it. What waits on a parent then counts as waiting on its
-// open sub-issues, so they rank by it. blockedBy is not modified.
-func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue) map[int][]int {
+// withSubIssueEdges adds to blockedBy, for each issue whose parent is one (as
+// parent reports), that the parent waits on it. What waits on a parent then
+// counts as waiting on its open sub-issues, so they rank by it. An issue that
+// is not a parent does not wait on its sub-issues. blockedBy is not modified.
+func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue, parent func(n int) bool) map[int][]int {
 	edges := maps.Clone(blockedBy)
 	for _, i := range issues {
-		if i.Parent != 0 {
+		if i.Parent != 0 && parent(i.Parent) {
 			edges[i.Parent] = append(slices.Clone(edges[i.Parent]), i.Number)
 		}
 	}
@@ -841,7 +849,7 @@ func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue) map[int][
 func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue, selected map[int]bool) map[int][]github.Issue {
 	unworked := map[int][]github.Issue{}
 	for _, b := range blockers {
-		if b.SubIssues.Total == 0 {
+		if !isParent(b) {
 			continue
 		}
 		subs, ok := cache[b.Number]
@@ -854,7 +862,7 @@ func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issu
 			cache[b.Number] = subs
 		}
 		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool {
-			return sub.State != "open" || sub.SubIssues.Total > 0 || selected[sub.Number]
+			return sub.State != "open" || isParent(sub) || selected[sub.Number]
 		})
 	}
 	return unworked
@@ -1584,7 +1592,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			}
 		}
 	}
-	if o.issue.SubIssues.Total > 0 {
+	if isParent(o.issue) {
 		if err := s.observeSubIssues(ctx, &o); err != nil {
 			return o, err
 		}

@@ -14,11 +14,10 @@ import (
 // The cases kindling reports on epics and their parents. It repairs none of
 // them.
 const (
-	problemEpicPR        = "an epic has an open pull request from kindling"
-	problemClosedEpic    = "an epic is closed while a sub-issue is open"
-	problemNotEpicParent = "an issue that is not an epic has sub-issues"
-	problemNoDoneWhen    = "an open epic has no " + doneWhenHeading
-	problemNoAcceptance  = "an open epic with sub-issues has no acceptance task"
+	problemEpicPR       = "an epic has an open pull request from kindling"
+	problemClosedEpic   = "an epic is closed while a sub-issue is open"
+	problemNoDoneWhen   = "an open epic has no " + doneWhenHeading
+	problemNoAcceptance = "an open epic with sub-issues has no acceptance task"
 )
 
 // Report is one case of epics gone wrong that kindling names and leaves alone.
@@ -85,8 +84,6 @@ func (s *Kindling) keepEpics(ctx context.Context, withPR map[int]bool) error {
 			if i.SubIssues.Total > 0 && !s.hasAcceptance(ctx, i) {
 				report(n, problemNoAcceptance)
 			}
-		case i.SubIssues.Total > 0:
-			report(n, problemNotEpicParent)
 		}
 
 		p := s.gh.ParentOf(i)
