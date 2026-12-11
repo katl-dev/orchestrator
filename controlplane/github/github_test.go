@@ -544,6 +544,18 @@ func TestWebhookRoutesRepositoryEvents(t *testing.T) {
 	if changes != 2 {
 		t.Fatalf("measures wakeups = %d, want 2", changes)
 	}
+	// A push to an attempt ref is no branch move. A push to a branch
+	// invalidates open snapshots and wakes the controller.
+	deliver("push", `{"repository":{"full_name":"o/r"},"ref":"refs/katl/attempts/1/abc"}`)
+	readPR(3)
+	branchPush := `{"repository":{"full_name":"o/r"},"ref":"refs/heads/work/1"}`
+	if code := webhookRequest(handler, "push", "branch-push", branchPush, webhookSignature("secret", branchPush)); code != http.StatusOK {
+		t.Fatalf("branch push webhook = %d, want 200", code)
+	}
+	readPR(4)
+	if changes != 3 {
+		t.Fatalf("measures wakeups = %d after pushes, want 3", changes)
+	}
 }
 
 func TestRateLimitStopsResyncAndReads(t *testing.T) {

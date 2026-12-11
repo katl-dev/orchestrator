@@ -1,6 +1,7 @@
 package heads
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +52,7 @@ type fake struct {
 	mu       sync.Mutex
 	response []entry
 	status   int
+	hang     bool
 	requests int
 }
 
@@ -83,19 +86,24 @@ func setup(t *testing.T) *env {
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "token", "expires_at": time.Now().Add(time.Hour)})
 		case "/repos/o/r/activity":
 			f.mu.Lock()
-			defer f.mu.Unlock()
 			f.requests++
-			if got := r.URL.Query().Get("ref"); got != ref {
-				t.Errorf("activity ref = %q, want %q", got, ref)
+			hang, status, response := f.hang, f.status, f.response
+			f.mu.Unlock()
+			if got := r.URL.Query().Get("ref"); !strings.HasPrefix(got, "refs/heads/work/1") {
+				t.Errorf("activity ref = %q, want a branch of the item", got)
 			}
 			if r.Header.Get("Authorization") != "Bearer token" {
 				t.Errorf("activity Authorization = %q", r.Header.Get("Authorization"))
 			}
-			if f.status != http.StatusOK {
-				w.WriteHeader(f.status)
+			if hang {
+				<-r.Context().Done()
 				return
 			}
-			_ = json.NewEncoder(w).Encode(f.response)
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(response)
 		default:
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -231,17 +239,14 @@ func TestRemovingAccountWithdrawsItsEntries(t *testing.T) {
 	}
 }
 
-func TestUnrecordedTypesAndOtherRefsAdmitNothing(t *testing.T) {
+func TestUnrecordedTypesAdmitNothing(t *testing.T) {
 	e := setup(t)
-	other := move(3, "push", "A", maintainr)
-	other.Ref = ref + "-x"
 	e.set(http.StatusOK,
 		move(1, "pr_merge", "A", maintainr),
 		move(2, "merge_queue_merge", "A", maintainr),
-		move(4, "branch_deletion", "A", maintainr),
-		other)
+		move(4, "branch_deletion", "A", maintainr))
 	if e.admit(t, "A", trust(maintainr)) {
-		t.Fatal("head admitted from an unrecorded type or another ref")
+		t.Fatal("head admitted from an unrecorded type")
 	}
 	if n := e.activityRows(t); n != 0 {
 		t.Fatalf("recorded %d entries, want none", n)
@@ -252,6 +257,35 @@ func TestUnrecordedTypesAndOtherRefsAdmitNothing(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("store recorded a pr_merge entry")
+	}
+}
+
+func TestEntriesAdmitOnlyTheirOwnBranch(t *testing.T) {
+	e := setup(t)
+	sibling := move(3, "push", "A", maintainr)
+	sibling.Ref = ref + "-x"
+	// A response that carries another ref's entry is not recorded.
+	e.set(http.StatusOK, sibling)
+	if e.admit(t, "A", trust(maintainr)) || e.activityRows(t) != 0 {
+		t.Fatal("an entry for another ref was recorded or admitted")
+	}
+	// An entry recorded for this branch does not admit the same commit on a
+	// sibling branch, whose own response is empty.
+	e.set(http.StatusOK, move(1, "push", "A", maintainr))
+	if !e.admit(t, "A", trust(maintainr)) {
+		t.Fatal("trusted move to A not admitted")
+	}
+	e.set(http.StatusOK)
+	other := controlplane.IssueKey(2)
+	ok, err := e.heads.Admit(t.Context(), other, branch+"-x", "A", trust(maintainr))
+	if err != nil || ok {
+		t.Fatalf("sibling branch at A = (%t, %v), want waiting", ok, err)
+	}
+	if head, _, waiting, err := e.store.HeadWait(t.Context(), other); err != nil || !waiting || head != "A" {
+		t.Fatalf("sibling head wait = (%q, %t, %v), want A", head, waiting, err)
+	}
+	if !e.admit(t, "A", trust(maintainr)) {
+		t.Fatal("first branch no longer admits A from its stored entry")
 	}
 }
 
@@ -279,35 +313,66 @@ func TestFailedReadAdmitsNothingAndWaits(t *testing.T) {
 	}
 }
 
+func TestReadOutlivingDeadlineStillRecordsWait(t *testing.T) {
+	e := setup(t)
+	e.hang = true
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	ok, err := e.heads.Admit(ctx, item, branch, "A", trust(maintainr))
+	if ok || err == nil {
+		t.Fatalf("admit after expired deadline = (%t, %v), want refusal with an error", ok, err)
+	}
+	head, _, waiting, err := e.store.HeadWait(t.Context(), item)
+	if err != nil || !waiting || head != "A" {
+		t.Fatalf("head wait = (%q, %t, %v), want A", head, waiting, err)
+	}
+}
+
 func TestRunnerPushAdmitsWithoutReadingGitHub(t *testing.T) {
 	e := setup(t)
-	id := func(item string) string {
-		record, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: item, Role: "implementer", WritesBranch: true})
+	grant := func() string {
+		record, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "1", Role: "implementer", WritesBranch: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return record.ID
 	}
-	attempt := id("1")
-	outcome, _, err := e.store.RecordPush(t.Context(), controlplane.Push{AttemptID: attempt, Number: 1, Commit: "A", Kind: controlplane.PushPassing})
-	if err != nil || outcome != controlplane.PushPending {
-		t.Fatalf("record push = (%q, %v)", outcome, err)
+	push := func(attempt string, number int64, commit string, want controlplane.PushOutcome) {
+		t.Helper()
+		outcome, _, err := e.store.RecordPush(t.Context(), controlplane.Push{AttemptID: attempt, Number: number, Commit: commit, Kind: controlplane.PushPassing})
+		if err != nil || outcome != want {
+			t.Fatalf("record push of %s = (%q, %v), want %q", commit, outcome, err, want)
+		}
 	}
-	if err := e.store.RecordPushOutcome(t.Context(), attempt, 1, true); err != nil {
+	first := grant()
+	push(first, 1, "A", controlplane.PushPending)
+	if err := e.store.RecordPushOutcome(t.Context(), first, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if !e.admit(t, "A", trust()) || e.count() != 0 {
 		t.Fatalf("moved push not admitted without a read (requests %d)", e.count())
 	}
 
-	// A superseded writer's push is held: no runner moved the branch.
-	later := id("1")
-	if o, _, err := e.store.RecordPush(t.Context(), controlplane.Push{AttemptID: attempt, Number: 2, Commit: "H", Kind: controlplane.PushPassing}); err != nil || o != controlplane.PushHeld {
-		t.Fatalf("record superseded push = (%q, %v), want held", o, err)
+	// A failed compare moved no branch, but the runner pushed the commit under
+	// its lease, so the commit is attributed once it becomes the head.
+	push(first, 2, "C", controlplane.PushPending)
+	if err := e.store.RecordPushOutcome(t.Context(), first, 2, false); err != nil {
+		t.Fatal(err)
 	}
-	_ = later
+	if !e.admit(t, "C", trust()) || e.count() != 0 {
+		t.Fatalf("compare-failed push not admitted without a read (requests %d)", e.count())
+	}
+
+	// A superseded writer's push is held and still names its commit.
+	grant()
+	push(first, 3, "H", controlplane.PushHeld)
+	if !e.admit(t, "H", trust()) || e.count() != 0 {
+		t.Fatalf("held push not admitted without a read (requests %d)", e.count())
+	}
+
+	// A commit no runner pushed stays unadmitted.
 	e.set(http.StatusOK)
-	if e.admit(t, "H", trust(app, maintainr)) {
-		t.Fatal("a held push admitted its commit")
+	if e.admit(t, "U", trust(app, maintainr)) {
+		t.Fatal("a commit with no push and no trusted entry was admitted")
 	}
 }

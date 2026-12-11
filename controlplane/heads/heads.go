@@ -26,10 +26,10 @@ func New(store *controlplane.Store, client *github.Client) *Attributor {
 // stands at this call, and Admit stores no answer, so removing an account
 // withdraws what its entries admitted.
 //
-// GitHub is read only when the store does not already admit the head. A failed
-// read admits nothing and returns its error. Each call that does not admit the
-// head records the wait for it, and one that admits it clears the wait, so a
-// repeat leaves the same state.
+// GitHub is read only when the store does not already admit the head. The
+// wait is recorded before the read, so a read that fails or outlives the
+// caller's deadline still leaves the item waiting for this head; admission
+// clears it. A repeat leaves the same state.
 func (a *Attributor) Admit(ctx context.Context, workItem controlplane.Key, branch, head string, trusted func(accountID int64) bool) (bool, error) {
 	ref := "refs/heads/" + branch
 	admitted, err := a.store.HeadAdmitted(ctx, ref, head, trusted)
@@ -37,18 +37,18 @@ func (a *Attributor) Admit(ctx context.Context, workItem controlplane.Key, branc
 		return false, err
 	}
 	if !admitted {
+		if err := a.store.SetHeadWait(ctx, workItem, head); err != nil {
+			return false, err
+		}
 		admitted, err = a.read(ctx, ref, branch, head, trusted)
+		if err != nil {
+			return false, err
+		}
 	}
 	if admitted {
-		if clearErr := a.store.ClearHeadWait(ctx, workItem); clearErr != nil {
-			return admitted, clearErr
-		}
-		return true, nil
+		return true, a.store.ClearHeadWait(ctx, workItem)
 	}
-	if waitErr := a.store.SetHeadWait(ctx, workItem, head); waitErr != nil {
-		return false, waitErr
-	}
-	return false, err
+	return false, nil
 }
 
 // read records the branch's activity and checks the head again. Entries of

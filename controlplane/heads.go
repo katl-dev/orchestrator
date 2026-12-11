@@ -59,21 +59,21 @@ func (s *Store) RecordBranchActivity(ctx context.Context, entries []ActivityEntr
 
 // HeadAdmitted reports whether a runner or a trusted account is accountable
 // for the commit head of the branch ref. A runner is when the store holds a
-// push of the commit that may have moved the branch. A pending push counts
-// because a move whose response was lost may have landed; a held or
-// compare-failed push did not move it. An account is when a recorded entry for
-// exactly ref names the commit as its after and trusted accepts its actor.
-// Trust is evaluated here on every call and never stored, so removing an
-// account withdraws what its entries admitted. Entries are neither ordered nor
-// matched on their before.
+// push of the commit under a lease, whatever became of the move of the branch:
+// the push record names the commit before any branch shows it, and the commit
+// is the same text wherever the branch later points. An account is when a
+// recorded entry for exactly ref names the commit as its after and trusted
+// accepts its actor. Trust is evaluated here on every call and never stored,
+// so removing an account withdraws what its entries admitted. Entries are
+// neither ordered nor matched on their before.
 func (s *Store) HeadAdmitted(ctx context.Context, ref, head string, trusted func(accountID int64) bool) (bool, error) {
 	if head == "" {
 		return false, nil
 	}
 	var pushed bool
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM attempt_pushes WHERE commit_hash = ? AND outcome IN (?, ?))
-	`, head, PushMoved, PushPending).Scan(&pushed); err != nil || pushed {
+		SELECT EXISTS (SELECT 1 FROM attempt_pushes WHERE commit_hash = ?)
+	`, head).Scan(&pushed); err != nil || pushed {
 		return pushed, err
 	}
 	rows, err := s.db.QueryContext(ctx, `

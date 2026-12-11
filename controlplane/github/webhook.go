@@ -95,6 +95,7 @@ type webhookPayload struct {
 	PR            webhookItem       `json:"pull_request"`
 	CheckRun      webhookChecks     `json:"check_run"`
 	CheckSuite    webhookChecks     `json:"check_suite"`
+	Ref           string
 }
 
 func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +206,15 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 		}
 	case "merge_group":
 		h.cache.invalidateOpenPRs()
+	case "push":
+		// A move of a branch may change a pull request's head. The delivery
+		// only prompts a fresh read and a requeue; it records nothing
+		// about who moved the branch. Attempt refs are no branch.
+		if strings.HasPrefix(payload.Ref, "refs/heads/") {
+			h.cache.invalidateOpenPRs()
+		} else {
+			return
+		}
 	default:
 		return
 	}
@@ -214,7 +224,7 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 	if len(prs) != 0 {
 		h.cache.invalidatePRs(prs)
 	}
-	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group") && h.prChanged != nil {
+	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group" || event == "push") && h.prChanged != nil {
 		h.prChanged()
 	}
 }
