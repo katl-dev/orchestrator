@@ -28,6 +28,9 @@ type Actor struct {
 type Attribution struct {
 	Actor Actor
 	At    time.Time
+	// Edited is set when GitHub records an edit, even one whose actor or time
+	// it did not give. A zero Actor and At with Edited false is no edit.
+	Edited bool
 }
 
 type Milestone struct {
@@ -55,6 +58,8 @@ type Issue struct {
 type PR struct {
 	Number                  int
 	HeadRef, HeadOID, State string
+	Title, Body             string
+	Author                  Actor
 	Merged                  bool
 	MergedAt, UpdatedAt     time.Time
 	Labels                  []string
@@ -124,29 +129,33 @@ func invalidate[T any](c *Cache, entries map[int]cached[T], numbers []int) {
 }
 
 func (c *Cache) Issue(ctx context.Context, n int) (Issue, error) {
-	return readCached(c, c.issues, n, func() (Issue, error) {
-		data, err := graphQuery[struct{ Issue *graphIssue }](ctx, c.client, issueQuery, map[string]any{"number": n})
-		if err != nil {
-			return Issue{}, err
-		}
-		if data.Issue == nil {
-			return Issue{}, ErrNotFound
-		}
-		return c.client.issueSnapshot(ctx, *data.Issue)
-	})
+	return readCached(c, c.issues, n, func() (Issue, error) { return c.fetchIssue(ctx, n) })
+}
+
+func (c *Cache) fetchIssue(ctx context.Context, n int) (Issue, error) {
+	data, err := graphQuery[struct{ Issue *graphIssue }](ctx, c.client, issueQuery, map[string]any{"number": n})
+	if err != nil {
+		return Issue{}, err
+	}
+	if data.Issue == nil {
+		return Issue{}, ErrNotFound
+	}
+	return c.client.issueSnapshot(ctx, *data.Issue)
 }
 
 func (c *Cache) PR(ctx context.Context, n int) (PR, error) {
-	return readCached(c, c.prs, n, func() (PR, error) {
-		data, err := graphQuery[struct{ PullRequest *graphPR }](ctx, c.client, prQuery, map[string]any{"number": n})
-		if err != nil {
-			return PR{}, err
-		}
-		if data.PullRequest == nil {
-			return PR{}, ErrNotFound
-		}
-		return data.PullRequest.snapshot(), nil
-	})
+	return readCached(c, c.prs, n, func() (PR, error) { return c.fetchPR(ctx, n) })
+}
+
+func (c *Cache) fetchPR(ctx context.Context, n int) (PR, error) {
+	data, err := graphQuery[struct{ PullRequest *graphPR }](ctx, c.client, prQuery, map[string]any{"number": n})
+	if err != nil {
+		return PR{}, err
+	}
+	if data.PullRequest == nil {
+		return PR{}, ErrNotFound
+	}
+	return data.PullRequest.snapshot(), nil
 }
 
 func readCached[T any](c *Cache, entries map[int]cached[T], n int, fetch func() (T, error)) (T, error) {
@@ -347,4 +356,19 @@ func merge[T any](entries map[int]cached[T], snapshots map[int]T, full bool, sta
 		}
 	}
 	return changed
+}
+
+// RefreshIssue reads the issue from GitHub now, whatever the cache holds. A
+// caller that decides from an issue's authorship or edits uses it, because a
+// webhook for an edit can arrive after the decision. The read is the caller's
+// alone: the cache keeps the snapshot it holds, so the next resync still sees
+// the change against it and requeues the issue, which recovers a webhook that
+// was missed.
+func (c *Cache) RefreshIssue(ctx context.Context, n int) (Issue, error) {
+	return c.fetchIssue(ctx, n)
+}
+
+// RefreshPR is RefreshIssue for a pull request.
+func (c *Cache) RefreshPR(ctx context.Context, n int) (PR, error) {
+	return c.fetchPR(ctx, n)
 }

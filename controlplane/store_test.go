@@ -437,3 +437,33 @@ func TestEventsAfter(t *testing.T) {
 		}
 	}
 }
+
+// Rejects a repeat that appends a second event, and a step that blocks an
+// event of another resource.
+func TestRecordEventOnceAppendsOncePerStep(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "seter.db"))
+	key, other := Key{Kind: Decision, ID: "a"}, Key{Kind: Decision, ID: "b"}
+	writeChange(t, store, key, Change{Phase: "asked", Cause: "first"})
+	writeChange(t, store, other, Change{Phase: "asked", Cause: "first"})
+	once := func(k Key, step string) bool {
+		t.Helper()
+		appended, err := store.RecordEventOnce(t.Context(), k, step, "seen "+step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return appended
+	}
+	if !once(key, "x") || once(key, "x") || !once(key, "y") || !once(other, "x") {
+		t.Fatal("RecordEventOnce did not append exactly once for each resource and step")
+	}
+	events, err := store.Events(t.Context(), key)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("events = %+v, %v; want first, x and y", events, err)
+	}
+	if _, err := store.RecordEventOnce(t.Context(), Key{Kind: Decision, ID: "absent"}, "x", "seen"); err == nil {
+		t.Fatal("an event was recorded for a resource that does not exist")
+	}
+	if _, err := store.RecordEventOnce(t.Context(), key, "", "seen"); err == nil {
+		t.Fatal("an event without a step was recorded")
+	}
+}

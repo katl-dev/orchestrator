@@ -598,27 +598,55 @@ func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Ch
 
 // RecordEvent appends an observation in the resource's current phase.
 func (s *Store) RecordEvent(ctx context.Context, key Key, cause string) error {
+	// Callers detect repeats at the destination before recording an observation.
+	_, err := s.recordEvent(ctx, key, "", cause)
+	return err
+}
+
+// RecordEventOnce appends an observation like RecordEvent unless the step is
+// already recorded for the resource, and reports whether it appended. The step
+// is committed with the event, so a repeat after a crash, a lost response or a
+// second reconcile of the same observation records nothing.
+func (s *Store) RecordEventOnce(ctx context.Context, key Key, step, cause string) (bool, error) {
+	if step == "" {
+		return false, fmt.Errorf("event for resource key %v needs a step", key)
+	}
+	return s.recordEvent(ctx, key, step, cause)
+}
+
+func (s *Store) recordEvent(ctx context.Context, key Key, step, cause string) (bool, error) {
 	if !key.valid() || cause == "" {
-		return fmt.Errorf("invalid event for resource key %v", key)
+		return false, fmt.Errorf("invalid event for resource key %v", key)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if step != "" {
+		recorded, err := stepRecorded(ctx, tx, key, step)
+		if err != nil || recorded {
+			return false, err
+		}
+	}
 	current, err := readResource(ctx, tx, key)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if current.Revision == 0 {
-		return fmt.Errorf("resource %v does not exist", key)
+		return false, fmt.Errorf("resource %v does not exist", key)
 	}
-	// Callers detect repeats at the destination before recording an observation.
+	if step != "" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO steps (kind, resource_id, step) VALUES (?, ?, ?)",
+			key.Kind, key.ID, step); err != nil {
+			return false, err
+		}
+	}
 	if err := appendPhaseEvent(ctx, tx, key, current.Phase, current.Phase, cause); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
 
 func appendPhaseEvent(ctx context.Context, tx *sql.Tx, key Key, from, to, cause string) error {

@@ -603,3 +603,62 @@ func TestRateLimitStopsResyncAndReads(t *testing.T) {
 		})
 	}
 }
+
+// The admission rule compares a pull request's author and text with the
+// control plane's record, so the snapshot must carry them.
+func TestPRSnapshotCarriesAuthorAndText(t *testing.T) {
+	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		for _, field := range []string{" title body", "author { __typename"} {
+			if !strings.Contains(req.Query, field) {
+				t.Errorf("PR query does not read %q", field)
+			}
+		}
+		repositoryReply(t, w, "pullRequest", map[string]any{
+			"number": 1, "title": "Add it", "body": "Closes #1",
+			"author": map[string]any{"__typename": "Bot", "databaseId": 99},
+		})
+	})
+	pr, err := NewCache(fake.Client, nil).PR(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Title != "Add it" || pr.Body != "Closes #1" || pr.Author != (Actor{ID: 99, Bot: true}) {
+		t.Errorf("snapshot = %+v", pr)
+	}
+}
+
+// A decision that reads an issue now must not hide the change from resync,
+// which requeues an issue whose snapshot differs from the one it holds. That
+// is how a missed webhook is recovered.
+func TestRefreshLeavesTheChangeForResync(t *testing.T) {
+	body := "ready"
+	node := func() map[string]any {
+		return map[string]any{"number": 1, "state": "OPEN", "body": body, "updatedAt": time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC)}
+	}
+	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		switch {
+		case strings.HasPrefix(req.Query, "query Issue("):
+			repositoryReply(t, w, "issue", node())
+		case strings.HasPrefix(req.Query, "query Issues("):
+			repositoryReply(t, w, "issues", map[string]any{"nodes": []any{node()}, "pageInfo": map[string]any{}})
+		default:
+			repositoryReply(t, w, "pullRequests", map[string]any{"nodes": []any{}, "pageInfo": map[string]any{}})
+		}
+	})
+	var requeues []int
+	cache := NewCache(fake.Client, func(n int) { requeues = append(requeues, n) })
+	if err := cache.resync(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	body = "edited by an outsider"
+	issue, err := cache.RefreshIssue(t.Context(), 1)
+	if err != nil || issue.Body != body {
+		t.Fatalf("RefreshIssue = %q, %v; want the current body", issue.Body, err)
+	}
+	if err := cache.resync(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(requeues) != 2 {
+		t.Fatalf("requeues = %v; resync did not see the change the refresh read", requeues)
+	}
+}

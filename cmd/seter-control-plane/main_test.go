@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -496,4 +497,23 @@ func getResource(t *testing.T, ctx context.Context, client *http.Client, url str
 		t.Fatal(err)
 	}
 	return response.StatusCode, body, response.Header.Get("Content-Type")
+}
+
+func TestTrustedAccounts(t *testing.T) {
+	t.Setenv("SETER_REPOSITORY", "o/r")
+	for value, want := range map[string][]int64{"": nil, " ": nil, "12": {12}, "12, 34": {12, 34}} {
+		t.Setenv("SETER_TRUSTED_ACCOUNTS", value)
+		cfg, err := readConfig(nil)
+		if err != nil || !slices.Equal(cfg.trustedAccounts, want) {
+			t.Errorf("SETER_TRUSTED_ACCOUNTS=%q: accounts %v, error %v; want %v", value, cfg.trustedAccounts, err, want)
+		}
+	}
+	// A login, zero, a negative number or an empty entry would silently trust
+	// nobody or the wrong account.
+	for _, value := range []string{"octocat", "0", "-5", "1,,2", "1,x", "1.5", "99999999999999999999"} {
+		t.Setenv("SETER_TRUSTED_ACCOUNTS", value)
+		if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "SETER_TRUSTED_ACCOUNTS") {
+			t.Errorf("SETER_TRUSTED_ACCOUNTS=%q: error %v, want a configuration error", value, err)
+		}
+	}
 }

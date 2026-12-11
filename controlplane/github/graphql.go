@@ -38,7 +38,8 @@ const issueFields = `
 `
 
 const prFields = `
-	number headRefName headRefOid state merged mergedAt updatedAt
+	number headRefName headRefOid state merged mergedAt updatedAt title body
+	author ` + actorFields + `
 	labels(first: 100) { nodes { name } }
 `
 
@@ -90,6 +91,10 @@ type graphActor struct {
 	DatabaseID int64
 }
 
+// present reports whether GitHub named an account at all, which is so even
+// when it gave the account no database ID.
+func (a graphActor) present() bool { return a.Type != "" }
+
 func (a graphActor) actor() Actor {
 	return Actor{ID: a.DatabaseID, Bot: a.Type == "Bot"}
 }
@@ -124,6 +129,8 @@ type graphIssue struct {
 type graphPR struct {
 	Number                         int
 	HeadRefName, HeadRefOID, State string
+	Title, Body                    string
+	Author                         graphActor
 	Merged                         bool
 	MergedAt, UpdatedAt            time.Time
 	Labels                         connection[graphLabel]
@@ -133,6 +140,7 @@ func (p graphPR) snapshot() PR {
 	result := PR{
 		Number: p.Number, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
 		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
+		Title: p.Title, Body: p.Body, Author: p.Author.actor(),
 	}
 	for _, label := range p.Labels.Nodes {
 		result.Labels = append(result.Labels, label.Name)
@@ -152,7 +160,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	issue := Issue{
 		Number: node.Number, State: node.State, Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
 		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, Author: node.Author.actor(),
-		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt},
+		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
 		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
 		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
 	}
@@ -162,7 +170,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	// A rename can precede the entire mixed window even when all current
 	// labels are found. The alias reads the latest rename in the same request.
 	for _, event := range node.TitleHistory.Nodes {
-		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt}
+		issue.TitleEdit = Attribution{Actor: event.Actor.actor(), At: event.CreatedAt, Edited: true}
 	}
 	for _, label := range node.Labels.Nodes {
 		issue.Labels[label.Name] = Attribution{}

@@ -51,6 +51,10 @@ func (s *Kindling) render(login, text string) (string, bool) {
 	return stripMarkers(text), true
 }
 
+// Deliberate duplication: controlplane/admission commentAdmitted decides the
+// same question for the control plane's briefs, by account ID and with the last
+// writer. Join them when kindling's briefs move to the control plane's.
+//
 // admitted reports whether a comment is text a person with a say wrote, not one
 // of kindling's own.
 func (s *Kindling) admitted(c github.Comment) bool {
