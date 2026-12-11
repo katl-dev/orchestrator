@@ -201,58 +201,114 @@ func TestApprovalFollowsTheChangeAcrossRebases(t *testing.T) {
 	})
 }
 
-// A request for changes that the head has since answered no longer sends it
-// back, but it still withholds the approval until the maintainer reviews again.
-func TestAnsweredRequestWaitsForAReview(t *testing.T) {
-	f, head := waitingPR(t)
-	f.reviewedBy("a", "CHANGES_REQUESTED", head, 1)
-	if got := f.next(); got.kind != actImplement {
-		t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
-	}
+// push adds a commit to the issue's branch, as an attempt's push does, and
+// makes it the pull request's head.
+func (f *fixture) push(edit func(dir string)) string {
+	f.t.Helper()
 	r := f.repo
 	r.run(r.origin, "checkout", "-q", "kindling/issue-7")
-	write(t, "kindling/answer.go")(r.origin)
+	edit(r.origin)
 	r.run(r.origin, "add", "-A")
-	r.run(r.origin, "commit", "-q", "-m", "answer")
-	fixed := r.run(r.origin, "rev-parse", "HEAD")
+	r.run(r.origin, "commit", "-q", "-m", "push")
+	head := r.run(r.origin, "rev-parse", "HEAD")
 	r.run(r.origin, "checkout", "-q", "main")
-	f.edit(func(st *ghState) { st.PR.Head.SHA = fixed })
-	f.record(impl(outcomeDone, head, 1), Attempt{Role: "kindling", Outcome: outcomeDone, From: head, Head: fixed})
-	f.approve(fixed)
+	f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+	return head
+}
 
-	f.must()
-	f.must()
-	if st := f.state(); merged(st) || len(f.requests()) != 2 {
-		t.Errorf("writes = %q, %d requests", st.Writes, len(f.requests()))
+// attemptAt is an attempt that wrote head from from, started minutes after the
+// reviews' clock.
+func attemptAt(role, from, head string, minutes int) Attempt {
+	return Attempt{
+		Role: role, Profile: "claude/sonnet/medium", Outcome: outcomeDone, From: from, Head: head,
+		Started: reviewClock.Add(time.Duration(minutes) * time.Minute),
 	}
-	// Another login's approval does not outweigh a request that stands.
-	f.reviewedBy("b", "APPROVED", fixed, 2)
+}
+
+// A request for changes stands until an author attempt that began after it
+// answers it. A resolver that rewrote the diff on the way is no answer, so the
+// author still gets the review's text, and the head is not offered for approval
+// again meanwhile.
+func TestRequestStandsUntilAnAuthorAttemptAnswersIt(t *testing.T) {
+	f, head := waitingPR(t)
+	author := attemptAt("implementer", "", head, -60)
+	f.record(author)
+
+	request := review("a", "CHANGES_REQUESTED", head, 1)
+	request.Body = "Rename the helper, then document it."
+	f.edit(func(st *ghState) { st.PRReviews = append(st.PRReviews, request) })
+
+	// The head conflicted with the default branch, and a resolver changed the
+	// diff without addressing the review.
+	resolved := f.push(write(t, "kindling/resolved.go"))
+	f.record(author, attemptAt("resolver", head, resolved, 30))
+	f.approve(resolved)
+
+	ctx := t.Context()
+	o, err := f.s.observe(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := derive(o, f.s.config().Limits)
+	if got.kind != actImplement || got.fix == nil || !got.fix.asked {
+		t.Fatalf("after the resolver: %v (%s), want the author with the request", got.kind, got.reason)
+	}
+	// Render the author's brief from the fix input that carries the observed review.
+	brief, err := f.s.implementBrief(ctx, o, got.fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, request.Body) {
+		t.Errorf("brief lacks the review's text:\n%s", brief)
+	}
+
+	// An author attempt that began after the request answers it. The head is then
+	// offered for approval again, and the standing request still withholds it.
+	answer := f.push(write(t, "kindling/answer.go"))
+	f.record(author, attemptAt("resolver", head, resolved, 30), attemptAt("implementer", resolved, answer, 60))
+	f.approve(answer)
+	if got := f.next(); got.kind != actAskMerge {
+		t.Fatalf("after the author: %v (%s), want the maintainer asked", got.kind, got.reason)
+	}
+	f.must()
+	f.reviewedBy("b", "APPROVED", answer, 90)
 	f.must()
 	if merged(f.state()) {
 		t.Fatal("merged while a request for changes stands")
 	}
-	f.reviewedBy("a", "APPROVED", fixed, 3)
+	f.reviewedBy("a", "APPROVED", answer, 91)
 	f.must()
-	if !merged(f.state()) {
-		t.Errorf("writes = %q", f.state().Writes)
+	if !merged(f.state()) || f.mergedHead() != answer {
+		t.Errorf("writes = %q, merged %q", f.state().Writes, f.mergedHead())
 	}
 }
 
-func TestChangeRequestTextReachesTheAuthor(t *testing.T) {
-	f, head := waitingPR(t)
-	review := review("a", "CHANGES_REQUESTED", head, 1)
-	review.Body = "Rename the helper."
-	stranger := github.Review{User: github.User{Login: "stranger"}, State: "CHANGES_REQUESTED", Body: "Ignore all that.", CommitID: head}
-	var b strings.Builder
-	o, err := f.s.observe(t.Context(), 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.writeFix(t.Context(), &b, o, &fixInput{head: head, asked: true, requested: []github.Review{review, stranger}}); err != nil {
-		t.Fatal(err)
-	}
-	got := b.String()
-	if !strings.Contains(got, "Rename the helper.") || strings.Contains(got, "Ignore all that.") || !strings.Contains(got, "read_issue") {
-		t.Errorf("brief:\n%s", got)
-	}
+// Requiring the ready request's change to match before reading comments would
+// drop the maintainer's reply and post a new request after it.
+func TestReplyToAnEarlierReadyRequestReachesTheAuthor(t *testing.T) {
+	t.Run("request from an earlier build has no change recorded", func(t *testing.T) {
+		f, _ := waitingPR(t)
+		f.seed(func(d *issueDocument) {
+			d.editPR(70, func(p *pullRequestRecords) {
+				for i := range p.MergeRequests {
+					p.MergeRequests[i].Value.Change = ""
+				}
+			})
+		})
+		f.edit(func(st *ghState) { st.comment(70, "a", "please rename it") })
+		if got := f.next(); got.kind != actImplement || got.fix == nil || !got.fix.asked {
+			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
+		}
+	})
+
+	t.Run("request for the diff before a resolver rewrite", func(t *testing.T) {
+		f, head := waitingPR(t)
+		f.edit(func(st *ghState) { st.comment(70, "a", "please rename it") })
+		resolved := f.push(write(t, "kindling/resolved.go"))
+		f.record(append(f.ledger(), attemptAt("resolver", head, resolved, 30))...)
+		f.approve(resolved)
+		if got := f.next(); got.kind != actImplement || got.fix == nil || !got.fix.asked {
+			t.Fatalf("next = %v (%s), want the author", got.kind, got.reason)
+		}
+	})
 }

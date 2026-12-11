@@ -85,14 +85,14 @@ type observed struct {
 	risk riskMarks
 	// change identifies the head's change when own is not empty, and
 	// maintainerApproved says that a trusted login's approving review holds for it.
-	// requested holds the trusted logins' standing requests for changes. All
-	// three are read from GitHub on every pass.
+	// requested holds the trusted logins' standing requests for changes. The
+	// verdicts are read from GitHub on every pass.
 	change             string
 	maintainerApproved bool
 	requested          []github.Review
 	// ready is set when the maintainer has been asked to approve the head's
-	// change, and asked when they have since asked for changes, in a review of
-	// this change or a comment on the PR.
+	// change. asked is set for a review submitted after the author started or
+	// a comment replying to an approval request for that author attempt.
 	ready bool
 	asked bool
 	// subIssues are the sub-issues of a parent, open and closed.
@@ -123,7 +123,7 @@ type actionKind int
 const (
 	actNone        actionKind = iota // finished: nothing more to do
 	actWait                          // waiting on CI or the maintainer; resync looks again
-	actAskMerge                      // tell the maintainer a PR is theirs to merge
+	actAskMerge                      // ask the maintainer for an approving review
 	actRecordHold                    // the issue is labelled kindling/action-needed: record the hold
 	actEscalate                      // make the issue action needed
 	actRelease                       // the maintainer removed kindling/action-needed: record the release

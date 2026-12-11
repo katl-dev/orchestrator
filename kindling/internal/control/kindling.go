@@ -1876,9 +1876,10 @@ func (s *Kindling) closeParent(ctx context.Context, o observed) error {
 // observeApproval reads the trusted logins' reviews of a pull request that
 // changes kindling's own paths. Nothing it reads is stored: each pass asks
 // GitHub again, so a review that is dismissed or followed by a request for
-// changes withdraws the approval at once. A request for changes after the
-// author began is a request to change the head, unless the head's change has
-// moved on since it was made, which is then the answer to it.
+// changes withdraws the approval at once. A request for changes submitted after
+// the author attempt began is one the author has not answered, whatever a
+// rebase or a resolver has since done to the diff: only a later author attempt
+// answers it. It still withholds the approval until the maintainer reviews again.
 func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string) error {
 	head := o.pr.Head.SHA
 	var err error
@@ -1893,7 +1894,7 @@ func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string
 	o.requested = v.requests
 	author := o.ledger.authorStarted(head, o.authorRole())
 	for _, r := range v.requests {
-		if r.SubmittedAt.After(author) && s.sameChange(ctx, base, r.CommitID, head, o.change) {
+		if r.SubmittedAt.After(author) {
 			o.asked = true
 		}
 	}
@@ -1928,14 +1929,19 @@ func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change st
 }
 
 // observeReady reads whether the maintainer was asked to approve the head's
-// change, and whether they have commented on the PR since.
+// change, and whether they have commented on the PR since. Only a request for
+// this change counts as asking, so a changed diff is asked about again. A
+// comment answers any request for the same author attempt and plan, whatever
+// change it named, so a reply to an earlier request still reaches the author.
 func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], prComments []github.Comment) {
 	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
 	for _, r := range requests {
-		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) || r.Value.Change != o.change {
+		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) {
 			continue
 		}
-		o.ready = true
+		if r.Value.Change == o.change {
+			o.ready = true
+		}
 		if slices.ContainsFunc(prComments, func(later github.Comment) bool {
 			return s.admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
 		}) {

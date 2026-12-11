@@ -24,12 +24,13 @@ func lanePR(n int, edit ...func(*observed)) observed {
 	return o
 }
 
-func upToDate(o *observed)    { o.behind = false }
-func ciRunning(o *observed)   { o.ci = ciPending }
-func ciFailing(o *observed)   { o.ci = ciFailure }
-func conflicting(o *observed) { o.conflict = true }
-func maintainers(o *observed) { o.own = []string{"kindling/main.go"} }
-func holdIssue(o *observed)   { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
+func upToDate(o *observed)           { o.behind = false }
+func ciRunning(o *observed)          { o.ci = ciPending }
+func ciFailing(o *observed)          { o.ci = ciFailure }
+func conflicting(o *observed)        { o.conflict = true }
+func maintainers(o *observed)        { o.own = []string{"kindling/main.go"} }
+func maintainerApproves(o *observed) { o.maintainerApproved = true }
+func holdIssue(o *observed)          { o.issue.Labels = []github.Label{{Name: labelActionNeeded}} }
 func rejectedReview(o *observed) {
 	o.review = &Review{Head: o.pr.Head.SHA, Verdict: outcomeChanges}
 }
@@ -370,5 +371,33 @@ func TestRecheckThatHoldsUpdatesModelFamilyDisclosure(t *testing.T) {
 	if !strings.Contains(body, "the change still holds") ||
 		!strings.Contains(body, "**Same model family.** This judgment comes from the model family of `one/a/low`") {
 		t.Errorf("carried review does not show the rechecker's judgment and disclosure:\n%s", body)
+	}
+}
+
+// A change to kindling that a trusted login approved is one kindling merges, so
+// it takes its place in the lane and counts against the cap. Treating every
+// such pull request as the maintainer's would let it rebase beside the lane's
+// head and let a new implementation start at the cap.
+func TestAnApprovedChangeToKindlingJoinsTheLaneAndTheCap(t *testing.T) {
+	approved := lanePR(3, maintainers, maintainerApproves)
+	if act := decideInLane(&Kindling{}, testLimits, 5, approved, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
+		t.Errorf("the other PR: %v (%s), want a wait behind PR #73", act.kind, act.reason)
+	}
+	// While approval is pending it stays outside, as before.
+	pending := lanePR(3, maintainers)
+	if act := decideInLane(&Kindling{}, testLimits, 5, pending, lanePR(5)); act.kind != actRebase {
+		t.Errorf("behind a change awaiting approval: %v (%s), want rebase", act.kind, act.reason)
+	}
+
+	limits := testLimits
+	limits.OpenPRs = 2
+	s := &Kindling{}
+	for _, o := range []observed{lanePR(11), lanePR(12, maintainers, maintainerApproves)} {
+		s.noteLane(&o)
+	}
+	fresh := observed{issue: openIssue(), plan: inForce}
+	s.noteLane(&fresh)
+	if act := derive(fresh, limits); act.kind != actWait || !strings.Contains(act.reason, "2 open") {
+		t.Errorf("at the cap with an approved self-change: %v (%s), want a wait", act.kind, act.reason)
 	}
 }
