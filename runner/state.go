@@ -105,7 +105,7 @@ func (r *Runner) loadAttempts() error {
 		}
 		r.attempts[id] = a
 		if a.phase == waiting {
-			r.waiting = append(r.waiting, a)
+			r.enqueue(a)
 		}
 	}
 	return rows.Err()
