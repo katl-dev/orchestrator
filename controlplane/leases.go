@@ -29,7 +29,8 @@ type LeaseConfig struct {
 	RecordReading func(context.Context, string, time.Time, agent.PlanUsage) error
 }
 
-// Job describes the demand for one WorkItem's next attempt.
+// Job describes the demand for one WorkItem's next attempt. P0 and Order are
+// the Top and Place that WorkOrder gives its item.
 type Job struct {
 	Grant
 	Brief  string
