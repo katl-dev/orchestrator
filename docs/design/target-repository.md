@@ -31,7 +31,7 @@ The path is fixed, not a setting. There is one target repository, so a setting w
 
 **Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is rebuilt from GitHub like the Lane configuration ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse or a reference to an undefined gate is an error. A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
 
 **Schema.** Every key, with katl's likely values as the example:
 
@@ -57,13 +57,10 @@ timeout = "30m"                              # per run, for each command above
 [check]
 flakes = "dev/flakes.txt"           # failure names known to flake, one per line, read from the default branch
 
-[gates.unit]
-command = ["scripts/orchestrator/gate", "unit"]
-timeout = "40m"
-
-[gates.vmtest]
-command = ["scripts/orchestrator/gate", "vmtest"]
-paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent means always
+# A runner gate: a command the runner runs on the head.
+[gates.vm-targeted]
+command = ["scripts/orchestrator/gate", "vm-targeted"]
+paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]  # runs when the change touches these; absent means always
 requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
 host = true                         # runs as a host unit, not in the Check sandbox; absent means false
 timeout = "90m"
@@ -74,6 +71,17 @@ paths = ["nodes/**", "image/**", "kernels/**"]
 requires = ["kvm", "mkosi"]
 host = true
 timeout = "90m"
+
+# A CI gate: a check the target's CI reports on the head, which the control
+# plane waits for and never runs.
+[gates.ci]
+checks = [                          # the first entry whose base matches the pull request's base names the check
+  { base = "release/*", name = "CI (release)" },
+  { base = "*", name = "CI" },
+]
+app = "github-actions"              # the App whose check runs count; this is the default
+label = { name = "vmtest", paths = ["nodes/**", "image/**", "internal/vmtest/**"] }  # optional
+timeout = "6h"                      # from the head's push to a concluded check
 
 [journeys]
 build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
@@ -139,7 +147,8 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
 | `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
-| Gate | On a head whose checks passed, once, when its `paths` match the change | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | A Lane may not require it |
+| Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)) | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | A Lane may not require it |
+| CI gate | Not run: the control plane waits for the named check on every head whose change its `paths` match | The target's CI, on the head | None in the orchestrator | None | Check report built from the check ([Gates](#gates)) | A Lane may not require it |
 | `journeys.build` | A journey step | Head commit | Check, with `environment.paths`; a host unit when `build_host` is true | The work item's identifier | Artifacts | No journeys |
 | `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, artifacts, setup | VMs and tools | No journeys |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
@@ -189,7 +198,52 @@ The target repository renders this text itself, so two producers of one form exi
 
 ### Gates
 
-A gate is a named check that is slower or narrower than `check`: VM tests, image builds, an integration suite. A Lane's required gates name gates of this file ([control-plane.md](control-plane.md#lanes)). The runner runs each required gate whose `paths` match the change once, on the head, after its checks pass and before review, and reports the check report to the control plane, which posts it as evidence. `requires` names the runner labels a gate needs, so the scheduler leases it only to a runner that has them; the devices of `environment.paths` are exposed to the check profile only for a gate or journey build that requires them. A gate gets `{"changed": ["path", "..."]}` as input so it can narrow itself further.
+A gate is a named check that is slower or narrower than `check`: VM tests, image builds, an integration suite. A Lane's required gates name gates of this file ([control-plane.md](control-plane.md#lanes)). A gate takes one of two forms. A **runner gate** has a `command`, which the runner runs. A **CI gate** has `checks`, which name a check that the target's own CI reports on the head. The control plane waits for that check and never runs anything. Either form is required on a head when its `paths` match the head's diff against its merge base, and absent `paths` means every head. A failure of either form is a failed required check on the head, which sends the WorkItem to a fix round ([control-plane.md](control-plane.md#phase)).
+
+**Requirement.** Each gate result is evidence that the head passed something the target runs. No machine runs a suite a second time when its first run already provides that evidence. katl runs its full VM regression plan in its merge queue and runs the affected VM suites on a pull request that carries the `vmtest` label. Its authors run locally only the targeted VM tests of a change that touches boot, installation, updates or disk layout, where the local loop is faster than CI. Running on a runner what CI already runs spends hours of `build` and `vm` slot time and adds no new evidence.
+
+**Runner gates.** The runner runs each required runner gate on the head after the head's checks pass and before review. It reports the check report to the control plane, which posts it as the gate's check run and as evidence. `requires` names the runner labels a gate needs, so the scheduler leases the gate only to a runner that has them. The devices of `environment.paths` are exposed to the Check profile only for a gate or journey build that requires them. A gate gets `{"changed": ["path", "..."]}` as input so it can narrow itself further, as katl's targeted VM gate would run only the VM tests the change adds or modifies, on both kernel flavours.
+
+**A runner gate pass carries forward.** A later head of the same pull request does not rerun a runner gate that passed on an earlier head when all of these hold:
+
+- the tree diff from the passed head to the later head touches none of the gate's `paths`
+- the gate's definition at the configuration commit in force is the one the pass was recorded under
+- the later head's environment identity, recorded with its checks ([runner.md](runner.md#hermetic-environment)), equals that of the passed head
+
+The control plane records the carried pass on the later head with the head that ran it. A gate without `paths` therefore runs on every head. So does a gate whose last run failed, because a fix must show that the gate now passes. The diff is between trees, not an interdiff, so a rebase that brings in another change that touches the gate's paths reruns the gate. A fix round that answers a review finding outside the paths keeps the 90-minute VM gate's pass. The risk this accepts is the one `paths` already accepts on the first head: a change outside the paths that breaks what the gate tests. A target's merge queue that runs its full suite catches that before the change lands, as katl's does.
+
+**CI gates.** `checks` is an ordered list, and the first entry whose `base` glob matches the pull request's base branch names the check. katl's CI names its result `CI` on a pull request into the default branch and `CI (release)` on one into a release branch. A base that no entry matches does not require the gate. The check is the latest check run with that name on the head, written by the App `app` names (`github-actions` by default), as a ruleset's required check names its expected source. Check runs of any other account do not count. The WorkItem controller records that it waits for the check and requeues ([control-plane.md](control-plane.md#controllers)). It wakes on the check's webhook events and on resync, and it reads the check's conclusion:
+
+| Conclusion of the latest matching check run | Gate result |
+| --- | --- |
+| `success`, `neutral`, `skipped` | Pass, as GitHub counts a required check |
+| `failure`, `timed_out` | Fail |
+| `cancelled`, `stale`, or not yet concluded | Wait. katl cancels a head's run when a label restarts it, and the rerun is a later check run with the same name |
+| `action_required`, or no concluded run when `timeout` has passed since the head was pushed | Error: the gate could not say, as for a command ([How a command runs](#how-a-command-runs)) |
+
+The check run is the gate's evidence. The control plane writes no check run of its own for a CI gate, and the head's evidence links the target's check run. A CI gate does not hold review. The Review controller reviews the head while CI runs, because the target's CI takes hours where a review takes minutes. A head is ready to merge only when both have passed. A failure after an approval costs one more review of the fixed head.
+
+**The report of a CI gate.** For a failed gate, the control plane builds a check report from GitHub's records so that a fix round reads the same form as a runner gate's report. `status` comes from the conclusion. `summary` is the gate's name, the check's name, the conclusion and the check run's title. Each check run in the same check suite whose conclusion is `failure` or `timed_out` is one failure. With GitHub Actions, these are the failed jobs of the workflow run. Its `name` is the check run's name, which stays the same across reruns of the same job, as the no-progress rule needs. Its `message` is the first annotation of level `failure`, with that annotation's `path` and `line`, or else the last 10 lines of the job's log. The control plane reads each failed job's log with the App's Actions read permission, and the fix round's lease carries the log into the work item's `reports/` as the full log that the rendered report names. The report, the annotations and the log are admitted under the rule for a head's CI log ([delivery.md](delivery.md#what-a-model-may-read)). A failure the CI's log does not explain goes to the Journey judge, as any failed required check does ([roles.md](roles.md)).
+
+**The label.** `label` is optional. Its `name` is a label that the App applies to the pull request when the head's diff against its merge base matches the label's `paths`, so that the target's CI selects more of its suites, as katl's `vmtest` selects its affected VM suites. The App decides from the head that it is about to publish, and applies the label in the step that publishes that head:
+
+- **A new pull request.** The App applies the label right after it opens the pull request, before any other write in the step. GitHub opens a pull request without labels, so the target's CI can start in the seconds between the two writes. katl's CI reads the labels when its plan job starts, which is usually after they are applied. When it starts first, katl's `vmtest` workflow cancels the run and starts it again. That loses the minutes the run had spent, which is the cost the agent team met when it labelled pull requests after opening them.
+- **A later head.** The App applies the label before it moves the pull request's branch to the head. CI on the head then reads the label when it starts, and no run is cancelled.
+
+The App never removes the label. katl keeps running the VM suites on later pushes while the label is present, and a label that the maintainer set is theirs to remove. A label that someone else removes is applied again with the next head whose diff matches. The label is a label the App applies by rule ([Workflows and the App's text](#workflows-and-the-apps-text)): a workflow may act on it because it carries no text a model wrote.
+
+**What a CI gate runs comes from the head.** The target's CI runs the workflows of the commit it tests, so a pull request can change what its CI gate runs, as it can change a runner gate's program. Which check is the gate, which App writes it and when it is required come from the default branch, as for a runner gate. A change to a workflow is in the diff that review reads. A target that runs its full suite in its merge queue retests the change with the workflow as it merges.
+
+**katl's configuration**, as in the schema above, is one CI gate, `ci`, and one runner gate, `vm-targeted`. The broad VM suites run in CI: the affected suites through the `vmtest` label when the change touches the VM paths, and the full plan in the merge queue. The runner runs only the targeted VM tests of a change that touches boot, installation, updates or disk layout, on both kernel flavours, where the local loop is faster than CI.
+
+| Considered | Outcome |
+| --- | --- |
+| Every gate a runner command, as before | Rejected. A runner would repeat katl's CI VM suites, which take hours, and add no evidence that CI's run lacks. |
+| No gate form. Wait for the checks that the default branch's ruleset requires | Rejected. A ruleset names no label and no paths, so the VM suites would never be selected on a pull request. A ruleset can also require checks that only a merge group reports. |
+| A runner gate whose command polls GitHub for the check | Rejected. It would hold a lease and a slot for hours, and it would need a GitHub credential in the Check profile. |
+| Apply the label whenever the paths first match, on a head already pushed | Rejected. katl cancels and restarts the head's running CI. Applying the label before the branch moves costs nothing. |
+| Rerun a runner gate on every head | Rejected. A fix round outside the gate's paths would spend the gate's full timeout again to show what the earlier pass showed. |
+| A CI gate that the control plane waits for, an optional label applied as a head is published, and runner gates whose pass carries forward | Chosen. |
 
 ### Journeys
 
@@ -215,7 +269,7 @@ The release tooling stays the target's, and the release design adds its operatio
 
 ## Trust
 
-- **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. In the Fetch and Check profiles they reach no more than the attempt that wrote the change already did. A gate or build marked `host` runs the change's code as a host unit with the runner user's access; that is what running the target's image builds and VM tests costs, and the sandbox is not a defence against the code an agent writes ([runner.md](runner.md#host-units)). The mapping from operation to program, the timeouts, the gate selection and which operations run on the host come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or move an operation onto the host.
+- **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a runner gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. In the Fetch and Check profiles they reach no more than the attempt that wrote the change already did. A runner gate or build marked `host` runs the change's code as a host unit with the runner user's access; that is what running the target's image builds and VM tests costs, and the sandbox is not a defence against the code an agent writes ([runner.md](runner.md#host-units)). The mapping from operation to program, the timeouts, the gate selection, the check and App a CI gate reads, and which operations run on the host come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or move an operation onto the host. A CI gate's check runs the head's workflows on the target's CI, outside every profile and with what that CI grants a pull request, and review reads a change to them ([Gates](#gates)).
 - **What runs from the trusted checkout.** `journeys.up` and `journeys.clean` run from the trusted checkout and its environment, never from a work item's commit, so the world a journey judges is set up by merged tooling and not by the change under test. They run as host units because the VM tooling drives host services, such as the system libvirt, that no sandbox reaches.
 - **Not chosen: the maintainer approves the host scripts.** Extending the rule for the orchestrator's own paths ([issues.md](issues.md#the-maintainer-approves-them)) to the file and the scripts that run on the host was considered and rejected. Those operations also run in the development shell of the commit they run from, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a gate marked `host` runs the change's own code before any merge, which no merge rule reaches.
 - **No credential is handed to a command.** No profile holds a GitHub credential, the runner's state or a harness sign-in, a host unit is given none of them in its environment, home or runtime directory, and a command's report is data that code validates, never an instruction.
@@ -231,7 +285,7 @@ The App posts text a model wrote: commit messages, pull request titles and bodie
 - a workflow on `issue_comment`, `pull_request_review`, `pull_request_review_comment` or `pull_request_target` that runs with write permissions or secrets and takes any decision from the event's text;
 - a directive in a commit message or pull request body that changes which checks run, beyond what the commit message constructor already refuses.
 
-What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
+What stays allowed: workflows that act on events and not on text (a push runs CI; a label from the Lane's configured set or a CI gate's label, which the App applies by rule, triggers a step), and commands that only the maintainer's account may issue, provided the App is not on that list.
 
 **Who keeps it.** The maintainer, when connecting a repository and when adding automation to it. The orchestrator does not verify it: installed Apps are invisible to a workflow scan, and judging what a workflow does with text is the kind of edge case it does not encode. The target can check the injection form in its own CI with a workflow linter such as zizmor, whose template-injection audit flags those expansions.
 

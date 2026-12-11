@@ -120,10 +120,12 @@ Team A and Team B become lanes: scheduling partitions defined in config, with no
 | --- | --- | --- |
 | Selects | Issues labelled `lane/a`, release blockers | Issues labelled `lane/b` |
 | Concurrent WorkItems | 2 | 3 |
-| Required gates | Fast checks, unit, VM journeys | Fast checks, unit; VM journeys when paths touch nodes |
+| Required gates | `ci`; `vm-targeted`; VM journeys | `ci`; `vm-targeted`; VM journeys when paths touch nodes |
 | Runner labels | `kvm`, `mkosi` | `kvm` for VM journeys |
 | Release controller may claim | Yes | No |
 | Default implementer role | Planned implementer | Planned implementer; mechanical implementer for mechanical steps |
+
+A required gate names a gate of the target configuration in either of its forms ([target-repository.md](target-repository.md#gates)). A **runner gate** is a command that the runner runs on the head, and a pass carries forward to a later head whose diff misses its `paths`. A **CI gate** names a check that the target's CI reports on the head. The WorkItem controller waits for that check and requeues, and the check's conclusion is the gate's result. The App applies the gate's optional label when it publishes a head whose diff matches the label's paths. In katl's configuration, `ci` is the check `CI`, and its `vmtest` label selects the affected VM suites when a change touches the VM paths. `vm-targeted` runs on a runner only the VM tests of a change to boot, installation, updates or disk layout, on both kernel flavours. The fast checks and unit tests are the runner's `check` and run on every head. A lane requires no gate for them. Either form is required only on a head whose diff its `paths` match, so a lane lists the gate and the gate decides when it applies.
 
 Lanes never interrupt work: a running task always finishes, and the next task a lane starts is a P0 if one is ready, otherwise the next ready task from the plan. The caps above are starting values to tune against dollars per PR. The Budget controller can lower them all at once when the weekly limit runs ahead of the week.
 
@@ -420,7 +422,7 @@ The last column names where the lookup reads when an intent has no checkpoint; a
 | Pushing or deleting an attempt ref | Runner | Set | Pushing the commit the ref holds changes nothing, and deleting an absent ref is taken as done |
 | Review, with its verdict and findings | Review controller | Keyed create, pending, then a set write that submits it; key: the pull request and the reviewer attempt, with the head and plan in the record | The App's reviews of the pull request, pending ones included. The review, its body and its inline comments are one call, so no partial review exists to find; submitting reads the review's state first |
 | Review check on a head | Review controller | Check run; key: the head and the check's name, in `external_id` | The head's check runs of the App with that name; each one carrying the key is updated |
-| Gate result on a head | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; each one carrying the key is updated |
+| Runner gate result on a head, a carried pass included | WorkItem controller | Check run; key: the head and the gate, in `external_id` | The head's check runs of the App with the gate's name; each one carrying the key is updated |
 | Evidence of a head | WorkItem controller | Keyed record; key: the pull request and the head | The pull request's comments |
 | Plan | WorkItem controller | Keyed create; key: the issue and the Planner attempt | The issue's comments |
 | Architecture reviewer's instance, Debugger's cause | Review and WorkItem controllers | Keyed create; key: the pull request, the attempt and the item's position | The pull request's comments |
@@ -429,7 +431,7 @@ The last column names where the lookup reads when an intent has no checkpoint; a
 | Filed issue: a follow-up, a planned issue, an architecture `issue`, a triage `task`, `design` or `split`, a spike's follow-up, an unknown filed as a spike, a designer's new issue | The controller that carries out the result, through intake | Keyed create; key: the source it is filed for and the key the drafting role gave the draft, which does not change when the role runs again | The App's issues, open and closed, since the earliest grant on the source that could have filed it, so one filed by an earlier attempt, or filed and quickly closed, is not filed again ([issues.md](issues.md#filing-an-issue)). After a window of lookups that found nothing, the draft is filed again only once the maintainer releases the source ([When the window closes](#repeated-github-writes)) |
 | A draft posted on the issue intake resolved it to | The same | Keyed create; the key the filed issue would have had | That issue's comments |
 | Blocked-by link | WorkItem controller | Set | The issue's blockers are read first ([issues.md](issues.md#repeats-and-crashes)) |
-| Labels, including `kindling/action-needed`, `kindling/maintainer-merge`, the labels of a filed issue and the queue's state labels; milestone; assignee; removing a retired label | The controller that owns the label | Set | Read first; an absent label removed or a present one added is taken as done |
+| Labels, including `kindling/action-needed`, `kindling/maintainer-merge`, the labels of a filed issue, a CI gate's label and the queue's state labels; milestone; assignee; removing a retired label | The controller that owns the label | Set | Read first; an absent label removed or a present one added is taken as done |
 | Action-needed statement | WorkItem controller | Keyed create; key: the history entry that raised it | The issue's comments, before the label and the `escalated` entry ([issues.md](issues.md#action-needed)) |
 | Action-needed pointer on the open pull request | WorkItem controller | Keyed create; key: the pull request and the history entry that raised the hold | The pull request's comments, after the statement and before the labels ([issues.md](issues.md#on-the-pull-request)) |
 | Decision or Approval | The controller that asks | Keyed create; key: the issue or pull request, the rule that asks and its cause (a history entry or a head) | Their comments. The Decision's key in the store is this key |
