@@ -360,8 +360,10 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 	}
 }
 
-// While the maintainer merges kindling's changes, kindling's own path cannot be
-// configured away; when they do not, no path is kindling's.
+// While the maintainer merges kindling's changes, kindling's own paths and the
+// role templates' cannot be configured away; when they do not, no path is
+// kindling's.
+
 func TestSelfPaths(t *testing.T) {
 	example, err := os.ReadFile("../../kindling.example.toml")
 	if err != nil {
@@ -373,7 +375,7 @@ func TestSelfPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, "kindling.toml")
-		const configured = "maintainer_merges = true\npaths = [\"kindling/\"]\n"
+		const configured = "maintainer_merges = true\npaths = [\"kindling/\", \"roles/\"]\n"
 		if !strings.Contains(string(example), configured) {
 			t.Fatalf("example lacks %q", configured)
 		}
@@ -388,7 +390,7 @@ func TestSelfPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !c.Self.MaintainerMerges || !slices.Contains(c.Self.Paths, "kindling/") {
+		if !c.Self.MaintainerMerges || !slices.Contains(c.Self.Paths, "kindling/") || !slices.Contains(c.Self.Paths, "roles/") {
 			t.Errorf("%q: self = %+v", self, c.Self)
 		}
 	}
@@ -454,5 +456,30 @@ func TestScratchConfiguration(t *testing.T) {
 				t.Errorf("token path = %q, want it resolved relative to the configuration", got)
 			}
 		})
+	}
+}
+
+// A templated role sends the schema its template derives and instructions that
+// begin with the template's text, then kindling's supplement. Wrong
+// implementations: supplement first, the sandbox rendering that names /out,
+// and a role left on a schema of its own.
+func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
+	c, err := Load("../../kindling.example.toml", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{RoleImplementer} {
+		tmpl := c.Templates[role]
+		if tmpl == nil || len(tmpl.Schema()) == 0 {
+			t.Fatalf("%s has no template: %+v", role, c.Templates)
+		}
+		prefix := tmpl.CommonBody + "\n\n" + tmpl.Body + "\n\n"
+		got := c.Instructions[role]
+		if !strings.HasPrefix(got, prefix) || len(got) == len(prefix) {
+			t.Errorf("%s instructions do not begin with the template and continue with a supplement", role)
+		}
+		if strings.Contains(got, "/out") {
+			t.Errorf("%s instructions name a folder kindling does not mount", role)
+		}
 	}
 }

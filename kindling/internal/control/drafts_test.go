@@ -25,6 +25,7 @@ type designerHarness struct {
 	dir     string
 	results []string
 	calls   int
+	schemas []json.RawMessage // the result schema of each run
 }
 
 func (*designerHarness) Name() string                     { return "two" }
@@ -32,6 +33,8 @@ func (*designerHarness) Capabilities() agent.Capabilities { return agent.Capabil
 
 func (h *designerHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	h.calls++
+	h.schemas = append(h.schemas, spec.ResultSchema)
+
 	if err := os.WriteFile(h.brief(h.calls), []byte(spec.Brief), 0o644); err != nil {
 		return agent.Launch{}, err
 	}

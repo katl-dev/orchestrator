@@ -153,7 +153,7 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
-	const blocked = `printf '%s\n' '{"status":"stopped","need":{"kind":"prerequisite","summary":"Waiting for maintainer input","what":"Waiting for maintainer input","why":"This attempt cannot provide it."}}'`
+	blocked := `printf '%s\n' '` + mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{Kind: needPrerequisite, Summary: "Waiting for maintainer input", What: "Waiting for maintainer input", Why: "This attempt cannot provide it."}}) + `'`
 	var firstP0Launches atomic.Int32
 	h := priorityHarness{prepare: func(n int, spec agent.Spec) (string, error) {
 		switch n {
@@ -165,7 +165,8 @@ func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
 				return `test "$(cat retained.txt)" = 'unique interrupted edit'
 printf 'session completed\nusage 7\n'
 cat retained.txt > result.txt
-printf '%s\n' '{"status":"done","commit_subject":"Preserve the edit","drafts":[]}'`, nil
+printf '%s\n' '` + mustTemplated(implementerResult{Status: outcomeDone, Summary: "Kept the edit.", CommitSubject: "Preserve the edit"}) + `'`, nil
+
 			}
 			return fmt.Sprintf(`printf 'unique interrupted edit\n' > retained.txt
 printf 'session killed\nusage 5\n'

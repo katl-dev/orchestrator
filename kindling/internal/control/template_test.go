@@ -1,0 +1,464 @@
+package control
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/roles"
+)
+
+var implementerTmpl = func() *roles.Template {
+	tmpl, err := roles.Load("implementer")
+	if err != nil {
+		panic(err)
+	}
+	return tmpl
+}()
+
+func implementerTemplate(testing.TB) *roles.Template { return implementerTmpl }
+
+// templated renders an implementer result in the shape of the implementer's
+// template, from the result type the rest of kindling reads, so that fixtures
+// state what they mean and not the template's nulls.
+func templated(t testing.TB, r implementerResult) string {
+	t.Helper()
+	s, err := renderTemplated(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// mustTemplated is templated for package-level fixtures.
+func mustTemplated(r implementerResult) string {
+	s, err := renderTemplated(r)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func renderTemplated(r implementerResult) (string, error) {
+	out := map[string]any{
+		"status": r.Status, "summary": nil, "commit": nil, "risks": nil,
+		"follow_ups": nil, "need": nil, "met": nil,
+	}
+	switch r.Status {
+	case outcomeDone:
+		out["summary"] = r.Summary
+		out["commit"] = map[string]any{"subject": r.CommitSubject, "body": r.CommitBody}
+		out["risks"] = []string{}
+		out["follow_ups"] = renderFollowUps(r.Drafts)
+	case outcomeStopped:
+		out["need"] = templateNeedOf(r.Need)
+	case outcomeMet:
+		out["met"] = map[string]any{"account": r.Met.Account, "references": nonNil(r.Met.Refs)}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	if err := implementerTmpl.Validate(b, roles.Context{}); err != nil {
+		return "", fmt.Errorf("fixture is not in the template's shape: %w\n%s", err, b)
+	}
+	return string(b), nil
+}
+
+func templateNeedOf(n Need) map[string]any {
+	out := map[string]any{
+		"kind": n.Kind, "missing": n.Summary, "blocks": nil, "why": nil, "issue": nil, "commands": nil,
+		"tried": nil, "state": nil, "concluded": nil, "suggest": nil, "category": nil, "steps": nil,
+	}
+	if n.Issue != 0 {
+		out["issue"] = n.Issue
+	}
+	switch n.Kind {
+	case needEnvironment:
+		out["commands"] = n.Tools
+	case needHandover:
+		out["tried"], out["state"], out["concluded"], out["suggest"] = n.What, n.State, n.Why, n.Suggest
+	case needMaintainer:
+		out["blocks"], out["why"], out["category"], out["steps"] = n.What, n.Why, n.Category, n.Do
+	default:
+		out["blocks"], out["why"] = n.What, n.Why
+	}
+	return out
+}
+
+func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
+	tmpl := implementerTemplate(t)
+	raw := `{
+	  "status": "done", "summary": "Does the thing.",
+	  "commit": {"subject": "Do the thing", "body": "Because it matters."},
+	  "risks": ["The cache may go stale."],
+	  "follow_ups": [
+	    {"key": "group", "title": "Group the work", "body": "Group.\n\n**Done when:** grouped.", "kind": "epic", "areas": ["area/x"],
+	     "parent": null, "parent_draft": null, "accepts": null, "after": [], "blocked_by": [], "blocks": []},
+	    {"key": "first", "title": "First part", "body": "First.", "kind": "task", "areas": [],
+	     "parent": null, "parent_draft": "group", "accepts": "no", "after": [], "blocked_by": [9], "blocks": []},
+	    {"key": "accept", "title": "Accept it", "body": "Accept.", "kind": "task", "areas": [],
+	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4]}
+	  ],
+	  "need": null, "met": null}`
+	got, problems := decodeImplementer(tmpl, json.RawMessage(raw))
+	if len(problems) != 0 {
+		t.Fatalf("problems %q", problems)
+	}
+	if got.CommitSubject != "Do the thing" || got.CommitBody != "Because it matters." ||
+		!strings.HasPrefix(got.Summary, "Does the thing.") || !strings.Contains(got.Summary, "Risks:\n- The cache may go stale.") {
+		t.Errorf("commit and summary = %q, %q, %q", got.CommitSubject, got.CommitBody, got.Summary)
+	}
+	if len(got.Drafts) != 3 {
+		t.Fatalf("%d drafts, want 3", len(got.Drafts))
+	}
+	// A one-based position and not a zero-based one, and the key's position
+	// rather than its own.
+	if d := got.Drafts[1]; d.ParentDraft != 1 || d.Accepts || !slices.Equal(d.BlockedBy, []int{9}) {
+		t.Errorf("first = %+v", d)
+	}
+	if d := got.Drafts[2]; d.ParentDraft != 1 || !d.Accepts || !slices.Equal(d.After, []int{2}) || !slices.Equal(d.Blocks, []int{4}) {
+		t.Errorf("accept = %+v", d)
+	}
+	if d := got.Drafts[0]; d.ParentDraft != 0 || d.Parent != 0 || d.Accepts || len(d.After) != 0 {
+		t.Errorf("group = %+v", d)
+	}
+}
+
+func TestDecodeImplementerNeeds(t *testing.T) {
+	tmpl := implementerTemplate(t)
+	for name, want := range map[string]Need{
+		"environment": {Kind: needEnvironment, Summary: "jq is missing", Tools: []string{"jq"}},
+		"handover":    {Kind: needHandover, Summary: "stuck", What: "tried a", Why: "concluded b", State: "works", Suggest: "split"},
+		"design":      {Kind: needDesign, Summary: "decide", What: "blocks", Why: "why", Issue: 12},
+		"maintainer":  {Kind: needMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: outcomeStopped, Need: want})))
+			if len(problems) != 0 {
+				t.Fatalf("problems %q", problems)
+			}
+			if want.Kind == needEnvironment {
+				// The template gives an environment need no explanation to carry over.
+				want.What, want.Why = "jq is missing", "The development shell lacks jq."
+			}
+			if got.Status != outcomeStopped || marshal(t, got.Need) != marshal(t, want) {
+				t.Errorf("need %s, want %s", marshal(t, got.Need), marshal(t, want))
+			}
+			if want.Kind == needEnvironment {
+				if p := validateNeed(config.RoleImplementer, got.Need); len(p) != 0 {
+					t.Errorf("translated environment need refused: %q", p)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeImplementerRefusesWhatTheTemplateRefuses(t *testing.T) {
+	tmpl := implementerTemplate(t)
+	_, problems := decodeImplementer(tmpl, json.RawMessage(`{"status":"done"}`))
+	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), "summary: required property is missing") {
+		t.Errorf("problems %q, want the path and reason of the first missing property", problems)
+	}
+}
+
+// Wrong implementations: a key that is zero-based, one that is dropped, and
+// one that names a later or unknown follow-up, which would be filed under the
+// wrong parent or none.
+func TestTranslateFollowUpsRefusesKeysThatNameNoEarlierFollowUp(t *testing.T) {
+	task := func(key string) followUp {
+		return followUp{Key: key, Title: key, Body: key, Kind: draftTask, Areas: []string{}}
+	}
+	withAfter := func(f followUp, keys ...string) followUp { f.After = keys; return f }
+	withParent := func(f followUp, key string) followUp { f.ParentDraft = &key; return f }
+	for _, tt := range []struct {
+		name string
+		in   []followUp
+		want string
+	}{
+		{"a later key in after", []followUp{task("a"), withAfter(task("b"), "c"), task("c")}, `follow_ups[1].after[0]: "c" names no earlier follow-up`},
+		{"its own key in after", []followUp{withAfter(task("a"), "a")}, `follow_ups[0].after[0]: "a" names no earlier follow-up`},
+		{"an unknown parent_draft", []followUp{task("a"), withParent(task("b"), "x")}, `follow_ups[1].parent_draft: "x" names no earlier follow-up`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			drafts, problems := translateFollowUps("follow_ups", tt.in)
+			if drafts != nil || len(problems) != 1 || problems[0] != tt.want {
+				t.Errorf("drafts %v, problems %q, want %q", drafts, problems, tt.want)
+			}
+		})
+	}
+}
+
+// Wrong implementations: the p0 rule reading a field the template lacks, and
+// one that marks every follow-up.
+func TestFollowUpsNamingKindlingAreMarked(t *testing.T) {
+	in := []followUp{
+		{Key: "a", Title: "Change kindling/internal/control", Body: "b", Kind: draftTask},
+		{Key: "b", Title: "t", Body: "Touches kindling/README.md", Kind: draftTask},
+		{Key: "c", Title: "Change the roles", Body: "Touches roles/ only", Kind: draftTask},
+	}
+	drafts, problems := translateFollowUps("follow_ups", in)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	got := []bool{drafts[0].KindlingChange, drafts[1].KindlingChange, drafts[2].KindlingChange}
+	if !slices.Equal(got, []bool{true, true, false}) {
+		t.Errorf("kindling_change = %v", got)
+	}
+}
+
+// doneResult is an implementer result that ends its turn with follow-ups.
+func doneResult(t testing.TB, followUps ...draft) string {
+	t.Helper()
+	return templated(t, implementerResult{Status: outcomeDone, Summary: "Did it.", CommitSubject: "Change the leases", Drafts: followUps})
+}
+
+// listed gives each list of the drafts the empty form a template result's
+// lists have, where a fixture's draft leaves one nil.
+func listed(drafts []draft) []draft {
+	out := slices.Clone(drafts)
+	for i := range out {
+		out[i].Areas, out[i].After = nonNil(out[i].Areas), nonNil(out[i].After)
+		out[i].BlockedBy, out[i].Blocks = nonNil(out[i].BlockedBy), nonNil(out[i].Blocks)
+	}
+	return out
+}
+
+// followUpJSON is one follow_up of an implementer result, as the template
+// declares it; the nulls are the template's.
+func followUpJSON(key, kind string, extra map[string]any) map[string]any {
+	f := map[string]any{
+		"key": key, "title": "Do " + key + " in the scheduler", "body": formBody("Work on "+key+" for the scheduler.", key+" is done."),
+		"kind": kind, "areas": []string{}, "parent": nil, "parent_draft": nil, "accepts": nil,
+		"after": []string{}, "blocked_by": []int{}, "blocks": []int{},
+	}
+	if kind == draftTask {
+		f["accepts"] = "no"
+	}
+	maps.Copy(f, extra)
+	return f
+}
+
+func doneJSON(t *testing.T, followUps ...map[string]any) string {
+	t.Helper()
+	followUps = append([]map[string]any{}, followUps...)
+	return marshal(t, map[string]any{
+		"status": "done", "summary": "Did it.", "commit": map[string]any{"subject": "Change the scheduler", "body": ""},
+		"risks": []string{}, "follow_ups": followUps, "need": nil, "met": nil,
+	})
+}
+
+// An implementer result in the template's shape reaches the derived schema's
+// reader, is recorded, and is filed under its epic with the Accepts line and
+// its links. Wrong implementations: positions read as zero-based or dropped,
+// keys that name no parent, and an Accepts line for the wrong epic.
+func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
+	result := doneJSON(t,
+		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("first-part", draftTask, map[string]any{"parent_draft": "scheduler"}),
+		followUpJSON("second-part", draftTask, map[string]any{"parent_draft": "scheduler", "after": []string{"first-part"}}),
+		followUpJSON("acceptance", draftTask, map[string]any{"parent_draft": "scheduler", "accepts": "yes", "title": "Show the scheduler rewrite in kindling/ runs"}),
+	)
+	if err := implementerTemplate(t).Validate([]byte(result), roles.Context{}); err != nil {
+		t.Fatalf("the fixture is not in the template's shape: %v", err)
+	}
+	f, h := newImplementer(t, result)
+	f.s.config().Limits.AuthorFollowUps = 5
+	f.s.config().Issues.PriorityLabels = []string{labelP0}
+
+	if err := f.runAuthor(); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(h.schemas[0]); got != string(implementerTemplate(t).Schema()) {
+		t.Errorf("the implementer ran on the schema %s, want the template's", got)
+	}
+
+	if a := f.lastAttempt(config.RoleImplementer); a.Outcome != outcomeDone || a.Head == "" {
+		t.Fatalf("ledger %q, want a done implementer attempt that pushed a head", f.outcomes())
+	}
+	comments := f.draftComments()
+	if len(comments) != 1 || len(comments[0].Drafts) != 4 {
+		t.Fatalf("drafts comments %+v, want one holding four", comments)
+	}
+	drafts := comments[0].Drafts
+	if drafts[1].ParentDraft != 1 || drafts[2].ParentDraft != 1 || !slices.Equal(drafts[2].After, []int{2}) || !drafts[3].Accepts || drafts[2].Accepts {
+		t.Fatalf("recorded drafts %s", marshal(t, drafts))
+	}
+
+	filed := f.mustFile(drafts...)
+
+	epic, first, second, acceptance := filed[0].Issue.Number, filed[1].Issue.Number, filed[2].Issue.Number, filed[3].Issue.Number
+	if view := f.state().view(epic); view.Type == nil || view.Type.Name != typeEpic {
+		t.Errorf("the epic filed as %+v", view)
+	}
+	for _, n := range []int{first, second, acceptance} {
+		if p := f.parentOf(n); p != epic {
+			t.Errorf("#%d has parent %d, want the new epic #%d", n, p, epic)
+		}
+	}
+	if body := f.state().view(acceptance).Body; !acceptsRE(epic).MatchString(body) {
+		t.Errorf("the acceptance task does not accept #%d:\n%s", epic, body)
+	}
+	edges := f.state().Edges
+	if !slices.Equal(edges[second], []int{first}) {
+		t.Errorf("#%d blocked by %v, want its after follow-up #%d", second, edges[second], first)
+	}
+	if got := slices.Sorted(slices.Values(edges[acceptance])); !slices.Equal(got, []int{first, second}) {
+		t.Errorf("the acceptance task is blocked by %v, want its siblings %v", got, []int{first, second})
+	}
+	// Only the follow-up that names kindling/ is p0.
+	for n, want := range map[int]bool{first: false, acceptance: true} {
+		if got := slices.Contains(labelNames(f.state().view(n)), labelP0); got != want {
+			t.Errorf("#%d p0 = %v, want %v", n, got, want)
+		}
+	}
+}
+
+// A key that names no earlier follow-up goes back in the turn with its path,
+// and nothing is recorded or filed for the refused result. Wrong
+// implementations: a refusal without the path, one that ends the attempt, and
+// a later or unknown key resolved to a position anyway.
+func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
+	later := doneJSON(t,
+		followUpJSON("first", draftTask, map[string]any{"after": []string{"second"}}),
+		followUpJSON("second", draftTask, nil),
+	)
+	unknown := doneJSON(t,
+		followUpJSON("scheduler", draftEpic, map[string]any{"body": formBody("Rewrite the scheduler.", "every slot is accounted for.")}),
+		followUpJSON("first", draftTask, map[string]any{"parent_draft": "schedular", "accepts": "yes"}),
+	)
+	fixed := doneJSON(t, followUpJSON("first", draftTask, nil), followUpJSON("second", draftTask, map[string]any{"after": []string{"first"}}))
+	for name, tt := range map[string]struct{ bad, path string }{
+		"a later key in after":    {later, `follow_ups[0].after[0]: "second" names no earlier follow-up`},
+		"an unknown parent_draft": {unknown, `follow_ups[1].parent_draft: "schedular" names no earlier follow-up`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newImplementer(t, tt.bad, fixed)
+
+			if err := f.runAuthor(); err != nil {
+				t.Fatal(err)
+			}
+
+			if brief := h.readBrief(t, 2); !strings.Contains(brief, tt.path) {
+				t.Errorf("the second brief does not name %q:\n%s", tt.path, brief)
+			}
+			if a := f.lastAttempt(config.RoleImplementer); a.Outcome != outcomeDone || a.Rounds != 2 {
+				t.Errorf("attempt %+v, want done in two rounds", a)
+			}
+			if comments := f.draftComments(); len(comments) != 1 || len(comments[0].Drafts) != 2 || comments[0].Drafts[0].Key != "first" {
+				t.Errorf("drafts comments %+v, want only the corrected result's", comments)
+			}
+			if f.writes("POST issues") != 0 {
+				t.Errorf("filed before the merge: %q", f.state().Writes)
+			}
+		})
+	}
+}
+
+// A template met result reaches kindling's met handling: it is verified against
+// the default branch and the issue closes with the evidence. TestMetClosesWithEvidence
+// runs the same path end to end; this holds the translation to the claim.
+func TestTemplateMetResultBecomesAMetClaim(t *testing.T) {
+	raw := mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
+	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw))
+	if len(problems) != 0 || got.Status != outcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
+		t.Errorf("result %+v, problems %q", got, problems)
+	}
+}
+
+func refusingRounds(t *testing.T, results ...string) (rounds, *int) {
+	t.Helper()
+	var turns int
+	return rounds{
+		max: 1, role: config.RoleImplementer, canResume: true, refusalRound: true,
+		decode: func(raw json.RawMessage) (implementerResult, []string) {
+			return decodeImplementer(implementerTemplate(t), raw)
+		},
+		attempt: func(_ *Attempt, _ agentTurn) (agentRun, error) {
+			turns++
+			return agentRun{session: "s1", result: json.RawMessage(results[min(turns, len(results))-1])}, nil
+		},
+		check: func() (bool, string, error) { return true, "", nil },
+	}, &turns
+}
+
+// A refused result gets one more round than the limit, with the problems and
+// not a failed check as the reason. Wrong implementations: ending the attempt on
+// the first refusal, telling the agent the checks failed, and running the checks
+// on a result that was refused.
+func TestRefusedImplementerResultGetsARound(t *testing.T) {
+	good := doneJSON(t)
+	var asked []string
+	r, turns := refusingRounds(t, `{"status":"done"}`, good)
+	attempt := r.attempt
+	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+		asked = append(asked, turn.text)
+		return attempt(rec, turn)
+	}
+	r.check = func() (bool, string, error) {
+		if *turns != 2 {
+			t.Error("checked a refused result")
+		}
+		return true, "", nil
+	}
+
+	res, err := r.run(Attempt{}, "brief", "")
+
+	if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 2 || *turns != 2 {
+		t.Fatalf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+	}
+	if !strings.Contains(asked[1], "summary: required property is missing") || strings.Contains(asked[1], "The checks failed") {
+		t.Errorf("the second turn asked %q", asked[1])
+	}
+}
+
+func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
+	t.Run("the same refusal twice", func(t *testing.T) {
+		r, _ := refusingRounds(t, `{"status":"done"}`)
+		res, err := r.run(Attempt{}, "brief", "")
+		if err != nil || res.record.Outcome != outcomeNoProgress || !strings.Contains(res.record.Detail, "the same result validation failure twice in a row") {
+			t.Errorf("attempt %+v, err %v", res.record, err)
+		}
+	})
+	t.Run("refusals that differ until the extra round is spent", func(t *testing.T) {
+		r, turns := refusingRounds(t, `{"status":"done","x":1}`, `{"status":"stopped","y":1}`)
+
+		res, err := r.run(Attempt{}, "brief", "")
+		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 ||
+			!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") {
+			t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+		}
+	})
+	t.Run("a failed check is still a check failure", func(t *testing.T) {
+		r, _ := refusingRounds(t, doneJSON(t))
+		r.max = 3
+		r.check = func() (bool, string, error) { return false, "fail A", nil }
+
+		res, err := r.run(Attempt{}, "brief", "")
+		if err != nil || res.record.Outcome != outcomeNoProgress || res.record.Detail != "the same check failure twice in a row" {
+			t.Errorf("attempt %+v, err %v", res.record, err)
+		}
+	})
+}
+
+// A reload between two identical check failures is not progress. Wrong
+// implementation: a reload that resets the report the next failure is compared
+// with.
+func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
+	need := Need{Kind: needEnvironment, Summary: "jq is missing", What: "jq is missing", Why: "needed", Tools: []string{"jq"}}
+	results := []string{doneJSON(t), mustTemplated(implementerResult{Status: outcomeStopped, Need: need}), doneJSON(t)}
+	r, turns := refusingRounds(t, results...)
+	r.max, r.reloads = 3, 1
+	r.reload = func([]string) (string, error) { return "reloaded", nil }
+	r.check = func() (bool, string, error) { return false, "fail X", nil }
+
+	res, err := r.run(Attempt{}, "brief", "")
+
+	if err != nil || res.record.Outcome != outcomeNoProgress || *turns != 3 {
+		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+	}
+}
