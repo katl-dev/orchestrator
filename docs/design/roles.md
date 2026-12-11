@@ -180,7 +180,7 @@ The JSON document's size is bounded by its declaration, each field by its type's
 
 ### Changing a template
 
-A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/`: `roles/` is one of the orchestrator's own paths ([issues.md](issues.md#the-maintainer-merges-them)), and the maintainer merges such a pull request, which is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
+A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/` until the maintainer has approved that change: `roles/` is one of the orchestrator's own paths ([issues.md](issues.md#the-maintainer-approves-them)), and such a pull request is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
 
 ## Profiles
 

@@ -19,7 +19,7 @@ The requirement is stated independently of the current code.
 7. Filing an issue never creates a duplicate and never repeats without bound.
 8. What `katl-queue` does to run the development workflow, its issue intake, issue graph and merge queue, is the orchestrator's own work, in packages of this repository that any caller can import.
 9. An investigation that blocks work is worked too. It ends in a report that lasts and in the issues its answer calls for, and closing it never releases work that its answer says must wait.
-10. A merged change to the orchestrator's own code takes effect in a way that someone accountable chose. When work needs a newer build, either the maintainer is told exactly how to make one, or a supervisor outside the process makes it; in both cases unrelated work continues, the running process never replaces itself, and no change to that code reaches the default branch unless the maintainer merged it.
+10. A merged change to the orchestrator's own code takes effect in a way that someone accountable chose. When work needs a newer build, either the maintainer is told exactly how to make one, or a supervisor outside the process makes it; in both cases unrelated work continues, the running process never replaces itself, and no change to that code reaches the default branch unless the maintainer accepted that exact change.
 
 **Evidence.** Under kindling, the first attempt at [#70](https://github.com/katl-dev/orchestrator/issues/70) needed Go modules that were not in the module cache. The implementer could only return `blocked` with a question, the issue was labelled as stuck, and the maintainer was asked something that was a defect in the environment handling and no decision of theirs. The only account of the cause on the issue was a ledger table cell cut at 120 characters, which the maintainer could not act on.
 
@@ -41,7 +41,7 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `kindling/no-plan` | The issue goes to the implementer without a plan | The control loop, on a task draft its drafter marked `direct` and on every task draft of a design; the maintainer | The maintainer | Skips the Planner before the first implementer attempt, unless the risk label is also set ([delivery.md](delivery.md#which-issues-are-planned)) |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
 | `kindling/action-needed` | The maintainer must act before anything else happens | The control loop, on the issue and on its open pull request; the maintainer, as a hold on either | The maintainer only | Terminal: nothing is done with the issue while the issue or its open pull request carries it |
-| `kindling/maintainer-merge` | On a pull request: it changes the orchestrator's own paths, so the maintainer merges it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([The maintainer merges them](#the-maintainer-merges-them)) |
+| `kindling/maintainer-merge` | On a pull request: it changes the orchestrator's own paths, so it merges only once the maintainer approves it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([The maintainer approves them](#the-maintainer-approves-them)) |
 
 GitHub's other default labels (`duplicate`, `question` and the rest) are not read.
 
@@ -71,7 +71,7 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The last entry of the issue's history is a stop that triage may decide | Runs the triager |
-| Held for the maintainer's merge | Its pull request changes the orchestrator's own paths and is approved, green and up to date | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all three is Working, so it is still fixed, reviewed and rebased |
+| Held for the maintainer's approval | Its pull request changes the orchestrator's own paths, is approved by its reviewer, green and, without a merge queue, up to date, and no approval of the maintainer's covers its head | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all of these is Working, so it is still fixed, reviewed and rebased ([The maintainer approves them](#the-maintainer-approves-them)) |
 | Working | None of the above | The delivery steps in [delivery.md](delivery.md#delivery-loop) include planning, implementation, checks, review, repair and merging |
 
 ```mermaid
@@ -667,60 +667,84 @@ The control loop runs from code and instructions that decide what an attempt may
 
 Two questions follow, and they are settled separately: who lets such a change onto the default branch, and how a merged change comes to run.
 
-### The maintainer merges them
+### The maintainer approves them
 
-**Decided.** The maintainer approves and merges these pull requests. The control loop never merges a pull request that changes anything under the orchestrator's own paths. The rule was first kindling's, which runs outside any sandbox with the maintainer's sign-in and never merges a change under `kindling/`.
+The maintainer approves these pull requests with an approving review, and the Merge controller merges them like any other once that approval covers the head it would merge. The maintainer's merge by hand stays a valid approval. The control loop never merges a pull request that changes anything under the orchestrator's own paths unless an approval of the maintainer's covers that change. The rule was first kindling's, which ran with the maintainer's sign-in and so could not be approved: GitHub refuses an author's approval of their own pull request, which left the maintainer's merge as the only approval it could have. The orchestrator opens its pull requests as its own App, so the maintainer can review them, and [kindling/github-app.md](../../kindling/github-app.md#approval-and-merging) proposes the same rule for kindling under its own App.
 
-The reason is the one stated above: this code runs with the control loop's authority, so it is the one kind of change where a review by a model is not enough. Reading it at the merge is also the cheapest place for a person to stand, since the change is finished, checked and reviewed by then.
+The reason for a person at all is the one stated above: this code runs with the control loop's authority, so it is the one kind of change where a review by a model is not enough. Reading it when the change is finished, checked and reviewed is the cheapest place for a person to stand.
 
-**The check is code's and reads the diff.** The control loop compares the pull request's head with its merge base on the default branch and does not merge the pull request when any changed path lies under the configured paths. It does not read the issue's labels, its title or the role that wrote the change, because none of them says what the change touches: a task about something else may edit a role's instructions. The check is made on the head that would merge, at the moment the control loop would merge it.
+**Why the approval and not the merge.** Both keep the property that matters: no change to the code and instructions the control loop runs from reaches the default branch unless the maintainer read and accepted that exact change. The merge has three costs the approval does not.
+
+- The maintainer has to act at a moment when the pull request is current. A merge in the minutes before a rebase lands puts a combination on the default branch that CI did not run.
+- A merge by hand goes around the Merge controller, which is the one owner of merge order: it bypasses the queue's order, a stack's order and the checks the controller makes before it enqueues, such as the validated squash message ([target-repository.md](target-repository.md#intake-and-queue-data)).
+- The maintainer acts twice in time, once to read and once to merge after a rebase they did not need to read again. With the approval they act once per change, whenever they read it, and the orchestrator carries the change to the default branch.
+
+**What counts as the maintainer's approval.** An approval is a pull request review whose state is approved, by an account on the maintainer's list, the deployment's list of trusted accounts compared by ID ([delivery.md](delivery.md#what-a-model-may-read)). The App never supplies one, and GitHub refuses the App's approval of a pull request it opened anyway. Each listed account's latest review on the pull request that approves or requests changes is its verdict. The change is approved when at least one verdict approves it and none requests changes. A verdict approves the change it was given on: its commit is the head, or the head's change is the same as that commit's change. Two changes are the same when their diffs against their merge bases with the default branch are identical. A clean rebase onto a moved default branch keeps the diff and so keeps the approval. A rebase that the resolver or the fixer changed, and any head an author changed, does not, and the maintainer is asked again.
+
+The approval is a native fact read from GitHub's reviews on every pass, like a check result, and is never recorded as state, so a review the maintainer dismisses, or follows with a request for changes, withdraws it. The control plane loses nothing it cannot read again when its store is restored. Comparing diffs rather than commits is what lets a pull request stay current without asking the maintainer again: a rebase that only moves the base changes nothing the maintainer read.
+
+**The check is code's and reads the diff.** The control loop compares the head with its merge base on the default branch and decides from the changed paths whether the head touches the configured paths. It does not read the issue's labels, its title or the role that wrote the change, because none of them says what the change touches: a task about something else may edit a role's instructions. The check is made on the head that would merge, at the moment the Merge controller would merge or enqueue it. The phase function reads such a head as ready to merge only when the review in force approves it, its required checks passed and the maintainer's approval covers it ([control-plane.md](control-plane.md#phase)).
+
+**With a merge queue.** A target branch may merge through GitHub's native merge queue, as katl's does. The Merge controller enqueues a head that changes the orchestrator's own paths directly, naming the head it enqueues, once the approval covers it, and never turns on auto-merge for it: auto-merge stays on across a later push, so GitHub could merge a head the approval does not cover before the controller's next pass. A push to a queued pull request removes it from GitHub's queue, so the head that merges is the head that was enqueued. A pull request in a stack is enqueued with the ones below it, and each of them that changes the orchestrator's own paths needs its own approval. When an approval is withdrawn while its head is queued, the controller removes the pull request from the queue on its next pass. A merge that lands before that pass merges a change the maintainer had approved; they can take it out of the queue themselves meanwhile. Without a queue, the controller merges an up-to-date head, naming it, as for any other pull request. A target whose configuration names no own paths, katl among them, merges exactly as before: the rule adds nothing to its queue.
 
 **Nothing else differs.** A pull request that touches these paths is implemented, checked, reviewed, fixed and rebased like any other, so what reaches the maintainer has passed everything a change they do not read passes.
 
 **How it is shown.** Two things show it, and neither is a hold.
 
-- *A label on the pull request.* **Decided:** such a pull request carries a label that lets it keep rebasing in the regular flow while it is never merged automatically. The label is `kindling/maintainer-merge`. The control loop sets it on a pull request as soon as its diff touches the configured paths, and takes it off when a later head no longer does. It is a display of what the code derived and is never read back: whether the control loop may merge is decided from the changed paths on every pass, so removing the label, by anyone, makes nothing mergeable, and the control loop puts it back on its next pass.
-- *One comment when it is ready.* When the pull request is approved, green and up to date, the control loop takes it out of draft and posts a new comment on it, which notifies the maintainer:
+- *A label on the pull request.* **Decided:** such a pull request carries a label that lets it keep rebasing in the regular flow while it is never merged without the maintainer. The label is `kindling/maintainer-merge`, and its name is kept because the maintainer filters on it. The control loop sets it on a pull request as soon as its diff touches the configured paths, and takes it off when a later head no longer does. It is a display of what the code derived and is never read back: whether the control loop may merge is decided from the changed paths and the reviews on every pass, so removing the label, by anyone, makes nothing mergeable, and the control loop puts it back on its next pass.
+- *One comment when it is ready.* When the pull request is approved by the orchestrator's reviewer, green and, without a merge queue, up to date, and no approval of the maintainer's covers its head, the control loop takes it out of draft and posts a new comment on it, which notifies the maintainer:
 
 ```markdown
-**This pull request changes the orchestrator's own paths and is ready for you to merge.** It is approved by <reviewer profile> and green. It changes these paths: <the paths>.
+**This pull request changes the orchestrator's own paths and needs your approval.** It is approved by <reviewer profile> and green. It changes these paths: <the paths>.
 
-The orchestrator never merges a change to the code and instructions it runs from. It keeps this pull request rebased, checked and reviewed until you merge it, and will not post this again when it only rebases.
+The orchestrator merges a change to the code and instructions it runs from only once you have approved that change. It keeps this pull request rebased, checked and reviewed until then, and a rebase that leaves the change as it is keeps your approval and posts nothing further.
 
-To accept it, squash-merge it:
+To accept it, approve it with a review:
 
-    gh pr merge <number> --repo <repository> --squash
+    gh pr review <number> --repo <repository> --approve
 
-The orchestrator closes #<issue> after the merge, once the issues the change drafts are filed. For the change to take effect:
+The orchestrator then merges it, and closes #<issue> once the issues the change drafts are filed. Merging it yourself also accepts it. For the change to take effect:
 
     <the configured steps that put a newer build in place>
 
-To have it changed instead, say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
+To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
 ```
 
-**Meanwhile.** The pull request does not become Action needed and nothing about it stops. It keeps the regular flow for as long as it is open: a failing check is fixed, a new head is reviewed, and when the default branch moves the pull request is rebased, with the resolver, the fixer and the re-checker as for any other. Only the last step differs: where the control loop would merge, it waits. What the maintainer finds is therefore always a head that is current, or one that is being brought up to date at that moment.
+**Meanwhile.** The pull request does not become Action needed and nothing about it stops. It keeps the regular flow for as long as it is open: a failing check is fixed, a new head is reviewed, and when the default branch moves the pull request is rebased, with the resolver, the fixer and the re-checker as for any other. Only the last step differs: where the control loop would merge or enqueue, it waits for the approval.
 
-The comment is posted once for each change and not for each head. Its marker is keyed by the author attempt that wrote the change, which a rebase keeps, so a rebased head finds the comment already there and a head the author changed gets a new one. A crash between leaving draft and posting repeats both, and each is found before it is done again.
+The comment is posted once for each change and not for each head. Its marker is keyed by the author attempt that wrote the change and by the change, which a clean rebase keeps, so a rebased head finds the comment already there, and a head whose change differs gets a new one. A crash between leaving draft and posting repeats both, and each is found before it is done again.
 
-Three things can then happen, and each has a defined path.
+Four things can then happen, and each has a defined path.
 
-- The maintainer merges. The issue is closed once the change's drafts are filed, as after any merge. No history entry is needed for that.
-- The maintainer comments on the pull request. A comment of theirs that carries no marker of the orchestrator's and is newer than both the time the store recorded for the ready comment and the last author attempt sends the head back to the author as a change request, with the comment in the brief. The new head is checked and reviewed, and gets a ready comment of its own.
-- The maintainer does nothing. The pull request stays current at the cost of a rebase and a CI run each time the default branch moves, and `seter status` lists it as waiting for their merge.
+- The maintainer approves. The Merge controller merges or enqueues the head the approval covers on its next pass, and the issue is closed once the change's drafts are filed, as after any merge.
+- The maintainer merges. The issue is closed in the same way. No history entry is needed for either.
+- The maintainer requests changes in a review, or comments on the pull request. A review of theirs that requests changes, or a comment of theirs that carries no marker of the orchestrator's and is newer than both the time the store recorded for the ready comment and the last author attempt, sends the head back to the author as a change request, with what they wrote in the brief. The new head is checked and reviewed, and gets a ready comment of its own.
+- The maintainer does nothing. The pull request stays current at the cost of a rebase and a CI run each time the default branch moves, and `seter status` lists it as waiting for their approval.
+
+| Considered for the approval | Outcome |
+| --- | --- |
+| The maintainer merges, and the control loop never merges such a change | Replaced by the approval. It was kindling's rule while it acted as the maintainer and could not be approved. It keeps the property the approval keeps, at the cost of a merge timed by hand that can land on a combination CI did not run and that goes around the Merge controller. |
+| An approval counts only on the exact commit it was given on | Rejected. Every movement of the default branch would ask the maintainer again for a change they already read, which is the cost the merge had. |
+| An approval carried across any rebase | Rejected. A rebase that the resolver or the fixer changed is a change the maintainer has not read. |
+| Auto-merge turned on once the approval covers the head | Rejected. Auto-merge outlives the head it was turned on for, so the head that merges could be one the approval does not cover. |
+| A required code-owner ruleset, which the control plane checks before it runs | Rejected; such a ruleset stays the operator's choice, below. |
+| The maintainer's approving review of that change, read from GitHub on every pass, carried while the diff is unchanged, and the merge by hand kept | Chosen. |
 
 | Considered for the waiting pull request | Outcome |
 | --- | --- |
-| The issue becomes Action needed with a statement for one head, and a release brings the pull request up to date and asks again | Replaced by the maintainer's decision above. `kindling/action-needed` is terminal, so the pull request fell behind while it waited, and the maintainer paid a round of removing the label for every movement of the default branch. |
+| The issue becomes Action needed with a statement for one head, and a release brings the pull request up to date and asks again | Rejected by the maintainer. `kindling/action-needed` is terminal, so the pull request fell behind while it waited, and the maintainer paid a round of removing the label for every movement of the default branch. |
 | The control loop keeps rebasing under `kindling/action-needed` | Rejected. It makes that label mean "nothing happens, except sometimes". |
-| No label at all, only the comment | Rejected. A comment cannot be filtered on, so the maintainer could not list what waits for their merge. |
+| No label at all, only the comment | Rejected. A comment cannot be filtered on, so the maintainer could not list what waits for them. |
 | The label decides: the control loop merges whatever does not carry it | Rejected. Removing a label would then be all it takes to have the control loop merge a change to itself, and a label it failed to set would mean the same. |
 | A display label set from the diff, the regular flow kept, and one notifying comment when ready | Chosen. |
 
-**How this fits the rule that `kindling/action-needed` is the one label that is state.** That rule is about what the control loop reads: `kindling/action-needed` is the only label whose presence or absence changes what happens next, because the maintainer removing it is an event. `kindling/maintainer-merge` is written and never read, so it carries no state and cannot drift into meaning something; at worst it is missing or left over until the next pass corrects it. It is also the one projection worth a label, where [Labels](#labels) rejects a label per derived state, because it is the one the maintainer acts on from the pull-request list, and it changes at most twice in a pull request's life.
+**How this fits the rule that `kindling/action-needed` is the one label that is state.** That rule is about what the control loop reads: `kindling/action-needed` is the only label whose presence or absence changes what happens next, because the maintainer removing it is an event. `kindling/maintainer-merge` is written and never read, so it carries no state and cannot drift into meaning something; at worst it is missing or left over until the next pass corrects it. The approval it waits for is a review, which GitHub records with its author and commit, not a label. It is also the one projection worth a label, where [Labels](#labels) rejects a label per derived state, because it is the one the maintainer acts on from the pull-request list, and it changes at most twice in a pull request's life.
 
-Merging is the maintainer's at any moment, and the control loop makes sure that moment is rarely one where the pull request is behind. If they merge in the minutes before a rebase lands, the default branch holds a combination that CI did not run, as with any merge by hand.
+A merge by hand is still the maintainer's at any moment, with the gap it always had: if they merge in the minutes before a rebase lands, the default branch holds a combination that CI did not run.
 
-**What the rule rests on.** The check is enforced by the build that runs, which the maintainer deployed from code they merged, and it is why the paths cannot be configured away. The App is a separate account, so GitHub can tell its merge from the maintainer's, and the rule can also be a ruleset that requires the maintainer's review on those paths, which enforces it from outside the process.
+**What the rule rests on.** The check is enforced by the build that runs, which the maintainer deployed from code they approved, and it is why the paths cannot be configured away. The App is a separate account, so GitHub tells its merge and its reviews from the maintainer's.
+
+**A ruleset is the operator's choice.** The operator may add a ruleset that requires a code owner's review on the orchestrator's own paths, with the maintainer as code owner and the App not on its bypass list. GitHub then refuses the App's merge or enqueue of such a pull request without the maintainer's approval whatever the running build does, and with a merge queue it checks the review when the pull request joins the queue. The orchestrator neither requires nor reads such a ruleset. What it would add is protection against a running build that does not enforce the rule, and against a leaked App key, which can already push and merge everything else the App can reach and is revoked in the App's settings. Neither is a behaviour the design needs to deliver, and requiring the ruleset would make the control plane refuse to run on a repository setting that the operator owns (principle 12). A ruleset that dismisses an approval on every push asks the maintainer again after each rebase, which the orchestrator's own rule does not; that trade is the operator's too.
 
 ### How a merged change takes effect
 
