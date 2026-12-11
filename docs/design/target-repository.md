@@ -8,7 +8,7 @@ The orchestrator develops one target repository and calls that repository's tool
 
 - **The orchestrator knows no language and no tool of the target.** No controller, runner or delivery design names a target's script, build tool or test runner, except as an example of what a target might configure. Each operation that needs one is a configured command with an input and an output the orchestrator defines, so `katl-dev/katl` and this repository fulfil the same contract with different commands.
 - **What the orchestrator parses, it owns.** A command's output that code acts on is a JSON document against a schema in this repository. What a model reads is rendered from that document by the orchestrator, so every report an agent sees has one form.
-- **A pull request cannot change what runs outside the sandboxes agent code already reaches**, and cannot change which program fills which operation, until it merges.
+- **A pull request cannot change which program fills which operation, or whether an operation runs in a sandbox or on the runner's host**, until it merges.
 - **The repository's own automation gives no authority to text the App posts** ([Workflows and the App's text](#workflows-and-the-apps-text)).
 - **The repository's settings confine what a runner's push token can do** ([Repository settings](#repository-settings)).
 - **One target repository.** The file describes one repository; nothing here is keyed by repository.
@@ -21,7 +21,7 @@ What stays the orchestrator's own and is therefore not in the contract: the issu
 | Commands whose free-text output the runner parses, or the log reader role summarises | Rejected. Parsing would be target-specific code here, and a model call per report is spend the target's own tools can avoid by emitting a document. |
 | Commands in the maintainer's deployment configuration | Rejected. The commands change with the repository's code, so they belong in it, versioned and reviewed with it. |
 | A file in the target repository read at the work item's commit | Rejected. A pull request could then choose which program runs where, including where it has device access. |
-| A file read from the default branch that maps each operation to a command, which runs in a sandbox the orchestrator assigns to the operation and returns a document against the orchestrator's schema | Chosen. |
+| A file read from the default branch that maps each operation to a command, which runs in a sandbox the orchestrator assigns to the operation, or on the runner's host where the operation must and the file marks it, and returns a document against the orchestrator's schema | Chosen. |
 
 ## The file
 
@@ -65,10 +65,19 @@ timeout = "40m"
 command = ["scripts/orchestrator/gate", "vmtest"]
 paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent means always
 requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
+host = true                         # runs as a host unit, not in the Check sandbox; absent means false
+timeout = "90m"
+
+[gates.vmtest-lts]                  # the same suite on the other kernel flavour
+command = ["scripts/orchestrator/gate", "vmtest", "--flavour", "lts"]
+paths = ["nodes/**", "image/**", "kernels/**"]
+requires = ["kvm", "mkosi"]
+host = true
 timeout = "90m"
 
 [journeys]
 build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
+build_host = true                                # build runs as a host unit; absent means false
 up = ["scripts/orchestrator/journey-up"]         # from the trusted checkout
 clean = ["scripts/orchestrator/journey-clean"]   # from the trusted checkout
 requires = ["kvm", "mkosi"]
@@ -107,7 +116,8 @@ A command is an argument list, never a shell string, and a relative program path
 
 These rules hold for every operation, so the runner has one way to run a configured command and each operation adds only its input and output.
 
-- **Sandbox by operation, never by the file.** The orchestrator assigns each operation one of three profiles, and the file cannot move an operation between them. *Fetch*: the worktree and the work item's cache writable, the network, nothing else of the machine; it is what the attempt itself had. *Check*: the worktree and the work item's cache writable, no network ([runner.md](runner.md#checks-run-in-their-own-sandbox)). *Host*: the trusted checkout read-only, the work item's journey artifacts read-only, the devices of `environment.paths` and the journey's own state directory, no network beyond the VMs' own, and no worktree write access. No profile holds the runner's state, a GitHub credential or a harness sign-in. What each profile mounts, where its network comes from, and which devices it exposes are in [runner.md](runner.md#sandboxes): `environment.paths` names character devices only, and the Host profile reaches no host service socket.
+- **Sandbox by operation, or the host where the file marks it.** The orchestrator assigns each operation a sandbox profile, and the file cannot move an operation between them. *Fetch*: the worktree and the work item's cache writable, the network, nothing else of the machine; it is what the attempt itself had. *Check*: the worktree and the work item's cache writable, no network ([runner.md](runner.md#checks-run-in-their-own-sandbox)); the fast checks run here. No profile holds the runner's state, a GitHub credential or a harness sign-in. What each profile mounts, where its network comes from, and which devices it exposes are in [runner.md](runner.md#sandboxes), and `environment.paths` names character devices only.
+- **A host unit for tooling a sandbox cannot hold.** A gate whose `host` is true, `journeys.build` when `journeys.build_host` is true, and always `journeys.up` and `journeys.clean`, run as a host unit instead: a unit of the runner user's systemd manager with the commit's environment, the operation's timeout, the runner's resource limits, the host's network and the host services the user can reach, such as a system libvirt or the setuid `newuidmap` an image build's user namespace needs ([runner.md](runner.md#host-units)). Nothing of the runner's is handed to it, and its home, runtime directory and cache are its own, but it is not a sandbox: what it runs has the runner user's access. Mark an operation `host` when it cannot run in the Check profile, because it needs the network, a host service or privileges that `bwrap`'s `NoNewPrivs` takes away, and only then; the fast checks, `prepare`, `refresh`, `fix`, `context` and `check` cannot be marked. A `host` operation still names the runner labels it needs in `requires`, so it is leased only to a runner whose operator set up those services.
 - **Input on standard input.** An operation that takes input gets one JSON document on standard input and nothing appended to its arguments. A command that takes none gets an empty input.
 - **Output on standard output.** An operation that returns a document writes exactly that JSON document to standard output. Standard error is the log: the runner keeps it whole in the work item's `reports/` and passes its path, never its text, to whatever reads the report.
 - **Exit status.** 0 means the command ran and, for a check or gate, passed; 1 means it ran and found failures; any other status, a timeout or a document that does not validate is an *error*: the command could not say. An error is not evidence about the change. The runner turns it into a mechanical report that says the command could not run and quotes at most the last 40 lines of its log, and treats it as a failure of the round, because the change may have caused it (a broken build script is a change too). The same error twice is no progress, as for any failing set ([delivery.md](delivery.md#delivery-loop)).
@@ -124,10 +134,10 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
 | `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
-| Gate | On a head whose checks passed, once, when its `paths` match the change | Head commit | Check, with `environment.paths` | The changed paths | Check report | A Lane may not require it |
-| `journeys.build` | A journey step | Head commit | Check, with `environment.paths` | The work item's identifier | Artifacts | No journeys |
-| `journeys.up` | After `build` | Trusted checkout | Host | Identifier, artifacts, setup | VMs and tools | No journeys |
-| `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host | The live identifiers | Exit status | No journeys |
+| Gate | On a head whose checks passed, once, when its `paths` match the change | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | A Lane may not require it |
+| `journeys.build` | A journey step | Head commit | Check, with `environment.paths`; a host unit when `build_host` is true | The work item's identifier | Artifacts | No journeys |
+| `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, artifacts, setup | VMs and tools | No journeys |
+| `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
 
 ### Context files
 
@@ -184,7 +194,7 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 - `journeys.up` boots the VMs and waits until they are ready. Input `{"id": "...", "artifacts": [...], "setup": {"nodes": 3, "config": "Prose from the journey spec"}}`. Output `{"vms": [{"name": "node-1", "exec": ["argv", "that", "runs", "one", "command", "as", "the", "user", "in", "node-1"]}], "tools": ["katlctl", "katlc"], "docs": ["docs/user/..."]}`. `tools` and `docs` are the journey's whole allowlist, which no journey spec narrows or widens ([journeys.md](journeys.md#the-allowlist)); `up` decides them from its input, so it may return another set for another setup. The runner's one VM command ([runner.md](runner.md#the-journey-command-allowlist)) runs an agent's command through `exec` only when the command's program is in `tools`, and records it as evidence. `exec` runs the arguments appended to it verbatim, without a shell parsing them, and the way into a VM needs a key or socket kept in the journey's state directory, so a VM accepts no user session from the host's network without it. `docs` are paths in the trusted checkout given to the agent read-only.
 - `journeys.clean` gets `{"live": ["id", "..."]}` and releases every VM, network, volume and image the tooling holds for an identifier not in the list. One command therefore serves both tear-down after a journey and the disk reconcile's sweep for orphans ([runner.md](runner.md#disk-lifecycle)), and repeating it is a no-op.
 
-`up` and `clean` run from the trusted checkout under the Host profile because they hold the VM tooling's privileges, which agent-written code must not reach. `build` runs from the head, because what it builds is the change, and in the Check profile, because it is agent-written code.
+`up` and `clean` run from the trusted checkout as host units, so the VMs a journey's agent judges were booted by tooling that merged through checks and review, not by the change. `build` runs from the head, because what it builds is the change, in the Check profile, or as a host unit when the target marks it, as an image build that needs subordinate IDs and the network must be.
 
 ### Intake and queue data
 
@@ -200,10 +210,10 @@ The release tooling stays the target's, and the release design adds its operatio
 
 ## Trust
 
-- **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. Those programs run only in the Fetch and Check profiles, which reach no more than the attempt that wrote the change already did, so running agent-written code there gives it nothing new. The mapping from operation to program, the timeouts and the gate selection come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or choose a program for the Host profile.
-- **What runs from the trusted checkout.** `journeys.up` and `journeys.clean` hold the VM tooling's access, so they run from the trusted checkout and its environment, never from a work item's commit: only code that merged through checks and review reaches that access. Merged code is still code an agent wrote, so the Host profile holds no more than VM tests need: the runner user's own KVM and a state directory per journey, never root, a hypervisor socket of the user or the system, a credential or the runner's state ([runner.md](runner.md#devices-and-the-host-profile)).
-- **Not chosen: the maintainer approves the Host scripts.** Extending the rule for the orchestrator's own paths ([issues.md](issues.md#the-maintainer-approves-them)) to the file and the Host scripts was considered and rejected. The Host operations also run in the default branch's development shell, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a bounded Host profile makes the rule unnecessary.
-- **No credential reaches a command.** No profile holds a GitHub credential, the runner's state or a harness sign-in, and a command's report is data that code validates, never an instruction.
+- **What a pull request can change.** Every program `prepare`, `refresh`, `fix`, `context`, `check`, a gate or `journeys.build` runs comes from the work item's commit, so a change to a check script is tested on the change that makes it. In the Fetch and Check profiles they reach no more than the attempt that wrote the change already did. A gate or build marked `host` runs the change's code as a host unit with the runner user's access; that is what running the target's image builds and VM tests costs, and the sandbox is not a defence against the code an agent writes ([runner.md](runner.md#host-units)). The mapping from operation to program, the timeouts, the gate selection and which operations run on the host come from the default branch, so a pull request cannot skip a gate, swap the check for one that passes, or move an operation onto the host.
+- **What runs from the trusted checkout.** `journeys.up` and `journeys.clean` run from the trusted checkout and its environment, never from a work item's commit, so the world a journey judges is set up by merged tooling and not by the change under test. They run as host units because the VM tooling drives host services, such as the system libvirt, that no sandbox reaches.
+- **Not chosen: the maintainer approves the host scripts.** Extending the rule for the orchestrator's own paths ([issues.md](issues.md#the-maintainer-approves-them)) to the file and the scripts that run on the host was considered and rejected. Those operations also run in the development shell of the commit they run from, so the flake and everything it builds would have to join the set, which puts the maintainer into routine dependency updates against principle 7, and a gate marked `host` runs the change's own code before any merge, which no merge rule reaches.
+- **No credential is handed to a command.** No profile holds a GitHub credential, the runner's state or a harness sign-in, a host unit is given none of them in its environment, home or runtime directory, and a command's report is data that code validates, never an instruction.
 
 ## Workflows and the App's text
 
