@@ -76,7 +76,7 @@ func (c *Client) approve(ctx context.Context, args []string) int {
 	case approval != nil:
 		if len(args) == 2 {
 			if approval.GetOpen() {
-				_, _ = fmt.Fprintf(c.stderr, "%s offers no choice; answer it by removing the action-needed label on %s\n",
+				_, _ = fmt.Fprintf(c.stderr, "%s offers no choice; answer it as the statement on %s says: it names each action-needed label to remove\n",
 					printable(approval.GetId()), printable(approval.GetUrl()))
 			} else {
 				_, _ = fmt.Fprintf(c.stderr, "%s offers no choice (%s). See %s\n",
@@ -139,7 +139,7 @@ func (c *Client) showApproval(a *apiv1.Approval) error {
 	quote := strings.ReplaceAll(printable(a.GetQuote()), "\n", "\n    ")
 	link := "Issue: " + printable(a.GetUrl())
 	if a.GetOpen() {
-		link = "Answer on: " + printable(a.GetUrl()) + " (remove the action-needed label to approve)"
+		link = "Answer on: " + printable(a.GetUrl()) + " (the statement there names each action-needed label to remove to approve)"
 	}
 	_, err := fmt.Fprintf(c.stdout, "Authorises: %s\nRequested by: %s\nEvidence:\n    %s\n%s\n",
 		printable(a.GetAuthorises()), printable(a.GetRequester()), quote, link)

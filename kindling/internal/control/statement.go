@@ -44,6 +44,10 @@ func statementHeading(st Statement) string {
 	return neutralise(strings.Join(strings.Fields(st.Summary), " "))
 }
 
+// Deliberate duplication: renderPointer in controlplane/decisions/render.go
+// renders the same template for the holds the control plane raises. Joining
+// them is worth it when the control plane's holds replace kindling's and this
+// copy goes.
 func renderHoldPointer(issue int, st Statement) string {
 	return fmt.Sprintf(`## Action needed on #%d: %s
 

@@ -24,8 +24,10 @@ type ApprovalRequest struct {
 }
 
 type approvalRecord struct {
-	Request ApprovalRequest               `json:"request"`
-	Posts   map[string]github.KeyedCreate `json:"posts,omitempty"`
+	Request ApprovalRequest `json:"request"`
+	// PR is the WorkItem's open pull request when the approval was raised, or 0.
+	PR    int                           `json:"pr,omitempty"`
+	Posts map[string]github.KeyedCreate `json:"posts,omitempty"`
 }
 
 func (d *Decisions) Approve(ctx context.Context, r ApprovalRequest) (ApprovalState, time.Duration, error) {
@@ -45,10 +47,15 @@ func (d *Decisions) Approve(ctx context.Context, r ApprovalRequest) (ApprovalSta
 	}
 	if row.Revision == 0 {
 		record.Request = r
+		if record.PR, err = d.gh.OpenPullRequest(ctx, r.Number); err != nil {
+			return Pending, 0, err
+		}
 		return Pending, nextPass, d.write(ctx, key, row, "requested", "requested", "", &record)
 	}
-	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts,
-		record.Request.Number, "approval", "granted", d.renderApproval(record.Request))
+	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
+		number: record.Request.Number, pr: record.PR, kind: "approval", pointerKind: approvalPointer,
+		terminal: "granted", body: d.renderApproval(record.Request, record.PR),
+	})
 	if finished {
 		return Granted, after, err
 	}

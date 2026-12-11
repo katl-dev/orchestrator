@@ -25,9 +25,12 @@ const actionLabel = "seter/action-needed"
 var errWrite = errors.New("simulated GitHub write failure")
 
 type github struct {
-	comments   map[int][]decisions.Comment
-	labels     map[int][]string
-	writes     []string
+	comments map[int][]decisions.Comment
+	labels   map[int][]string
+	writes   []string
+	// targets records each write with the issue or pull request it went to.
+	targets    []string
+	openPR     map[int]int
 	loseCreate bool
 	failLabel  bool
 	lastID     int64
@@ -46,8 +49,9 @@ func (g *github) Comments(_ context.Context, number int) ([]decisions.Comment, e
 func (g *github) CreateComment(_ context.Context, number int, body string) (int64, error) {
 	g.lastID++
 	id := g.lastID
-	g.comments[number] = append(g.comments[number], decisions.Comment{ID: id, Body: body})
+	g.comments[number] = append(g.comments[number], decisions.Comment{ID: id, Body: body, URL: fmt.Sprintf("https://github.test/%d#comment-%d", number, id)})
 	g.writes = append(g.writes, "comment")
+	g.targets = append(g.targets, fmt.Sprintf("comment:%d", number))
 	if g.loseCreate {
 		g.loseCreate = false
 		return 0, errWrite
@@ -75,7 +79,12 @@ func (g *github) AddLabel(_ context.Context, number int, label string) error {
 	}
 	g.labels[number] = append(g.labels[number], label)
 	g.writes = append(g.writes, "label")
+	g.targets = append(g.targets, fmt.Sprintf("label:%d", number))
 	return nil
+}
+
+func (g *github) OpenPullRequest(_ context.Context, issue int) (int, error) {
+	return g.openPR[issue], nil
 }
 
 type asker struct {
@@ -738,5 +747,241 @@ func TestGrantedApprovalWatchesForStrays(t *testing.T) {
 	f.now = f.now.Add(time.Hour)
 	if after := step(decisions.Granted); after != 0 {
 		t.Fatalf("expired watch delay = %s", after)
+	}
+}
+
+func holdRequest() decisions.HoldRequest {
+	return decisions.HoldRequest{Number: 7, Category: decisions.HoldSpend, Cause: "0", What: "$6.00 against its cap of $5.00."}
+}
+
+// holdPass runs one Hold pass and moves the clock past its requeue delay.
+func (f *fixture) holdPass(r decisions.HoldRequest) decisions.HoldState {
+	f.t.Helper()
+	state, after, err := f.decisions.Hold(f.t.Context(), r)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.now = f.now.Add(after)
+	return state
+}
+
+// raiseHold runs passes until the hold stops writing, and returns its state.
+func (f *fixture) raiseHold(r decisions.HoldRequest) decisions.HoldState {
+	f.t.Helper()
+	var state decisions.HoldState
+	for range 12 {
+		state = f.holdPass(r)
+	}
+	return state
+}
+
+func (f *fixture) expectTargets(want ...string) {
+	f.t.Helper()
+	if !slices.Equal(f.gh.targets, want) {
+		f.t.Fatalf("writes = %v, want %v", f.gh.targets, want)
+	}
+}
+
+func pointers(f *fixture, number int) []decisions.Comment {
+	var found []decisions.Comment
+	for _, c := range f.gh.comments[number] {
+		if _, ok := issues.MarkerKey(c.Body, "seter", "action-needed-hold-pointer"); ok {
+			found = append(found, c)
+		}
+	}
+	return found
+}
+
+// A hold on an issue with an open pull request labels both, posts the
+// statement on the issue and one pointer on the pull request, and does so
+// once however often the pass repeats.
+func TestHoldLabelsAndPointsAtOpenPullRequest(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	r := holdRequest()
+	// Raise-time writes go to the pull request open at the raise, not to
+	// whichever one is open on a later pass.
+	f.holdPass(r)
+	f.gh.openPR[7] = 71
+	if state := f.raiseHold(r); state != decisions.Held {
+		t.Fatalf("hold = %s", state)
+	}
+	f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+	statement := f.gh.comments[7][0]
+	f.expectComment(7, 0, "action-needed-hold", "hold/7/spend/0", "remove the `seter/action-needed` label from this issue and from #70")
+	f.expectComment(70, 0, "action-needed-hold-pointer", "hold/7/spend/0",
+		"## Action needed on #7: work item reached its spend cap",
+		"[the statement on #7]("+statement.URL+")",
+		"remove the `seter/action-needed` label from this pull request and from #7.")
+	for number, labels := range map[int][]string{7: {actionLabel}, 70: {actionLabel}} {
+		if !slices.Equal(f.gh.labels[number], labels) {
+			t.Fatalf("labels on #%d = %v", number, f.gh.labels[number])
+		}
+	}
+
+	// A restart repeats nothing either.
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	f.raiseHold(r)
+	f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+}
+
+// A pointer whose creation response was lost is found again, not posted twice.
+func TestHoldPointerSurvivesLostCreate(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	r := holdRequest()
+	for len(f.gh.comments[7]) == 0 {
+		f.holdPass(r)
+	}
+	f.gh.loseCreate = true
+	f.raiseHold(r)
+	if got := pointers(f, 70); len(got) != 1 {
+		t.Fatalf("pointers after lost response = %+v", got)
+	}
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	f.raiseHold(r)
+	if got := pointers(f, 70); len(got) != 1 || len(f.gh.comments[7]) != 1 {
+		t.Fatalf("pointers after reopen = %+v, comments on the issue = %+v", got, f.gh.comments[7])
+	}
+	if !slices.Equal(f.gh.labels[70], []string{actionLabel}) {
+		t.Fatalf("labels on the pull request = %v", f.gh.labels[70])
+	}
+}
+
+// The pointer links the statement, so nothing is posted before the statement
+// can be listed.
+func TestHoldPointerWaitsForStatement(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	r := holdRequest()
+	for len(f.gh.comments[7]) == 0 {
+		f.holdPass(r)
+	}
+	f.gh.hiddenID, f.gh.hideFor = f.gh.comments[7][0].ID, 1
+	// The miss is an error, so the controller backs off rather than polling
+	// every millisecond.
+	if _, after, err := f.decisions.Hold(t.Context(), r); err == nil || after != 0 {
+		t.Fatalf("hold while the statement is not listed = %v, %v", after, err)
+	}
+	if len(f.gh.comments[70]) != 0 {
+		t.Fatalf("pointer posted while the statement was not listed: %+v", f.gh.comments[70])
+	}
+	f.raiseHold(r)
+	f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+}
+
+// Either label holds the item, and only the removal of both releases it.
+func TestHoldReleasesWhenNeitherCarriesLabel(t *testing.T) {
+	for _, first := range []int{7, 70} {
+		second := 77 - first
+		t.Run(fmt.Sprintf("#%d first", first), func(t *testing.T) {
+			f := setup(t)
+			f.gh.openPR = map[int]int{7: 70}
+			r := holdRequest()
+			f.raiseHold(r)
+			delete(f.gh.labels, first)
+			if state := f.raiseHold(r); state != decisions.Held {
+				t.Fatalf("hold with only #%d labelled = %s", second, state)
+			}
+			delete(f.gh.labels, second)
+			if state := f.holdPass(r); state != decisions.Released {
+				t.Fatalf("hold with neither labelled = %s", state)
+			}
+			f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+		})
+	}
+}
+
+// A label on a pull request that is no longer open holds nothing, and one the
+// maintainer puts on a later open pull request holds.
+func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
+	t.Run("closed", func(t *testing.T) {
+		f := setup(t)
+		f.gh.openPR = map[int]int{7: 70}
+		r := holdRequest()
+		f.holdPass(r)
+		delete(f.gh.openPR, 7)
+		f.raiseHold(r)
+		f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+		delete(f.gh.labels, 7)
+		if state := f.holdPass(r); state != decisions.Released {
+			t.Fatalf("hold after the pull request closed = %s", state)
+		}
+	})
+	t.Run("later", func(t *testing.T) {
+		f := setup(t)
+		f.gh.openPR = map[int]int{7: 70}
+		r := holdRequest()
+		f.holdPass(r)
+		f.gh.openPR[7] = 71
+		f.raiseHold(r)
+		f.gh.labels[71] = []string{actionLabel}
+		delete(f.gh.labels, 7)
+		if state := f.raiseHold(r); state != decisions.Held {
+			t.Fatalf("hold with the label on a later pull request = %s", state)
+		}
+		delete(f.gh.labels, 71)
+		if state := f.holdPass(r); state != decisions.Released {
+			t.Fatalf("hold with no label = %s", state)
+		}
+		f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+	})
+}
+
+// With no open pull request the hold touches the issue only.
+func TestHoldWithoutPullRequestLabelsIssueOnly(t *testing.T) {
+	f := setup(t)
+	r := holdRequest()
+	if state := f.raiseHold(r); state != decisions.Held {
+		t.Fatalf("hold = %s", state)
+	}
+	f.expectTargets("comment:7", "label:7")
+	body := f.gh.comments[7][0].Body
+	if !strings.Contains(body, "**Then** remove the `seter/action-needed` label to release the item and count its spend afresh.") {
+		t.Fatalf("statement = %s", body)
+	}
+	delete(f.gh.labels, 7)
+	if state := f.holdPass(r); state != decisions.Released {
+		t.Fatalf("hold after the label was removed = %s", state)
+	}
+}
+
+// An approval on an issue with an open pull request is granted once neither
+// carries the label.
+func TestApprovalPointsAtOpenPullRequest(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	r := decisions.ApprovalRequest{Action: decisions.ActionMergeProtectedSection, Number: 7, Head: "h1", Requester: "merge", Quote: "Change the goal."}
+	pass := func() decisions.ApprovalState {
+		t.Helper()
+		state, after, err := f.decisions.Approve(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(after)
+		return state
+	}
+	for range 12 {
+		if state := pass(); state != decisions.Pending {
+			t.Fatalf("approval = %s", state)
+		}
+	}
+	f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
+	f.expectComment(70, 0, "approval-pointer", "7/merge-protected-section/h1",
+		"## Action needed on #7: approval to merge a change to a protected section",
+		"[the statement on #7]("+f.gh.comments[7][0].URL+")")
+	delete(f.gh.labels, 7)
+	if state := pass(); state != decisions.Pending {
+		t.Fatalf("approval with the pull request still labelled = %s", state)
+	}
+	delete(f.gh.labels, 70)
+	if state := pass(); state != decisions.Granted {
+		t.Fatalf("approval with neither labelled = %s", state)
 	}
 }
