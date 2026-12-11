@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/standalone"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/cli"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
@@ -30,7 +31,7 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 				_, _ = fmt.Fprintln(stderr, "seter: SETER_ADDRESS and SETER_TOKEN must be set")
 				return 2
 			}
-			conn, err := cli.Dial(address, token)
+			conn, err := apitransport.Dial(address)
 			if err != nil {
 				_, _ = fmt.Fprintln(stderr, "seter:", err)
 				return 1

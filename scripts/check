@@ -29,6 +29,7 @@ go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sand
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
 
 go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
+go build -trimpath -buildvcs=false -o "$generated/seter-runner" ./cmd/seter-runner
 "$generated/seter" issue decide --target cmd/seter/testdata/target.toml \
   --corpus issues/testdata/intake.json --draft cmd/seter/testdata/draft.json \
   --decisions cmd/seter/testdata/decisions.json | jq -e '.file == true'

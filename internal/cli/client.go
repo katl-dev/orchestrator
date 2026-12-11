@@ -3,7 +3,6 @@ package cli
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"strings"
@@ -12,32 +11,12 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
 
 type Client struct {
 	api            apiv1.APIClient
 	stdout, stderr io.Writer
-}
-
-func Dial(address, _ string) (*grpc.ClientConn, error) {
-	const retry = `{
-		"methodConfig": [{
-			"name": [{}],
-			"retryPolicy": {
-				"maxAttempts": 4,
-				"initialBackoff": "0.5s",
-				"maxBackoff": "4s",
-				"backoffMultiplier": 2,
-				"retryableStatusCodes": ["UNAVAILABLE"]
-			}
-		}]
-	}`
-	return grpc.NewClient(address,
-		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})),
-		grpc.WithDefaultServiceConfig(retry),
-	)
 }
 
 func New(conn grpc.ClientConnInterface, token string, stdout, stderr io.Writer) *Client {
