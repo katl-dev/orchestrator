@@ -1,0 +1,8 @@
+{
+  "positions": [
+    {"name": "operator", "kind": "user",  "exec": ["scripts/orchestrator/journey-exec", "wi-123-j1", "operator"], "tools": ["katlctl", "katlc"]},
+    {"name": "world",    "kind": "world", "exec": ["scripts/orchestrator/journey-exec", "wi-123-j1", "world"],    "tools": ["add-node", "start", "stop", "console", "bootstrap", "status"]},
+    {"name": "root",     "kind": "setup", "exec": ["scripts/orchestrator/journey-exec", "wi-123-j1", "root"],     "tools": ["ssh"]}
+  ],
+  "docs": ["docs/operations/..."]
+}

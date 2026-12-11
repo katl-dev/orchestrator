@@ -62,6 +62,9 @@ type Journeys struct {
 	Clean    []string `toml:"clean"`
 	Requires []string `toml:"requires"`
 	Timeout  duration `toml:"timeout"`
+	// PassedLabel is the label added to a pull request whose journey passed.
+	// Empty means unset; an explicit empty value is refused in Parse.
+	PassedLabel string `toml:"passed_label"`
 }
 
 type Agents struct {
@@ -124,6 +127,9 @@ func Parse(data []byte) (Config, error) {
 	case spellings == 1 && cfg.Scope.Milestone == "":
 		return Config{}, fmt.Errorf("scope.milestone must be a milestone title")
 	}
+	if cfg.Journeys.PassedLabel == "" && definesPassedLabel(metadata) {
+		return Config{}, fmt.Errorf("journeys.passed_label must be a non-empty label")
+	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
@@ -139,6 +145,18 @@ func scopeMilestoneKeys(metadata toml.MetaData) int {
 		}
 	}
 	return n
+}
+
+// definesPassedLabel reports whether the file sets journeys.passed_label under
+// any spelling the decoder assigns to the field: it matches keys without regard
+// to case, which IsDefined does not.
+func definesPassedLabel(metadata toml.MetaData) bool {
+	for _, key := range metadata.Keys() {
+		if len(key) == 2 && strings.EqualFold(key[0], "journeys") && strings.EqualFold(key[1], "passed_label") {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg Config) validate() error {

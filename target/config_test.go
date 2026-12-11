@@ -27,6 +27,9 @@ func TestParseSchemaExample(t *testing.T) {
 	if cfg.Scope.Milestone != "next-release" {
 		t.Errorf("scope.milestone = %q, want next-release", cfg.Scope.Milestone)
 	}
+	if cfg.Journeys.PassedLabel != "journey: passed" {
+		t.Errorf("passed_label = %q, want the example's label", cfg.Journeys.PassedLabel)
+	}
 	intake := cfg.Intake
 	if !slices.Equal(intake.Kinds, []string{"kind/bug", "kind/task", "kind/design", "kind/spike"}) ||
 		!slices.Equal(intake.BugKinds, []string{"kind/bug"}) || intake.RequiredSection != "Acceptance criteria" ||
@@ -57,6 +60,9 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"bad gate glob", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "paths = [\"nodes/[\"]\n", "gates.unit.paths"},
 		{"missing gate timeout", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n", "gates.unit.timeout"},
 		{"empty journey command", "[commands]\n" + validCheck + validTimeout + "[journeys]\nup = []\n", "journeys.up"},
+		{"empty passed label", "[commands]\n" + validCheck + validTimeout + "[journeys]\npassed_label = \"\"\n", "journeys.passed_label"},
+		{"empty passed label, mixed-case key", "[commands]\n" + validCheck + validTimeout + "[journeys]\nPASSED_LABEL = \"\"\n", "journeys.passed_label"},
+		{"empty passed label, mixed-case table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nPassed_Label = \"\"\n", "journeys.passed_label"},
 		{"invalid timeout", "[commands]\n" + validCheck + "timeout = \"30 minutes\"\n", "commands.timeout"},
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
@@ -83,5 +89,17 @@ func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
 	}
 	if cfg.Scope.Milestone != "" {
 		t.Errorf("scope.milestone = %q, want none", cfg.Scope.Milestone)
+	}
+}
+
+func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[journeys]\n"
+	cfg, err := Parse([]byte(base))
+	if err != nil || cfg.Journeys.PassedLabel != "" {
+		t.Fatalf("absent label: cfg = %q, err = %v", cfg.Journeys.PassedLabel, err)
+	}
+	cfg, err = Parse([]byte(base + "passed_label = \"journey: passed\"\n"))
+	if err != nil || cfg.Journeys.PassedLabel != "journey: passed" {
+		t.Fatalf("set label: cfg = %q, err = %v", cfg.Journeys.PassedLabel, err)
 	}
 }
