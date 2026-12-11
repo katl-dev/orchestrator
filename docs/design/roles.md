@@ -320,6 +320,16 @@ Every role that can fail to finish returns `stopped` with a typed need in place 
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
 
+### The washup
+
+**Proposed.** One role, specified in [releases.md](releases.md#the-washup).
+
+| Role | Profiles | Started by | Returns |
+| --- | --- | --- | --- |
+| Washup | `claude/opus/medium`, `codex/sol/medium` | Release, when a release ends, and every `washup.interval` in which none ends | A report, and at most five drafts of issues for causes that recur across items, each with at least two distinct issues or pull requests from the record as evidence and a priority below the top |
+
+katl ran its Washup on `sonnet/low` to gather evidence, and asked the design tier for the critique. Here code gathers the evidence, so the attempt does only the critique and starts where the Release planner does. The role judges no code change and has the web tools of an authoring role. Its brief is the record code builds from the store, never a transcript.
+
 ## Where a strong model searches
 
 **Proposed.** Searching is a cheap attempt's job or code's, and a strong model is handed what was found, as places with excerpts that code cut, and opens more only when it must. The maintainer set this for the architectural review. It is applied where the search can be separated from the judgment, and not where reading is the work.
