@@ -1,7 +1,9 @@
 package control
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -22,68 +24,16 @@ import (
 // round whose change is outside the designer's paths, reporting them to the
 // designer.
 func TestAcceptDesignIssueInOnePass(t *testing.T) {
-	t.Run("merges green without review", func(t *testing.T) {
-		f, h := newDesign(t, designResult(t))
-		f.s.config().Slots = 1
-		f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
-		f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
-		f.add(github.Issue{Number: 11, Title: "Open dependant"})
-		f.edit(func(st *ghState) {
-			st.TrackPR = true
-			st.Edges = map[int][]int{9: {7}, 11: {7}}
-			st.RenderedWork = map[string]any{
-				"author":   map[string]string{"login": "me"},
-				"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a>`,
-			}
-		})
-
-		// The designer, not the implementer, writes the change.
-		if next := f.next(); next.kind != actImplement {
-			t.Fatalf("next = %s (%s), want implement", next.kind, next.reason)
-		}
-		f.must()
-		f.s.jobs.Wait()
-		var roles []string
-		for _, a := range f.ledger() {
-			roles = append(roles, a.Role)
-		}
-		if !strings.Contains(strings.Join(roles, " "), config.RoleDesigner) || strings.Contains(strings.Join(roles, " "), config.RoleImplementer) {
-			t.Fatalf("ledger roles %q, want the designer only", roles)
-		}
-		pr := f.state().PR
-		if pr == nil || pr.State != "open" {
-			t.Fatalf("designer's change has no open pull request: %+v", pr)
-		}
-		briefHas(t, h.readBrief(t, 1), []string{
-			"## Linked work",
-			"o/r#11 (issue, open; dependant) Open dependant",
-			"o/r#10 (issue, closed; outbound reference) Closed predecessor",
-		}, []string{"Withheld dependant"})
-
-		// A failed CI run goes to the fixer, on that head, not back to the designer.
-		f.edit(func(st *ghState) { st.CIConclusion = "failure" })
-		next := f.next()
-		if next.kind != actFix || next.fix == nil || next.fix.head != pr.Head.SHA {
-			t.Fatalf("CI failure: next = %s (%s) %+v, want the fixer on head %s", next.kind, next.reason, next.fix, pr.Head.SHA)
-		}
-
-		// Once green, the head merges although the review on it rejects it, and
-		// no model runs for the merge.
-		f.edit(func(st *ghState) { st.CIConclusion = "success" })
-		f.seedReview(Review{Head: pr.Head.SHA, Verdict: outcomeChanges, Profile: "codex/sol/medium"})
-		if next := f.next(); next.kind != actMerge {
-			t.Fatalf("green head: next = %s (%s), want merge", next.kind, next.reason)
-		}
-		calls := h.calls
-		f.must()
-		f.s.jobs.Wait()
-		if st := f.state(); !merged(st) || st.MergedSHA != pr.Head.SHA {
-			t.Errorf("design pull request was not merged at its head: merged sha %q, writes %q", st.MergedSHA, st.Writes)
-		}
-		if h.calls != calls {
-			t.Errorf("the merge ran a model %d more times", h.calls-calls)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		// review is the review the green head already holds, if any.
+		review *Review
+	}{
+		{name: "merges green without review"},
+		{name: "merges green despite a rejecting review", review: &Review{Verdict: outcomeChanges, Profile: "codex/sol/medium"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { designMergesGreen(t, tc.review) })
+	}
 
 	t.Run("change outside paths fails the round", func(t *testing.T) {
 		f, h := newDesign(t, designResult(t))
@@ -132,4 +82,175 @@ func (h *straysHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	}
 	launch.Argv = []string{"bash", "-ec", script + "printf 'done\\n'"}
 	return launch, nil
+}
+
+// Instructions that tell the roles apart in a launch.
+const (
+	designerText = "designer instructions"
+	fixerText    = "fixer instructions"
+	reviewerText = "reviewer instructions"
+)
+
+// roleHarness is every harness of the fixture. It keeps each launch it is
+// given and writes what its role's instructions name: the designer's file has
+// a broken link, which the fixer repairs and marks.
+type roleHarness struct {
+	name   string
+	result string
+	specs  *[]agent.Spec
+}
+
+func (h roleHarness) Name() string                   { return h.name }
+func (roleHarness) Capabilities() agent.Capabilities { return agent.Capabilities{} }
+
+func (h roleHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	*h.specs = append(*h.specs, spec)
+	script := "printf 'done\\n'"
+	switch spec.Instructions {
+	case designerText:
+		script = "mkdir -p docs && printf 'a design\\nBROKEN link\\n' > docs/design.md\n" + script
+	case fixerText:
+		script = "content=$(<docs/design.md)\nprintf '%s\\nfixed\\n' \"${content//BROKEN/repaired}\" > docs/design.md\n" + script
+	}
+	return agent.Launch{Argv: []string{"bash", "-ec", script}}, nil
+}
+
+func (h roleHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		return err
+	}
+	if string(out) != "done\n" {
+		return fmt.Errorf("fake attempt did not finish: %q", out)
+	}
+	if err := emit(agent.Event{Kind: agent.EventResult, Result: json.RawMessage(h.result)}); err != nil {
+		return err
+	}
+	return emit(agent.Event{Kind: agent.EventEnd})
+}
+
+// launches returns the launches that were given a role's instructions.
+func launches(specs []agent.Spec, instructions string) []agent.Spec {
+	var found []agent.Spec
+	for _, spec := range specs {
+		if spec.Instructions == instructions {
+			found = append(found, spec)
+		}
+	}
+	return found
+}
+
+// designMergesGreen runs a design issue to its merge: a local check that finds
+// a broken link goes to the fixer without another designer turn, a CI failure
+// goes to the fixer on its head, and a green head merges without a reviewer,
+// whether or not a review is already on it.
+func designMergesGreen(t *testing.T, review *Review) {
+	f, _ := newDesign(t, designResult(t))
+	var specs []agent.Spec
+	h := roleHarness{name: "two", result: designResult(t), specs: &specs}
+	f.s.harnesses = map[string]agent.Harness{"two": h, "one": roleHarness{name: "one", result: h.result, specs: &specs}}
+	cfg := f.s.config()
+	cfg.Slots = 1
+	cfg.Instructions = map[string]string{
+		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleReviewer: reviewerText,
+		config.RoleRiskyReviewer: reviewerText, config.RoleRechecker: reviewerText,
+	}
+	cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	// The check finds the link that the designer's file breaks until the fixer
+	// repairs it.
+	cfg.Commands.Check = []string{"bash", "-ec", "if grep -q BROKEN docs/design.md; then echo 'broken link in docs/design.md' >&2; exit 1; fi"}
+	f.add(github.Issue{Number: 9, Title: "Withheld dependant", User: github.User{Login: "outsider"}})
+	f.add(github.Issue{Number: 10, State: "closed", Title: "Closed predecessor"})
+	f.add(github.Issue{Number: 11, Title: "Open dependant"})
+	f.edit(func(st *ghState) {
+		st.TrackPR = true
+		st.Edges = map[int][]int{9: {7}, 11: {7}}
+		st.RenderedWork = map[string]any{
+			"author":   map[string]string{"login": "me"},
+			"bodyHTML": `<a href="https://github.com/o/r/issues/10">#10</a>`,
+		}
+	})
+	head := func() string { return f.repo.run(f.repo.origin, "rev-parse", branchName(7)) }
+	step := func(want actionKind) {
+		t.Helper()
+		if next := f.next(); next.kind != want {
+			t.Fatalf("next = %s (%s), want %s; ledger %q", next.kind, next.reason, want, f.outcomes())
+		}
+		f.must()
+		f.s.jobs.Wait()
+	}
+
+	// The designer writes a broken link, so the failed check goes to the fixer.
+	step(actImplement)
+	if got := len(launches(specs, designerText)); got != 1 {
+		t.Fatalf("the designer ran %d times, want once: the failed check goes to the fixer", got)
+	}
+	repair := launches(specs, fixerText)
+	if len(repair) != 1 || !strings.Contains(repair[0].Brief, "broken link in docs/design.md") {
+		t.Fatalf("fixer launches %d, want one given the failed check", len(repair))
+	}
+	var roles []string
+	for _, a := range f.ledger() {
+		roles = append(roles, a.Role)
+	}
+	if all := strings.Join(roles, " "); !strings.Contains(all, config.RoleDesigner) ||
+		strings.Contains(all, config.RoleImplementer) || f.lastAttempt(config.RoleDesigner).Outcome != outcomeDone {
+		t.Fatalf("ledger roles %q, outcomes %q; want a done designer attempt and no implementer", roles, f.outcomes())
+	}
+	if pr := f.state().PR; pr == nil || pr.State != "open" || !branchPushed(f) {
+		t.Fatalf("the repaired change has no open pull request: %+v", pr)
+	}
+	briefHas(t, launches(specs, designerText)[0].Brief, []string{
+		"## Linked work",
+		"o/r#11 (issue, open; dependant) Open dependant",
+		"o/r#10 (issue, closed; outbound reference) Closed predecessor",
+	}, []string{"Withheld dependant"})
+
+	// A failed CI run goes to the fixer on that head, not to the designer, while
+	// CI is still failing.
+	failing := head()
+	f.edit(func(st *ghState) { st.CIConclusion = "failure" })
+	step(actFix)
+	fixes := launches(specs, fixerText)
+	last := f.lastAttempt(config.RoleFixer)
+	if len(fixes) != 2 || len(launches(specs, designerText)) != 1 || last.From != failing || last.Outcome != outcomeDone ||
+		last.Head == "" || last.Head == failing || head() != last.Head {
+		t.Fatalf("fixer launches %d, designer launches %d, fixer %+v on head %s; want one fixer attempt that pushed a new head",
+			len(fixes), len(launches(specs, designerText)), last, failing)
+	}
+
+	// Once green, the head merges without a reviewer, with or without the
+	// review the pull request already holds.
+	f.edit(func(st *ghState) { st.CIConclusion = "success" })
+	green := head()
+	if review != nil {
+		held := *review
+		held.Head = green
+		f.seedReview(held)
+	}
+	launched := len(specs)
+	step(actMerge)
+	if st := f.state(); !merged(st) || st.MergedSHA != green {
+		t.Errorf("design pull request was not merged at its head %s: merged sha %q, writes %q", green, st.MergedSHA, st.Writes)
+	}
+	if len(specs) != launched || len(launches(specs, reviewerText)) != 0 || f.lastReviewerEntry() {
+		t.Errorf("the merge launched %d models, ledger %q; want none", len(specs)-launched, f.outcomes())
+	}
+	// Every launch is given the tracker server, to look up the linked issues.
+	for i, spec := range specs {
+		if spec.MCP == nil || spec.MCP.Name != "tracker" || spec.MCP.URL != f.s.tracker.URL() || spec.MCP.Token != f.s.tracker.Token() {
+			t.Errorf("launch %d (%q) has MCP %+v, want the tracker server", i+1, spec.Instructions, spec.MCP)
+		}
+	}
+}
+
+// lastReviewerEntry reports whether the ledger holds an entry of a reviewing role.
+func (f *fixture) lastReviewerEntry() bool {
+	for _, a := range f.ledger() {
+		switch a.Role {
+		case config.RoleReviewer, config.RoleRiskyReviewer, config.RoleRechecker:
+			return true
+		}
+	}
+	return false
 }
