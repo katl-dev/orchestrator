@@ -95,18 +95,43 @@ func (s *Store) HeadAdmitted(ctx context.Context, ref, head string, trusted func
 	return false, rows.Err()
 }
 
-// SetHeadWait records that the WorkItem waits on attribution of head. A repeat
-// for the same head keeps the time the wait began.
-func (s *Store) SetHeadWait(ctx context.Context, workItem Key, head string) error {
-	if workItem.Kind != WorkItem || workItem.ID == "" || head == "" {
-		return errors.New("head wait needs a WorkItem and a head")
+// SetHeadWait records that the WorkItem waits on attribution of head, the head
+// of its pull request branch. A repeat for the same branch and head keeps the
+// time the wait began.
+func (s *Store) SetHeadWait(ctx context.Context, workItem Key, branch, head string) error {
+	if workItem.Kind != WorkItem || workItem.ID == "" || branch == "" || head == "" {
+		return errors.New("head wait needs a WorkItem, a branch and a head")
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO head_waits (work_item, head, since) VALUES (?, ?, ?)
-		ON CONFLICT(work_item) DO UPDATE SET head = excluded.head, since = excluded.since
-		WHERE head_waits.head <> excluded.head
-	`, workItem.ID, head, time.Now().UnixNano())
+		INSERT INTO head_waits (work_item, branch, head, since) VALUES (?, ?, ?, ?)
+		ON CONFLICT(work_item) DO UPDATE SET branch = excluded.branch, head = excluded.head, since = excluded.since
+		WHERE head_waits.head <> excluded.head OR head_waits.branch <> excluded.branch
+	`, workItem.ID, branch, head, time.Now().UnixNano())
 	return err
+}
+
+// RequeueHeadWaits requeues the WorkItems waiting on attribution of a head of
+// branch. A push to the branch may bring the trusted move they wait for. The
+// requeue is idempotent, so a repeated delivery only reconciles again.
+func (s *Store) RequeueHeadWaits(ctx context.Context, branch string) error {
+	rows, err := s.db.QueryContext(ctx, "SELECT work_item FROM head_waits WHERE branch = ?", branch)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []Key
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		keys = append(keys, Key{Kind: WorkItem, ID: id})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.Requeue(keys...)
+	return nil
 }
 
 // ClearHeadWait removes the WorkItem's wait. Clearing none is not an error.

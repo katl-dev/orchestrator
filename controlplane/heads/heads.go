@@ -37,7 +37,7 @@ func (a *Attributor) Admit(ctx context.Context, workItem controlplane.Key, branc
 		return false, err
 	}
 	if !admitted {
-		if err := a.store.SetHeadWait(ctx, workItem, head); err != nil {
+		if err := a.store.SetHeadWait(ctx, workItem, branch, head); err != nil {
 			return false, err
 		}
 		admitted, err = a.read(ctx, ref, branch, head, trusted)

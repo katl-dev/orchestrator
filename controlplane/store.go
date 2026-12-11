@@ -429,6 +429,7 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 		CREATE INDEX IF NOT EXISTS branch_activity_by_after ON branch_activity(after);
 		CREATE TABLE IF NOT EXISTS head_waits (
 			work_item TEXT PRIMARY KEY,
+			branch TEXT NOT NULL,
 			head TEXT NOT NULL,
 			since INTEGER NOT NULL
 		);

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,16 +49,24 @@ func move(id int64, typ, after string, actor int64) entry {
 // fake serves the activity endpoint from a response the test replaces.
 type fake struct {
 	mu       sync.Mutex
-	response []entry
+	byRef    map[string][]entry // Served by the exact ref requested.
 	status   int
 	hang     bool
 	requests int
 }
 
+// set replaces what the item's own branch returns, and nothing else is served.
 func (f *fake) set(status int, entries ...entry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.status, f.response = status, entries
+	f.status, f.byRef = status, map[string][]entry{ref: entries}
+}
+
+// setRef adds what GitHub returns for exactly the requested ref.
+func (f *fake) setRef(requested string, entries ...entry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byRef[requested] = entries
 }
 
 func (f *fake) count() int {
@@ -77,7 +84,7 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	f := &fake{status: http.StatusOK}
+	f := &fake{status: http.StatusOK, byRef: map[string][]entry{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/o/r/installation":
@@ -87,11 +94,8 @@ func setup(t *testing.T) *env {
 		case "/repos/o/r/activity":
 			f.mu.Lock()
 			f.requests++
-			hang, status, response := f.hang, f.status, f.response
+			hang, status, response := f.hang, f.status, f.byRef[r.URL.Query().Get("ref")]
 			f.mu.Unlock()
-			if got := r.URL.Query().Get("ref"); !strings.HasPrefix(got, "refs/heads/work/1") {
-				t.Errorf("activity ref = %q, want a branch of the item", got)
-			}
 			if r.Header.Get("Authorization") != "Bearer token" {
 				t.Errorf("activity Authorization = %q", r.Header.Get("Authorization"))
 			}
@@ -284,6 +288,12 @@ func TestEntriesAdmitOnlyTheirOwnBranch(t *testing.T) {
 	if head, _, waiting, err := e.store.HeadWait(t.Context(), other); err != nil || !waiting || head != "A" {
 		t.Fatalf("sibling head wait = (%q, %t, %v), want A", head, waiting, err)
 	}
+	// GitHub returns the sibling's trusted move only for the sibling's own
+	// ref, so the read must ask for exactly that ref.
+	e.setRef(ref+"-x", sibling)
+	if ok, err := e.heads.Admit(t.Context(), other, branch+"-x", "A", trust(maintainr)); err != nil || !ok {
+		t.Fatalf("sibling branch with its own trusted move = (%t, %v), want admitted", ok, err)
+	}
 	if !e.admit(t, "A", trust(maintainr)) {
 		t.Fatal("first branch no longer admits A from its stored entry")
 	}
@@ -374,5 +384,33 @@ func TestRunnerPushAdmitsWithoutReadingGitHub(t *testing.T) {
 	e.set(http.StatusOK)
 	if e.admit(t, "U", trust(app, maintainr)) {
 		t.Fatal("a commit with no push and no trusted entry was admitted")
+	}
+}
+
+func TestPushToBranchRequeuesItemsWaitingOnIt(t *testing.T) {
+	e := setup(t)
+	e.set(http.StatusOK)
+	other := controlplane.IssueKey(2)
+	if ok, err := e.heads.Admit(t.Context(), item, branch, "A", trust(maintainr)); err != nil || ok {
+		t.Fatalf("admit = (%t, %v), want waiting", ok, err)
+	}
+	e.setRef(ref + "-x")
+	if ok, err := e.heads.Admit(t.Context(), other, branch+"-x", "B", trust(maintainr)); err != nil || ok {
+		t.Fatalf("admit sibling = (%t, %v), want waiting", ok, err)
+	}
+	var queued []controlplane.Key
+	defer e.store.Subscribe(func(key controlplane.Key) { queued = append(queued, key) })()
+	if err := e.store.RequeueHeadWaits(t.Context(), branch); err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 || queued[0] != item {
+		t.Fatalf("requeued %v, want only %v", queued, item)
+	}
+	// An item whose head was attributed no longer waits.
+	e.set(http.StatusOK, move(1, "push", "A", maintainr))
+	e.admit(t, "A", trust(maintainr))
+	queued = nil
+	if err := e.store.RequeueHeadWaits(t.Context(), branch); err != nil || len(queued) != 0 {
+		t.Fatalf("requeued %v (%v) after admission, want none", queued, err)
 	}
 }

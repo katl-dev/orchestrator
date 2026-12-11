@@ -259,6 +259,16 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if loop := measureLoop.Load(); loop != nil {
 			loop.Changed()
 		}
+	}, func(branch string) {
+		store, err := ready.current()
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.RequeueHeadWaits(ctx, branch); err != nil {
+			log.Warn("requeue items waiting on a branch", "branch", branch, "error", err)
+		}
 	})
 	webhook := &http.Server{Handler: webhookHandler, ReadHeaderTimeout: 5 * time.Second}
 
