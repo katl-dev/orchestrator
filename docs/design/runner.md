@@ -81,7 +81,7 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 ├── review/<pr>-<sha>/               # shared read-only worktree per PR head
 ├── vm/<id>/                         # a journey's VM state: disks, sockets, keys; written only by the journey's host units
 ├── env/<tree>                       # Nix profile per realised shell, a GC root for its environment output
-└── state/runner.db                  # leases, attempts, session index, worktree index
+└── state/runner.db                  # leases, attempts, work items held, session index, worktree index
 ~/.cache/seter-runner/<identity>/    # the target's shared build cache per environment identity (for katl: Go, mkosi, VM images); safe to delete
 ```
 
@@ -225,13 +225,13 @@ Status: proposal
 
 **Evidence.** On the agent team's host, 264 worktrees held 523G. 298G of that was gate builds, each worktree's starting from an empty mkosi cache. Another 40G was Go caches duplicated per worktree. Logs, scratch files and abandoned directories also collected under `~/.local/state/katl-dev`. Nothing owned removal, so removal happened only when someone noticed the disk filling.
 
-**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to a WorkItem, `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
+**Ownership is derived from the layout.** Every directory under `SETER_RUNNER_ROOT` maps to one record in `runner.db`: `work/wi-<n>` to the runner's row for that WorkItem ([Work items the runner holds](#work-items-the-runner-holds)), `review/<pr>-<sha>` to a PR head, and the caches to their environment identity. The runner does not keep a separate list of things to delete. A reconcile pass compares the directories with the live records and removes every directory whose owner is gone, so a crash between creating a directory and recording it leaves an orphan the next pass finds. The same pass covers what lives outside the filesystem but follows the same owner: libvirt domains, networks and volumes created for a work item are released through the target's `journeys.clean` from `trusted/main`, given the identifiers still live ([target-repository.md](target-repository.md#journeys)).
 
 **Release conditions.**
 
 | Owner | Released when | Kept until then |
 | --- | --- | --- |
-| Work item | It closes, and the control plane has acknowledged every result of its attempts; a runner reports a commit only after pushing it to its attempt ref ([Pushes and fencing](#pushes-and-fencing)) | Worktree, reports, build outputs |
+| Work item | It closes, which the runner learns from the sync answer, and the control plane has acknowledged every result of its attempts, which the runner learns from `runner.db` holding no attempt of it ([Work items the runner holds](#work-items-the-runner-holds)); a runner reports a commit only after pushing it to its attempt ref ([Pushes and fencing](#pushes-and-fencing)) | Worktree, reports, build outputs, its cache |
 | Review worktree | The PR's head moves or the PR closes | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
@@ -256,6 +256,37 @@ They are per runner because runners differ: a laptop's disk is a few hundred gig
 **Caches are shared by cloning.** The target repository owns how its tools share and clone build data (katl-dev/katl#1486). The runner points that tooling at one cache root through the single variable the repository names in its target configuration, `environment.cache_variable` (`KATL_DEV_CACHE` for katl; [target-repository.md](target-repository.md#the-file)). Agent-written code must not write a cache that trusted builds later read ([Checks run in their own sandbox](#checks-run-in-their-own-sandbox)), so each work item gets its own cache, mounted at `/cache` and seeded from the shared cache of its environment identity ([Hermetic environment](#identity-and-caches)) by a reflink clone where the filesystem supports it. Only builds from `trusted/main` write the shared cache. On btrfs, XFS or ZFS the seed costs no space until a build changes it. Elsewhere the work item starts empty, as it does today. `SETER_RUNNER_ROOT` and the cache root must be on one filesystem for clones to work. The runner checks this at start and reports a runner that cannot clone, rather than refusing to run.
 
 **Measured, not assumed.** Usage per owner kind and the count of orphans found are recorded with the runner's metrics ([budget.md](budget.md)). An orphan means some path writes outside its owner, which is a defect to root-cause, not a routine sweep result.
+
+### Work items the runner holds
+
+**Requirement.** The reconcile pass tells three things apart: a work item that has closed, whose directory it removes; an open item that is idle between attempts, whose directory it keeps; and a directory no record owns, which it removes as an orphan. Attempt rows cannot carry this, because an attempt's row leaves `runner.db` when its result is acknowledged, so between attempts nothing else on the runner stands for the item, and only the control plane knows whether the item has closed.
+
+**The record.** `runner.db` keeps one row per work item the runner holds a directory for, keyed by the lease's `work_item`, with a released mark.
+
+- **Written** when the runner receives a lease that names a work item, in the transaction that records the attempt, and before it creates `work/wi-<n>`. A repeat for a recorded item is a no-op. Receiving a lease clears the released mark, so an item reopened after it closed is kept again.
+- **Reported** in every sync: the request lists every work item `runner.db` records, and the answer names those that are released ([control-plane.md](control-plane.md#work-items-a-runner-holds)). The runner sets the released mark on each named row in the transaction that takes in the answer.
+- **Removed** by the reconcile pass after it has removed everything the item owns: `work/wi-<n>` and the item's cache. A crash in between leaves the row, and the next pass removes what is left and then the row. Once the row is gone the runner no longer reports the item.
+
+**The pass.** It reads `runner.db` and the directories, and nothing else:
+
+| Directory and record | Pass |
+| --- | --- |
+| `work/wi-<n>` with no row | An orphan: removed and counted with the orphans. Nothing creates the directory before writing its row |
+| A row with the released mark and no attempt row | Closed, and every result acknowledged: the directory, the item's cache and then the row are removed |
+| A row without the released mark, or with an attempt row | Open, idle or at work, or not yet answered for: kept |
+
+A row the control plane has not yet answered for, as before the first sync after the runner starts, has no released mark and is kept, so the runner removes nothing on a guess. An attempt row outranks the mark, so a result not yet acknowledged, or a lease granted after the answer, keeps the directory. A wrong release costs little: between attempts every commit an attempt made is on its attempt ref or the branch ([Pushes and fencing](#pushes-and-fencing)), and the next lease rebuilds the worktree from the pushed branch, so what it loses is the build outputs and the item's cache.
+
+**A runner that missed the close.** The control plane answers the list the runner sends rather than announcing a change, so a runner that was offline or restarting when an item closed hears it in its next sync, and the control plane records nothing about which runner holds which item.
+
+| Considered | Outcome |
+| --- | --- |
+| Each sync lists the work items the runner holds, and the answer names those released | Chosen, for the reasons above |
+| The answer carries an unprompted `released` list when an item closes | Rejected. A runner that is offline at that moment misses it unless the list is repeated, and repeating it until every runner has heard means tracking which runners hold each item, which the chosen form gets from the request |
+| The runner reads the issue's state from GitHub | Rejected. It gives the runner a GitHub read dependency and a credential to hold for it, and GitHub's state is not what decides closure: the phase is, which counts a merged pull request as done ([control-plane.md](control-plane.md#phase)) |
+| Release the directory when the item's last attempt row is acknowledged | Rejected. It removes an open item's worktree, build outputs and cache between attempts, so each fix round on katl starts its image builds and gates cold, the cost the evidence above measured |
+
+The runner's side depends only on the answer's form, so it is built and tested against a fake control plane that names released items. The control plane can give the real answer once WorkItems have a phase.
 
 ## Pushes and fencing
 
