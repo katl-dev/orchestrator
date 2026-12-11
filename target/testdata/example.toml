@@ -35,6 +35,7 @@ up = ["scripts/orchestrator/journey-up"]         # from the trusted checkout
 clean = ["scripts/orchestrator/journey-clean"]   # from the trusted checkout
 requires = ["kvm", "mkosi"]
 timeout = "20m"
+passed_label = "journey: passed"
 
 # What role templates refer to by name (roles.md).
 [agents]
