@@ -31,7 +31,7 @@ The path is fixed, not a setting. There is one target repository, so a setting w
 
 **Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is read again from GitHub after a restore, like every input on GitHub ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse, a negative count, an unparsable duration or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states.
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse, a negative count, an unparsable duration or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). So is a `[labels]` table whose design, spike, bug or priority list is empty, that names one label in two lists, or that lists a label beginning with `area_prefix`, so that each label of the target has at most one meaning ([issues.md](issues.md#labels)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states.
 
 **Schema.** Every key, with katl's likely values as the example:
 
@@ -105,11 +105,20 @@ label = "risk"
 [paths]
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
 
+# What the target's labels mean (issues.md, Labels). This example shows this
+# repository's labels; a target lists its own, so none is relabelled. A filed
+# issue gets the first label of a list.
+[labels]
+task = ["kind/task"]                # absent means empty; an issue with no kind label is a task
+design = ["kind/design"]            # at least one
+spike = ["kind/spike"]              # at least one
+epic = ["kind/epic"]                # absent means empty; the issue type Epic decides either way
+bug = ["bug"]                       # a defect in merged code; at least one; not a kind
+priorities = ["priority/p0", "priority/p1", "priority/p2"]   # highest first; the first is the top priority; an issue with none ranks after all
+area_prefix = "area/"               # every label with this prefix is an area
+exclude = []                        # labels that leave an issue unselected; absent means none
+
 [intake]
-kinds = ["kind/bug", "kind/task", "kind/design", "kind/spike"]
-bug_kinds = ["kind/bug"]
-area_prefix = "area/"
-priority_prefix = "priority/"
 required_section = "Acceptance criteria"
 match_floor = 0.20                  # the lowest score intake reports
 strong_floor = 0.40                 # a score at or above it is a strong match
@@ -283,7 +292,9 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 ### Intake and queue data
 
-`[intake]` carries what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the issue kinds, which of them are bugs, the label prefixes for area and priority, the section a draft must contain, and the scorer's two floors. This repository's are `kind/task`, `kind/design` and `kind/spike`, no bug kind, and "Done when". The floors default to the values `katl-queue` was tuned with, and a target sets its own from a replay of its issues ([issues.md](issues.md#filing-an-issue)).
+`[labels]` names the target's labels for each kind, for a defect, for each priority in order, for areas by prefix, and for exclusion. It is all the orchestrator knows of the names of the labels that describe the work: no code and no design fixes one, and what each meaning does, what an issue with no kind or no priority is taken to be and what the control loop writes are in [issues.md](issues.md#labels). The table has no defaults beyond those the schema's comments give, the empty task, epic and excluded lists, because a default name would be one target's name made every target's.
+
+`[intake]` carries the rest of what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the section a draft must contain and the scorer's two floors. This repository's section is "Done when". The floors default to the values `katl-queue` was tuned with, and a target sets its own from a replay of its issues ([issues.md](issues.md#filing-an-issue)).
 
 `[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold. The first Merge controller ([control-plane.md](control-plane.md#the-merge-controller)) needs no key: whether the branch has a merge queue, its merge method, the required checks and the squash settings are all read from GitHub, so they have one owner, and a key is added with the deferred behaviour that needs it. The queue is the orchestrator's own, so there is no command to enqueue or report queue state.
 
