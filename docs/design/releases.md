@@ -4,7 +4,7 @@ Status: proposal · Part of [katl-orchestrator](../north-star.md)
 
 This design says how the orchestrator runs a release cycle without the maintainer in its path: which actions still need their authority and by what criterion, how the next release is planned, what evidence lets a candidate and a final ship, how work the orchestrator finds is filed and admitted, what bounds that loop, and how the maintainer steers it from GitHub. It settles [#64](https://github.com/katl-dev/orchestrator/issues/64). Building, qualifying, tagging and publishing stay the target repository's release tooling, which the orchestrator calls ([north star](../north-star.md), non-goals).
 
-A target repository that configures no release tooling, as this repository does, runs none of this: the Scope controller admits selected issues by rank and nothing is released.
+A target repository that configures no release tooling, as this repository does, runs none of this: the Scope controller admits selected issues by rank and nothing is released. When its configuration also names a milestone, seter works that milestone until none of its issues is workable ([Working a named milestone](#working-a-named-milestone)).
 
 ## Requirement
 
@@ -104,7 +104,7 @@ Each release has two records on GitHub, both written by the App: a milestone `v<
 
 ## Planning
 
-**When.** The Release controller opens a release when the release in work is cut, or when no release is open. It takes the version from the target's next-version operation, creates the milestone with a due date one `release.cadence` ahead (seven days to start, [Starting values](#starting-values)), opens the release issue and starts the Release planner. A release with nothing to plan is opened anyway, and its cut waits for merged work.
+**When.** The Release controller opens a release when the release in work is cut, or when no release is open. When no release is open and the configuration names a milestone, it adopts that milestone instead ([Working a named milestone](#working-a-named-milestone)). Otherwise it takes the version from the target's next-version operation, creates the milestone with a due date one `release.cadence` ahead (seven days to start, [Starting values](#starting-values)), opens the release issue and starts the Release planner. A release with nothing to plan is opened anyway, and its cut waits for merged work.
 
 **The Release planner** is a role ([roles.md](roles.md)) that chooses and orders a release's issues. It runs on `claude/opus/medium`, then `codex/sol/medium`, on a read-only checkout of the default branch, with the tracker tools and, as an authoring role under principle 10, the network and its harness's web tools: a release of katl may follow an upstream release whose date is on the web. It judges no code change, so the reason the reviewers have no web tools does not apply.
 
@@ -142,6 +142,46 @@ The plan is not reviewed, for the reason a design or an issue's plan is not ([de
 | Code alone ranks | Kept as the default. As the only planner it cannot read the maintainer's comments as direction or see that issues belong together. |
 | The maintainer plans each release | Rejected: routine work. |
 | A Release planner whose result code completes, with code's rank as the default | Chosen. |
+
+## Working a named milestone
+
+**Decided here: the target configuration names the milestone seter works, by title, and with no release configuration seter works that milestone's open issues until none is workable, plans no release and cuts nothing.** This is how seter first develops katl: the maintainer names a milestone that already exists, such as katl's `v2026.12.0` with its 107 open issues, and seter works through it while katl's releases are still cut by other means.
+
+**How it is selected.** The key `scope.milestone` of the target configuration ([target-repository.md](target-repository.md#the-file)) holds a milestone's title. The control plane resolves the title to the open milestone that carries it on each resync, and records its number with the configuration's commit. GitHub keeps milestone titles unique within a repository, so a title names at most one. With the key absent, nothing changes from the case above: the Scope controller admits every selected issue by rank, as it does for this repository. The milestone is named in configuration rather than by a command for three reasons: the maintainer steers from GitHub, and a change to the file is a reviewed commit that GitHub keeps; the store holds nothing that a restore would lose; and a title survives the cut's rename of the milestone in work ([#460](https://github.com/katl-dev/orchestrator/issues/460)), since the name stays with the work and not with the number.
+
+**What seter works.** The Scope controller admits, in the rank order of [issues.md](issues.md#states) and once their blockers have merged:
+
+- every open, selected issue in the named milestone;
+- every open issue that one of those waits on, directly or through other issues, wherever it is, as a release admits the blockers of its issues ([Working and the cut](#working-and-the-cut)) and as a design issue or spike is worked when it blocks selected work ([issues.md](issues.md#design-issues));
+- every open, selected issue at the top priority, wherever it is, since the top priority means the work cannot wait for the maintainer to move it.
+
+Nothing else is admitted. An issue the maintainer takes out of the milestone is not admitted again, and one whose work has started finishes, since a lane never interrupts work.
+
+**What it files, and where.** Found work gets its priority and lane as [Found work](#found-work) says. The milestone of every issue the App files follows one rule: an issue joins the named milestone when an issue in the milestone needs it, and otherwise gets none.
+
+| Filed issue | Milestone |
+| --- | --- |
+| A blocker that triage or a spike's grooming files for an issue in the milestone | The named milestone: an issue in it waits on the blocker |
+| A draft of a design issue or spike that is in the milestone | The named milestone: it carries what that issue was placed there to deliver, and the result's own caps bound it |
+| An issue triage files at the top priority for a defect that fails a check on the default branch | The named milestone, since it is worked at once |
+| Any other found work: a follow-up, an architecture review's `issue`, a journey surprise or gap, a flake | None. The maintainer puts it in the milestone to have it worked |
+| Any filing for an issue outside the milestone | Its source's milestone, if it has one, otherwise none |
+
+Found work stays out of the milestone because the milestone is the maintainer's selection and the stop below must be reachable. If the work found while working the milestone joined it, the milestone could grow as fast as it is worked. The release rule's bounds, `release.admit_priority` and `release.found_admitted`, count per release, and without a release they would become one count for all time. The issues left outside wait with their priority, and the Release planner reads them as candidates once the cycle runs.
+
+**What it never does.** It opens no release and no release issue, creates no milestone and takes no version. It cuts no branch, publishes nothing, backports nothing and closes no milestone. It changes the milestone of no issue that is already in one, so whatever the maintainer placed stays where it is, and an issue it filed and the maintainer later moved stays moved. Every change it merges goes to the default branch, through the same checks, gates, journeys, reviews and merge queue as in the cycle. While seter works a named milestone, the target's releases are cut by the maintainer with the target's own means.
+
+**When it stops.** An issue is **workable** when it is open, admitted as above and in a state the control loop advances ([issues.md](issues.md#states)): not Done, Unselected or Action needed, and, if it is Waiting, waiting on a blocker that is itself workable. The named milestone is **dry** when no issue in it is workable and no WorkItem from it or from its blockers is in flight. A dry milestone is a state, derived on every pass like an issue's state, and not an end: seter starts nothing new, holds no slot and spends nothing, and the first pass that finds a workable issue again, because the maintainer added one, removed a hold or closed a blocker, admits it. When no open milestone carries the configured title, the milestone is dry in the same way. On entering the dry state, the control plane sends one notification ([human-interface.md](human-interface.md)) that gives the number of the milestone's open issues in each state. `seter status` lists each one with the reason it waits. Each issue's own status comment already says why it waits.
+
+**How it gives way to the release cycle.** The cycle starts when the target configuration adds its release configuration ([The target repository's contract](#the-target-repositorys-contract)). On its first pass with no release open, the Release controller adopts the milestone named by `scope.milestone` as the release in work, instead of creating one. It creates no milestone, moves no issue, and plans with every issue already in the milestone counted as one the maintainer placed, so the first plan orders them and may add to them but removes none. Pointing seter at the milestone was the maintainer's act over everything in it. From then on, the cycle's rules govern the named milestone: found work joins it by [Found work](#found-work), and the cut follows [Working and the cut](#working-and-the-cut). A milestone holding more than `release.size` issues is the maintainer's choice, and the maintainer thins it before adding the release configuration if a smaller first release is wanted.
+
+| Considered | Outcome |
+| --- | --- |
+| A CLI command that records the milestone in the store | Rejected. The CLI needs the internal network, a restore loses the choice, and the maintainer steers from GitHub. |
+| The milestone's number in configuration | Rejected. The number changes whenever a new milestone takes the role of the milestone in work, and the maintainer reads titles. |
+| The Release controller opens the release, with the named milestone as its plan, from the start | Rejected for the first use. It plans and cuts, which the maintainer has not asked for, and it would cap a 107-issue milestone at `release.size`. |
+| Found work joins the named milestone by the release rule | Rejected. The bounds count per release, and with no release the milestone could grow faster than it is worked. |
+| A configured milestone, worked until dry, that the Release controller later adopts in place | Chosen. |
 
 ## Working and the cut
 
@@ -362,7 +402,7 @@ The maintainer steers through GitHub, and each input is something a controller r
 | A milestone's due date | Moves its release's cut |
 | A comment on an issue | Goes into the next brief of every attempt on that issue |
 | A comment on a release issue | Re-plans the release before its cut, and is read by the next release's planner |
-| Configuration: lanes, caps, cadence, soak, admission categories, priorities | Read when it changes |
+| Configuration: the milestone seter works, lanes, caps, cadence, soak, admission categories, priorities | Read when it changes. The milestone names what is worked ([Working a named milestone](#working-a-named-milestone)) |
 
 **A lane's issue** is one issue per lane that the App opens and keeps open, so that holding a lane has a GitHub form; the one-word hold is the same label and the same rule as everywhere else. It is the GitHub form of `katlop pause` ([control-plane.md](control-plane.md#fields-and-where-they-live), the maintainer's writes).
 
@@ -487,4 +527,4 @@ The contract of [target-repository.md](target-repository.md#the-file) gains rele
 
 ## Measures
 
-Releases finished and abandoned, and abandoned at the post-cut cap; days from plan to final; candidates per release; releases cut by their due date and the issues moved on at those cuts; re-plans per release; admissions after the cut by source and by the Decision's answer; defects found in a final after it shipped by the stage that could have caught them, and how long after it shipped; holds placed during a soak; found work filed, joined and not filed per release; the share of each plan that was found work; the share of planned issues closed by the cut; failed runs by the judge's answer, and retries after `flake` or `environment` that failed again; refusals filed that cleared without their fix; release environment requests by workflow and answer, how long each waited, and those found only by the resync; and outside issues waiting and their age. [Starting values](#starting-values) names the measure that retunes each value.
+While a named milestone is worked without releases: its open issues over time, the time it spends dry, and the found work filed outside it. Releases finished and abandoned, and abandoned at the post-cut cap; days from plan to final; candidates per release; releases cut by their due date and the issues moved on at those cuts; re-plans per release; admissions after the cut by source and by the Decision's answer; defects found in a final after it shipped by the stage that could have caught them, and how long after it shipped; holds placed during a soak; found work filed, joined and not filed per release; the share of each plan that was found work; the share of planned issues closed by the cut; failed runs by the judge's answer, and retries after `flake` or `environment` that failed again; refusals filed that cleared without their fix; release environment requests by workflow and answer, how long each waited, and those found only by the resync; and outside issues waiting and their age. [Starting values](#starting-values) names the measure that retunes each value.
