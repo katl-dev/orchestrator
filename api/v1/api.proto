@@ -270,7 +270,8 @@ message Attempt {
   string work_item = 2;
   string role = 3;
   string profile = 4;
-  string lane = 5;
+  reserved 5;
+  reserved "lane";
   int64 generation = 6;
   string state = 7;
   string settlement = 8;

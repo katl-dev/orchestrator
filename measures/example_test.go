@@ -35,7 +35,7 @@ func tokens(input, output, read, short, long int64) agent.Tokens {
 func settled(id string, issue int, generation int64, role, profile, model string, granted, ended time.Time, usage agent.Tokens) measures.Attempt {
 	return measures.Attempt{
 		Issues: []int{issue}, ID: id, Generation: generation, Role: role, Profile: profile,
-		Lane: "b", Rates: examplePrices(),
+		Rates: examplePrices(),
 		State: measures.StateSettled, Settlement: measures.SettlementApplied, Outcome: measures.OutcomeDone,
 		Granted: granted, Ended: ended,
 		Usage: map[string]agent.Tokens{model: usage}, UsageSequence: 1, UsageFinal: true,

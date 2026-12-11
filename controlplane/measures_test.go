@@ -31,7 +31,7 @@ func settleMeasuredAttempt(t *testing.T, store *Store) AttemptRecord {
 	t.Helper()
 	ctx := t.Context()
 	grant := grantAttempt(t, store, Grant{
-		WorkItem: "A", Role: "implementer", Profile: "fixture/model/medium", Lane: "build", Charged: []int{7},
+		WorkItem: "A", Role: "implementer", Profile: "fixture/model/medium", Charged: []int{7},
 	})
 	record, apply, err := store.EndAttempt(ctx, grant.ID, AttemptResult{Outcome: measures.OutcomeDone})
 	if err != nil || !apply {
@@ -91,7 +91,7 @@ func TestMeasuresRecomputeOnChanges(t *testing.T) {
 	waitForMeasures(t, handler, "# TYPE katl_orchestrator_inexact_attempts gauge", useful7d)
 
 	settleMeasuredAttempt(t, store)
-	const merged7d = "katl_orchestrator_merged_prs{lane=\"build\",window=\"7d\"} 1\n"
+	const merged7d = "katl_orchestrator_merged_prs{window=\"7d\"} 1\n"
 	waitForMeasures(t, handler, useful7d, merged7d)
 
 	merged.Store(&measures.MergedPR{Number: 8, Issue: 7, Merged: time.Now()})

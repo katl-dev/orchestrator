@@ -2338,7 +2338,6 @@ type Attempt struct {
 	WorkItem      string                 `protobuf:"bytes,2,opt,name=work_item,json=workItem,proto3" json:"work_item,omitempty"`
 	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`
 	Profile       string                 `protobuf:"bytes,4,opt,name=profile,proto3" json:"profile,omitempty"`
-	Lane          string                 `protobuf:"bytes,5,opt,name=lane,proto3" json:"lane,omitempty"`
 	Generation    int64                  `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
 	State         string                 `protobuf:"bytes,7,opt,name=state,proto3" json:"state,omitempty"`
 	Settlement    string                 `protobuf:"bytes,8,opt,name=settlement,proto3" json:"settlement,omitempty"`
@@ -2406,13 +2405,6 @@ func (x *Attempt) GetRole() string {
 func (x *Attempt) GetProfile() string {
 	if x != nil {
 		return x.Profile
-	}
-	return ""
-}
-
-func (x *Attempt) GetLane() string {
-	if x != nil {
-		return x.Lane
 	}
 	return ""
 }
@@ -2922,13 +2914,12 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x14ListAttemptsResponse\x124\n" +
 	"\battempts\x18\x01 \x03(\v2\x18.orchestrator.v1.AttemptR\battempts\"#\n" +
 	"\x11GetAttemptRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x92\x03\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x8a\x03\n" +
 	"\aAttempt\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\twork_item\x18\x02 \x01(\tR\bworkItem\x12\x12\n" +
 	"\x04role\x18\x03 \x01(\tR\x04role\x12\x18\n" +
-	"\aprofile\x18\x04 \x01(\tR\aprofile\x12\x12\n" +
-	"\x04lane\x18\x05 \x01(\tR\x04lane\x12\x1e\n" +
+	"\aprofile\x18\x04 \x01(\tR\aprofile\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x06 \x01(\x03R\n" +
 	"generation\x12\x14\n" +
@@ -2942,7 +2933,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\averdict\x18\v \x01(\tR\averdict\x12\x12\n" +
 	"\x04stop\x18\f \x01(\tR\x04stop\x124\n" +
 	"\agranted\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\agranted\x120\n" +
-	"\x05ended\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x05ended\"t\n" +
+	"\x05ended\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x05endedJ\x04\b\x05\x10\x06R\x04lane\"t\n" +
 	"\x11ListEventsRequest\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1f\n" +
 	"\vresource_id\x18\x02 \x01(\tR\n" +

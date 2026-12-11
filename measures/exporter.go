@@ -17,12 +17,12 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
-	prDollarsDesc            = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "lane", "role")
-	mergedPRsDesc            = desc("merged_prs", "PRs merged in the window.", "window", "lane")
-	mergedPRDollarsDesc      = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "lane", "role")
+	prDollarsDesc            = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
+	mergedPRsDesc            = desc("merged_prs", "PRs merged in the window.", "window")
+	mergedPRDollarsDesc      = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
 	spendDollarsDesc         = desc("spend_dollars", "Spend of the attempts that ended in the window.", "window", "role", "class")
 	attemptsDesc             = desc("attempts", "Attempts that ended in the window.", "window", "role", "profile", "class")
-	chargedDollarsDesc       = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "lane", "charge")
+	chargedDollarsDesc       = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "charge")
 	cacheReadDesc            = desc("cache_read_tokens", "Cache-read tokens.", "window", "role", "profile")
 	cacheWriteDesc           = desc("cache_write_tokens", "Cache-write tokens of every retention.", "window", "role", "profile")
 	compactionsDesc          = desc("compactions", "Compactions of attempts whose compactions were observed.", "window", "role", "profile")
@@ -102,13 +102,13 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, value, labels...)
 	}
 	for k, v := range f.PRDollars {
-		gauge(prDollarsDesc, v, strconv.Itoa(k.PR), strconv.Itoa(k.Issue), k.Lane, k.Role)
+		gauge(prDollarsDesc, v, strconv.Itoa(k.PR), strconv.Itoa(k.Issue), k.Role)
 	}
 	for k, v := range f.MergedPRs {
-		gauge(mergedPRsDesc, float64(v), string(k.Window), k.Lane)
+		gauge(mergedPRsDesc, float64(v), string(k))
 	}
 	for k, v := range f.MergedPRDollars {
-		gauge(mergedPRDollarsDesc, v, string(k.Window), k.Lane, k.Role)
+		gauge(mergedPRDollarsDesc, v, string(k.Window), k.Role)
 	}
 	for k, v := range f.SpendDollars {
 		gauge(spendDollarsDesc, v, string(k.Window), k.Role, string(k.Class))
@@ -117,7 +117,7 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 		gauge(attemptsDesc, float64(v), string(k.Window), k.Role, k.Profile, string(k.Class))
 	}
 	for k, v := range f.ChargedDollars {
-		gauge(chargedDollarsDesc, v, string(k.Window), k.Lane, string(k.Charge))
+		gauge(chargedDollarsDesc, v, string(k.Window), string(k.Charge))
 	}
 	for k, v := range f.CacheReadTokens {
 		gauge(cacheReadDesc, float64(v), string(k.Window), k.Role, k.Profile)

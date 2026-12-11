@@ -26,7 +26,6 @@ import (
 type Kind string
 
 const (
-	Lane     Kind = "lanes"
 	WorkItem Kind = "work_items"
 	Attempt  Kind = "attempts"
 	Review   Kind = "reviews"
@@ -37,7 +36,7 @@ const (
 	Budget   Kind = "budgets"
 )
 
-var tables = [...]Kind{Lane, WorkItem, Attempt, Review, Release, Decision, Approval, Runner, Budget}
+var tables = [...]Kind{WorkItem, Attempt, Review, Release, Decision, Approval, Runner, Budget}
 
 func (k Kind) valid() bool {
 	for _, table := range tables {

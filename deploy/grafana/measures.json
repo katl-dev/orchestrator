@@ -25,7 +25,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pr, issue, lane, role) (katl_orchestrator_pr_dollars) or label_replace(sum by (pr, issue, lane) (katl_orchestrator_pr_dollars), \"role\", \"total\", \"\", \"\")",
+          "expr": "sum by (pr, issue, role) (katl_orchestrator_pr_dollars) or label_replace(sum by (pr, issue) (katl_orchestrator_pr_dollars), \"role\", \"total\", \"\", \"\")",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -95,7 +95,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lane, role) (katl_orchestrator_merged_pr_dollars{window=\"$window\"}) / on (lane) group_left () sum by (lane) (katl_orchestrator_merged_prs{window=\"$window\"}) or label_replace(sum by (lane) (katl_orchestrator_merged_pr_dollars{window=\"$window\"}) / sum by (lane) (katl_orchestrator_merged_prs{window=\"$window\"}), \"role\", \"total\", \"\", \"\")",
+          "expr": "sum by (role) (katl_orchestrator_merged_pr_dollars{window=\"$window\"}) / on () group_left () sum(katl_orchestrator_merged_prs{window=\"$window\"}) or label_replace(sum(katl_orchestrator_merged_pr_dollars{window=\"$window\"}) / sum(katl_orchestrator_merged_prs{window=\"$window\"}), \"role\", \"total\", \"\", \"\")",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -130,9 +130,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lane) (katl_orchestrator_merged_prs{window=\"$window\"})",
+          "expr": "sum(katl_orchestrator_merged_prs{window=\"$window\"})",
           "instant": true,
-          "legendFormat": "{{lane}}",
+          "legendFormat": "merged",
           "refId": "A"
         }
       ],
@@ -754,7 +754,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lane, charge) (katl_orchestrator_charged_dollars{window=\"$window\"})",
+          "expr": "sum by (charge) (katl_orchestrator_charged_dollars{window=\"$window\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",

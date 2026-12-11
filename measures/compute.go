@@ -79,20 +79,11 @@ var windows = []struct {
 // The keys of Figures.
 type (
 	PRRole struct {
-		PR, Issue  int
-		Lane, Role string
+		PR, Issue int
+		Role      string
 	}
-	WindowLane struct {
+	WindowCharge struct {
 		Window Window
-		Lane   string
-	}
-	WindowLaneRole struct {
-		Window     Window
-		Lane, Role string
-	}
-	WindowLaneCharge struct {
-		Window Window
-		Lane   string
 		Charge Charge
 	}
 	WindowRole struct {
@@ -133,11 +124,11 @@ type Figures struct {
 	// is charged to has a zero under an empty role, here and in
 	// MergedPRDollars.
 	PRDollars            map[PRRole]float64
-	MergedPRs            map[WindowLane]int
-	MergedPRDollars      map[WindowLaneRole]float64
+	MergedPRs            map[Window]int
+	MergedPRDollars      map[WindowRole]float64
 	SpendDollars         map[WindowRoleClass]float64
 	Attempts             map[WindowRoleProfileClass]int
-	ChargedDollars       map[WindowLaneCharge]float64
+	ChargedDollars       map[WindowCharge]float64
 	CacheReadTokens      map[WindowRoleProfile]int64
 	CacheWriteTokens     map[WindowRoleProfile]int64
 	Compactions          map[WindowRoleProfile]int
@@ -171,11 +162,11 @@ func Compute(r Records, now time.Time) (Figures, error) {
 	}
 	f := Figures{
 		PRDollars:            map[PRRole]float64{},
-		MergedPRs:            map[WindowLane]int{},
-		MergedPRDollars:      map[WindowLaneRole]float64{},
+		MergedPRs:            map[Window]int{},
+		MergedPRDollars:      map[WindowRole]float64{},
 		SpendDollars:         map[WindowRoleClass]float64{},
 		Attempts:             map[WindowRoleProfileClass]int{},
-		ChargedDollars:       map[WindowLaneCharge]float64{},
+		ChargedDollars:       map[WindowCharge]float64{},
 		CacheReadTokens:      map[WindowRoleProfile]int64{},
 		CacheWriteTokens:     map[WindowRoleProfile]int64{},
 		Compactions:          map[WindowRoleProfile]int{},
@@ -210,7 +201,7 @@ func Compute(r Records, now time.Time) (Figures, error) {
 			}
 			for _, w := range windows {
 				if within(a.Ended, now, w.length) {
-					f.ChargedDollars[WindowLaneCharge{w.name, a.Lane, charge}] += dollars
+					f.ChargedDollars[WindowCharge{w.name, charge}] += dollars
 				}
 			}
 		}
@@ -231,26 +222,20 @@ func (f *Figures) addMergedPRs(window Window, length time.Duration, prs []Merged
 		if !within(pr.Merged, now, length) {
 			continue
 		}
-		lane, generation := LaneNone, int64(0)
-		for i, s := range attributed[pr.Number] {
-			if i == 0 || s.attempt.Generation > generation {
-				lane, generation = s.attempt.Lane, s.attempt.Generation
-			}
-		}
-		f.MergedPRs[WindowLane{window, lane}]++
+		f.MergedPRs[window]++
 		if len(attributed[pr.Number]) == 0 {
-			f.MergedPRDollars[WindowLaneRole{Window: window, Lane: lane}] += 0
+			f.MergedPRDollars[WindowRole{Window: window}] += 0
 			if window == Window28Days {
-				f.PRDollars[PRRole{PR: pr.Number, Issue: pr.Issue, Lane: lane}] = 0
+				f.PRDollars[PRRole{PR: pr.Number, Issue: pr.Issue}] = 0
 			}
 		}
 		own := map[*attempt]bool{}
 		for _, s := range attributed[pr.Number] {
 			role, dollars := s.attempt.Role, s.dollars
-			f.MergedPRDollars[WindowLaneRole{window, lane, role}] += dollars
+			f.MergedPRDollars[WindowRole{window, role}] += dollars
 			// The per-PR figure is published once, over the longest window.
 			if window == Window28Days {
-				f.PRDollars[PRRole{pr.Number, pr.Issue, lane, role}] += dollars
+				f.PRDollars[PRRole{pr.Number, pr.Issue, role}] += dollars
 			}
 			own[s.attempt], summed[s.attempt] = true, true
 		}
@@ -340,9 +325,6 @@ func collectAttempts(records []Attempt) ([]*attempt, error) {
 		}
 		if err := validate(record); err != nil {
 			return nil, fmt.Errorf("attempt %q: %w", record.ID, err)
-		}
-		if record.Lane == "" {
-			record.Lane = LaneNone
 		}
 		a := &attempt{Attempt: record, class: classOf(record)}
 		a.spend, a.inexact = spendOf(record)
