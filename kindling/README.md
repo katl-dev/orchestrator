@@ -117,7 +117,7 @@ kindling reload -config kindling/kindling.toml   # read the configuration and ro
 
 `reload` makes the running kindling read the file it was started with, along with the role instructions it names, without draining. The next decision uses the new settings, and a running attempt finishes with its profile, instructions and timeout. A file that does not load, or that changes `repo`, `state_dir`, `github` or `harnesses` or puts a role on a harness kindling did not start with, is refused with the reason. The settings in force stay, and those changes need a restart. A reload is followed by a resync of every ready issue.
 
-Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or sub-issues, or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
+Each poll lists the open issues, and reconciles a ready issue only when it has a pull request or is a parent (an epic with a sub-issue), or when GitHub's record of it or its open blockers changed since kindling last reconciled it without error. Every 15 minutes, and on `kindling resync`, it reconciles every ready issue, since a wait can end with time alone. Repeated reads are sent conditionally, which GitHub does not count against the rate limit, and when a rate limit is spent kindling sends nothing against it until it resets and logs that once.
 
 `status` prints `syncing...` and waits after a start, until kindling has looked at each issue its first resync chose, so the table is never a partial view. A kindling that cannot reach GitHub stays unsynced, and `status` keeps waiting until you interrupt it.
 
@@ -249,8 +249,8 @@ unselected blockers, remove the blocked-by links from the issues they block
 directly.
 
 Status spells out dependency cycles. A selected issue is ready for this
-report when it has no hold or sub-issues and either has an open pull request
-or has no open blockers. Status marks the selection stalled when it contains
+report when it has no hold, is not a parent (an epic with a sub-issue) and either
+has an open pull request or has no open blockers. Status marks the selection stalled when it contains
 at least one issue, none are ready, and no job is running. Kindling warns
 when a dead end or cycle appears or changes, and each time the selection
 stalls. The report uses GitHub reads only.
@@ -344,7 +344,7 @@ request to triage.
 
 | What GitHub shows | Next step |
 | --- | --- |
-| The issue has a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
+| The issue is an epic with a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
 | An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Prerequisite and design needs go to triage. Maintainer needs go directly to Action needed. A checked `met` result closes the issue with its evidence when there is no open pull request |
 | A replacement plan awaits its first delivery | Implement in a fresh session with that plan. Use the kept pull request's head or start from the default branch. A split waits for its blockers before either planning or delivery |
@@ -371,8 +371,8 @@ request to triage.
 
 ### Sub-issues
 
-An issue with a sub-issue, open or closed, is a parent and is never planned,
-implemented or designed, whatever its labels; its sub-issues, selected by their
+Only an epic is a parent. An epic with a sub-issue, open or closed, is never
+planned, implemented or designed, whatever its labels; its sub-issues, selected by their
 own labels, are the work. `kindling status` shows each open parent it reconciles
 with how many of its sub-issues are closed. When every sub-issue is closed
 as completed, kindling closes the parent with a comment listing them. If one was
@@ -386,6 +386,12 @@ sub-issue of its blocking parent that kindling will never work. Kindling puts th
 issues it files under their parents, as [Filing](#filing) says. The
 rules are in [issues.md](../docs/design/issues.md#sub-issues).
 
+An issue that is not an epic is worked by its own labels whether or not it has
+sub-issues. Its open sub-issues do not make it wait, and their closing, for any
+reason, neither closes nor escalates it. Only an open epic's blockers hold what
+is under it, through any issue between them, and its brief lists its sub-issues
+and their states in Linked work.
+
 ### Epics
 
 An issue of type Epic is never planned, implemented or designed, whatever its
@@ -398,8 +404,7 @@ that access. An epic's body states a `**Done when:**`, and one of its
 sub-issues, blocked by the others, is its acceptance task, marked with an
 `**Accepts:** #<epic>` line. Kindling reports and never repairs an epic with an
 open pull request from kindling, an epic closed while a sub-issue is open, an
-issue that is not an epic and has sub-issues, an open epic with no Done-when and
-an open epic with sub-issues and no acceptance task. `kindling status` lists
+open epic with no Done-when and an open epic with sub-issues and no acceptance task. `kindling status` lists
 them after the table and groups open issues under their nearest epic, marking an
 epic with no sub-issues as empty. The rules are in
 [issues.md](../docs/design/issues.md#epics).

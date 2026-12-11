@@ -569,7 +569,7 @@ func TestTaskWaitsOnTheEpicNotItsDesign(t *testing.T) {
 	// once its sub-issues have, the acceptance task last.
 	t.Run("waiting", func(t *testing.T) {
 		f := newFixture(t, "kind/task")
-		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", SubIssues: github.SubIssuesSummary{Total: 3}}
+		epic := github.Issue{Number: 100, Title: "Deliver durable lease storage", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 3}}
 		blockedBy := func(i github.Issue) { f.edit(func(st *ghState) { st.Blockers = []github.Issue{i} }) }
 
 		blockedBy(epic) // whatever has closed under it, the epic has not

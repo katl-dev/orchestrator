@@ -262,7 +262,8 @@ func derive(o observed, limits config.Limits) action {
 		}
 		return filing(o)
 	// A parent is never worked, whatever its labels: its sub-issues are the work.
-	case o.issue.SubIssues.Total > 0:
+	// An issue that is not an epic is worked whether or not it has sub-issues.
+	case isParent(o.issue):
 		return parent(o)
 	case isEpic(o.issue):
 		return action{kind: actNone, reason: "an epic with no sub-issues is never worked"}

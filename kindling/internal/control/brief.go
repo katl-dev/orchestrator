@@ -83,7 +83,9 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	var b strings.Builder
 	b.WriteString(text)
-	if o.design() {
+	// An issue with sub-issues lists them, so that the author leaves their work
+	// to them.
+	if o.design() || o.issue.SubIssues.Total > 0 {
 		if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
 			return "", err
 		}

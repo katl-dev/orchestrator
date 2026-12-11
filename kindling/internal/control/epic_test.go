@@ -165,7 +165,7 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 	epic(37, withDoneWhen, accepts(38, 37)) // healthy
 	f.add(github.Issue{Number: 31, Title: "closed", Body: withDoneWhen, State: "closed", Type: typed(typeEpic)})
 	f.other(github.Issue{Number: 32, State: "open", User: github.User{Login: "me"}}, 31)
-	f.add(github.Issue{Number: 33, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}})
+	f.add(github.Issue{Number: 33, Type: typed("Task"), SubIssues: github.SubIssuesSummary{Total: 1}}) // not an epic: no report
 	f.add(accepts(36, 37))
 	f.add(accepts(38, 37))
 
@@ -174,7 +174,6 @@ func TestEpicReportsChangeNothing(t *testing.T) {
 	want := []Report{
 		{30, problemEpicPR},
 		{31, problemClosedEpic},
-		{33, problemNotEpicParent},
 		{34, problemNoDoneWhen},
 		{35, problemNoAcceptance},
 	}

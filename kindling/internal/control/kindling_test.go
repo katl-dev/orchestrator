@@ -124,9 +124,15 @@ func TestIdleUntilUnblocked(t *testing.T) {
 	}
 	// A parent is derived on every pass, so that its count and its closing
 	// never wait on its own blockers.
-	parent := github.Issue{Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
+	parent := github.Issue{Type: typed(typeEpic), Dependencies: github.Dependencies{BlockedBy: 1}, SubIssues: github.SubIssuesSummary{Total: 2}}
 	if idleUntilUnblocked(parent, false, false) || idleUntilUnblocked(parent, false, true) {
 		t.Error("a parent with a blocker is skipped")
+	}
+	// Any other issue with sub-issues idles on its blockers like one without.
+	followUp := parent
+	followUp.Type = typed("Task")
+	if !idleUntilUnblocked(followUp, false, false) {
+		t.Error("an issue that is not an epic is reconciled for its sub-issues")
 	}
 }
 
@@ -236,9 +242,9 @@ func TestBlockedReasonNamesSubIssuesKindlingWillNotWork(t *testing.T) {
 		}
 		return i
 	}
-	parent := github.Issue{Number: 9, Title: "parent", State: "open", SubIssues: github.SubIssuesSummary{Total: 3}}
+	parent := github.Issue{Number: 9, Title: "parent", State: "open", Type: typed(typeEpic), SubIssues: github.SubIssuesSummary{Total: 3}}
 	nested := sub(12, "kind/task")
-	nested.SubIssues.Total = 1
+	nested.Type, nested.SubIssues.Total = typed(typeEpic), 1
 
 	unworked := s.unworkedSubIssues(context.Background(), []github.Issue{parent}, map[int][]github.Issue{
 		9: {sub(10), sub(11, "kind/task"), nested},

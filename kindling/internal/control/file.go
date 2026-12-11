@@ -121,6 +121,13 @@ func isEpic(i github.Issue) bool {
 	return i.Type != nil && i.Type.Name == typeEpic
 }
 
+// isParent reports whether i is a parent: an epic with a sub-issue. Only a
+// parent is decided from its sub-issues and held by them; any other issue with
+// sub-issues is worked like one without.
+func isParent(i github.Issue) bool {
+	return isEpic(i) && i.SubIssues.Total > 0
+}
+
 // openIssueByNumber returns issue n, or in problem why it is not an open issue
 // of the repository. An error means that is unknown.
 func (s *Kindling) openIssueByNumber(ctx context.Context, n int) (i github.Issue, problem string, err error) {
