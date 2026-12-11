@@ -49,11 +49,44 @@ type Check struct {
 	Flakes string `toml:"flakes"`
 }
 
+// defaultGateApp is the App whose check runs count for a CI gate that names none.
+const defaultGateApp = "github-actions"
+
+// Gate is either a runner gate (Command) or a CI gate (Checks); validation
+// accepts exactly one form and rejects the other form's keys.
 type Gate struct {
-	Command  []string `toml:"command"`
-	Paths    []string `toml:"paths"`
-	Requires []string `toml:"requires"`
-	Timeout  duration `toml:"timeout"`
+	Command  []string    `toml:"command"`
+	Checks   []GateCheck `toml:"checks"`
+	App      string      `toml:"app"`
+	Paths    []string    `toml:"paths"`
+	Label    *GateLabel  `toml:"label"`
+	Requires []string    `toml:"requires"`
+	Timeout  duration    `toml:"timeout"`
+}
+
+// GateCheck names the check a CI gate waits for on pull requests whose base
+// branch matches Base.
+type GateCheck struct {
+	Base string `toml:"base"`
+	Name string `toml:"name"`
+}
+
+// GateLabel is the label a CI gate applies to a head whose change touches Paths.
+type GateLabel struct {
+	Name  string   `toml:"name"`
+	Paths []string `toml:"paths"`
+}
+
+// Check resolves the check a CI gate names for a pull request into base: the
+// first entry whose Base glob matches. It reports false when no entry matches
+// or the gate is a runner gate.
+func (g Gate) Check(base string) (string, bool) {
+	for _, entry := range g.Checks {
+		if ok, err := path.Match(entry.Base, base); err == nil && ok {
+			return entry.Name, true
+		}
+	}
+	return "", false
 }
 
 type Journeys struct {
@@ -130,7 +163,7 @@ func Parse(data []byte) (Config, error) {
 	if cfg.Journeys.PassedLabel == "" && definesPassedLabel(metadata) {
 		return Config{}, fmt.Errorf("journeys.passed_label must be a non-empty label")
 	}
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validate(metadata); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -159,7 +192,7 @@ func definesPassedLabel(metadata toml.MetaData) bool {
 	return false
 }
 
-func (cfg Config) validate() error {
+func (cfg Config) validate(metadata toml.MetaData) error {
 	if err := validateCommand("commands.check", cfg.Commands.Check); err != nil {
 		return err
 	}
@@ -190,17 +223,11 @@ func (cfg Config) validate() error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
-		gate := cfg.Gates[name]
-		key := "gates." + name
-		if err := validateCommand(key+".command", gate.Command); err != nil {
+		gate, err := validateGate(metadata, name, cfg.Gates[name])
+		if err != nil {
 			return err
 		}
-		if gate.Timeout.Duration == 0 {
-			return fmt.Errorf("%s.timeout is required", key)
-		}
-		if err := validateGlobs(key+".paths", gate.Paths); err != nil {
-			return err
-		}
+		cfg.Gates[name] = gate
 	}
 	if err := validateGlobs("risk.paths", cfg.Risk.Paths); err != nil {
 		return err
@@ -211,6 +238,95 @@ func (cfg Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// validateGate decides the gate's form from the keys the file defines, not from
+// their values, so an empty list is reported as itself. It returns the gate
+// with its defaults applied.
+func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) {
+	key := "gates." + name
+	defined := func(field ...string) bool { return keyDefined(metadata, name, field...) }
+	hasCommand, hasChecks := defined("command"), defined("checks")
+	if hasCommand == hasChecks {
+		return gate, fmt.Errorf("%s must have exactly one of command and checks", key)
+	}
+	if gate.Timeout.Duration == 0 {
+		return gate, fmt.Errorf("%s.timeout is required", key)
+	}
+	if hasCommand {
+		for _, field := range []string{"checks", "label", "app"} {
+			if defined(field) {
+				return gate, fmt.Errorf("%s.%s belongs to a CI gate, not a runner gate", key, field)
+			}
+		}
+		if err := validateCommand(key+".command", gate.Command); err != nil {
+			return gate, err
+		}
+		return gate, validateGlobs(key+".paths", gate.Paths)
+	}
+	for _, field := range []string{"command", "requires"} {
+		if defined(field) {
+			return gate, fmt.Errorf("%s.%s belongs to a runner gate, not a CI gate", key, field)
+		}
+	}
+	if len(gate.Checks) == 0 {
+		return gate, fmt.Errorf("%s.checks must be a non-empty list", key)
+	}
+	for i, entry := range gate.Checks {
+		entryKey := fmt.Sprintf("%s.checks[%d]", key, i)
+		if entry.Name == "" {
+			return gate, fmt.Errorf("%s.name must not be empty", entryKey)
+		}
+		if entry.Base == "" {
+			return gate, fmt.Errorf("%s.base must not be empty", entryKey)
+		}
+		// A base is one branch glob; Match checks the pattern's syntax even on a mismatch.
+		if _, err := path.Match(entry.Base, ""); err != nil {
+			return gate, fmt.Errorf("%s.base glob %q: %w", entryKey, entry.Base, err)
+		}
+	}
+	if err := validateGlobs(key+".paths", gate.Paths); err != nil {
+		return gate, err
+	}
+	if gate.Label != nil {
+		if gate.Label.Name == "" {
+			return gate, fmt.Errorf("%s.label.name must not be empty", key)
+		}
+		if !defined("label", "paths") {
+			return gate, fmt.Errorf("%s.label.paths is required", key)
+		}
+		if err := validateGlobs(key+".label.paths", gate.Label.Paths); err != nil {
+			return gate, err
+		}
+	}
+	if gate.App == "" {
+		gate.App = defaultGateApp
+	}
+	return gate, nil
+}
+
+// keyDefined reports whether the file defines gates.<gate>.<field...>, as a
+// key or as the table a dotted key such as label.name implies. The decoder
+// matches the gates table and struct fields case-insensitively, so presence
+// does too; the gate's own name is a map key and matches exactly.
+// MetaData.IsDefined is case-sensitive and would disagree with what was decoded.
+func keyDefined(metadata toml.MetaData, gate string, field ...string) bool {
+	want := append([]string{"gates", gate}, field...)
+	for _, key := range metadata.Keys() {
+		if len(key) < len(want) || key[1] != gate {
+			continue
+		}
+		match := true
+		for i := range want {
+			if i != 1 {
+				match = match && strings.EqualFold(key[i], want[i])
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func validateCommand(key string, args []string) error {
@@ -254,6 +370,12 @@ func (cfg Config) Clone() Config {
 		gate.Command = slices.Clone(gate.Command)
 		gate.Paths = slices.Clone(gate.Paths)
 		gate.Requires = slices.Clone(gate.Requires)
+		gate.Checks = slices.Clone(gate.Checks)
+		if gate.Label != nil {
+			label := *gate.Label
+			label.Paths = slices.Clone(label.Paths)
+			gate.Label = &label
+		}
 		cfg.Gates[name] = gate
 	}
 	cfg.Journeys.Build = slices.Clone(cfg.Journeys.Build)

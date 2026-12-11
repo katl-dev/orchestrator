@@ -103,3 +103,171 @@ func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
 		t.Fatalf("set label: cfg = %q, err = %v", cfg.Journeys.PassedLabel, err)
 	}
 }
+
+const katlGates = `[commands]
+check = ["scripts/check"]
+timeout = "30m"
+
+[gates.vm-targeted]
+command = ["scripts/orchestrator/gate", "vm-targeted"]
+paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]
+requires = ["kvm", "mkosi"]
+timeout = "90m"
+
+[gates.ci]
+checks = [
+  { base = "release/*", name = "CI (release)" },
+  { base = "*", name = "CI" },
+]
+label = { name = "vmtest", paths = ["nodes/**", "image/**", "internal/vmtest/**"] }
+timeout = "6h"
+
+[gates.release-only]
+checks = [{ base = "release/*", name = "CI (release)" }]
+app = "other-app"
+timeout = "1h"
+`
+
+func TestGateCheckResolvesFirstMatchingBase(t *testing.T) {
+	cfg, err := Parse([]byte(katlGates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := cfg.Gates["ci"]
+	for base, want := range map[string]string{"release/1.2": "CI (release)", "main": "CI"} {
+		if got, ok := ci.Check(base); !ok || got != want {
+			t.Errorf("ci.Check(%q) = %q, %v, want %q", base, got, ok, want)
+		}
+	}
+	if got, ok := cfg.Gates["release-only"].Check("main"); ok {
+		t.Errorf("release-only.Check(main) = %q, want no check", got)
+	}
+	if got, ok := cfg.Gates["vm-targeted"].Check("main"); ok {
+		t.Errorf("runner gate resolved check %q, want none", got)
+	}
+	if ci.App != "github-actions" {
+		t.Errorf("default app = %q, want github-actions", ci.App)
+	}
+	if got := cfg.Gates["release-only"].App; got != "other-app" {
+		t.Errorf("app = %q, want other-app", got)
+	}
+	if ci.Label == nil || ci.Label.Name != "vmtest" || len(ci.Label.Paths) != 3 {
+		t.Errorf("label = %+v, want vmtest with three paths", ci.Label)
+	}
+}
+
+func TestParseRejectsInvalidGateForms(t *testing.T) {
+	const head = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\ntimeout = \"1h\"\n"
+	const checks = "checks = [{ base = \"*\", name = \"CI\" }]\n"
+	const command = "command = [\"gate\"]\n"
+	for _, tt := range []struct {
+		name, gate, key string
+	}{
+		{"both forms", command + checks, "gates.g"},
+		{"neither form", "", "gates.g"},
+		{"requires on CI gate", checks + "requires = [\"kvm\"]\n", "gates.g.requires"},
+		{"command on CI gate with empty list", "command = []\n" + checks, "gates.g"},
+		{"label on runner gate", command + "label = { name = \"x\", paths = [] }\n", "gates.g.label"},
+		{"checks on runner gate", command + "checks = []\n", "gates.g"},
+		{"app on runner gate", command + "app = \"github-actions\"\n", "gates.g.app"},
+		{"empty checks", "checks = []\n", "gates.g.checks"},
+		{"empty check name", "checks = [{ base = \"*\", name = \"\" }]\n", "gates.g.checks[0].name"},
+		{"missing check name", "checks = [{ base = \"*\" }]\n", "gates.g.checks[0].name"},
+		{"empty check base", "checks = [{ base = \"\", name = \"CI\" }]\n", "gates.g.checks[0].base"},
+		{"bad base glob", "checks = [{ base = \"release/[\", name = \"CI\" }]\n", "gates.g.checks[0].base"},
+		{"unknown check key", "checks = [{ base = \"*\", name = \"CI\", extra = 1 }]\n", "extra"},
+		{"label without name", checks + "label = { paths = [\"nodes/**\"] }\n", "gates.g.label.name"},
+		{"bad label glob", checks + "label = { name = \"vmtest\", paths = [\"nodes/[\"] }\n", "gates.g.label.paths"},
+		{"bad CI paths glob", checks + "paths = [\"nodes/[\"]\n", "gates.g.paths"},
+		{"label without paths", checks + "label = { name = \"vmtest\" }\n", "gates.g.label.paths"},
+		{"capitalised checks beside command", command + "Checks = []\n", "gates.g"},
+		{"capitalised checks beside command list", command + "Checks = [{ base = \"*\", name = \"CI\" }]\n", "gates.g"},
+		{"capitalised Command beside checks", "Command = [\"gate\"]\n" + checks, "gates.g"},
+		{"capitalised Label on runner gate", command + "Label = { name = \"x\", paths = [] }\n", "gates.g.label"},
+		{"capitalised Requires on CI gate", checks + "Requires = [\"kvm\"]\n", "gates.g.requires"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(head + tt.gate)); err == nil || !strings.Contains(err.Error(), tt.key) {
+				t.Fatalf("Parse error = %v, want an error for %s", err, tt.key)
+			}
+		})
+	}
+	t.Run("missing CI timeout", func(t *testing.T) {
+		const input = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\n" + checks
+		if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "gates.g.timeout") {
+			t.Fatalf("Parse error = %v, want an error for gates.g.timeout", err)
+		}
+	})
+}
+
+func TestCloneDoesNotShareGateChecks(t *testing.T) {
+	cfg, err := Parse([]byte(katlGates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := cfg.Clone()
+	gate := clone.Gates["ci"]
+	gate.Checks[0].Name = "changed"
+	gate.Label.Paths[0] = "changed"
+	gate.Label.Name = "changed"
+	original := cfg.Gates["ci"]
+	if original.Checks[0].Name != "CI (release)" || original.Label.Paths[0] != "nodes/**" || original.Label.Name != "vmtest" {
+		t.Errorf("clone shares state with the original: %+v", original)
+	}
+}
+
+func TestGateCheckPrefersFirstOverlappingEntry(t *testing.T) {
+	cfg, err := Parse([]byte(`[commands]
+check = ["scripts/check"]
+timeout = "30m"
+[gates.ci]
+checks = [
+  { base = "release/*", name = "first" },
+  { base = "release/1.*", name = "second" },
+  { base = "*/*", name = "third" },
+]
+timeout = "1h"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cfg.Gates["ci"].Check("release/1.2"); !ok || got != "first" {
+		t.Errorf("Check(release/1.2) = %q, %v, want first", got, ok)
+	}
+}
+
+func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
+	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Gates["g"].Command; !slices.Equal(got, []string{"gate"}) {
+		t.Errorf("command = %q, want [gate]", got)
+	}
+}
+
+func TestParseAcceptsCapitalisedGatesTable(t *testing.T) {
+	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Gates["g"].Command; !slices.Equal(got, []string{"gate"}) {
+		t.Errorf("command = %q, want [gate]", got)
+	}
+}
+
+func TestParseRejectsMixedGateKeysInAnySpelling(t *testing.T) {
+	const head = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	for name, input := range map[string]struct{ text, key string }{
+		"dotted label on runner gate": {head + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\nlabel.name = \"vmtest\"\nlabel.paths = [\"nodes/**\"]\n", "gates.g.label"},
+		"label table on runner gate":  {head + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n[gates.g.label]\nname = \"vmtest\"\npaths = []\n", "gates.g.label"},
+		"capitalised table with both": {head + "[Gates.g]\ncommand = [\"gate\"]\nchecks = [{ base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\n", "gates.g"},
+		"dotted label without paths":  {head + "[gates.g]\nchecks = [{ base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\nlabel.name = \"vmtest\"\n", "gates.g.label.paths"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(input.text)); err == nil || !strings.Contains(err.Error(), input.key) {
+				t.Fatalf("Parse error = %v, want an error for %s", err, input.key)
+			}
+		})
+	}
+}
