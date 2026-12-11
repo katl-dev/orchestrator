@@ -22,11 +22,11 @@ The orchestrator is named seter, pronounced *SAY-ter*. The maintainer chose the 
 
 ### Commands
 
-There are three binaries, one for each place where something runs. Each is a thin `main` under `cmd/<name>/`. The flake's `seter` package builds all three on Linux, so a machine installs one thing; on a system where no runner runs, such as `aarch64-darwin` for a katl contributor, it builds `seter` alone.
+There are three binaries, one for each place where something runs. Each is a thin `main` under `cmd/<name>/`. The flake's `seter` package builds all three on Linux, so a machine installs one thing; on a system where no runner runs, it builds `seter` alone.
 
 | Command | Where it runs | What it is |
 | --- | --- | --- |
-| `seter` | The maintainer's machine. While `katl-queue` moves and the agent team still runs, also katl's environment | The maintainer's CLI over the API, with the verbs above, and the MCP server as `seter mcp`. It also holds the commands that need no control plane: `seter attempt`, the [standalone use of the agent layer](agent-layer.md#standalone-use), and the commands that replace `katl-queue`'s issue subcommands, each named when its slice lands. Its queue subcommands are not replaced ([issues.md](issues.md#moving-katl-queue)) |
+| `seter` | The maintainer's machine | The maintainer's CLI over the API, with the verbs above, and the MCP server as `seter mcp`. It also holds the commands that need no control plane: `seter attempt`, the [standalone use of the agent layer](agent-layer.md#standalone-use), and the commands that replace `katl-queue`'s issue subcommands, each named when its slice lands. Its queue subcommands are not replaced ([issues.md](issues.md#moving-katl-queue)) |
 | `seter-control-plane` | The cluster, as the only command in the image `ghcr.io/katl-dev/seter-control-plane` ([deployment.md](deployment.md#workload)) | The controllers, the store, and the API, webhook and metrics listeners. Its one subcommand, `seter-control-plane store init`, is the operator's step that initialises a new store ([deployment.md](deployment.md#store-initialisation)) |
 | `seter-runner` | Each local machine, as the user systemd unit `seter-runner.service` | The runner ([runner.md](runner.md)). Each attempt it starts is a unit named `seter-attempt-<id>`, and every unit it starts sits in a slice under `seter.slice` ([runner.md](runner.md#where-attempts-run)) |
 
@@ -34,13 +34,13 @@ The split follows where each binary runs and what authority it holds, not how th
 
 - **The control plane has its own binary** so that its image holds only what the control plane imports. The network policy enforces that the control plane never calls a model. A separate binary also keeps the runner and every harness adapter out of the image. Proposed: a test of `seter-control-plane`'s import graph fails if the graph reaches the runner or an adapter package of the agent layer.
 - **The runner has its own binary** because it is a service with its own lifecycle. When it restarts it adopts the running attempt units. Its configuration holds the runner's token, while the CLI's configuration holds the maintainer's token. `systemctl --user` and the logs show it under its own name.
-- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, none of them needs the control plane, and katl must obtain both while its team still runs. Putting them in one binary means katl obtains them once, for all of them, as a flake input pinned to one commit of this repository ([issues.md](issues.md#how-katl-obtains-seter)). The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
+- **The standalone attempt and the issue commands are subcommands of `seter`.** A person or a script runs them, and none of them needs the control plane. Putting them in one binary means a machine installs them once, for all of them. The runner calls the agent layer as a package, and the control plane calls `issues/` and `queue/` as packages, so neither of them runs these commands.
 - **The CLI is `seter`, not `katlop`.** The command the maintainer types most carries the project's name. `katlop` named the target repository, which is configuration.
 
 | Alternative | Outcome |
 | --- | --- |
 | A single `seter` binary whose subcommands include the control plane and the runner, as Nomad and k3s do | Rejected. The image would carry the runner and the agent layer's adapters, which the control plane must never run. The flake's package already gives a machine a single install. |
-| One binary for each job, adding `seter-attempt` and a separate issues command | Rejected. It gives katl two more names to obtain and install, for commands that the same callers run in the same way as `seter`. |
+| One binary for each job, adding `seter-attempt` and a separate issues command | Rejected. It gives a machine two more names to install, for commands that the same callers run in the same way as `seter`. |
 | A daemon with separate user and admin clients, as Teleport ships `teleport`, `tsh` and `tctl` | Rejected. seter has one person and one target repository, so it has no user and admin roles to split between clients. |
 | `seterd` for the control plane | Rejected. There are two long-running services, and a `d` suffix does not say which one it is. |
 | Keep `katlop` | Rejected, for the reason above. |
