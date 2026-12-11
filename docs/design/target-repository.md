@@ -31,7 +31,7 @@ The path is fixed, not a setting. There is one target repository, so a setting w
 
 **Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is rebuilt from GitHub like the Lane configuration ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**Validated whole.** An unknown key, a command that is not a non-empty list of strings, a glob that does not parse or a reference to an undefined gate is an error. A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, a glob that does not parse or a reference to an undefined gate is an error. A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states. A Lane that requires a gate or journeys the file does not define is a configuration error of the Lane.
 
 **Schema.** Every key, with katl's likely values as the example:
 
@@ -104,6 +104,11 @@ priority_prefix = "priority/"
 required_section = "Acceptance criteria"
 match_floor = 0.20                  # the lowest score intake reports
 strong_floor = 0.40                 # a score at or above it is a strong match
+
+# The milestone seter works, by title (releases.md, Working a named milestone).
+# Absent: every selected issue is admitted by rank.
+[scope]
+milestone = "next-release"
 
 # Data the Merge controller needs from the repository, defined with #36.
 # There is no queue command.
