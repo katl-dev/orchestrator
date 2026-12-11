@@ -48,9 +48,9 @@ After a commit, the store enqueues the changed key for controllers of that kind.
 | Controller | Watches | Steps it takes | Calls a model when |
 | --- | --- | --- | --- |
 | Scope | Milestones, issue labels, Lane config | Admits issues as WorkItems once their GitHub blocked-by links have merged, P0s first, then plan order; with no release configured, admits only the configured milestone's issues, their blockers and the top priority, and notifies once when none is workable ([releases.md](releases.md#working-a-named-milestone)); gives found work its release or milestone; applies the admission rule after a cut ([releases.md](releases.md#admission)); opens and keeps each lane's issue ([releases.md](releases.md#a-lanes-issue)) | A defect found in a cut release that its source does not classify (admission Decision, whose default is to admit) |
-| WorkItem | WorkItems, PRs, gate results, queue state | Requests a plan, starts an implementer, resumes it for fix rounds, enqueues, closes on merge | Planning, implementing, debugging; a third fix round (Decision) |
+| WorkItem | WorkItems, PRs, gate results, removals from the queue | Requests a plan, starts an implementer, resumes it for fix rounds, hands a merge-ready head to the Merge controller, settles a removal from the queue ([The Merge controller](#the-merge-controller)), closes on merge | Planning, implementing, debugging; a third fix round (Decision); a removal for failed checks (Journey judge) |
 | Review | PR heads, risk labels, plans, review results | Classifies each head's risk from its paths, the risk label and the plan in force ([Risk class](#risk-class)), starts the reviewer, posts each review and the head's review check ([Reviews and plans](#reviews-and-plans)), routes blockers to the PR owner, files follow-ups | Risky code review, brief review, re-check of a new head |
-| Merge | Merge-ready PRs, queue state, the maintainer's reviews | Enqueues, submits stacks and applies pull-request state labels through the `queue` package ([issues.md](issues.md#moving-katl-queue)); watches ejections; enqueues a head that changes the orchestrator's own paths only directly, never by auto-merge, and removes it from the queue when the maintainer's approval no longer covers it ([issues.md](issues.md#the-maintainer-approves-them)) | Never; an ejection goes back to the WorkItem controller |
+| Merge | Merge-ready PRs, the target branch's merge queue and its removals, the maintainer's reviews | Enqueues a merge-ready head in GitHub's native merge queue, or squash-merges it where the branch has none; records whether it merged or was removed, with the reason and the failing jobs, for the WorkItem controller ([The Merge controller](#the-merge-controller)); enqueues a head that changes the orchestrator's own paths only once the maintainer's approval covers it, and removes it from the queue when that approval no longer does ([issues.md](issues.md#the-maintainer-approves-them)) | Never; the WorkItem controller decides what a removal needs |
 | Release | Release resources, release runs, release issues | Opens and plans the next release, cuts by the cut rule, records evidence and takes each publishing step through the target's release tooling, backports admitted fixes, abandons a version, closes the milestone, prepares advisories ([releases.md](releases.md)) | Planning a release (Release planner), release notes check, a failed release run (Journey judge) |
 | Runner | Runner heartbeats, leases | Marks runners healthy or lost, expires leases, reschedules attempts | Never |
 | Budget | Attempt usage, plan usage readings | Sets the throttle level, enforces per-PR caps, makes an item at its cap Action needed in the spend category | Never |
@@ -60,6 +60,57 @@ Three rules apply to every controller:
 1. Waiting is free. A controller that waits for CI, the queue, a runner or the maintainer requeues itself; no model sits idle.
 2. Wake a model only for a decision or a job. Progress is written to the event log; nothing is relayed.
 3. When no rule matches, ask a Decision with a default action and a deadline. If the deadline passes, or the answer is unusable, take the default. A Decision never waits for the maintainer and never becomes an Approval at its deadline; it may answer `maintainer` only for a question in the escalation set of [releases.md](releases.md#the-escalation-set), and that answer makes its item Action needed.
+
+### The Merge controller
+
+Status: proposal
+
+The first Merge controller drives GitHub's native merge queue, which is how katl merges: the `main` ruleset requires the `CI` check, squash merges and all-green groups, and the queue tests each entry on the default branch with the entries ahead of it. GitHub already orders the entries, builds the groups, runs the required checks on them and removes an entry that fails. The controller adds what GitHub cannot know: which head is ready, and what a removal means for the work. It does three things, and nothing else of `katl-queue`'s.
+
+**It enqueues a merge-ready head.** For a WorkItem whose phase is ready to merge ([Phase](#phase)), a pass reads the pull request, the target branch's rules and the repository's squash settings, and enqueues only when all of these hold:
+
+- the pull request is open, not a draft, and based on the target branch;
+- its head is the head that the review in force and the passed required checks name;
+- the branch's merge queue rule merges by squash, and the repository's `squash_merge_commit_title` and `squash_merge_commit_message` are `PR_TITLE` and `PR_BODY` ([target-repository.md](target-repository.md#intake-and-queue-data));
+- the pull request's title and body, read back, are the text the control plane validated and published ([delivery.md](delivery.md#what-a-result-may-cause));
+- when the head changes the orchestrator's own paths, the maintainer's approval covers it ([issues.md](issues.md#the-maintainer-approves-them)).
+
+It then calls `enqueuePullRequest` with `expectedHeadOid` set to that head, so GitHub refuses the call if the head moved since the read. It never turns on auto-merge, so nothing enters the queue that the controller did not check at the moment it entered, and a required check that fails on the head never leaves a pull request waiting to enter: the head is not ready to merge, and the WorkItem controller sends it to be fixed. A repeat is detected by reading `isInMergeQueue` and the merge state before the call, and after a lost response by reading them again rather than calling twice. A wrong squash setting is the operator's to correct, so it makes the item Action needed by a mechanical cause that names the setting. A title or body that differs from the validated text is not enqueued: the WorkItem controller publishes the validated text again, which is its own repeatable write, and the next pass enqueues. While a head is queued nothing edits its text, because the queue has already written the squash commit from it.
+
+A branch without a merge queue is squash-merged directly with the validated message and `sha` set to the reviewed head, once the head is up to date with the branch.
+
+**It observes the outcome.** While a head is queued the controller only requeues: the `pull_request` and `merge_group` webhooks push its key, and the resync covers a lost one. When the pull request has merged, the WorkItem is done. When it is neither queued nor merged and its latest `RemovedFromMergeQueueEvent` is not the one the store recorded when it enqueued, the controller records a removal in the store: the head, the event's `reason` and actor, the merge group commit the event names as `beforeCommit` with its base, and that commit's failed, timed-out or cancelled check runs with their names and links. It compares events by identity, not by time.
+
+**It hands a removal back.** The WorkItem controller settles a recorded removal on its next pass, by its reason:
+
+| Removal | What the WorkItem controller does |
+| --- | --- |
+| `merge_conflict` | Rebases the pull request ([delivery.md](delivery.md#rebases)). The new head is checked and re-checked like any other, and becomes ready again |
+| `failed_checks` or `checks_timed_out` | Asks the Journey judge whether the merge group's failure is the change's. Its brief holds the failing jobs, each job's log cut by the Log reader, the change's diff, the commits between the group's base and the group's commit, which are the changes queued ahead of it, and whether the same jobs failed in other groups or on the base. `real` sends the item to fix with that evidence. `flake` or `environment` files an issue for the cause through intake and enqueues the unchanged head again, once per head. A second such removal of the same head links the cause's issue as blocking the item, which waits for it and is enqueued again when it closes. The judge's default is `real`, as for a failed release run ([releases.md](releases.md#judging-a-failed-run)) |
+| `manual`, by the orchestrator's App | Nothing: the controller removed it, when the maintainer's approval no longer covered the head |
+| `manual`, by anyone else | The item becomes Action needed by a mechanical cause that names who removed it. A person's dequeue is a deliberate stop that gives no reason the loop can read, and enqueueing the head again would undo it. Removing the label makes the head ready again |
+| Any other reason | Enqueues the unchanged head again, once per head. A second such removal makes the item Action needed by a mechanical cause that quotes the reason |
+
+This is the judgment katl's team spent a lead on. In its transcripts of 23 to 29 November 2026, 9 of 13 merge-queue removals were not the pull request's fault, and the lead decided whether a removal was a defect in the change or a failure elsewhere; in the second case it filed an issue for the cause and enqueued the unchanged head again. Sending every removal to fix would spend a debugger on a change with nothing to fix, and enqueueing again without a stated reason masks a flake, which katl's rules forbid. Intake's strong match makes repeated removals by one flake find the one issue already filed rather than file another. Bounding the retry to one per head keeps a broken base or a persistent flake from cycling the queue: the item then waits on the cause, which is work the loop can pick up.
+
+**What it leaves out.** `katl-queue` holds about 12,000 lines with tests for the queue, written for an agent team that enabled auto-merge, stacked dependent pull requests and needed labels to see state. The first controller takes none of it, and each piece is added, copied from `katl-queue`'s source as [issues.md](issues.md#moving-katl-queue) allows, when a measured need shows:
+
+- *Merge simulation* (`check`, and the pending-conflict check of `enqueue`). The queue tests every group on the current base and removes an entry that conflicts, which the controller settles as `merge_conflict`. It is added when the share of removals for conflicts, or the queue time they cost, shows a check before enqueueing would pay.
+- *Native stacks* (`stack submit`, the stacked `enqueue`, the restacking `watch`). The Scope controller admits an issue only once its blockers have merged, so every WorkItem's branch is cut from the target branch and a dependant is never enqueued before its parent merges. Stacks are added when the time dependants spend waiting for their blockers to merge is measured to cost more than stacking would.
+- *Pull-request state labels* (`labels`, and those `autopilot` sets) and `Hold:` lines. The store holds each item's phase, the issue's status comment shows it, and a hold is Action needed. Nothing derives `blocked/maintainer` or any other state label, so the question of what derives it does not arise.
+- *The plan, autopilot and the watchers* (`plan`, `autopilot`, `watch`, `watchd`, `wait`, `watches`). The order of work is the Scope controller's, rebasing is the WorkItem controller's, and following the queue is this controller's requeue.
+- *The report of a queued entry whose squash commit lacks its current text*. Nothing the orchestrator writes edits a queued pull request's text.
+- *Review records* (`review post`). The Review controller's reviews and the review check replace them ([Reviews and plans](#reviews-and-plans)).
+
+The controller records what decides these: the time from ready to merged, removals by reason and by the judge's verdict, and enqueues per merged head.
+
+| Considered | Outcome |
+| --- | --- |
+| Port `katl-queue`'s queue slices first and drive the queue through them | Rejected for the first controller. About 12,000 lines would be moved and reviewed for simulation, stacks, autopilot and labels that the first deliveries do not use, before anything merges. |
+| Enable auto-merge and let GitHub enqueue when the checks pass | Rejected. A later push keeps auto-merge on, so a head no one checked could enter the queue; a failed check leaves the pull request waiting to enter with nothing to say so, as katl#847 sat for four hours; and the queue's squash text would be whatever the pull request held when the checks finished. |
+| Every removal goes back to fix | Rejected. Most removals were not the change's fault. |
+| Enqueue again after every failed-checks removal, without judging it | Rejected. It masks flakes and cycles a broken change through the queue. |
+| Enqueue the checked head directly, judge each failed-checks removal and retry once per head | Chosen. |
 
 ## Lanes
 
@@ -136,7 +187,7 @@ Every step is idempotent and keyed, so the orchestrator can crash, restart or re
 | Worker crashes or times out | Attempt marked failed; WorkItem retries once, then starts a debugger |
 | Duplicate GitHub event | Ignored: steps carry an idempotency key (WorkItem, phase, PR head) |
 | Crash or lost response between a GitHub write and its checkpoint | The next pass finds an intent without a checkpoint and looks the object up by its marker, or reads the value back before writing, under the proposal in [Repeated GitHub writes](#repeated-github-writes) |
-| PR ejected from the queue | Merge controller hands it back to the WorkItem controller with the reason |
+| PR removed from the queue | The Merge controller records the removal with its reason and failing jobs, and the WorkItem controller settles it ([The Merge controller](#the-merge-controller)) |
 | Worker reaches a turn or attempt limit | Handover with the work kept, then a fresh session, a stronger profile or triage, per the WorkItem rules ([delivery.md](delivery.md#handing-over)) |
 | No rule matches an event | Decision with a default and a deadline |
 
@@ -197,13 +248,14 @@ The first rule that holds gives the phase:
 7. A triage replan decision is pending: apply it and record its completion in the store.
 8. A completed split still has open blockers: wait, even when its pull request is open.
 9. A replan has no matching plan in the store: plan from the default branch. If the plan is recorded and no checked author delivery applies it, deliver it in a fresh attempt on the kept pull request or from the default branch. The checked result and pull request description must both reflect the new delivery before review resumes.
-10. The target repository's queue reports the pull request: queued.
-11. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once the store records it ([delivery.md](delivery.md#delivery-loop)).
-12. The review in force has the `design` verdict, or reviewer attempts asking for changes since the latest Planner attempt reach the lane's limit: stopped, to triage.
-13. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment: to fix.
-14. The review in force approves, the head's required checks passed, and, when the head changes the orchestrator's own paths, an approving review of the maintainer's covers its change ([issues.md](issues.md#the-maintainer-approves-them)): ready to merge.
-15. A pull request exists: waiting for its checks or its review.
-16. Otherwise: ready, to plan or to implement by the item's risk class.
+10. The target branch's merge queue holds the pull request: queued.
+11. The store records a removal of the head from the queue that the WorkItem controller has not settled: settle it by its reason ([The Merge controller](#the-merge-controller)). A removal for failed checks waits for the Journey judge's verdict, and one it judges `real` makes the head to fix, with the failing jobs, until the head changes.
+12. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once the store records it ([delivery.md](delivery.md#delivery-loop)).
+13. The review in force has the `design` verdict, or reviewer attempts asking for changes since the latest Planner attempt reach the lane's limit: stopped, to triage.
+14. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment: to fix.
+15. The review in force approves, the head's required checks passed, and, when the head changes the orchestrator's own paths, an approving review of the maintainer's covers its change ([issues.md](issues.md#the-maintainer-approves-them)): ready to merge.
+16. A pull request exists: waiting for its checks or its review.
+17. Otherwise: ready, to plan or to implement by the item's risk class.
 
 The phase says what kind of step is next, and the item's attempts and configuration say which: whether "to fix" starts the implementer again, a debugger or the debugger's next profile.
 

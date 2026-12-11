@@ -110,8 +110,8 @@ strong_floor = 0.40                 # a score at or above it is a strong match
 [scope]
 milestone = "next-release"
 
-# Data the Merge controller needs from the repository, defined with #36.
-# There is no queue command.
+# Data the Merge controller needs from the repository and GitHub does not
+# hold. The first Merge controller needs none. There is no queue command.
 [queue]
 ```
 
@@ -205,7 +205,7 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 `[intake]` carries what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the issue kinds, which of them are bugs, the label prefixes for area and priority, the section a draft must contain, and the scorer's two floors. This repository's are `kind/task`, `kind/design` and `kind/spike`, no bug kind, and "Done when". The floors default to the values `katl-queue` was tuned with, and a target sets its own from a replay of its issues ([issues.md](issues.md#filing-an-issue)).
 
-`[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold, and its keys are defined with that controller ([#36](https://github.com/katl-dev/orchestrator/issues/36)) and slices 3 and 4 of the move. The queue is the orchestrator's own, so there is no command to enqueue or report queue state. The checks a merge requires are read from the default branch's rules on GitHub and are not repeated here, so they have one owner.
+`[queue]` holds what the Merge controller needs from the repository and GitHub does not already hold. The first Merge controller ([control-plane.md](control-plane.md#the-merge-controller)) needs no key: whether the branch has a merge queue, its merge method, the required checks and the squash settings are all read from GitHub, so they have one owner, and a key is added with the deferred behaviour that needs it. The queue is the orchestrator's own, so there is no command to enqueue or report queue state.
 
 When the target branch uses GitHub's native merge queue, set its merge method to squash and the repository's `squash_merge_commit_title` and `squash_merge_commit_message` to `PR_TITLE` and `PR_BODY`. These are the inputs the Merge controller validates before enqueueing. A direct squash supplies the validated message itself. [What a result may cause](delivery.md#what-a-result-may-cause).
 

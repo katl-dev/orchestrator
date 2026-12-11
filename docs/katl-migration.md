@@ -21,8 +21,9 @@ Paths are in `katl-dev/katl`.
 
 | Remove | Replaced by |
 | --- | --- |
-| `scripts/katl-queue`, `scripts/katl-issue`, and the queue watcher service and labels timer of the `katl-dev` Home Manager module | The `issues` and `queue` packages and the Merge controller |
+| `scripts/katl-queue`, `scripts/katl-issue`, and the queue watcher service and labels timer of the `katl-dev` Home Manager module | The `issues` package and the Merge controller |
 | The issue and queue commands of `cmd/katl-queue`. Its CI upkeep (`prune-runs`, `ci-cost`, `cache`) moves to a command of katl's own first | The same. CI upkeep stays katl's ([issues.md](design/issues.md#ci-upkeep-stays-in-katl)) |
+| The pull-request state labels (`automerge` and every `blocked/*`), the `Hold:` line convention, and the rules for stacks and auto-merge in `AGENTS.md` | Nothing: the Merge controller enqueues a checked head directly and keeps none of them ([control-plane.md](design/control-plane.md#the-merge-controller)). |
 | `scripts/katl-release` and `cmd/katl-release` | The Release controller. The Cut release and Release workflows stay |
 | `katl-policy`, `policy.toml` and the spawn hook | Role templates and profiles |
 | `scripts/codex-role` | The agent layer |
