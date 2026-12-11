@@ -165,7 +165,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			if _, remote := status.FromError(err); !remote {
 				return err
 			}
-			delay = backoff/2 + rand.N(backoff/2)
+			delay = jitter(backoff)
 			backoff = min(backoff*2, maxBackoff)
 		} else {
 			backoff = syncInterval
@@ -471,4 +471,10 @@ func (r *Runner) fits(slots map[string]int32) bool {
 		}
 	}
 	return true
+}
+
+// jitter spreads a delay over its upper half so that repeated callers do not
+// retry in step.
+func jitter(d time.Duration) time.Duration {
+	return d/2 + rand.N(d/2)
 }

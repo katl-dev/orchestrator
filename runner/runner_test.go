@@ -99,6 +99,8 @@ type uploadClient struct {
 	apiv1.APIClient
 	unavailable    bool
 	logUnavailable bool
+	// logs holds the bytes of every log chunk the control plane acknowledged.
+	logs []byte
 }
 
 func (c *uploadClient) Upload(_ context.Context, req *apiv1.UploadRequest, _ ...grpc.CallOption) (*apiv1.UploadResponse, error) {
@@ -113,6 +115,7 @@ func (c *uploadClient) Upload(_ context.Context, req *apiv1.UploadRequest, _ ...
 		if c.logUnavailable {
 			return nil, status.Error(codes.Unavailable, "test log upload unavailable")
 		}
+		c.logs = append(c.logs[:min(int64(len(c.logs)), log.GetOffset())], log.GetData()...)
 		return &apiv1.UploadResponse{LogEnd: log.GetOffset() + int64(len(log.GetData()))}, nil
 	}
 	return &apiv1.UploadResponse{UsageSequence: req.GetUsage().GetSequence()}, nil
