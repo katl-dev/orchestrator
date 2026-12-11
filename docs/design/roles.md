@@ -15,7 +15,7 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
 | Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |
 | Re-checker | Review, for a new head after approval | Approval still holds: yes or no |
-| Journey runner | WorkItem and Release | Pass or fail, evidence path |
+| Journey runner | WorkItem and Release | Pass, fail or unreached per expected outcome, each citing the calls that show it, and the surprises with what it read of a failed world ([journeys.md](journeys.md#failure-and-surprises)) |
 | Journey judge | After a failed journey, a required check that failed on a head, a removal from the merge queue for failed checks ([control-plane.md](control-plane.md#the-merge-controller)), or a failed build, qualification or Release run ([releases.md](releases.md#judging-a-failed-run)) | Real failure, flake or environment |
 | Log reader | Any worker or controller with a large log | The ten lines that matter |
 | Groomer | Scope, on a schedule | Issue updates; the priority of issues the App filed, never the top priority or a label the maintainer set ([releases.md](releases.md#found-work)) |

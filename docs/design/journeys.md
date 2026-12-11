@@ -2,45 +2,139 @@
 
 Status: draft · Part of [seter](../north-star.md)
 
-A journey boots the branch in temporary VMs and uses it as a user would, to catch surprises a vmtest would not. It does not repeat vmtests; reproducible surprises become new vmtests. The runner does the scripted part, and a model does only the using and noticing.
+A journey boots the change in a throwaway world of VMs and uses it as its user would, to catch what a VM test does not: a change that passes its tests but that a user cannot use, or that does not work the way a user expects, because its front end was never built or behaves surprisingly. It does not repeat VM tests, and a surprise that reproduces becomes one. The runner does the scripted part, and a model does only the using and noticing.
+
+A **development world** is the same world opened for an implementer or a debugger, who explores and debugs its change there with the source and root on the nodes, because that loop is much cheaper than iterating through VM tests. Nothing observed in it is evidence ([Development worlds](#development-worlds)).
+
+## Requirement
+
+- A journey is judged from the user's position, through the product's public interface, with no source and no diff. A passing VM test does not show that an operator can do the thing.
+- The world may be driven during a journey as its environment would drive it: adding a machine, cutting power, reading a console. A journey may reach into a node with root to set up the state it needs, such as a masked unit, a broken link or a wiped disk. Neither kind of command decides an outcome.
+- A failed world is kept and read before it is wiped, so recreating it does not hide the defect.
+- Every command, its position and its outcome are recorded and posted on the pull request.
+- The target's tooling builds and runs the world. seter runs the sequence around it and knows no tool of the target ([target-repository.md](target-repository.md#journeys)).
+
+## The sequence
 
 | Step | Done by |
 | --- | --- |
-| Build images from the branch, from the runner's image cache | Runner, with the target's `journeys.build` |
-| Boot the VM, or several for a cluster, and wait until ready | Runner, with the target's `journeys.up`, before the agent starts |
-| Use the product as a user | Journey runner role: its cheap profile when the journey is specified, its stronger one when exploratory |
-| Record every command and its output | Runner, from the agent's shell: the evidence record |
-| Replay a reported surprise to check it reproduces | Runner, no model |
-| Judge surprises that reproduce | Journey judge role |
+| Build the change: what the nodes boot and the user's tools, from the runner's image cache | Runner, with the target's `journeys.build` |
+| Bring the world up, one node or several, and wait until it is ready | Runner, with the target's `journeys.up`, before the agent starts |
+| Use the product as the user, driving the world and setting up states as the spec needs | Journey runner role: its cheap profile when the journey is specified, its stronger one when exploratory |
+| Record every call, its position and its output | Runner, at the world command: the evidence record |
+| Read a failed world, and judge every surprise | Journey judge role, in the kept world |
+| Post the record on the pull request | Control plane, through the App |
 | Tear down | Runner, with the target's `journeys.clean` from `trusted/main` |
 
-**Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms, the setup (one node or a cluster, starting config), steps as actions not commands, what the user should see, and two or three things to try that could go wrong. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
+**Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms; the setup (how many nodes, the starting configuration); the state to reach before the user acts, if any, such as a node that lost power; the steps as actions, not commands; what the user should see; and two or three things to try that could go wrong, including a repeat, a reboot and a recovery path where they apply. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
 
-**The user's position.** The agent gets the user tools in the VM (for katl, `katlctl` and `katlc`), their help and the user docs: the `tools` and `docs` that the target's `journeys.up` returned for the journey. It gets no source, no diff and no tool that `journeys.up` did not list: its sandbox mounts no worktree, and the runner refuses every program not in `tools` that the agent asks to run in a VM ([runner.md](runner.md#the-journey-command-allowlist)). No spec changes that list ([The allowlist](#the-allowlist)).
+**A built-in task kind.** The sequence is seter's code, and only the steps that touch the target's tooling (build, up, clean, and the commands behind each position) are configured. A journey is not a gate with a model step, which would put the model and the judging inside a target's command.
 
-**Result**: pass or fail per expected outcome, a list of surprises (command, observed, expected, severity), and the evidence path.
+## Positions
 
-**Surprises**
+`journeys.up` returns the world as a set of **positions**: each a name, a kind, an `exec` prefix that runs on the runner's host, and the `tools` that may follow it ([target-repository.md](target-repository.md#journeys)). The agent calls `world <position> <tool> [args...]`, the runner's world command, and the runner runs the position's `exec` followed by the tool and its arguments in a host unit of the journey, records the call and returns its output ([runner.md](runner.md#the-world-command)). A position belongs to the world, not to one VM, so a command that addresses the world has a place, and a target whose user works inside a node returns one user position per node.
 
-1. The runner replays the recorded commands. No reproduction: marked as a possible flake, no model call.
-2. Reproduces and blocks the change: a fix round on the same work item. Reproduces but does not block: a follow-up issue.
-3. A clean reproduction becomes a vmtest: the control plane files an issue labelled `journey: gap` with the replayed commands, and a later job writes the vmtest.
+| Kind | What its calls do | Example for katl | May decide an outcome |
+| --- | --- | --- | --- |
+| `user` | What the user runs, from where the user stands | The operator's workstation: `katlctl` and `katlc`, as the change built them, with the world's `katlctl` configuration | Yes, and only this kind |
+| `world` | What the user's environment does to the world: power, hardware, a new machine, the console | `katldev world add-node`, `start`, `stop --force`, `console`, `bootstrap`, `status` | No |
+| `setup` | Reach into a node to set up a state or read one | `katldev world ssh NODE -- COMMAND`, a root command on the node | No |
 
-**When.** The WorkItem controller adds a journey step for `user-facing` work. Those changes need a recorded journey before the next release candidate, so the controller blocks the next candidate until each one passes, not every merge. Journeys run per PR when slots are free, or catch up before a cut. Release qualification runs its own set on the candidate.
+**An example.** A katl journey that installs a node, adds a second, cuts its power and checks recovery has the setup "one node, no cluster yet" and these calls, with the positions of [target-repository.md](target-repository.md#journeys):
 
-**A built-in task kind.** Proposed in [target-repository.md](target-repository.md#journeys): the sequence above is the orchestrator's code, and only the steps that touch the target's VM tooling (build, boot, tear down) are configured commands. A journey is not a gate with a model step, which would put the model and the replay inside a target's command.
+```sh
+world operator katlctl ...          # install the first node, as its installer's printed command says
+world world bootstrap               # what katldev does for the operator's network: CNI, wait for Ready
+world world add-node worker-1       # a new machine boots its installer
+world operator katlctl config add-node ...   # then the install and join steps it prints
+world world stop --force worker-1   # power cut
+world root ssh cp-1 -- journalctl -b -u kubelet   # read the state, not judged
+world world start worker-1
+world operator katlctl ...          # the outcome: the node recovers, as the operator sees it
+```
 
-**Cost.** A journey takes one `vm` slot per VM and an `agent` slot. Boot time, not tokens, dominates, so per-commit image caching on each runner matters most.
+**The user's position.** The user position of a target whose user works from a workstation runs on the runner's host, on the workstation side of the world's network, with the journey's own home and configuration; for katl it is where an operator runs `katlctl` against the nodes. The user's tools are the ones the change built, taken from `journeys.build`'s artifacts, so the journey judges the change's front end and not the default branch's. The agent gets the user documentation that `up` returned and the tools' own help, and no source, no diff and no worktree.
 
-## The allowlist
+**Judged through the public interface.** The journey runner's result gives each expected outcome as pass, fail or unreached, and cites the calls that show it by their number in the record. The runner validates the result: a pass or a fail must cite at least one call of a `user` position and may cite no other kind. A `world` or `setup` call shows how a state was reached and what the node held, never what the user saw. An outcome the agent could reach or observe only through a `world` or `setup` call is unreached, and an unreached outcome is a gap: the user has no way to do or see it, and it is handled as a surprise that blocks.
 
-One rule serves every journey: the allowlist is exactly what `journeys.up` returned for it, and the journey spec neither narrows nor widens it. The target keeps it in its trusted tooling, which reads the journey's setup, so a journey that needs another user, such as an operator with root on a node, says so in its setup and `journeys.up` decides which tools that user has.
+**Setting up a state.** Inside the world the agent may do anything that serves the journey, including masking or killing units, injecting faults, breaking links and wiping disks, through the `setup` and `world` positions, as the target's guidance permits. The permission ends at the world: every position runs only the prefix the trusted tooling returned, and a target's `exec` reaches only the world it was given.
 
-- **Not widened by the spec.** The spec is text an agent wrote, in a plan or an implementer's result. If it could add a program, agent-written text would choose what runs through the way into a VM, which only merged code chooses ([target-repository.md](target-repository.md#trust)).
-- **Not narrowed by the spec.** Narrowing guards nothing: the VMs are thrown away and every command is recorded, so the judge already sees which tools were used. It would add a way for a journey to fail on its spec's list rather than on the product, and a cheap profile carrying out a full spec would stop on a tool its author forgot.
+### The allowlist
+
+One rule serves every journey: the positions are exactly what `journeys.up` returned for it, and the journey spec neither narrows nor widens them. The target keeps them in its trusted tooling, which reads the journey's setup, so a journey that needs another user, such as an operator with root on a node, says so in its setup, and `journeys.up` decides which positions and tools that journey has.
+
+- **Not widened by the spec.** The spec is text an agent wrote, in a plan or an implementer's result. If it could add a program or a position, agent-written text would choose what runs on the runner's host, which only merged code chooses ([target-repository.md](target-repository.md#trust)).
+- **Not narrowed by the spec.** Narrowing guards nothing: the world is thrown away and every call is recorded with its position, so the judge already sees what was used and how. It would add a way for a journey to fail on its spec's list rather than on the product, and a cheap profile carrying out a full spec would stop on a tool its author forgot.
 
 | Considered | Outcome |
 | --- | --- |
-| The spec lists the tools it needs, and the runner allows their intersection with `tools` | Rejected, for the second reason above. |
-| The spec may add debugging or root tools from a second list that `journeys.up` returns | Rejected. Which tools a user has is the target's to decide from the setup, and a second list is a second place to keep it. |
-| One allowlist per journey, returned by `journeys.up` from its setup | Chosen. |
+| One list of tools, run in each VM as the user (the earlier contract) | Rejected. It has no place for the workstation a katl operator works from or for a command that addresses the world, and it cannot tell a command that set up a state from one whose outcome is judged. |
+| The world's lifecycle tool in the same list as the user's tools | Rejected. A journey could then pass on what `katldev world ssh` showed, which a user never sees. |
+| The spec lists the tools it needs, and the runner allows their intersection with the positions' | Rejected, for the second reason above. |
+| Positions of a fixed kind, returned by `journeys.up` from the setup, with outcomes citing only `user` calls | Chosen. |
+
+## The network
+
+Every position runs in a host unit, so its calls have the runner host's network: the world's networks that the target's tooling created, the host's loopback and whatever the host reaches outward. A katl bootstrap therefore fetches Flannel from the network, and the nodes reach what the target's tooling connects their network to, for katl a NAT network with egress, from which they pull images. seter neither adds nor narrows that.
+
+The agent's own sandbox has the Agent profile's network ([runner.md](runner.md#where-the-network-comes-from)) and no route into the world: the way in is a position's `exec`, which needs a key or socket in the journey's state directory that no sandbox mounts. A node therefore accepts no session from the host's network without that key, which the target's `journeys.up` ensures. The journey runner and the judge have no web tools ([delivery.md](delivery.md#equipped-attempts)).
+
+## Failure and surprises
+
+**Result**: pass, fail or unreached per expected outcome with the calls that show it, a list of surprises (the call, observed, expected, severity, and whether it was repeated in place and reproduced), and what the agent read of the failed state.
+
+**Read before wiping.** A journey whose outcome failed, was unreached, or that reported a surprise, is a failed journey, and its world is kept. The journey runner's instructions have it gather read-only evidence of the failed state (status, logs, the console) before any further lifecycle change, and repeat the user's step that surprised it where the state allows, reporting whether it reproduced. The world then stays up, holding its `vm` slots, until the Journey judge's attempt on it ends, or for the world hold of two hours, a setting of the control plane's configuration, after which the runner cleans it up and the judge reads the record alone.
+
+**Judged by a model, every time.** The Journey judge reads every failed journey: the spec, the record, the runner's report and its diagnosis, with the kept world's positions open to it through the same world command, so it can read what the runner did not capture. Its calls are recorded beside the runner's. It answers per surprise from its set: `real`, `flake` or `environment` ([roles.md](roles.md)). No surprise is set aside without a model reading it.
+
+**What each answer causes.**
+
+1. `real`, and it blocks the change: a fix round on the same work item, with the record and the judge's reason in the brief.
+2. `real`, and it does not block: a follow-up issue holding the recorded calls.
+3. `flake`, on a surprise that blocks: the journey runs once more in a fresh world from the same spec, with the surprise among its things to try. A second surprise at the same step is `real` whatever the judge said. A `flake` on a surprise that does not block files a flake issue and the journey passes on its other outcomes.
+4. `environment`: the journey runs again, on another runner where one has the labels, and the machine's fault is filed as an issue.
+5. A `real` surprise that a VM test could catch becomes an issue for that VM test, with the recorded calls, written by a later job.
+
+**No replay by the runner.** The runner does not replay recorded calls in a second world. For a stateful journey that cuts power and wipes disks, a replay is a second world whose outcome turns on timing, and comparing its output with the first needs judgement that a mechanical diff does not have. Repeating the step in the kept world, and running the journey again after a judge's `flake` on a blocking surprise, cost one world where it decides something.
+
+| Considered | Outcome |
+| --- | --- |
+| Replay every reported surprise in a fresh world, and mark one that does not reproduce a possible flake with no model reading it (the earlier design) | Rejected. A second world per surprise, a diff that cannot judge output, and a real defect that does not reproduce on the first try set aside unread. |
+| Wipe the world when the turn ends, and judge from the record | Rejected. katl requires a failed state to be read before it is wiped, so recreation does not hide the defect. |
+| Keep a failed world for the judge, repeat in place, and run the journey again only after a `flake` on a blocking surprise | Chosen. |
+
+## The record
+
+The runner keeps the evidence record whole: each call's number, position and kind, tool, arguments, standard input, output, exit status and time, the setup, the tested head and the machine record's digest. The control plane posts it on the pull request through the App, rendered by code: the verdict, the tested head, the starting state, each call with its position marked as the user's, the world's or a setup, and each outcome with the calls it cites. A long record is posted as a summary with the full record attached to the journey's check run. The control plane's own record of the journey is what its controllers read ([control-plane.md](control-plane.md#resources-and-data-model)).
+
+**A label for a pass.** When `journeys.passed_label` is set, the App adds that label to the pull request once a journey passes for its change, and seter never reads it back. It exists for a target whose own release tooling counts passing journeys by label, as katl's hand release does with `journey: passed` until the Release controller cuts its releases ([releases.md](releases.md)); the target removes the key when it no longer has such tooling ([katl-migration.md](../katl-migration.md)). A pass counts for the change when the journey ran on the pull request's final head, or on a commit of the default branch that contains its merge.
+
+| Considered | Outcome |
+| --- | --- |
+| Write no label, and let the Release controller read seter's own record | Rejected while releases are cut by hand: katl's release refuses a merged `user-facing` pull request without `journey: passed`, and nobody else would write it. |
+| A fixed label name | Rejected. The name is the target's, as the CI gate's label is. |
+| An optional label the target configures, written by rule and never read | Chosen. |
+
+## When
+
+The WorkItem controller adds a journey step for `user-facing` work. Those changes need a passing journey before the next release candidate, so the controller blocks the next candidate until each one passes, not every merge. Journeys run per pull request when slots are free, or catch up against the default branch after the merge. Release qualification runs its own set on the candidate.
+
+**Cost.** A journey takes one `vm` slot per VM and an `agent` slot, and keeps the `vm` slots while a failed world waits for its judge. Boot time, not tokens, dominates, so per-commit image caching on each runner matters most.
+
+## Development worlds
+
+**Requirement.** An implementer or a debugger can boot its change in a world and explore it with the source and root, without a journey and without the round trip of a VM test, and nothing it sees there stands as evidence.
+
+**What it is.** A role whose template allows it, the implementers and the debugger, calls `world open` from its sandbox, with an optional node count and a setup in prose. Over the attempt's socket the runner runs `journeys.build` on the worktree as it stands, uncommitted edits included, then `journeys.up` from `trusted/main` with the purpose `develop` and the worktree's path as the source, and returns the positions. The target's tooling decides what a developer gets: for katl, every position of a journey, and the `setup` position is root on each node. The attempt calls `world <position> <tool> [args...]` as a journey's agent does, and copies a rebuilt file onto a node through a call's standard input. `world close` tears the world down; opening it again rebuilds from the worktree.
+
+**Not evidence.** The runner records the calls in the attempt's reports, marked as a development world's, and never posts them as a journey record, writes the pass label from them or counts them towards a journey. A change still needs its journey, run by the journey runner from the user's position on a pushed head.
+
+**Slots and lifetime.** A development world holds `build` while it builds and one `vm` per VM while it is up, granted only from free slots that no waiting step of the runner's jobs needs. When they are not free, `world open` fails at once with a one-line message, so a turn never waits on a slot while it holds `agent`. One world is open per attempt at a time. It lives no longer than the attempt: the runner closes it when the attempt's unit stops, for any reason, and the disk reconcile releases the world of an attempt that is no longer live. The time a turn waits for `world open` does not count against its runtime limit, since the runner and not the model is working, and the target's `journeys.timeout` bounds it.
+
+**How it relates to the other requests.** A development world is one of the requests an attempt makes of the runner over its socket, beside the tracker tools and the build or targeted gate an attempt asks for ([delivery.md](delivery.md#the-inner-loop)). It shares their way in, their host units and their rule that the runner, not a harness, serves them. It differs in holding its slots for the rest of the attempt rather than for one request.
+
+| Considered | Outcome |
+| --- | --- |
+| The implementer asks for a journey and reads its record | Rejected. A journey has no source and no root, and each question would cost a boot and a model attempt. |
+| `katldev` inside the implementer's sandbox | Rejected. The world's tooling drives the system libvirt and its state holds the way into the nodes, which no sandbox mounts. |
+| A world the runner opens on the attempt's request, built from its worktree, served through the same world command, closed with the attempt and never evidence | Chosen. |
