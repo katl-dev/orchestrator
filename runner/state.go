@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 )
@@ -142,6 +143,13 @@ func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byt
 	if round < 1 || len(files) == 0 {
 		return errors.New("round files require a positive round and at least one file")
 	}
+	// The control plane refuses these names, so a round holding one would
+	// block every later upload. Refuse it here, before anything is kept.
+	for name := range files {
+		if !apitransport.ValidRoundFileName(name) {
+			return fmt.Errorf("round file name %q is not a single path component", name)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.attempts[id] == nil {
@@ -160,7 +168,8 @@ func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byt
 		return nil
 	}
 	for name, data := range files {
-		if _, err := tx.Exec("INSERT INTO round_files VALUES (?, ?, ?, ?)", id, round, name, data); err != nil {
+		// An empty file can be a nil slice, which SQLite binds as NULL.
+		if _, err := tx.Exec("INSERT INTO round_files VALUES (?, ?, ?, ?)", id, round, name, append([]byte{}, data...)); err != nil {
 			return fmt.Errorf("record round files for attempt %s: %w", id, err)
 		}
 	}
@@ -198,4 +207,20 @@ func (r *Runner) dropRoundFiles(id string, through int64) error {
 	defer r.mu.Unlock()
 	_, err := r.db.Exec("DELETE FROM round_files WHERE attempt_id = ? AND round <= ?", id, through)
 	return err
+}
+
+// forgetAttempt deletes the attempt and its outbox in one commit, so a restart
+// cannot leave rows that no attempt can load. Repeating it deletes nothing more.
+func (r *Runner) forgetAttempt(id string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?"} {
+		if _, err := tx.Exec(table, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

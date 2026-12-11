@@ -250,9 +250,16 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 }
 
 // resultReady reports whether the attempt's result may leave the runner: its
-// events and log have been acknowledged first. It runs with mu held.
+// events, log and round files have been acknowledged first, because a result
+// can settle the attempt and the acknowledgement then deletes whatever is
+// unsent. It runs with mu held.
 func (r *Runner) resultReady(a *attempt) bool {
-	return a.phase == ended && a.result != nil && a.eventsAcked == a.eventsTotal && a.logAcked == a.logTotal
+	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
+		return false
+	}
+	var unsent int
+	err := r.db.QueryRow("SELECT count(*) FROM round_files WHERE attempt_id = ?", a.lease.GetAttemptId()).Scan(&unsent)
+	return err == nil && unsent == 0
 }
 
 func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) error {
@@ -297,10 +304,7 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 			return err
 		}
 		// Repeating an acknowledgement deletes no additional rows.
-		if _, err := r.db.Exec("DELETE FROM attempts WHERE id = ?", id); err != nil {
-			return err
-		}
-		if _, err := r.db.Exec("DELETE FROM round_files WHERE attempt_id = ?", id); err != nil {
+		if err := r.forgetAttempt(id); err != nil {
 			return err
 		}
 		delete(r.attempts, id)

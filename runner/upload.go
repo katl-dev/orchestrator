@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -146,6 +147,11 @@ func (r *Runner) uploadResult(ctx context.Context, a *attempt, request *apiv1.Up
 		return nil
 	}
 	request.Body = &apiv1.UploadRequest_Result{Result: result}
+	if proto.Size(request) > apitransport.MaxMessageSize {
+		// No call can carry it, and sending it would fail every pass and hold
+		// back the attempts after this one. It stays in the local store.
+		return nil
+	}
 	if _, err := r.sendUpload(ctx, request); err != nil {
 		return err
 	}

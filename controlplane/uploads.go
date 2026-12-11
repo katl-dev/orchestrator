@@ -177,7 +177,8 @@ func (l *Leases) RecordRoundFiles(ctx context.Context, runner, id string, genera
 			return end, nil
 		}
 		for name, data := range files {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_round_files VALUES (?, ?, ?, ?)", id, round, name, data); err != nil {
+			// An empty file can arrive as a nil slice, which SQLite binds as NULL.
+			if _, err := tx.ExecContext(ctx, "INSERT INTO attempt_round_files VALUES (?, ?, ?, ?)", id, round, name, nonNil(data)); err != nil {
 				return 0, err
 			}
 		}
@@ -222,4 +223,12 @@ func (s *Store) AttemptRoundFiles(ctx context.Context, id string) (map[int64]map
 		rounds[round][name] = data
 	}
 	return rounds, rows.Err()
+}
+
+// nonNil makes an empty file a zero-length BLOB rather than NULL.
+func nonNil(data []byte) []byte {
+	if data == nil {
+		return []byte{}
+	}
+	return data
 }

@@ -229,3 +229,17 @@ func TestRecordResultConsumesDemand(t *testing.T) {
 		t.Fatalf("demand repeated during the lease survived its result: %+v", answer.Granted)
 	}
 }
+
+func TestRecordRoundFilesKeepsAnEmptyFile(t *testing.T) {
+	leases, lease := uploadLease(t)
+	ctx := t.Context()
+	files := map[string][]byte{"empty": nil, "failure.md": []byte("red")}
+	if end, err := leases.RecordRoundFiles(ctx, "a", lease.ID, lease.Generation, 1, files); err != nil || end != 1 {
+		t.Fatalf("record round with an empty file = (%d, %v), want (1, nil)", end, err)
+	}
+	got, err := leases.store.AttemptRoundFiles(ctx, lease.ID)
+	empty, held := got[1]["empty"]
+	if err != nil || !held || len(empty) != 0 || string(got[1]["failure.md"]) != "red" {
+		t.Fatalf("stored round = %v (error %v), want the empty and the nonempty file", got, err)
+	}
+}

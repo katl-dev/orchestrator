@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -21,6 +22,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -697,15 +699,16 @@ func TestRunnerUploadsResultsThatDoNotFitTheSync(t *testing.T) {
 		t.Fatalf("runner holds attempts %v, want two", ids)
 	}
 	// Two results cannot share one sync message.
-	big := []byte(`"` + strings.Repeat("x", 600<<10) + `"`)
+	bodies := make(map[string][]byte)
 	for _, id := range ids {
-		r.attempts[id].result.Body = big
+		bodies[id] = []byte(`"` + id + strings.Repeat("x", 600<<10) + `"`)
+		r.attempts[id].result.Body = bodies[id]
 	}
 
 	syncOnce(t, r)
 	for _, id := range ids {
-		if record := sys.check(t, id, measures.StateEnded); len(record.Result) != len(big) {
-			t.Fatalf("attempt %s holds a %d byte result, want %d", id, len(record.Result), len(big))
+		if record := sys.check(t, id, measures.StateEnded); !bytes.Equal(record.Result, bodies[id]) {
+			t.Fatalf("attempt %s holds a %d byte result that is not its own", id, len(record.Result))
 		}
 	}
 
@@ -718,5 +721,119 @@ func TestRunnerUploadsResultsThatDoNotFitTheSync(t *testing.T) {
 	var held int
 	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&held); err != nil || held != 0 || len(r.attempts) != 0 {
 		t.Fatalf("settled results left %d stored attempts and %d in memory (error %v)", held, len(r.attempts), err)
+	}
+}
+
+func TestResultWaitsForRoundFilesAcrossASyncBeforeTheUpload(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("red")}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A sync that runs before the upload must not carry the result: settlement
+	// would acknowledge the attempt and delete the unsent files.
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sys.check(t, id, measures.StateOpen)
+	if len(r.attempts) != 1 {
+		t.Fatal("runner dropped an attempt that holds unsent round files")
+	}
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	sys.check(t, id, measures.StateEnded)
+	if files, err := sys.store.AttemptRoundFiles(t.Context(), id); err != nil || len(files[1]) != 1 {
+		t.Fatalf("round files = %v (error %v), want round 1 held", files, err)
+	}
+}
+
+func TestOversizedResultDoesNotBlockOtherAttempts(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	cfg.Slots = map[string]int{"agent": 2}
+	for _, id := range []string{"1", "2"} {
+		sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: id})
+	}
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	ids := slices.Sorted(maps.Keys(r.attempts))
+	if len(ids) != 2 {
+		t.Fatalf("runner holds attempts %v, want two", ids)
+	}
+	r.attempts[ids[0]].result.Body = []byte(`"` + strings.Repeat("x", apitransport.MaxMessageSize) + `"`)
+	if err := r.recordRoundFiles(ids[1], 1, map[string][]byte{"failure.md": []byte("red")}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncOnce(t, r)
+	syncOnce(t, r)
+	sys.check(t, ids[0], measures.StateOpen)
+	if files, err := sys.store.AttemptRoundFiles(t.Context(), ids[1]); err != nil || len(files[1]) != 1 {
+		t.Fatalf("round files of the later attempt = %v (error %v), want round 1 held", files, err)
+	}
+	sys.check(t, ids[1], measures.StateEnded)
+}
+
+func TestRecordRoundFilesRefusesNamesTheControlPlaneRefuses(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	if err := r.recordRoundFiles(id, 1, map[string][]byte{"reports/failure.md": []byte("red")}); err == nil {
+		t.Fatal("a name with a path separator was recorded")
+	}
+	if n := roundFileCount(t, r); n != 0 {
+		t.Fatalf("refused round left %d outbox rows", n)
+	}
+	// The producer can correct the round it got wrong, with an empty file beside a nonempty one.
+	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("red"), "empty": nil}); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, r)
+	files, err := sys.store.AttemptRoundFiles(t.Context(), id)
+	empty, held := files[1]["empty"]
+	if err != nil || !held || len(empty) != 0 || string(files[1]["failure.md"]) != "red" {
+		t.Fatalf("round files = %v (error %v), want the empty and the nonempty file", files, err)
+	}
+	if n := roundFileCount(t, r); n != 0 {
+		t.Fatalf("outbox holds %d rows after upload", n)
+	}
+}
+
+func TestAcknowledgementDeletesTheAttemptsRoundFiles(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("red")}); err != nil {
+		t.Fatal(err)
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{id}})
+	var attempts int
+	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&attempts); err != nil || attempts != 0 || roundFileCount(t, r) != 0 {
+		t.Fatalf("acknowledgement left %d attempts and %d round file rows (error %v)", attempts, roundFileCount(t, r), err)
 	}
 }
