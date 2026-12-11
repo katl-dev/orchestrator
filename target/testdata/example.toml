@@ -67,3 +67,40 @@ milestone = "next-release"
 # Data the Merge controller needs from the repository, defined with #36.
 # There is no queue command.
 [queue]
+
+# The release cycle (releases.md). Its presence turns the cycle on.
+[release]
+scheme = "calendar"                    # <year>.<month>.<patch> (releases.md, Versions); the only scheme
+branch = "release/{version}"           # the release branch of a version
+environment = "release"                # the environment the App's protection rule guards
+notes_asset = "RELEASE_NOTES.md"       # the asset that holds a release's notes; absent: the release's body
+checksums_asset = "SHA256SUMS"         # the asset that lists every other asset's SHA-256; absent: not checked
+cadence = "7d"                         # the release.* limits of releases.md, Bounds
+size = 20
+soak = "24h"
+approval_window = "24h"
+
+[release.cut]                          # dispatched on `ref` with the version and the cut revision
+workflow = ".github/workflows/cut-release.yml"
+ref = "main"
+inputs = { version = "{version}", revision = "{revision}" }
+
+[release.publish]                      # dispatched on the release branch; takes the next step itself
+workflow = ".github/workflows/release.yml"
+retry_input = "retry"                  # the input that carries a retry reason
+decide_job = "Decide"                  # a run that fails in this job refused
+
+[[release.credential]]                 # dispatched on the release branch after each cut
+workflow = ".github/workflows/release-credential.yml"
+
+[[release.after_final]]                # the change after a final (releases.md, After the final)
+write = "scripts/production-upgrade-baseline.txt"
+content = "v{version}\n"
+
+[[release.after_final]]
+move = "docs/releases/next.md"         # moved only when it exists
+to = "docs/releases/{version}.md"
+
+[[release.admission]]                  # the admission Decision's categories
+name = "data-loss"
+text = "Shipped code causes data loss."

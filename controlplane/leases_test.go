@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -352,4 +353,24 @@ func TestReportWithoutResultIsAcknowledgedOnlyOnceSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireStoppedAndAcknowledged(t, syncRunner(t, leases, "a", report), lease.ID)
+}
+
+func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n[release]\nscheme = \"calendar\"\n" +
+		"branch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
+		"[release.cut]\nworkflow = \".github/workflows/cut.yml\"\nref = \"main\"\ninputs = { version = \"{version}\" }\n" +
+		"[release.publish]\nworkflow = \".github/workflows/release.yml\"\nretry_input = \"retry\"\ndecide_job = \"Decide\"\n"
+	if err := store.RecordTarget([]byte(base), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	invalid := strings.Replace(base, ".github/workflows/cut.yml", "scripts/cut.yml", 1)
+	if err := store.RecordTarget([]byte(invalid), "c2"); err == nil {
+		t.Fatal("recorded a configuration with an invalid [release] table")
+	}
+	cfg, commit, ok := store.Target()
+	if !ok || commit != "c1" || !cfg.ReleaseCycle() || cfg.Release.Soak.Duration != 12*time.Hour ||
+		cfg.Release.Cut.Workflow != ".github/workflows/cut.yml" {
+		t.Fatalf("Target = %+v at %q, want the release configuration of c1", cfg.Release, commit)
+	}
 }
