@@ -19,6 +19,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -42,6 +43,9 @@ type Config struct {
 	Remote    string
 	Limits    UnitLimits
 	UsageStep float64
+	// Sandbox names the tools of the runner's pinned closure. The runner
+	// executes attempts only when all three are set.
+	Sandbox sandbox.Tools
 }
 
 // Runner supervises leased attempts and persists their state across restarts.
@@ -53,8 +57,12 @@ type Runner struct {
 	poll         time.Duration
 	failures     chan error
 	runtimeLimit time.Duration
+	nix          nixCommand
 
 	mu           sync.Mutex
+	nixReady     bool
+	nixSystem    string
+	realising    map[string]chan struct{}
 	attempts     map[string]*attempt
 	waiting      []*attempt
 	held         map[string]int
@@ -79,10 +87,15 @@ type attempt struct {
 	// upload pass sends it. resultUploaded stops later passes resending it.
 	// Neither is persisted: a restart repeats the upload once, which is a no-op.
 	resultDeferred, resultUploaded bool
+
+	// Preparation is kept in memory. After a restart, a waiting attempt
+	// prepares again using the evaluation cache.
+	preparing bool
+	prepared  *prepared
 }
 
-// New loads held leases from Root. Execution capacity stays at zero until
-// a launcher enforces the attempt's access boundary.
+// New loads held leases from Root. Execution capacity requires all three
+// sandbox tools.
 func New(cfg Config) (*Runner, error) {
 	if cfg.Root == "" {
 		return nil, errors.New("runner root is required")
@@ -104,7 +117,11 @@ func New(cfg Config) (*Runner, error) {
 	}
 	r := &Runner{
 		cfg: cfg, layout: diskLayout{root: root}, runtimeLimit: attemptTimeout, poll: time.Second,
-		probing: make(map[string]bool), attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
+		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
+		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
+	}
+	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
+		r.units = systemdUnits{}
 	}
 	r.db, err = openState(r.layout.stateDB())
 	if err != nil {
@@ -126,6 +143,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.running.Wait()
 		_ = r.db.Close()
 	}()
+	if r.units != nil {
+		if err := sandbox.WriteEtc(r.layout.etcDir()); err != nil {
+			return err
+		}
+		r.checkNix(ctx)
+	}
 	if err := r.adopt(ctx); err != nil {
 		return err
 	}
@@ -183,16 +206,19 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
-		if r.units != nil {
+		if r.units != nil && r.nixReady && r.cfg.Slots["build"] > 0 {
 			free[slot] = total - r.held[slot]
 		}
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.cfg.Labels}
 	for _, a := range r.waiting {
+		if a.phase != waiting {
+			continue
+		}
 		for slot, count := range a.lease.GetSlots() {
 			free[slot] = max(0, free[slot]-int(count))
 		}
-		req.BuildQueued = req.BuildQueued || a.lease.GetSlots()["build"] > 0
+		req.BuildQueued = req.BuildQueued || a.prepared == nil && !a.preparing || a.lease.GetSlots()["build"] > 0
 	}
 	req.FreeSlots = make(map[string]int32, len(free))
 	for slot, count := range free {
@@ -334,8 +360,9 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 	return r.units.stop(ctx, unitPrefix+id)
 }
 
-// startWaiting runs with mu held. Each attempt reserves all its slots until
-// the unit has exited.
+// startWaiting runs with mu held. An attempt first prepares its environment
+// while holding one build slot and nothing else, then waits for the slots of
+// its unit and reserves all of them until the unit has exited.
 func (r *Runner) startWaiting(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
@@ -349,6 +376,20 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
 				return err
 			}
+			continue
+		}
+		if a.prepared == nil {
+			if r.cfg.Slots["build"] < 1 {
+				// No amount of waiting gives this runner a build slot.
+				if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
+					return err
+				}
+				continue
+			}
+			if !a.preparing && r.nixReady && r.fits(map[string]int32{"build": 1}) {
+				r.prepare(ctx, a)
+			}
+			queued = append(queued, a)
 			continue
 		}
 		if !r.fits(a.lease.GetSlots()) {

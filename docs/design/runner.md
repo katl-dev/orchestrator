@@ -73,8 +73,12 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 ├── mirror/target.git                # bare mirror of the target repository; every worktree comes from it
 ├── trusted/main/                    # read-only worktree at origin/main; the target's trusted commands run here
 ├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
+├── sandbox-etc/                     # generated /etc files every sandbox mounts read-only
+├── signin/<harness>/                # a harness's sign-in directory, shared by its attempts; bound only where the launch needs it
 ├── work/wi-<n>/                     # one per work item
 │   ├── src/                         # git worktree on the branch
+│   ├── cache/                       # the work item's private build cache, mounted in its sandboxes
+│   ├── tmp/<attempt>/               # an attempt's scratch, its /tmp; removed when it ends
 │   ├── job.json                     # current lease and job spec
 │   ├── reports/                     # check results, failure reports, bundles
 │   └── context-pack.json            # files, dependencies, commands for the worker

@@ -26,6 +26,24 @@ type Env struct {
 	Closure []string
 }
 
+// Check refuses an environment that exports no PATH or whose closure provides
+// no executable env or bash, which the sandbox links as /usr/bin/env and /bin/sh.
+func (e Env) Check() error {
+	if e.Vars["PATH"] == "" {
+		return fmt.Errorf("the dev env exports no PATH")
+	}
+	for _, name := range []string{"env", "bash"} {
+		if _, err := lookPath(e, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StoreRoot returns the top-level Nix store object that contains path, or ""
+// when path is not in the store.
+func StoreRoot(path string) string { return storeRoot(path) }
+
 // Tools names absolute paths supplied by the runner's pinned environment.
 type Tools struct {
 	Bwrap, Pasta, CABundle string
@@ -113,7 +131,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if profile.network {
 		args = append(args, "--share-net")
 	}
-	args = append(args, "--die-with-parent", "--new-session",
+	args = append(args, "--cap-drop", "ALL", "--die-with-parent", "--new-session",
 		"--uid", strconv.Itoa(sandboxlayout.UID), "--gid", strconv.Itoa(sandboxlayout.GID), "--hostname", sandboxlayout.Hostname,
 		"--tmpfs", storeDir, "--proc", "/proc", "--dev", "/dev", "--dir", sandboxlayout.HomeDir,
 		"--symlink", envBin, "/usr/bin/env", "--symlink", shBin, "/bin/sh",

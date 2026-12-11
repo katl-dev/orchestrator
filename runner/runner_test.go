@@ -19,10 +19,7 @@ import (
 func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 	gate, release := gateDecode(t, buildHarness(t))
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", gate))
-	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{{
-		AttemptId: "attempt", Generation: 1, WorkItem: "1", Role: "author", Profile: testProfile,
-		Slots: map[string]int32{"agent": 1},
-	}}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
 	t.Cleanup(func() {
 		release()
 		waitForAttempts(t, r)
@@ -86,10 +83,7 @@ func TestRunnerBoundsTemporaryExecution(t *testing.T) {
 	harness := stallWithInheritedStdout(t)
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", harness))
 	r.runtimeLimit = 200 * time.Millisecond
-	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{{
-		AttemptId: "attempt", Generation: 1, WorkItem: "1", Role: "author", Profile: testProfile,
-		Slots: map[string]int32{"agent": 1},
-	}}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
 
 	waitForAttempts(t, r)
 	uploadOnce(t, r)
@@ -139,10 +133,7 @@ func TestRunnerGatesResultOnUploads(t *testing.T) {
 	}
 	harness := stderrHarness{Harness: buildHarness(t), bash: bash}
 	r := testRunner(t, runnerConfig(t, client, "a-token", harness))
-	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{{
-		AttemptId: "attempt", Generation: 1, WorkItem: "1", Role: "author", Profile: testProfile,
-		Slots: map[string]int32{"agent": 1},
-	}}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
 	waitForAttempts(t, r)
 	if err := r.upload(t.Context()); status.Code(err) != codes.Unavailable {
 		t.Fatalf("upload returned %v, want Unavailable", err)

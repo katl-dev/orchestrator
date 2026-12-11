@@ -27,7 +27,7 @@ type units interface {
 }
 
 type unitSpec struct {
-	Name, Dir             string
+	Name, Slice, Dir      string
 	Argv, Env             []string
 	Stdin, Stdout, Stderr string
 	Limits                UnitLimits
@@ -39,7 +39,16 @@ type unitState struct {
 	Active, TimedOut, Failed bool
 }
 
-const unitPrefix = "seter-attempt-"
+// Each kind of unit has one name prefix and one slice ([Where attempts run]
+// in docs/design/runner.md).
+const (
+	unitPrefix   = "seter-attempt-"
+	attemptSlice = "seter-attempt.slice"
+	fetchPrefix  = "seter-fetch-"
+	fetchSlice   = "seter-fetch.slice"
+	checkPrefix  = "seter-check-"
+	checkSlice   = "seter-check.slice"
+)
 
 var attemptIDPattern = regexp.MustCompile("^[0-9A-Za-z-]+$")
 
@@ -49,7 +58,7 @@ var _ units = systemdUnits{}
 
 func systemdRunArgs(u unitSpec) []string {
 	args := []string{
-		"--user", "--quiet", "--unit=" + u.Name, "--slice=seter-attempt.slice", "--working-directory=" + u.Dir,
+		"--user", "--quiet", "--unit=" + u.Name, "--slice=" + u.Slice, "--working-directory=" + u.Dir,
 		"-p", "CPUQuota=" + u.Limits.CPUQuota,
 		"-p", "MemoryMax=" + u.Limits.MemoryMax,
 		"-p", "TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
@@ -60,7 +69,9 @@ func systemdRunArgs(u unitSpec) []string {
 		"-p", "StandardOutput=truncate:" + u.Stdout,
 		"-p", "StandardError=append:" + u.Stderr,
 	}
-	// The manager's environment reaches the unit until the sandbox uses bwrap --clearenv.
+	// Only the usage probe, which runs outside the sandbox, passes variables
+	// through the manager. A sandboxed unit clears its environment with bwrap
+	// and carries its variables in its argv.
 	for _, env := range u.Env {
 		args = append(args, "--setenv="+env)
 	}

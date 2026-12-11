@@ -73,6 +73,8 @@ message AttemptResult {
   bytes body = 6;
   // True when the runner received the stream's closing usage totals.
   bool usage_final = 7;
+  // The last 40 lines of Nix's log when the default branch's shell did not realise.
+  string environment_error = 8;
 }
 
 message Tokens {

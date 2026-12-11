@@ -61,6 +61,9 @@ func openState(path string) (*sql.DB, error) {
 	if err == nil {
 		_, err = db.Exec(roundFilesTable)
 	}
+	if err == nil {
+		_, err = db.Exec(environmentsSchema)
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -224,3 +227,13 @@ func (r *Runner) forgetAttempt(id string) error {
 	}
 	return tx.Commit()
 }
+
+// An environment is a function of its tree, so a row answers every reload of
+// that tree until its profile disappears.
+const environmentsSchema = `CREATE TABLE IF NOT EXISTS environments (
+	tree TEXT PRIMARY KEY NOT NULL,
+	shell TEXT NOT NULL,
+	id TEXT NOT NULL,
+	vars BLOB NOT NULL,
+	closure BLOB NOT NULL
+)`

@@ -30,6 +30,8 @@ Build the maintainer's CLI with `nix develop path:. -c go build -o ~/.local/bin/
 
 Build the runner with `nix develop path:. -c go build -o ~/.local/bin/seter-runner ./cmd/seter-runner`, which `scripts/check` also builds. `seter-runner` reads its configuration from the environment, as the user unit `seter-runner.service` sets it: `SETER_ADDRESS`, `SETER_RUNNER_TOKEN` (not the maintainer's `SETER_TOKEN`), `SETER_RUNNER_SLOTS` as `name=count,…`, and optionally `SETER_RUNNER_LABELS`, `SETER_RUNNER_ROOT`, `SETER_RUNNER_AGENT_CONFIG`, `SETER_RUNNER_CPU_QUOTA`, `SETER_RUNNER_MEMORY_MAX` and `SETER_RUNNER_TASKS_MAX`.
 
+For sandboxed execution, the runner reads `SETER_RUNNER_BWRAP`, `SETER_RUNNER_PASTA` and `SETER_RUNNER_CA_BUNDLE` as absolute paths from its pinned environment. `SETER_RUNNER_REMOTE` names the target Git remote used to create the runner's mirror.
+
 Install Kindling from the flake's `kindling` package, which supplies its pinned runtime. [Kindling's README](kindling/README.md#running-it) gives the installation steps. `scripts/check` covers its tests. Kindling is not a throwaway and is not frozen: what it has was enough to start on the orchestrator, and it is improved as running it shows what is missing. Each such lesson is filed as an issue that names the design it bears on, which is how it reaches the orchestrator (see Documentation). Code outside `kindling/` never imports it, and it fixes no interface for the real packages. Inside it, only `kindling/internal/agent` may name a harness.
 
 ## Product boundaries

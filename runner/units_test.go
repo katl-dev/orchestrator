@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,6 +17,7 @@ type processUnits struct {
 	mu        sync.Mutex
 	processes map[string]*testProcess
 	starts    map[string]int
+	specs     map[string]unitSpec
 }
 
 type testProcess struct {
@@ -26,7 +28,7 @@ type testProcess struct {
 
 func newProcessUnits(t *testing.T) *processUnits {
 	t.Helper()
-	u := &processUnits{processes: make(map[string]*testProcess), starts: make(map[string]int)}
+	u := &processUnits{processes: make(map[string]*testProcess), starts: make(map[string]int), specs: make(map[string]unitSpec)}
 	t.Cleanup(func() {
 		names, _ := u.list(context.Background())
 		for _, name := range names {
@@ -56,14 +58,21 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	defer func() { _ = log.Close() }()
 
 	// Setsid keeps the test unit and its descendants independent of the runner.
-	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	// A sandboxed argv runs as bwrap would start it, with the environment its
+	// --setenv options give and nothing else, but in no namespace.
+	argv, env := spec.Argv, append([]string{}, spec.Env...)
+	if slices.Contains(argv, "--clearenv") {
+		argv, env = unwrapSandbox(argv)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Dir, cmd.Env = spec.Dir, append([]string{}, spec.Env...)
+	cmd.Dir, cmd.Env = spec.Dir, env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, log
 
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.starts[spec.Name]++
+	u.specs[spec.Name] = spec
 	if _, exists := u.processes[spec.Name]; exists {
 		return errors.New("unit already loaded")
 	}
@@ -142,6 +151,25 @@ func (u *processUnits) release(_ context.Context, name string) error {
 	return nil
 }
 
+// unwrapSandbox returns the command after the last "--" of a sandbox argv and
+// the NAME=value pairs of its --setenv options.
+func unwrapSandbox(argv []string) (command, env []string) {
+	i := slices.Index(argv, "--clearenv") + 1
+	for ; argv[i] == "--setenv"; i += 3 {
+		env = append(env, argv[i+1]+"="+argv[i+2])
+	}
+	if argv[i] != "--" {
+		panic(fmt.Sprintf("sandbox argv has %q where its command should start", argv[i]))
+	}
+	return argv[i+1:], env
+}
+
+func (u *processUnits) spec(name string) unitSpec {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.specs[name]
+}
+
 func (u *processUnits) startCount(name string) int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -150,7 +178,7 @@ func (u *processUnits) startCount(name string) int {
 
 func TestSystemdRunArgs(t *testing.T) {
 	got := systemdRunArgs(unitSpec{
-		Name: "seter-attempt-a", Dir: "/roles/author", Argv: []string{"/bin/harness", "--stream"},
+		Name: "seter-attempt-a", Slice: "seter-attempt.slice", Dir: "/roles/author", Argv: []string{"/bin/harness", "--stream"},
 		Env: []string{"PATH=/bin"}, Stdin: "/reports/stdin", Stdout: "/reports/stream", Stderr: "/reports/log",
 		Limits: UnitLimits{CPUQuota: "400%", MemoryMax: "16G", TasksMax: 8192}, Runtime: 200 * time.Millisecond,
 	})

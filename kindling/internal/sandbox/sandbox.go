@@ -28,6 +28,11 @@ type Env struct {
 	Closure []string
 }
 
+// Deliberate duplication: runner/environment.go (buildOnlyVars and
+// parseEnvironment) reads the same print-dev-env output and drops the same
+// variables. Join them once kindling launches through runner/sandbox, so one
+// realiser serves both.
+//
 // Variables nix print-dev-env exports that describe the build that produced
 // the shell rather than the environment a command should see.
 var buildOnlyVars = map[string]bool{
@@ -42,6 +47,9 @@ var buildOnlyVars = map[string]bool{
 // evaluates it without write access and builds it in its own sandbox
 // (docs/design/runner.md, Hermetic environment).
 func LoadEnv(ctx context.Context, dir, tree, profile string) (Env, error) {
+	// Deliberate duplication: runner/environment.go (Runner.evaluate) also
+	// requires a regular lock file. Join them once kindling launches through
+	// runner/sandbox.
 	lock, err := os.Lstat(filepath.Join(dir, "flake.lock"))
 	if err != nil || !lock.Mode().IsRegular() {
 		return Env{}, fmt.Errorf("the source tree needs a regular flake.lock")

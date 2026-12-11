@@ -1,0 +1,500 @@
+package runner
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/runner/sandbox"
+)
+
+const (
+	// logTailLines is how much of Nix's log a failure reports.
+	logTailLines = 40
+	// logKeepBytes bounds what the runner holds of a log while Nix runs.
+	logKeepBytes   = 256 << 10
+	nixCheckBudget = time.Minute
+)
+
+// nixCommand runs nix with args, writes its standard error to log and returns
+// its standard output. Tests replace it with a fake.
+type nixCommand func(ctx context.Context, args []string, log io.Writer) ([]byte, error)
+
+func execNix(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "nix", args...)
+	cmd.Stderr = log
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.Output()
+}
+
+// envError reports that a shell did not realise: Nix failed or timed out, or
+// its output holds no usable environment. It is a fact about the commit.
+type envError struct{ log string }
+
+func (e *envError) Error() string { return "the dev shell did not realise:\n" + e.log }
+
+// Deliberate duplication: kindling/internal/sandbox/sandbox.go (buildOnlyVars and
+// parseEnv) and kindling/internal/proc/nix.go (Closure) read the same print-dev-env
+// output and path-info closure. Join them once kindling launches through
+// runner/sandbox, so one realiser serves both and the list is spelled once.
+//
+// buildOnlyVars are the variables print-dev-env exports that describe the build
+// of the shell and not the shell.
+var buildOnlyVars = []string{
+	"HOME", "TMPDIR", "TEMP", "TMP", "TEMPDIR", "NIX_BUILD_TOP", "PWD", "OLDPWD",
+	"SHLVL", "TERM", "SHELL", "out", "outputs", "NIX_LOG_FD", "builder",
+}
+
+var (
+	shellPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+)
+
+// checkNix verifies the machine's Nix configuration, which reaches every
+// result: the build sandbox is on and a flake's own settings are not accepted.
+// It records the verdict and the Nix system, and logs why a runner is not ready.
+func (r *Runner) checkNix(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, nixCheckBudget)
+	defer cancel()
+	system, err := r.readNixConfig(ctx)
+	if err != nil {
+		slog.Error("the runner's Nix configuration does not meet the hermetic environment's requirements; agent and build slots are not advertised", "error", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nixSystem, r.nixReady = system, err == nil
+}
+
+func (r *Runner) readNixConfig(ctx context.Context) (string, error) {
+	var stderr logTail
+	out, err := r.nix(ctx, []string{"config", "show", "--json"}, &stderr)
+	if err != nil {
+		return "", fmt.Errorf("nix config show: %w: %s", err, stderr.String())
+	}
+	var config map[string]struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(out, &config); err != nil {
+		return "", fmt.Errorf("parse nix config: %w", err)
+	}
+	// Nix prints sandbox as true, false or "relaxed"; only true is the setting.
+	if string(config["sandbox"].Value) != "true" {
+		return "", fmt.Errorf("nix setting sandbox is %s, want true", config["sandbox"].Value)
+	}
+	if string(config["accept-flake-config"].Value) != "false" {
+		return "", fmt.Errorf("nix setting accept-flake-config is %s, want false", config["accept-flake-config"].Value)
+	}
+	var system string
+	if err := json.Unmarshal(config["system"].Value, &system); err != nil || !shellPattern.MatchString(system) {
+		return "", fmt.Errorf("nix setting system is %s", config["system"].Value)
+	}
+	return system, nil
+}
+
+// commitTree returns the tree of a commit of the mirror.
+func (r *Runner) commitTree(ctx context.Context, commit string) (string, error) {
+	if !commitPattern.MatchString(commit) {
+		return "", fmt.Errorf("start head %q is not a commit hash", commit)
+	}
+	return runGit(ctx, "--git-dir", r.layout.mirror(), "rev-parse", "--verify", commit+"^{tree}")
+}
+
+// worktreeTree returns the tree the round would commit: the files of the
+// worktree that are tracked or not ignored. A temporary index outside the
+// worktree leaves the worktree's own index and the files untouched.
+func (r *Runner) worktreeTree(ctx context.Context, worktree string) (string, error) {
+	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(r.layout.envTemp(), ".index-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	var tree string
+	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}, {"write-tree"}} {
+		out, err := runGitEnv(ctx, env, append([]string{"-C", worktree}, args...)...)
+		if err != nil {
+			return "", err
+		}
+		tree = out
+	}
+	return tree, nil
+}
+
+// isDefaultBranchCommit reports whether the default branch of the mirror
+// already holds commit. A failure of the shell at such a commit is not the
+// work item's.
+func (r *Runner) isDefaultBranchCommit(ctx context.Context, commit string) (bool, error) {
+	_, err := runGit(ctx, "--git-dir", r.layout.mirror(), "merge-base", "--is-ancestor", commit, "HEAD")
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("git merge-base: %w", err)
+}
+
+// realise returns the environment of the shell of tree. A tree the runner has
+// already evaluated for this shell, whose profile still roots the result, is
+// answered from runner.db and calls no Nix. Otherwise it exports the tree,
+// evaluates the shell once and records the answer, so a repeat finds it.
+// The caller holds the build slot.
+func (r *Runner) realise(ctx context.Context, tree, shell string, timeout time.Duration) (sandbox.Env, error) {
+	if !shellPattern.MatchString(shell) {
+		return sandbox.Env{}, fmt.Errorf("invalid shell name %q", shell)
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	system, release, err := r.claimEnvironment(ctx, tree)
+	if err != nil {
+		return sandbox.Env{}, err
+	}
+	defer release()
+	if env, ok, err := r.cachedEnvironment(ctx, tree, shell); err != nil || ok {
+		return env, err
+	}
+	var log logTail
+	env, err := r.evaluate(ctx, tree, system, shell, &log)
+	if err != nil {
+		if parent.Err() != nil {
+			return sandbox.Env{}, parent.Err()
+		}
+		if !errors.Is(err, errNix) && !errors.Is(err, errBadEnvironment) {
+			return sandbox.Env{}, err
+		}
+		tail := log.String()
+		if tail == "" {
+			tail = err.Error()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				tail = fmt.Sprintf("the evaluation exceeded commands.timeout of %s", timeout)
+			}
+		}
+		return sandbox.Env{}, &envError{log: strings.ToValidUTF8(tail, "\uFFFD")}
+	}
+	if err := r.storeEnvironment(ctx, tree, shell, env); err != nil {
+		return sandbox.Env{}, err
+	}
+	return env, nil
+}
+
+// claimEnvironment gives one realisation at a time ownership of a tree's
+// profile and cache row. A concurrent caller rechecks the cache after it wakes.
+func (r *Runner) claimEnvironment(ctx context.Context, tree string) (string, func(), error) {
+	for {
+		r.mu.Lock()
+		system, active := r.nixSystem, r.realising[tree]
+		if system == "" {
+			r.mu.Unlock()
+			return "", nil, errors.New("the runner's Nix system is unknown")
+		}
+		if active == nil {
+			done := make(chan struct{})
+			r.realising[tree] = done
+			r.mu.Unlock()
+			return system, func() {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				delete(r.realising, tree)
+				close(done)
+			}, nil
+		}
+		r.mu.Unlock()
+		select {
+		case <-active:
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		}
+	}
+}
+
+var (
+	// errNix marks a failed Nix call, whose log the failure reports.
+	errNix = errors.New("nix failed")
+	// errBadEnvironment marks Nix output the sandbox cannot use.
+	errBadEnvironment = errors.New("unusable environment")
+)
+
+func (r *Runner) evaluate(ctx context.Context, tree, system, shell string, log *logTail) (sandbox.Env, error) {
+	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
+		return sandbox.Env{}, err
+	}
+	// Nix cannot open the repository's SHA-256 object format, so it is handed
+	// the tree's files exported from the mirror.
+	src, err := os.MkdirTemp(r.layout.envTemp(), ".src-")
+	if err != nil {
+		return sandbox.Env{}, err
+	}
+	defer func() { _ = os.RemoveAll(src) }()
+	if err := r.exportTree(ctx, tree, src); err != nil {
+		return sandbox.Env{}, err
+	}
+	// Deliberate duplication: kindling/internal/sandbox/sandbox.go (LoadEnv)
+	// also requires a regular lock file. Join them once kindling launches
+	// through runner/sandbox.
+	lock, err := os.Lstat(filepath.Join(src, "flake.lock"))
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !lock.Mode().IsRegular()) {
+		return sandbox.Env{}, fmt.Errorf("%w: the source tree needs a regular flake.lock", errBadEnvironment)
+	}
+	if err != nil {
+		return sandbox.Env{}, err
+	}
+
+	installable := (&url.URL{Scheme: "path", OmitHost: true, Path: src, Fragment: "devShells." + system + "." + shell}).String()
+	profile := r.layout.envProfile(tree)
+	out, err := r.nix(ctx, []string{
+		"print-dev-env", "--json", "--profile", profile, "--no-update-lock-file",
+		"--option", "accept-flake-config", "false", installable,
+	}, log)
+	if err != nil {
+		return sandbox.Env{}, fmt.Errorf("%w: %w", errNix, err)
+	}
+	id, err := filepath.EvalSymlinks(profile)
+	if err != nil || sandbox.StoreRoot(id) != id {
+		return sandbox.Env{}, fmt.Errorf("%w: the profile %s names no store path", errBadEnvironment, profile)
+	}
+	closure, err := r.closure(ctx, log, id)
+	if err != nil {
+		return sandbox.Env{}, err
+	}
+	env, err := parseEnvironment(out, id, closure)
+	if err != nil {
+		return sandbox.Env{}, fmt.Errorf("%w: %w", errBadEnvironment, err)
+	}
+	return env, nil
+}
+
+// closure returns the sorted Nix store closure of roots.
+func (r *Runner) closure(ctx context.Context, log io.Writer, roots ...string) ([]string, error) {
+	// Deliberate duplication: kindling/internal/proc/nix.go (Closure) runs the same
+	// query. Join them once kindling launches through runner/sandbox.
+	args := append([]string{"path-info", "--recursive"}, roots...)
+	out, err := r.nix(ctx, args, log)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNix, err)
+	}
+	closure := strings.Fields(string(out))
+	slices.Sort(closure)
+	closure = slices.Compact(closure)
+	for _, path := range closure {
+		if sandbox.StoreRoot(path) != path {
+			return nil, fmt.Errorf("%w: %q is not a store path", errBadEnvironment, path)
+		}
+	}
+	for _, root := range roots {
+		if !slices.Contains(closure, root) {
+			return nil, fmt.Errorf("%w: %s is missing from its closure", errBadEnvironment, root)
+		}
+	}
+	return closure, nil
+}
+
+// parseEnvironment takes the exported variables of print-dev-env's output
+// minus the build-only ones, and refuses a shell the sandbox could not run.
+func parseEnvironment(data []byte, id string, closure []string) (sandbox.Env, error) {
+	var doc struct {
+		Variables map[string]struct {
+			Type  string          `json:"type"`
+			Value json.RawMessage `json:"value"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return sandbox.Env{}, fmt.Errorf("parse dev env: %w", err)
+	}
+	vars := map[string]string{}
+	for name, v := range doc.Variables {
+		if v.Type != "exported" || slices.Contains(buildOnlyVars, name) {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(v.Value, &value); err != nil {
+			continue
+		}
+		vars[name] = value
+	}
+	env := sandbox.Env{ID: id, Vars: vars, Closure: closure}
+	if err := env.Check(); err != nil {
+		return sandbox.Env{}, err
+	}
+	return env, nil
+}
+
+// cachedEnvironment answers from runner.db when the shell was evaluated for the
+// tree and its profile still roots that result.
+func (r *Runner) cachedEnvironment(ctx context.Context, tree, shell string) (sandbox.Env, bool, error) {
+	var cachedShell, id string
+	var vars, closure []byte
+	err := r.db.QueryRowContext(ctx, "SELECT shell, id, vars, closure FROM environments WHERE tree = ?", tree).Scan(&cachedShell, &id, &vars, &closure)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sandbox.Env{}, false, nil
+	}
+	if err != nil {
+		return sandbox.Env{}, false, err
+	}
+	if cachedShell != shell {
+		return sandbox.Env{}, false, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(r.layout.envProfile(tree)); err != nil || resolved != id {
+		return sandbox.Env{}, false, nil
+	}
+	env := sandbox.Env{ID: id}
+	if json.Unmarshal(vars, &env.Vars) != nil || json.Unmarshal(closure, &env.Closure) != nil {
+		return sandbox.Env{}, false, nil
+	}
+	return env, true, nil
+}
+
+// storeEnvironment upserts the row for tree, so a repeat leaves one row.
+func (r *Runner) storeEnvironment(ctx context.Context, tree, shell string, env sandbox.Env) error {
+	vars, err := json.Marshal(env.Vars)
+	if err != nil {
+		return err
+	}
+	closure, err := json.Marshal(env.Closure)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `INSERT INTO environments (tree, shell, id, vars, closure) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(tree) DO UPDATE SET shell=excluded.shell, id=excluded.id, vars=excluded.vars, closure=excluded.closure`,
+		tree, shell, env.ID, vars, closure)
+	return err
+}
+
+// exportTree writes the files of tree into the empty directory dst.
+func (r *Runner) exportTree(ctx context.Context, tree, dst string) error {
+	// Give git archive empty attributes so export-ignore and checkout filters
+	// cannot change the snapshot. The temporary repository only reads the
+	// mirror's object directory and is removed when this export finishes.
+	gitDir, err := os.MkdirTemp(r.layout.envTemp(), ".archive-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(gitDir) }()
+	format, err := runGit(ctx, "--git-dir", r.layout.mirror(), "rev-parse", "--show-object-format")
+	if err != nil {
+		return err
+	}
+	if _, err = runGit(ctx, "init", "--bare", "--template=", "--object-format="+format, gitDir); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "git", "--git-dir", gitDir, "--work-tree", gitDir,
+		"-c", "core.attributesFile="+os.DevNull, "-c", "core.autocrlf=false", "-c", "tar.umask=0000",
+		"archive", "--worktree-attributes", "--format=tar", tree)
+	cmd.Dir = gitDir
+	cmd.Env = append(cmd.Environ(), "GIT_OBJECT_DIRECTORY="+filepath.Join(r.layout.mirror(), "objects"), "GIT_ATTR_NOSYSTEM=1")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	err = extractTar(pipe, dst)
+	if err == nil {
+		_, err = io.Copy(io.Discard, pipe)
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+	}
+	if waitErr := cmd.Wait(); err == nil && waitErr != nil {
+		err = fmt.Errorf("git archive: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return err
+}
+
+// extractTar unpacks a git archive through an os.Root, so no entry can name a
+// path outside dst.
+func extractTar(in io.Reader, dst string) error {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	tr := tar.NewReader(in)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		name := filepath.Clean(hdr.Name)
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("archive entry %q is not local", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			err = root.MkdirAll(name, 0o755)
+		case tar.TypeReg:
+			if err = root.MkdirAll(filepath.Dir(name), 0o755); err == nil {
+				err = writeEntry(root, name, hdr, tr)
+			}
+		case tar.TypeSymlink:
+			if err = root.MkdirAll(filepath.Dir(name), 0o755); err == nil {
+				err = root.Symlink(hdr.Linkname, name)
+			}
+		default:
+			err = fmt.Errorf("archive entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func writeEntry(root *os.Root, name string, hdr *tar.Header, in io.Reader) error {
+	mode := os.FileMode(0o644)
+	if hdr.Mode&0o111 != 0 {
+		mode = 0o755
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, in)
+	return errors.Join(err, f.Close())
+}
+
+// logTail keeps the end of a log, so a long Nix build holds bounded memory.
+type logTail struct{ buf []byte }
+
+func (l *logTail) Write(p []byte) (int, error) {
+	l.buf = append(l.buf, p...)
+	if len(l.buf) > 2*logKeepBytes {
+		l.buf = slices.Clone(l.buf[len(l.buf)-logKeepBytes:])
+	}
+	return len(p), nil
+}
+
+// String returns the last logTailLines lines.
+func (l *logTail) String() string {
+	lines := bytes.SplitAfter(bytes.TrimRight(l.buf, "\n"), []byte("\n"))
+	if len(lines) > logTailLines {
+		lines = lines[len(lines)-logTailLines:]
+	}
+	return strings.TrimRight(string(bytes.Join(lines, nil)), "\n")
+}
