@@ -34,6 +34,10 @@ func explicitPriority(i github.Issue) priority {
 	}
 }
 
+// Deliberate duplication: controlplane/order.go (WorkOrder) ranks the same way
+// with the release keys added. Joining them is worth it once kindling ranks
+// through controlplane or the Scope controller replaces this scheduler.
+//
 // rankKey orders p0 ahead of other work. Within either group, started work
 // goes first, then effective priority, selected dependants and issue age.
 type rankKey struct {
@@ -68,6 +72,9 @@ func rankKeys(issues []github.Issue, selected, started map[int]bool, blockedBy m
 	return keys
 }
 
+// Deliberate duplication: WorkOrder in controlplane/order.go walks blockers the
+// same way; see rankKey.
+//
 // dependants carries each open waiter's explicit priority to its reachable
 // blockers. A waiter counts once per blocker, even through cycles or diamonds.
 func dependants(issues []github.Issue, selected map[int]bool, blockedBy map[int][]int, keys map[int]rankKey) {
