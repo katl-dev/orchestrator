@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,8 +31,9 @@ func (d *diskLayout) reportsDir(item, attempt string) string {
 	return filepath.Join(d.workDir(item), "reports", attempt)
 }
 
-func (d *diskLayout) mirror() string  { return filepath.Join(d.root, "mirror", "target.git") }
-func (d *diskLayout) stateDB() string { return filepath.Join(d.root, "state", "runner.db") }
+func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror", "target.git") }
+func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
+func (d *diskLayout) stateDB() string     { return filepath.Join(d.root, "state", "runner.db") }
 
 type reportFiles struct {
 	stdin, stream, log string
@@ -50,8 +52,10 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	defer d.mu.Unlock()
 	mirror := d.mirror()
 	if _, err := os.Stat(mirror); err == nil {
-		_, err = runGit(ctx, "--git-dir", mirror, "fetch", "--prune", "origin")
-		return err
+		if _, err = runGit(ctx, "--git-dir", mirror, "fetch", "--prune", "origin"); err != nil {
+			return err
+		}
+		return d.syncTrustedMain(ctx)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -67,7 +71,78 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	if _, err := runGit(ctx, "clone", "--mirror", "--", remote, staging); err != nil {
 		return err
 	}
-	return os.Rename(staging, mirror)
+	if err := os.Rename(staging, mirror); err != nil {
+		return err
+	}
+	return d.syncTrustedMain(ctx)
+}
+
+// syncTrustedMain keeps trusted/main a read-only worktree at the commit the
+// mirror's HEAD names, which clone --mirror sets to the target's default
+// branch. The caller holds d.mu. A repeat is detected by the linked-mirror
+// check in linkWorktree and by comparing the worktree's HEAD with the commit;
+// the read-only pass sets modes already set, so a crash between checkout and
+// that pass heals on the next one.
+func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
+	commit, err := runGit(ctx, "--git-dir", d.mirror(), "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	dir := d.trustedMain()
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	created, err := d.linkWorktree(ctx, dir, commit)
+	if err != nil {
+		return err
+	}
+	if !created {
+		head, err := runGit(ctx, "-C", dir, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		if head != commit {
+			// Checking out in place rewrites only what changed, which keeps a large tree cheap to move.
+			if err := setWritable(dir, true); err != nil {
+				return err
+			}
+			if _, err := runGit(ctx, "-C", dir, "checkout", "--force", "--detach", commit); err != nil {
+				return err
+			}
+			if _, err := runGit(ctx, "-C", dir, "clean", "-ffdx"); err != nil {
+				return err
+			}
+		}
+	}
+	return setWritable(dir, false)
+}
+
+// setWritable adds or clears the owner write bit on every file and directory
+// under dir, keeping the other bits. It skips symlinks, because chmod follows
+// them and a link in the target's tree can point outside it, and it changes
+// no mode that already matches.
+func setWritable(dir string, writable bool) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm()
+		want := mode &^ 0o222
+		if writable {
+			want = mode | 0o200
+		}
+		if want == mode {
+			return nil
+		}
+		return os.Chmod(path, want)
+	})
 }
 
 func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (string, error) {
@@ -76,34 +151,49 @@ func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (s
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	src, mirror := d.worktree(item), d.mirror()
-	// A worktree already linked to this mirror belongs to the work item.
-	if _, err := os.Lstat(src); err == nil {
-		commonDir, err := runGit(ctx, "-C", src, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	src := d.worktree(item)
+	if _, err := d.linkWorktree(ctx, src, commit); err != nil {
+		return "", err
+	}
+	return src, nil
+}
+
+// linkWorktree makes dir a detached worktree of the mirror. A directory
+// already linked to the mirror is left as it is and reports created false.
+// The caller holds d.mu.
+func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (created bool, err error) {
+	mirror := d.mirror()
+	// A worktree already linked to this mirror belongs to its owner.
+	if _, err := os.Lstat(dir); err == nil {
+		commonDir, err := runGit(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err == nil {
 			common, commonErr := os.Stat(commonDir)
 			bare, bareErr := os.Stat(mirror)
 			if commonErr == nil && bareErr == nil && os.SameFile(common, bare) {
-				return src, nil
+				return false, nil
 			}
 		}
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return false, ctx.Err()
 		}
-		if err := os.RemoveAll(src); err != nil {
-			return "", err
+		// Removing entries from a read-only directory fails.
+		if err := setWritable(dir, true); err != nil {
+			return false, err
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return false, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return false, err
 	}
-	// Prune even when src is absent. A crash after removing it can leave its registration behind.
+	// Prune even when dir is absent. A crash after removing it can leave its registration behind.
 	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "prune", "--expire", "now"); err != nil {
-		return "", err
+		return false, err
 	}
-	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "add", "--detach", "--", src, commit); err != nil {
-		return "", err
+	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "add", "--detach", "--", dir, commit); err != nil {
+		return false, err
 	}
-	return src, nil
+	return true, nil
 }
 
 func runGit(ctx context.Context, args ...string) (string, error) {
