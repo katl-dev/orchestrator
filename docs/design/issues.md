@@ -603,15 +603,15 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 | --- | --- |
 | Keep calling it | Rejected by the maintainer's direction. It also leaves every target but katl without intake, this repository included. |
 | Make it an importable package inside `katl-dev/katl` and depend on that | Rejected. The orchestrator would depend on its target repository, and a second target would need katl. |
-| Copy it and let both copies live | Rejected as the end state. Two scorers and two sets of label rules drift apart, and each decision must have one owner. Two copies are accepted for a time, from an early copy until katl's cut-over (below). |
+| Copy it and let both copies live | Rejected as the end state. Two scorers and two sets of label rules drift apart, and each decision must have one owner. Two copies are accepted for a time, from an early copy here until katl removes its own (below). |
 | Move everything in one change | Rejected. Twenty thousand lines cannot be reviewed as one change, and the merge queue has no caller here until the Merge controller exists. |
-| Move it by slice, each slice cut over in katl as it lands | Chosen. |
+| Move it by slice into this repository's packages, each slice with its tests | Chosen. |
 
 **Where it lives.** Two packages at the top of this repository, beside `agent/`, and one command.
 
 - `issues/`: the issue snapshot, the scorer, intake, the batch report, the dependency graph with its cycle check, and the parent and design-closure report.
 - `queue/`: the Merge controller's decisions from a snapshot: whether a head may be enqueued, and what a removal from the queue was ([control-plane.md](control-plane.md#the-merge-controller)). It takes no code from `katl-queue` until a deferred behaviour is added.
-- A command that exposes both to a person and to katl's scripts: subcommands of `seter`, each named when its slice lands ([human-interface.md](human-interface.md#commands)).
+- A command that exposes both to a person: subcommands of `seter`, each named when its slice lands ([human-interface.md](human-interface.md#commands)).
 
 The controllers import these packages, and the packages import none of their callers. Each package is a core without side effects: it takes a snapshot and returns matches, the decisions still required, or the writes to make. The caller reads GitHub and carries the writes out, because the callers hold different access to GitHub (the control plane its App, the command the sign-in of whoever runs it, and kindling the maintainer's, or its own App as [kindling/github-app.md](../../kindling/github-app.md) proposes) and because the control loop must make each write repeatable in its own way. This is a place where an interface is accepted, since the GitHub access is substituted.
 
@@ -620,7 +620,7 @@ The controllers import these packages, and the packages import none of their cal
 | Slice | From `katl-queue` | Needed by |
 | --- | --- | --- |
 | 1a. Scoring and the strong match | `issuescore` | Triage and spikes; the Scope controller and every role that files a follow-up |
-| 1b. The rest of intake | From `issueintake` the corpus and the validation of `duplicate` and `distinct` decisions, then the recurrence and audit decisions, `issuereport`, `issuegithub`, and the command | The agent team in katl, once its intake is cut over |
+| 1b. The rest of intake | From `issueintake` the corpus and the validation of `duplicate` and `distinct` decisions, then the recurrence and audit decisions, `issuereport`, `issuegithub`, and the command | [Filing an issue](#filing-an-issue): the validated `duplicate` and `distinct` decisions, the recurrence decision and its audit issue; a person through the command |
 | 2. Issue graph | `parents`, `parentsquery`, and the dependency reading in `plan` | The graph-wide cycle check, the status comment and next-issue order; the Scope controller |
 | 3. Pull-request state | `world`, `blocked`, `why`, `plan`, the review records | Not moved. The first Merge controller reads the removal and its failing jobs itself, and keeps no state labels ([control-plane.md](control-plane.md#the-merge-controller)) |
 | 4. Merge queue | `simulate`, `conflicts`, `stack*`, `wait`, `watch*`, `autopilot` | Not moved. The first Merge controller drives GitHub's native queue without them ([control-plane.md](control-plane.md#the-merge-controller)) |
@@ -628,43 +628,21 @@ The controllers import these packages, and the packages import none of their cal
 
 **Decided:** code from a later slice may be copied in earlier when work here needs it, without waiting for its slice; the copy names the file it came from, and the slice later moves onto that copy rather than writing it again. Slices 3 and 4 do not move as slices. The first Merge controller drives GitHub's native queue with none of their behaviours, and [control-plane.md](control-plane.md#the-merge-controller) names each one it leaves out and the measure that would bring it back; a behaviour brought back is copied from `katl-queue`'s source then, naming the file it came from. katl's queue subcommands are therefore not replaced by subcommands of `seter`: the Merge controller does their job for the work seter merges, and katl deletes them in its migration ([katl-migration.md](../katl-migration.md)).
 
-Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the strong match read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package, and katl's copy of both is deleted at the one cut-over.
+Slice 1 is split because its two halves have different callers, and the split follows a seam the source already has: scoring and the strong match read only titles, bodies and states, while recurrence and audits read labels and parents and write audit issues. Slice 1a is still a move and no second implementation: 1b moves the remainder onto the same package.
 
-**katl's copy during the move.** When a slice lands here, one change in katl deletes that slice from `katl-queue` and makes the same subcommand run this repository's command with katl's configuration. `scripts/katl-issue` and `scripts/katl-queue` keep their names, so the agent team's instructions do not change. Two implementations of a slice's code exist from the first copy of any of it here until its cut-over, which may wait until the orchestrator develops katl; for slice 1 that is from 1a until the cut-over that follows 1b. The cut-over reconciles the two and deletes katl's. The queue subcommands, which no slice replaces, are deleted with the agent team that uses them. When the last slice that moves is cut over, `cmd/katl-queue` is deleted whole.
+**katl's copy.** Two implementations of a slice's code exist from the first copy of any of it here until katl removes its own. Nothing here calls katl's copy, wraps it or keeps the two in step: the packages here own every decision the controllers make, and removing `cmd/katl-queue`, `scripts/katl-issue`, `scripts/katl-queue` and the services that run them is katl's migration job ([katl-migration.md](../katl-migration.md)).
 
 ### CI upkeep stays in katl
 
 `prune-runs`, `ci-cost` and `cache` tend katl's GitHub Actions. `prune-runs` cancels the runs of merge groups that GitHub's merge queue has superseded, from a workflow that a queue ref's deletion and a ten-minute schedule start. `ci-cost` reports runner-minutes and queue time by workflow and job. `cache` holds the Actions cache to the repository's cache policy from a daily workflow. Each runs in katl's own workflows with the workflow's token, and none decides anything the control loop decides: no issue, dependency, merge order or label follows from its output. They are upkeep of the infrastructure that checks the product, which the orchestrator calls and does not replace, and the orchestrator does none of their jobs: the budget measures model spend, not runner-minutes ([budget.md](budget.md)).
 
-They therefore stay katl's. The change in katl that cuts over the last slice that moves puts the three in a command of katl's own, which katl names, and deletes `cmd/katl-queue` whole, so `katl-queue` still ends with no copy. That command keeps the `go run` from katl's checkout that its workflows use today.
+They therefore stay katl's, and nothing in this repository carries them. Moving them out of `cmd/katl-queue` into a command of katl's own, so that `katl-queue` can be removed whole, is a step of katl's migration ([katl-migration.md](../katl-migration.md)).
 
 | Considered | Outcome |
 | --- | --- |
-| Move them last, so that `katl-queue` can be deleted whole | Rejected. Deleting it whole needs only that they leave it, not that they come here. Moving them would put code here that serves one target's CI and nothing of the control loop, and katl's scheduled workflows would need Nix and a pinned `seter` to cancel a run or prune a cache. |
+| Move them last, so that `katl-queue` can be deleted whole | Rejected. Deleting it whole needs only that they leave it, not that they come here. Moving them would put code here that serves one target's CI and nothing of the control loop, and katl's scheduled workflows would need to obtain `seter` to cancel a run or prune a cache. |
 | `prune-runs` moves with slice 4, because superseded merge groups follow from merges | Rejected. The Merge controller decides what merges, and cancelling the runs GitHub's queue left behind changes none of its decisions; the event that starts it reaches a workflow in katl, not the control plane. |
 | Keep them in katl, in a command of its own | Chosen. |
-
-### How katl obtains seter
-
-From the first cut-over, katl runs `seter` in three places: `scripts/katl-issue` and `scripts/katl-queue`, its development shell, and the scheduled workflows that run a moved subcommand (one writes slice 1b's batch report daily, and another slice 2's parent report). katl obtains it as a flake input that fetches GitHub's archive of one commit of this repository:
-
-```nix
-inputs.seter.url = "https://github.com/katl-dev/orchestrator/archive/<commit>.tar.gz";
-```
-
-Nix fetches such an input as a `tarball` and locks it by the hash of its unpacked contents in katl's `flake.lock`. It reads no Git object, so this repository's SHA-256 object format, which Nix cannot open, does not matter. The commit in the address says which build katl runs, and the lock's hash makes the fetch reproducible. The input keeps its own `nixpkgs`, so katl runs what this repository's checks built, at the cost of a second `nixpkgs` in katl's lock.
-
-katl's flake exposes the input's `seter` package as its own and adds it to the development shell. `scripts/katl-issue` and `scripts/katl-queue` run that package with katl's target configuration, so a contributor, the agent team and a workflow all run the build katl's lock names. A workflow that runs a moved subcommand runs it through a wrapper and installs Nix the way katl's other Nix workflows do. The pin moves only in a change in katl that edits the address and relocks: each cut-over makes one, and so does any later change in katl that needs a newer `seter`. After the repository is renamed ([human-interface.md](human-interface.md#identities-that-carry-the-name)), GitHub redirects the old address, and the next change that moves the pin writes the new one.
-
-This repository's flake therefore offers a `seter` package for every system katl's development shell declares, which includes `aarch64-darwin` beside the two Linux systems. On Linux it holds all three commands; on a system where no runner runs, it holds `seter` alone.
-
-| Considered | Outcome |
-| --- | --- |
-| A `github:` flake input | Rejected. Nix records the input's commit as a Git revision that it parses as a SHA-1 name, so a 64-digit SHA-256 commit fails, as flake commands do in such repositories ([Lix #619](https://git.lix.systems/lix-project/lix/issues/619)). |
-| A `git+https:` flake input | Rejected. It reads the repository's objects, which Nix cannot do here; this repository runs its own shell as `path:.` for that reason. |
-| A Go module, run with `go run` at a version | Rejected. The command would come from whichever Go toolchain the machine or the workflow has, not from katl's flake, against the rule that an environment comes from the commit; the module's path changes at the rename; and the Go toolchain's fetch of a SHA-256 repository is unverified. |
-| A binary this repository publishes, pinned by hash | Rejected. It needs a release process, a build for every system and a place to host them, for a tool that has no releases, when the flake already builds it from source. |
-| A flake input over GitHub's archive of one commit, locked by content hash | Chosen. |
 
 ## Changes to the orchestrator's own code
 

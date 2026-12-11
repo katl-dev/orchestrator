@@ -22,7 +22,8 @@ Paths are in `katl-dev/katl`.
 | Remove | Replaced by |
 | --- | --- |
 | `scripts/katl-queue`, `scripts/katl-issue`, and the queue watcher service and labels timer of the `katl-dev` Home Manager module | The `issues` package and the Merge controller |
-| The issue and queue commands of `cmd/katl-queue`. Its CI upkeep (`prune-runs`, `ci-cost`, `cache`) moves to a command of katl's own first | The same. CI upkeep stays katl's ([issues.md](design/issues.md#ci-upkeep-stays-in-katl)) |
+| `prune-runs`, `ci-cost` and `cache` from `cmd/katl-queue`, moved first into a command of katl's own, which katl names and its workflows run as they run `katl-queue` today | Nothing in seter: CI upkeep stays katl's ([issues.md](design/issues.md#ci-upkeep-stays-in-katl)) |
+| `cmd/katl-queue` whole, with its issue and queue commands, once its CI upkeep has moved out | The `issues` package and the Merge controller ([issues.md](design/issues.md#moving-katl-queue)) |
 | The pull-request state labels (`automerge` and every `blocked/*`), the `Hold:` line convention, and the rules for stacks and auto-merge in `AGENTS.md` | Nothing: the Merge controller enqueues a checked head directly and keeps none of them ([control-plane.md](design/control-plane.md#the-merge-controller)). |
 | `scripts/katl-release` and `cmd/katl-release` | The Release controller. The Cut release and Release workflows stay |
 | `katl-policy`, `policy.toml` and the spawn hook | Role templates and profiles |
