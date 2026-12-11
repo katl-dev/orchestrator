@@ -205,13 +205,19 @@ func (r *Runner) uploadLog(ctx context.Context, a *attempt, request *apiv1.Uploa
 	}
 	buf := make([]byte, maxLogChunk)
 	for {
+		end := info.Size()
 		r.mu.Lock()
 		offset := a.logAcked
+		// An ended attempt can still have log bytes from an interrupted
+		// Prepare on disk. Its result records how many bytes may be sent.
+		if a.phase == ended {
+			end = min(end, a.logTotal)
+		}
 		r.mu.Unlock()
-		if offset >= info.Size() {
+		if offset >= end {
 			return nil
 		}
-		chunk := buf[:min(int64(len(buf)), info.Size()-offset)]
+		chunk := buf[:min(int64(len(buf)), end-offset)]
 		if _, err := log.ReadAt(chunk, offset); err != nil {
 			if errors.Is(err, io.EOF) {
 				return fmt.Errorf("attempt log shrank during upload: %w", err)

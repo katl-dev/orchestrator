@@ -557,6 +557,35 @@ func TestInterruptedPrepareLeavesNoLogForTheRepeat(t *testing.T) {
 	}
 }
 
+func TestInterruptedPrepareReportsStoppedAfterLeaseExpiry(t *testing.T) {
+	client := &uploadClient{}
+	cfg := Config{Client: client, Root: t.TempDir(), Slots: map[string]int{"build": 1}}
+	before := testRunner(t, cfg)
+	before.nixReady = false
+	lease := &apiv1.Lease{AttemptId: "attempt", WorkItem: "1", Generation: 1}
+	receiveOnce(t, before, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+
+	// The log made it to disk before the interrupted Prepare saved its result.
+	log := before.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("prepare failed: interrupted run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := before.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	after := testRunner(t, cfg)
+	receiveOnce(t, after, &apiv1.SyncResponse{Stop: []string{lease.GetAttemptId()}})
+	uploadOnce(t, after)
+	result := onlyReport(t, after).GetResult()
+	if result.GetOutcome() != string(measures.OutcomeStopped) || len(client.logs) != 0 {
+		t.Fatalf("result = %v, uploaded log = %q, want a stopped result and no log", result, client.logs)
+	}
+}
+
 func TestInvalidLeaseIdentityStillReportsAFailure(t *testing.T) {
 	r, _, repo := prepareFixture(t)
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("bad/id", repo.main)}})
