@@ -334,3 +334,22 @@ func TestReportAfterDeadlineIsFenced(t *testing.T) {
 		t.Fatalf("late result = %+v, want fenced with usage", record)
 	}
 }
+
+func TestReportWithoutResultIsAcknowledgedOnlyOnceSettled(t *testing.T) {
+	leases, _ := testLeases(t)
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	report := SyncReport{Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation}}}
+	if err := leases.RecordResult(t.Context(), "a", lease.ID, lease.Generation, AttemptResult{Outcome: measures.OutcomeDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	answer := syncRunner(t, leases, "a", report)
+	if !slices.Equal(answer.Stop, []string{lease.ID}) || len(answer.Acknowledged) != 0 {
+		t.Fatalf("report of an unsettled result got %+v, want only stop", answer)
+	}
+	if _, err := leases.store.SettleApplied(t.Context(), lease.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireStoppedAndAcknowledged(t, syncRunner(t, leases, "a", report), lease.ID)
+}

@@ -83,26 +83,75 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	if err := r.uploadRoundFiles(ctx, id, request); err != nil {
+		return err
+	}
 
 	r.mu.Lock()
 	latest, held := a.usageLatest, a.usageHeld
 	r.mu.Unlock()
-	if latest.GetSequence() <= held {
-		return nil
+	if latest.GetSequence() > held {
+		request.Body = &apiv1.UploadRequest_Usage{Usage: latest}
+		response, err := r.sendUpload(ctx, request)
+		if err != nil {
+			return err
+		}
+		r.mu.Lock()
+		updated := *a
+		updated.usageHeld = response.GetUsageSequence()
+		err = r.saveAttempt(&updated)
+		if err == nil {
+			a.usageHeld = updated.usageHeld
+		}
+		r.mu.Unlock()
+		if err != nil {
+			return err
+		}
 	}
-	request.Body = &apiv1.UploadRequest_Usage{Usage: latest}
-	response, err := r.sendUpload(ctx, request)
+
+	return r.uploadResult(ctx, a, request)
+}
+
+// uploadRoundFiles sends the outbox's rounds in order and drops each the
+// control plane holds.
+func (r *Runner) uploadRoundFiles(ctx context.Context, id string, request *apiv1.UploadRequest) error {
+	rounds, err := r.pendingRoundFiles(id)
 	if err != nil {
 		return err
 	}
+	for _, files := range rounds {
+		request.Body = &apiv1.UploadRequest_RoundFiles{RoundFiles: files}
+		response, err := r.sendUpload(ctx, request)
+		if err != nil {
+			return err
+		}
+		if response.GetRoundFilesEnd() < files.GetRound() {
+			return status.Error(codes.Internal, "upload did not acknowledge the round files")
+		}
+		if err := r.dropRoundFiles(id, response.GetRoundFilesEnd()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// uploadResult sends a result the last sync left out for size. An OK response
+// means the control plane holds it, and settlement then acknowledges it.
+func (r *Runner) uploadResult(ctx context.Context, a *attempt, request *apiv1.UploadRequest) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	updated := *a
-	updated.usageHeld = response.GetUsageSequence()
-	if err := r.saveAttempt(&updated); err != nil {
+	result := a.result
+	send := r.resultReady(a) && a.resultDeferred && !a.resultUploaded
+	r.mu.Unlock()
+	if !send {
+		return nil
+	}
+	request.Body = &apiv1.UploadRequest_Result{Result: result}
+	if _, err := r.sendUpload(ctx, request); err != nil {
 		return err
 	}
-	a.usageHeld = updated.usageHeld
+	r.mu.Lock()
+	a.resultUploaded = true
+	r.mu.Unlock()
 	return nil
 }
 

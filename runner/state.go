@@ -2,6 +2,7 @@ package runner
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,6 +20,17 @@ const (
 	started phase = "started"
 	ended   phase = "ended"
 )
+
+// roundFilesTable is the outbox of a round's files. A row stays until the
+// control plane holds its round, so a restart still delivers it. It is a table
+// of its own because an existing runner.db is not migrated.
+const roundFilesTable = `CREATE TABLE IF NOT EXISTS round_files (
+	attempt_id TEXT NOT NULL,
+	round INTEGER NOT NULL CHECK (round >= 1),
+	name TEXT NOT NULL,
+	data BLOB NOT NULL,
+	PRIMARY KEY (attempt_id, round, name)
+)`
 
 func openState(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -45,6 +57,9 @@ func openState(path string) (*sql.DB, error) {
 		usage_latest BLOB,
 		usage_held INTEGER NOT NULL
 	)`)
+	if err == nil {
+		_, err = db.Exec(roundFilesTable)
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -118,4 +133,69 @@ func (r *Runner) saveAttempt(a *attempt) error {
 		return fmt.Errorf("save attempt %s: %w", a.lease.GetAttemptId(), err)
 	}
 	return nil
+}
+
+// recordRoundFiles keeps a round's files until the control plane holds them. A
+// round already recorded keeps its first files, matching the control plane's
+// repeat handling.
+func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byte) error {
+	if round < 1 || len(files) == 0 {
+		return errors.New("round files require a positive round and at least one file")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.attempts[id] == nil {
+		return fmt.Errorf("record round files: unknown attempt %q", id)
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var held int
+	if err := tx.QueryRow("SELECT count(*) FROM round_files WHERE attempt_id = ? AND round = ?", id, round).Scan(&held); err != nil {
+		return err
+	}
+	if held > 0 {
+		return nil
+	}
+	for name, data := range files {
+		if _, err := tx.Exec("INSERT INTO round_files VALUES (?, ?, ?, ?)", id, round, name, data); err != nil {
+			return fmt.Errorf("record round files for attempt %s: %w", id, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// pendingRoundFiles reads the rounds not yet acknowledged, lowest first.
+func (r *Runner) pendingRoundFiles(id string) ([]*apiv1.RoundFiles, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows, err := r.db.Query("SELECT round, name, data FROM round_files WHERE attempt_id = ? ORDER BY round", id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var rounds []*apiv1.RoundFiles
+	for rows.Next() {
+		var round int64
+		var name string
+		var data []byte
+		if err := rows.Scan(&round, &name, &data); err != nil {
+			return nil, err
+		}
+		if len(rounds) == 0 || rounds[len(rounds)-1].GetRound() != round {
+			rounds = append(rounds, &apiv1.RoundFiles{Round: round, Files: make(map[string][]byte)})
+		}
+		rounds[len(rounds)-1].Files[name] = data
+	}
+	return rounds, rows.Err()
+}
+
+// dropRoundFiles forgets the rounds up to and including one the control plane holds.
+func (r *Runner) dropRoundFiles(id string, through int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.db.Exec("DELETE FROM round_files WHERE attempt_id = ? AND round <= ?", id, through)
+	return err
 }

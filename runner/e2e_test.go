@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -621,5 +624,99 @@ func TestRestartReplaysUnacknowledgedEventsOfEndedAttempt(t *testing.T) {
 	assertFakeResult(t, sys.check(t, id, measures.StateEnded), 1)
 	if starts := a.units.(*processUnits).startCount(unitPrefix + id); starts != 1 {
 		t.Fatalf("locally ended attempt started %d times, want 1", starts)
+	}
+}
+
+func roundFileCount(t *testing.T, r *Runner) int {
+	t.Helper()
+	var n int
+	if err := r.db.QueryRow("SELECT count(*) FROM round_files").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestRunnerUploadsRecordedRoundFiles(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	a := testRunner(t, cfg)
+	if err := a.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, a)
+	id := onlyReport(t, a).GetAttemptId()
+	round1 := map[string][]byte{"failure.md": []byte("red"), "ruled-out.md": []byte("not the cache")}
+	round2 := map[string][]byte{"summary.md": []byte("compacted")}
+	if err := a.recordRoundFiles(id, 1, round1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.recordRoundFiles(id, 2, round2); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("changed")}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restarts before uploading, so only the persisted outbox can deliver them.
+	b := testRunner(t, cfg)
+	b.units = a.units
+	if err := b.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, b)
+	uploadOnce(t, b)
+	got, err := sys.store.AttemptRoundFiles(t.Context(), id)
+	if want := map[int64]map[string][]byte{1: round1, 2: round2}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("control plane round files = %v, want %v (error %v)", got, want, err)
+	}
+	if n := roundFileCount(t, b); n != 0 {
+		t.Fatalf("outbox holds %d rows after the control plane held every round", n)
+	}
+	uploadOnce(t, b)
+	if again, err := sys.store.AttemptRoundFiles(t.Context(), id); err != nil || !reflect.DeepEqual(again, got) {
+		t.Fatalf("repeated upload changed round files: %v (error %v)", again, err)
+	}
+}
+
+func TestRunnerUploadsResultsThatDoNotFitTheSync(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	cfg.Slots = map[string]int{"agent": 2}
+	for _, id := range []string{"1", "2"} {
+		sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: id})
+	}
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	ids := slices.Sorted(maps.Keys(r.attempts))
+	if len(ids) != 2 {
+		t.Fatalf("runner holds attempts %v, want two", ids)
+	}
+	// Two results cannot share one sync message.
+	big := []byte(`"` + strings.Repeat("x", 600<<10) + `"`)
+	for _, id := range ids {
+		r.attempts[id].result.Body = big
+	}
+
+	syncOnce(t, r)
+	for _, id := range ids {
+		if record := sys.check(t, id, measures.StateEnded); len(record.Result) != len(big) {
+			t.Fatalf("attempt %s holds a %d byte result, want %d", id, len(record.Result), len(big))
+		}
+	}
+
+	for _, id := range ids {
+		if _, err := sys.store.SettleApplied(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncOnce(t, r)
+	var held int
+	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&held); err != nil || held != 0 || len(r.attempts) != 0 {
+		t.Fatalf("settled results left %d stored attempts and %d in memory (error %v)", held, len(r.attempts), err)
 	}
 }
