@@ -10,7 +10,7 @@ A runner is a node-level control loop on each local machine, like a kubelet: the
 
 | Task kind | Requests | Worktree | Batchable |
 | --- | --- | --- | --- |
-| Implement, fix round, debug | `agent` for the model's turns and `build` for prepare and checks, each held only by the step that uses it ([Slots and leases](#slots-and-leases)) | The work item's, read and write | No |
+| Implement, fix round, debug | `agent` for the model's turns and `build` for prepare and checks, each held only by the step that uses it ([Slots and leases](#slots-and-leases)); `vm` per VM while a development world is open ([The world command](#the-world-command)) | The work item's, read and write | No |
 | Mechanical step | `agent` | The work item's | Steps of one plan as one job |
 | Review, re-check | `agent` | Shared read-only worktree per PR head | A stack's segments in one review |
 | Journey | `vm` per VM, plus `agent` | The work item's, or the gate's | Failures of one gate run, judged together |
@@ -79,7 +79,7 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 │   ├── reports/                     # check results, failure reports, bundles
 │   └── context-pack.json            # files, dependencies, commands for the worker
 ├── review/<pr>-<sha>/               # shared read-only worktree per PR head
-├── vm/<id>/                         # a journey's VM state: disks, sockets, keys; written only by the journey's host units
+├── vm/<id>/                         # a world's state, a journey's or a development world's: disks, sockets, keys; written only by its host units
 ├── env/<tree>                       # Nix profile per realised shell, a GC root for its environment output
 └── state/runner.db                  # leases, attempts, work items held, session index, worktree index
 ~/.cache/seter-runner/<identity>/    # the target's shared build cache per environment identity (for katl: Go, mkosi, VM images); safe to delete
@@ -235,7 +235,7 @@ Status: proposal
 | Review worktree | The PR's head moves or the PR closes | Everything |
 | Attempt reports | They reach the orchestrator, and the work item closes | Raw stream and logs in `reports/` |
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
-| Journey (`vm/<id>`, the unit `seter-vm-<id>`) | `journeys.clean` has run with the identifier no longer live, and the runner has stopped the unit ([Journeys on the host](#journeys-on-the-host)) | The VMs and their state |
+| World (`vm/<id>`, the unit `seter-vm-<id>`) | Its owner is gone: a journey has passed, or failed and its judge's attempt has ended or the world hold has passed; a development world's attempt has stopped or closed it. Then `journeys.clean` has run with the identifier no longer live, and the runner has stopped the unit ([Worlds on the host](#worlds-on-the-host)) | The VMs and their state |
 | Cache | It is the least recently used and the cache is over its limit, or its environment identity is no longer in use | Everything; deleting a cache never changes a result |
 | Environment root (`env/<tree>`) | No work item, review worktree or cache uses its environment | The profile; its store paths stay until the machine's Nix collects them ([Hermetic environment](#identity-and-caches)) |
 
@@ -390,6 +390,7 @@ Slots belong to steps, and leases belong to jobs. A lease lasts from its grant t
 | --- | --- | --- | --- |
 | Delivery job: implement, fix round, mechanical step, debug | Prepare: worktree, environment, what the commit declares, context pack | Runner | `build` |
 | | Implement or fix turn, including the agent's own focused runs | Model | `agent` |
+| | A development world the turn opens: its build, then the world while it is open | Runner | `build`, then `vm` per VM, granted only when free ([The world command](#the-world-command)) |
 | | Reload after an `environment` need ([Adding a tool or a dependency](#adding-a-tool-or-a-dependency)) | Runner | `build` |
 | | Check, and the rerun of a failing test | Runner | `build` |
 | | Handover turn after a limit stops the turn ([delivery.md](delivery.md#handing-over)) | Model | `agent` |
@@ -446,7 +447,7 @@ Every profile runs with no capability: `bwrap` is told to drop them all, because
 
 **Caches.** A sandbox that runs a work item's code writes only that work item's cache. The shared cache of an environment identity is never mounted into such a sandbox: a work item's cache is cloned from it outside every sandbox ([Disk lifecycle](#disk-lifecycle)), and only a build from `trusted/main`, in the Check profile, mounts it read-write. The store is read-only and the daemon unreachable ([Turning it into a sandbox](#turning-it-into-a-sandbox)), so no sandbox adds a path that a trusted build would later use. A host unit is pointed at the same caches by the same rule, which there keeps a tool from writing the shared cache by default and does not stop code that sets out to ([Host units](#host-units)).
 
-**Services an attempt calls.** The tracker tools ([delivery.md](delivery.md#tracker-context)) and the VM command ([The journey command allowlist](#the-journey-command-allowlist)) are served by the runner outside the sandbox. Each reaches an attempt through one Unix socket that the runner creates for that attempt and binds into its sandbox, never through a TCP port, so the runner knows the caller from the socket it accepted on and no token is in the sandbox. A socket is created for the services the attempt's role uses and for no other.
+**Services an attempt calls.** The tracker tools ([delivery.md](delivery.md#tracker-context)) and the world command ([The world command](#the-world-command)) are served by the runner outside the sandbox. Each reaches an attempt through one Unix socket that the runner creates for that attempt and binds into its sandbox, never through a TCP port, so the runner knows the caller from the socket it accepted on and no token is in the sandbox. A socket is created for the services the attempt's role uses and for no other.
 
 ### Where the network comes from
 
@@ -520,15 +521,17 @@ When a harness's refresh is lost to a race anyway, its sign-in stops working: it
 
 The check catches a value carried by mistake, not one hidden on purpose: an agent steered into leaking its sign-in sends it over the network, which the accepted risk already covers. GitHub's push protection for known token formats stays on as a second check ([Credentials and isolation](#credentials-and-isolation)). A check sandbox holds no credential, so a check report can carry one only when the commit does, and the commit was scanned before it was pushed.
 
-### The journey command allowlist
+### The world command
 
-The journey runner's sandbox has no worktree, no route into a VM and nothing that opens one. The way into a VM is the `exec` prefix that `journeys.up` returns ([target-repository.md](target-repository.md#journeys)), and it runs only in the journey's host units, so it needs a key or socket that no sandbox mounts: `vm/<id>` holds it, and the target's `journeys.up` must not let a VM accept a user session from the host's network without it.
+A journey's agent and an attempt with a development world reach the world one way: the positions that `journeys.up` returned ([target-repository.md](target-repository.md#journeys), [journeys.md](journeys.md#positions)). Each position's `exec` prefix runs only in the world's host units, so it needs a key or socket that no sandbox mounts: `vm/<id>` holds it, and the target's `journeys.up` must not let a node accept a session from the host's network without it. The journey runner's sandbox has no worktree, no route into the world and nothing that opens one.
 
-The agent calls the VM command: the `vm` subcommand of `seter-runner`, from the runner's closure, on the journey sandbox's `PATH` as `vm`, which sends `vm <name> <program> [args...]` and its standard input over the attempt's socket. The runner applies the allowlist and records the evidence at that one point, so no harness can go around it:
+The agent calls the world command: the `world` subcommand of `seter-runner`, from the runner's closure, on the sandbox's `PATH` as `world`, which sends `world <position> <tool> [args...]` and its standard input over the attempt's socket. The runner applies the allowlist and records every call at that one point, so no harness can go around it:
 
-- The program must be exactly one of the names in `tools`, with no `/`. Anything else is refused with a one-line message the agent reads, and the refusal is recorded too.
-- The runner runs the VM's `exec` prefix followed by the program and its arguments as one argument vector, in a host unit of the journey ([Journeys on the host](#journeys-on-the-host)), with a timeout and no terminal. The contract requires `exec` to run the arguments it is given verbatim, without a shell parsing them; a prefix through SSH, which joins its arguments into a remote shell line, quotes them in a wrapper in the trusted checkout.
-- Each call is written to the evidence record whole (program, arguments, standard input, output, exit status, time), and the agent gets the output capped as a focused check's is, with the record's path.
+- The position must be one that `up` returned for the attempt's world, and the tool exactly one of that position's `tools`, with no `/`. Anything else is refused with a one-line message the agent reads, and the refusal is recorded too.
+- The runner runs the position's `exec` prefix followed by the tool and its arguments as one argument vector, in a host unit of the world ([Worlds on the host](#worlds-on-the-host)), with a timeout and no terminal. The contract requires `exec` to run the arguments it is given verbatim, without a shell parsing them; a prefix through SSH, which joins its arguments into a remote shell line, quotes them in a wrapper in the trusted checkout. A command that needs a terminal, such as an interactive serial console, is offered by the target as one that prints and returns.
+- Each call is written to the record whole (its number, position and kind, tool, arguments, standard input, output, exit status, time), and the agent gets the output capped as a focused check's is, with its number and the record's path. A journey's record is its evidence ([journeys.md](journeys.md#the-record)); a development world's is kept in the attempt's reports, marked as such, and is never evidence.
+
+**Opening a development world.** A role whose template allows development worlds gets the world command with two more verbs. `world open [--nodes N] [--setup TEXT]` runs `journeys.build` on the work item's worktree as it stands, then `journeys.up` with the purpose `develop` and the worktree's path as `source`, and prints the positions. `world close` runs `journeys.clean` for it. The runner grants the build's `build` slot and the world's `vm` slots only from free slots that no waiting step of its jobs needs, and otherwise refuses at once, so a turn never waits on a slot while it holds `agent`. An attempt has at most one world open, and its world lives no longer than the attempt: when the attempt's unit stops, for any reason, the runner runs `journeys.clean` and stops the world's units. The turn's runtime limit pauses while it waits for `world open`, which the target's `journeys.timeout` bounds instead.
 
 ### Devices
 
@@ -545,9 +548,9 @@ Some of the target's tooling cannot run under `bwrap`, and making it do so would
 - A VM test drives the system libvirt (`qemu:///system` in katl's `scripts/vmtest-run`), coordinates concurrent runs through files in the host's `/tmp`, and runs once per kernel flavour.
 - A journey boots VMs that a hypervisor service holds, and bootstrapping a cluster in them fetches from the network.
 
-**What runs as a host unit.** A gate or `journeys.build` that the target configuration marks `host`, the builds of such an operation from `trusted/main` that fill the shared cache, and always `journeys.up`, `journeys.clean` and the VM command ([target-repository.md](target-repository.md#how-a-command-runs)). The configuration is read from the default branch, so a pull request cannot move an operation onto the host. Every other command, and every agent turn, runs in a sandbox.
+**What runs as a host unit.** A gate or `journeys.build` that the target configuration marks `host`, the builds of such an operation from `trusted/main` that fill the shared cache, and always `journeys.up`, `journeys.clean` and the world command's calls ([target-repository.md](target-repository.md#how-a-command-runs)). The configuration is read from the default branch, so a pull request cannot move an operation onto the host. Every other command, and every agent turn, runs in a sandbox.
 
-**The unit.** The runner starts the command as a transient unit of the user manager, as it starts a check: `seter-host-<id>.service` in `seter-host.slice`, or for a journey the units of [Journeys on the host](#journeys-on-the-host). It runs as the runner's user, never root, in the host's namespaces: the host's filesystem, its `/tmp`, its devices, its network and loopback, and the host services the user may reach, such as the system libvirt. It holds the `build` slot, or `vm` for a journey, as its operation's step does ([Slots and leases](#slots-and-leases)).
+**The unit.** The runner starts the command as a transient unit of the user manager, as it starts a check: `seter-host-<id>.service` in `seter-host.slice`, or for a world the units of [Worlds on the host](#worlds-on-the-host). It runs as the runner's user, never root, in the host's namespaces: the host's filesystem, its `/tmp`, its devices, its network and loopback, and the host services the user may reach, such as the system libvirt. It holds the `build` slot, or `vm` for a journey, as its operation's step does ([Slots and leases](#slots-and-leases)).
 
 - **Limits.** The unit carries the check's resource limits (`CPUQuota`, `MemoryMax`, `TasksMax`), a runtime limit of the operation's timeout, and stops its whole cgroup when it ends, so a build or test it started does not outlive it.
 - **No systemd sandboxing.** The unit sets none of systemd's sandboxing options. A user manager lacks `CAP_SYS_ADMIN`, and the kernel installs a seccomp filter for such a process only once `no_new_privs` is set, so systemd sets `NoNewPrivileges` for every option it enforces with seccomp (`SystemCallFilter=`, `RestrictNamespaces=`, `RestrictAddressFamilies=`, `PrivateDevices=`, `ProtectKernelTunables=`, `ProtectClock=`, `LockPersonality=`, `MemoryDenyWriteExecute=`, `RestrictSUIDSGID=` and the like). Every option that needs a namespace (`PrivateTmp=`, `ProtectSystem=`, `ProtectHome=`, `PrivateNetwork=`, `PrivateMounts=`) makes a user manager enable `PrivateUsers=`, a user namespace that maps the user alone and not root, in which a setuid `newuidmap` gains nothing and no subordinate range can be mapped. Either breaks katl's image build as `bwrap` does, and a private `/tmp` would also split katl's VM runs from one another.
@@ -566,9 +569,13 @@ Some of the target's tooling cannot run under `bwrap`, and making it do so would
 | A system unit as a dedicated build user, started through a polkit rule | Rejected. Every machine would need root setup and a second user with its own subordinate ranges, libvirt access and caches, to keep the runner user's files from code that sets out to read them, which the sandbox does not defend against either. An operator who wants it runs the whole runner as such a user. |
 | A unit of the user manager as the runner's user, with a cleared environment, its own home and runtime directory, and cgroup limits | Chosen. |
 
-### Journeys on the host
+### Worlds on the host
 
-**One unit per journey.** `journeys.up` runs in `seter-vm-<id>.service` in `seter-vm.slice`, a host unit that stays active after its command returns, so what the tooling started in it lives on in the unit's cgroup. The VM command and `journeys.clean` for that identifier run as host units of their own in the same slice, from `trusted/main`, with the journey's `HOME` and with `vm/<id>` as the state directory where the tooling keeps disks, sockets and the keys its `exec` prefix needs. No sandbox mounts `vm/<id>`, so an agent reaches a VM only through the VM command ([The journey command allowlist](#the-journey-command-allowlist)).
+**One unit per world.** `journeys.up` runs in `seter-vm-<id>.service` in `seter-vm.slice`, a host unit that stays active after its command returns, so what the tooling started in it lives on in the unit's cgroup. The world command's calls and `journeys.clean` for that identifier run as host units of their own in the same slice, from `trusted/main`, with the world's `HOME` and with `vm/<id>` as the state directory where the tooling keeps disks, sockets, the world's configuration and the keys its `exec` prefixes need. No sandbox mounts `vm/<id>`, so an agent reaches the world only through the world command ([The world command](#the-world-command)). A journey's identifier belongs to its work item and journey, a development world's to the attempt that opened it.
+
+**Network.** These units have the host's network, so a position's calls reach the world's networks, the host's loopback and whatever the host reaches outward, such as the release a cluster's bootstrap fetches ([journeys.md](journeys.md#the-network)).
+
+**A failed world is kept.** After a failed journey the runner does not tear down: the world keeps its unit, `vm/<id>` and its `vm` slots for the Journey judge's attempt, the next step of the same job on the same runner, which gets the world command for it. The runner tears it down when that attempt ends, or when the world hold that the lease carries has passed ([journeys.md](journeys.md#failure-and-surprises)).
 
 **Tear-down.** After `journeys.clean` releases an identifier, the runner stops its unit, which kills whatever the tooling left running in it, and removes `vm/<id>`. VMs that a host service holds, such as domains of the system libvirt, are not in the unit's cgroup, so `journeys.clean` is what releases them; the disk reconcile runs it with the live identifiers and stops every `seter-vm-*` unit and removes every `vm/` directory whose identifier is not live ([Disk lifecycle](#disk-lifecycle)), so a crash between the steps costs one more pass.
 

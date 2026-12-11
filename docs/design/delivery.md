@@ -150,6 +150,8 @@ Status: proposal
 
 **Quiet output.** A test run must cost few tokens when it passes and bounded tokens when it fails. The target repository provides one command for a focused run, part of its contract ([target-repository.md](target-repository.md#the-focused-check)), which prints one line on success and, on failure, the failing tests and the first error of each with `file:line`, capped at about 40 lines, with the path of the full log for the agent to search. It runs inside the agent's own sandbox. The role instructions name it and tell the agent not to run the full suite, the linters or the formatter, which the runner does once and whose reports the agent would otherwise pay to read twice.
 
+**A world to explore.** Where the target configures journeys, an implementer or a debugger may boot its change in a development world, with the source and root on the nodes, to explore and debug a change the focused check cannot reach ([journeys.md](journeys.md#development-worlds)). What it sees there helps it write the change and is never evidence: the runner's checks, gates and the journey decide.
+
 ### Handing over
 
 An agent that builds, tests and fixes inside one turn can circle: each fix looks locally reasonable, the failing set does not shrink, and the turn ends at a limit with the context full of attempts. The loop is bounded at three levels, and only the last two are relied on.
