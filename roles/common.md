@@ -81,6 +81,12 @@ doc = "What the maintainer should do, concrete enough to follow without reading 
 
 # A new issue, filed through intake: docs/design/issues.md#filing-an-issue.
 [[group.follow_up]]
+name = "key"
+type = "Line"
+max = 64
+doc = "A slug of lower-case words joined by hyphens, such as `parse-empty-input`, unique among this result's follow-ups. Keep it unchanged when you return the same follow-up again; the orchestrator files nothing for a key it has already filed."
+
+[[group.follow_up]]
 name = "title"
 type = "Line"
 doc = "The issue's title."
@@ -91,10 +97,53 @@ type = "Prose"
 doc = "The issue's body. It must hold the acceptance section the repository's issues require."
 
 [[group.follow_up]]
+name = "kind"
+type = "Choice"
+values = ["task", "design", "spike", "epic"]
+doc = "task: work whose design is settled. design: a decision to make before the work. spike: a question an investigation answers. epic: a deliverable grouping other issues, whose body states a Done-when."
+
+[[group.follow_up]]
+name = "areas"
+type = "Line"
+list = 5
+doc = "Each an `area/*` label of the repository that the work touches; empty when none."
+
+[[group.follow_up]]
+name = "parent"
+type = "Issue reference"
+optional = true
+doc = "An open epic this issue goes under. Null puts it under the default parent the orchestrator chooses, or under `parent_draft`."
+
+[[group.follow_up]]
+name = "parent_draft"
+type = "Line"
+optional = true
+doc = "The key of an earlier follow-up in this list, of kind epic, that this one goes under. Never set together with `parent`; null when `parent` is set or the parent is not a follow-up."
+
+[[group.follow_up]]
+name = "accepts"
+type = "Choice"
+values = ["yes", "no"]
+when = { kind = ["task"] }
+doc = "yes: this task is its parent epic's acceptance task, the one whose change shows the epic's Done-when, and it waits on the epic's other issues. Each epic among the follow-ups has exactly one. no: any other task."
+
+[[group.follow_up]]
+name = "after"
+type = "Line"
+list = 5
+doc = "The keys of earlier follow-ups in this list that must close before this one can start; empty when none."
+
+[[group.follow_up]]
 name = "blocked_by"
 type = "Issue reference"
 list = 5
 doc = "Open issues that must close before this one can start; empty when none."
+
+[[group.follow_up]]
+name = "blocks"
+type = "Issue reference"
+list = 5
+doc = "Open issues that cannot start until this one closes; empty when none."
 +++
 You work alone, in one bounded attempt, and end it with a structured result.
 Nobody answers you during the attempt and nobody briefs you again, so decide
@@ -129,6 +178,12 @@ Your result is the structured result the schema describes, and the files
 listed below when your role declares any. Each field's description states its
 limit. A value over its limit is refused, never shortened, and you are asked
 once to repair the result; a second invalid result ends the attempt.
+
+Every field the schema names is present. A field whose description says "Null
+unless …" is null when that condition does not hold and set when it does; one
+that "may be null" can be null; one that is "never null" is always set. A list
+is an empty array when there is nothing to put in it, never null, unless its
+condition does not hold.
 
 Return no narration: the result is read by code, and what it does not ask for
 is discarded.

@@ -16,8 +16,8 @@ rounds = 3
 [[result]]
 name = "status"
 type = "Choice"
-values = ["done", "stopped"]
-doc = "done: the change is written and you have seen it work. stopped: you cannot finish it in this attempt, and need says why."
+values = ["done", "stopped", "met"]
+doc = "done: the change is written and you have seen it work. stopped: you cannot finish it in this attempt, and need says why. met: the Done-when is already met on the default branch, so you changed nothing, and met shows where."
 
 [[result]]
 name = "summary"
@@ -51,6 +51,25 @@ name = "need"
 group = "need"
 when = { status = ["stopped"] }
 doc = "What this attempt needs before the work can go on."
+
+[[result]]
+name = "met"
+group = "met"
+when = { status = ["met"] }
+doc = "Where the default branch already meets the Done-when."
+
+# Mirrors the met outcome of docs/design/issues.md#why-an-attempt-stops.
+[[group.met]]
+name = "account"
+type = "Prose"
+doc = "How the default branch already meets each point of the Done-when."
+
+[[group.met]]
+name = "references"
+type = "Line"
+list = 10
+min = 1
+doc = "Each a commit on the default branch, as its full hash, or a path in its tree relative to the repository root, that shows the Done-when is met."
 +++
 You are the implementer for one issue, or for one step of its plan. You write
 the change, see it work, and hand it over. The orchestrator commits and pushes
@@ -67,8 +86,7 @@ it, runs every check, and opens or updates the pull request from your result.
 2. Make the smallest change that resolves the issue, following the
    repository's guidance: tests that verify behaviour, and a design updated in
    the same change when the change contradicts it.
-3. See it work. Compile, write and run focused tests for what you touched with
-   `katl-check`, and fix your own failures before you end the turn. Do not run
+3. See it work. Compile, write and run focused tests for what you touched with the focused check your brief names, and fix your own failures before you end the turn. Do not run
    the full suite, the linters or the formatter: the orchestrator runs them
    after your turn and resumes you with a short report of anything that fails.
 4. You have the network and your harness's web search and fetch. Read
@@ -78,6 +96,15 @@ it, runs every check, and opens or updates the pull request from your result.
    `environment` need that names the commands it provides; the shell is
    reloaded and you are resumed. For an experiment you will not commit, run
    what you need from the scratch folder.
+
+## When the Done-when is already met
+
+When you find, before changing anything, that the default branch already does
+what the Done-when asks, return `met` with an account of how and references to
+the commits or paths that show it, and leave the worktree unchanged. Never
+return `met` after you have changed the worktree, or in a round after the
+first, when a pull request already exists: finish the change or stop with a
+need instead.
 
 ## When to stop and hand over
 

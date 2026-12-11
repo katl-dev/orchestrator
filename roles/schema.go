@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -150,7 +152,47 @@ func (e Entry) description() string {
 	case locationType:
 		rule = "A path relative to the repository root and a line in that file."
 	}
-	return strings.TrimSpace(e.Doc + " " + rule)
+	return strings.TrimSpace(e.Doc + " " + e.nullRule() + " " + rule)
+}
+
+// nullRule states when the entry is null, derived from the same When and
+// Optional declarations that Validate enforces, so the agent is shown the rule
+// it is held to.
+func (e Entry) nullRule() string {
+	isList := e.List > 0
+	emptyList := isList && e.Min == 0
+	switch {
+	case e.When != nil:
+		names := slices.Sorted(maps.Keys(e.When))
+		conditions := make([]string, 0, len(names))
+		for _, name := range names {
+			conditions = append(conditions, name+" is "+joinAlternatives(e.When[name]))
+		}
+		rule := "Null unless " + strings.Join(conditions, " and ") + "."
+		if e.Optional {
+			rule += " It may be null when that holds too."
+		}
+		switch {
+		case emptyList:
+			rule += " When it holds, it is a list, empty when there is none."
+		case isList:
+			rule += " When it holds, it is a list."
+		}
+		return rule
+	case e.Optional:
+		return "It may be null."
+	case emptyList:
+		return "Never null: an empty list when there is none."
+	default:
+		return "Never null."
+	}
+}
+
+func joinAlternatives(values []string) string {
+	if len(values) < 2 {
+		return strings.Join(values, "")
+	}
+	return strings.Join(values[:len(values)-1], ", ") + " or " + values[len(values)-1]
 }
 
 func schemaJSON(value any) json.RawMessage {
