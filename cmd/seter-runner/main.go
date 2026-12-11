@@ -112,7 +112,7 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 	}
 	found, err := harnesses(getenv)
 	if err != nil {
-		return "", runner.Config{}, err
+		return "", runner.Config{}, usageError{err}
 	}
 	return address, runner.Config{
 		Token:     token,
@@ -145,9 +145,6 @@ func parseLabels(value string) []string {
 func parseSlots(value string) (map[string]int, error) {
 	slots := make(map[string]int)
 	for _, entry := range strings.Split(value, ",") {
-		if strings.TrimSpace(entry) == "" {
-			continue
-		}
 		name, count, ok := strings.Cut(entry, "=")
 		name = strings.TrimSpace(name)
 		n, err := strconv.Atoi(strings.TrimSpace(count))

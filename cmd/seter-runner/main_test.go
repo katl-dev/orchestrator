@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,15 +17,19 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
-	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 func env(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
-func fakeHarnesses(func(string) string) (map[string]agent.Harness, error) {
+func fakeHarnesses(getenv func(string) string) (map[string]agent.Harness, error) {
+	if getenv("FAIL_HARNESSES") != "" {
+		return nil, errors.New("no harness configuration directory")
+	}
 	return map[string]agent.Harness{"test": fake.New("", nil)}, nil
 }
 
@@ -43,7 +49,7 @@ func TestRunRegistersAndStopsOnSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := apitest.Connect(t, server)
+	conn := connect(t, server)
 
 	var dialled string
 	d := deps{
@@ -191,4 +197,20 @@ func asUsage(err error, target *usageError) bool {
 		*target = u
 	}
 	return ok
+}
+
+// connect serves the API over an in-memory listener so the test opens no socket.
+func connect(t *testing.T, server *grpc.Server) *grpc.ClientConn {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
