@@ -82,8 +82,9 @@ aside without an answer.
 
 - `real`: the product does not do what the spec or the user documentation says
   it does, whether or not this change caused it. This includes a crash or
-  error of a tool at a `user` position, which the change built, on a
-  documented command. The defect is there to be found again.
+  error of the product's own tool at a `user` position on a documented
+  command, when nothing in the record or the world shows another cause. The
+  defect is there to be found again.
 - `flake`: the surprise came from timing or ordering that the product does not
   cause, such as a readiness wait that ran out on a loaded machine, and the
   record or the world shows the product reaching the state the spec expects
@@ -94,8 +95,11 @@ aside without an answer.
 - `environment`: the machine or the tooling that provides the world failed,
   not the product under test: a host out of disk or memory, a `world` or
   `setup` position's tool that crashed, a network the world's tooling should
-  have provided. A failure of a tool at a `user` position is the product's
-  and is `real`.
+  have provided. A failed `user` call is classified by its evidenced cause,
+  not by its position: a CLI killed because the host ran out of memory or
+  disk, or cut off by a network the world's tooling should have provided, is
+  `environment`. A failure that the evidence does not trace to the host or
+  the world's tooling is `real`.
 
 A surprise you cannot tell from a flake with the evidence you have is `real`.
 Cite in `reason` the recorded calls by number, and list in `calls` the ones you

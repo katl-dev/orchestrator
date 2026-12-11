@@ -148,50 +148,82 @@ func assertProblems(t *testing.T, err error, want ...string) {
 	}
 }
 
-func journeyResult(outcome, surprises, failedState string) string {
-	return `{"outcomes":[` + outcome + `],"surprises":[` + surprises + `],"failed_state":` + failedState + `}`
+func journeyResult(outcomes, surprises []string, failedState string) string {
+	return `{"outcomes":[` + strings.Join(outcomes, ",") + `],"surprises":[` + strings.Join(surprises, ",") + `],"failed_state":` + failedState + `}`
 }
 
 func journeyOutcome(status, calls string) string {
 	return `{"expected":"The node joins.","status":"` + status + `","calls":[` + calls + `],"observed":"The user saw it."}`
 }
 
+// journeySurprise builds a surprise; call, explains and reproduced are JSON.
+func journeySurprise(call, severity, explains, repeated, reproduced string) string {
+	return `{"call":` + call + `,"observed":"A.","expected":"B.","severity":"` + severity + `","explains":[` + explains + `],"repeated":"` + repeated + `","reproduced":` + reproduced + `}`
+}
+
 func TestValidateJourneyRunner(t *testing.T) {
 	role := loadRole(t, "journey-runner")
 	ctx := Context{CallKinds: map[int]string{1: "user", 2: "setup", 3: "world"}}
 	const state = `"Read the status at call 2."`
-	surprise := func(repeated, reproduced string) string {
-		return `{"call":"1","observed":"A.","expected":"B.","severity":"blocking","repeated":"` + repeated + `","reproduced":` + reproduced + `}`
+	one := func(outcome string, surprises ...string) string {
+		return journeyResult([]string{outcome}, surprises, state)
 	}
-	gap := surprise("yes", `"yes"`)
-	nonblockingGap := strings.Replace(gap, `"blocking"`, `"nonblocking"`, 1)
-	noCall := strings.Replace(gap, `"call":"1"`, `"call":null`, 1)
+	pass := journeyOutcome("pass", `"1"`)
+	fail := journeyOutcome("fail", `"1"`)
+	unreached := journeyOutcome("unreached", `"2"`)
+	gap := journeySurprise(`"1"`, "blocking", `"1"`, "yes", `"yes"`)
+	// An unattemptable step: no call exists and nothing was repeated.
+	noCall := journeySurprise(`null`, "blocking", `"1"`, "no", `null`)
+	warning := journeySurprise(`"1"`, "nonblocking", ``, "yes", `"yes"`)
 	cases := []struct {
 		name   string
 		result string
 		paths  []string
 	}{
-		{name: "pass citing a user call", result: journeyResult(journeyOutcome("pass", `"1"`), "", "null")},
-		{name: "pass citing only a setup call", result: journeyResult(journeyOutcome("pass", `"2"`), "", "null"), paths: []string{"outcomes[0].calls", "outcomes[0].calls[0]"}},
-		{name: "pass citing only a world call", result: journeyResult(journeyOutcome("pass", `"3"`), "", "null"), paths: []string{"outcomes[0].calls", "outcomes[0].calls[0]"}},
-		{name: "pass citing a user and a world call", result: journeyResult(journeyOutcome("pass", `"1","3"`), "", "null"), paths: []string{"outcomes[0].calls[1]"}},
-		{name: "fail citing a user and a setup call", result: journeyResult(journeyOutcome("fail", `"1","2"`), gap, state), paths: []string{"outcomes[0].calls[1]"}},
-		{name: "pass without calls", result: journeyResult(journeyOutcome("pass", ``), "", "null"), paths: []string{"outcomes[0].calls"}},
-		{name: "unreached citing a setup call", result: journeyResult(journeyOutcome("unreached", `"2"`), gap, state)},
-		{name: "unreached without calls", result: journeyResult(journeyOutcome("unreached", ``), noCall, state)},
-		{name: "unreached without a surprise", result: journeyResult(journeyOutcome("unreached", `"2"`), "", state), paths: []string{"surprises"}},
-		{name: "fail with only a nonblocking surprise", result: journeyResult(journeyOutcome("fail", `"1"`), nonblockingGap, state), paths: []string{"surprises"}},
-		{name: "pass with a nonblocking surprise", result: journeyResult(journeyOutcome("pass", `"1"`), nonblockingGap, state)},
-		{name: "citation absent from the record", result: journeyResult(journeyOutcome("unreached", `"9"`), gap, state), paths: []string{"outcomes[0].calls[0]"}},
-		{name: "citation not decimal", result: journeyResult(journeyOutcome("pass", `"1","1.0"`), "", "null"), paths: []string{"outcomes[0].calls[1]"}},
-		{name: "fail without failed state", result: journeyResult(journeyOutcome("fail", `"1"`), gap, "null"), paths: []string{"failed_state"}},
-		{name: "unreached without failed state", result: journeyResult(journeyOutcome("unreached", `"2"`), gap, "null"), paths: []string{"failed_state"}},
-		{name: "surprise without failed state", result: journeyResult(journeyOutcome("pass", `"1"`), surprise("yes", `"yes"`), "null"), paths: []string{"failed_state"}},
-		{name: "surprise with failed state", result: journeyResult(journeyOutcome("pass", `"1"`), surprise("yes", `"yes"`), state)},
-		{name: "surprise at a call absent from the record", result: journeyResult(journeyOutcome("pass", `"1"`), strings.Replace(surprise("yes", `"yes"`), `"call":"1"`, `"call":"7"`, 1), state), paths: []string{"surprises[0].call"}},
-		{name: "unrepeated surprise", result: journeyResult(journeyOutcome("pass", `"1"`), surprise("no", "null"), state)},
-		{name: "reproduced without a repeat", result: journeyResult(journeyOutcome("pass", `"1"`), surprise("no", `"yes"`), state), paths: []string{"surprises[0].reproduced"}},
-		{name: "repeat without reproduced", result: journeyResult(journeyOutcome("pass", `"1"`), surprise("yes", "null"), state), paths: []string{"surprises[0].reproduced"}},
+		{name: "pass citing a user call", result: journeyResult([]string{pass}, nil, "null")},
+		{name: "pass citing only a setup call", result: journeyResult([]string{journeyOutcome("pass", `"2"`)}, nil, "null"), paths: []string{"outcomes[0].calls", "outcomes[0].calls[0]"}},
+		{name: "pass citing only a world call", result: journeyResult([]string{journeyOutcome("pass", `"3"`)}, nil, "null"), paths: []string{"outcomes[0].calls", "outcomes[0].calls[0]"}},
+		{name: "pass citing a user and a world call", result: journeyResult([]string{journeyOutcome("pass", `"1","3"`)}, nil, "null"), paths: []string{"outcomes[0].calls[1]"}},
+		{name: "fail citing a user and a setup call", result: one(journeyOutcome("fail", `"1","2"`), gap), paths: []string{"outcomes[0].calls[1]"}},
+		{name: "pass without calls", result: journeyResult([]string{journeyOutcome("pass", ``)}, nil, "null"), paths: []string{"outcomes[0].calls"}},
+		{name: "unreached citing a setup call", result: one(unreached, gap)},
+		{name: "unreached without calls and a null call", result: one(journeyOutcome("unreached", ``), noCall)},
+		{name: "unreached without a surprise", result: one(unreached), paths: []string{"outcomes[0]"}},
+		{name: "fail with only a nonblocking surprise", result: one(fail, warning), paths: []string{"outcomes[0]"}},
+		{name: "pass with a nonblocking surprise", result: one(pass, warning)},
+		{name: "citation absent from the record", result: one(journeyOutcome("unreached", `"9"`), gap), paths: []string{"outcomes[0].calls[0]"}},
+		{name: "citation not decimal", result: journeyResult([]string{journeyOutcome("pass", `"1","1.0"`)}, nil, "null"), paths: []string{"outcomes[0].calls[1]"}},
+		{name: "fail without failed state", result: journeyResult([]string{fail}, []string{gap}, "null"), paths: []string{"failed_state"}},
+		{name: "unreached without failed state", result: journeyResult([]string{unreached}, []string{gap}, "null"), paths: []string{"failed_state"}},
+		{name: "surprise without failed state", result: journeyResult([]string{pass}, []string{warning}, "null"), paths: []string{"failed_state"}},
+		{name: "surprise with failed state", result: one(pass, warning)},
+		{name: "surprise at a call absent from the record", result: one(pass, journeySurprise(`"7"`, "nonblocking", ``, "no", `null`)), paths: []string{"surprises[0].call"}},
+		{name: "unrepeated surprise", result: one(pass, journeySurprise(`"1"`, "nonblocking", ``, "no", `null`))},
+		{name: "reproduced without a repeat", result: one(pass, journeySurprise(`"1"`, "nonblocking", ``, "no", `"yes"`)), paths: []string{"surprises[0].reproduced"}},
+		{name: "repeat without reproduced", result: one(pass, journeySurprise(`"1"`, "nonblocking", ``, "yes", `null`)), paths: []string{"surprises[0].reproduced"}},
+		{
+			name:   "a second independent gap needs its own surprise",
+			result: journeyResult([]string{journeyOutcome("fail", `"1"`), unreached}, []string{gap}, state),
+			paths:  []string{"outcomes[1]"},
+		},
+		{
+			name: "two independent gaps each explained",
+			result: journeyResult([]string{journeyOutcome("fail", `"1"`), unreached},
+				[]string{gap, journeySurprise(`null`, "blocking", `"2"`, "no", `null`)}, state),
+		},
+		{
+			name: "one surprise explains outcomes that share a cause",
+			result: journeyResult([]string{journeyOutcome("fail", `"1"`), unreached},
+				[]string{journeySurprise(`"1"`, "blocking", `"1","2"`, "yes", `"yes"`)}, state),
+		},
+		{name: "explains a passing outcome", result: journeyResult([]string{pass, fail}, []string{journeySurprise(`"1"`, "blocking", `"1","2"`, "no", `null`)}, state), paths: []string{"surprises[0].explains[0]"}},
+		{name: "explains an outcome past the list", result: one(fail, journeySurprise(`"1"`, "blocking", `"1","2"`, "no", `null`)), paths: []string{"surprises[0].explains[1]"}},
+		{name: "explains with a nondecimal position", result: one(fail, journeySurprise(`"1"`, "blocking", `"1","1.0"`, "no", `null`)), paths: []string{"surprises[0].explains[1]"}},
+		{name: "nonblocking surprise explains an outcome", result: one(fail, journeySurprise(`"1"`, "nonblocking", `"1"`, "no", `null`)), paths: []string{"surprises[0].explains[0]", "outcomes[0]"}},
+		{name: "null call on a nonblocking surprise", result: one(pass, journeySurprise(`null`, "nonblocking", ``, "no", `null`)), paths: []string{"surprises[0].call"}},
+		{name: "null call that was reproduced", result: one(unreached, journeySurprise(`null`, "blocking", `"1"`, "yes", `"yes"`)), paths: []string{"surprises[0].call"}},
+		{name: "null call that explains a failed outcome", result: one(fail, noCall), paths: []string{"surprises[0].call"}},
+		{name: "null call that explains nothing", result: one(pass, journeySurprise(`null`, "blocking", ``, "no", `null`)), paths: []string{"surprises[0].call"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

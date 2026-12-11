@@ -58,7 +58,7 @@ doc = "What the user saw, in a few sentences."
 name = "call"
 type = "Line"
 optional = true
-doc = "The number of the call that surprised you, in decimal. Null when no call exists to cite: an unreached outcome that no tool of a user position could attempt."
+doc = "The number of the call that surprised you, in decimal. Null only for a blocking surprise that explains unreached outcomes because no tool of a user position could attempt the step, and that you did not repeat; otherwise cite the call."
 
 [[group.surprise]]
 name = "observed"
@@ -77,6 +77,12 @@ name = "severity"
 type = "Choice"
 values = ["blocking", "nonblocking"]
 doc = "blocking: it kept the user from reaching an expected outcome, or made that outcome come out wrong, including an outcome you report as unreached. nonblocking: it did not change whether any expected outcome was reached, such as a misleading warning during a step whose outcome held; the user would still want to know."
+
+[[group.surprise]]
+name = "explains"
+type = "Line"
+list = 30
+doc = "For a blocking surprise, the positions of the outcomes it explains, counting from 1 in the order of outcomes, each a fail or an unreached outcome. One surprise may explain several that share a cause; every fail or unreached outcome is explained by some blocking surprise. Empty for a nonblocking surprise."
 
 [[group.surprise]]
 name = "repeated"
@@ -139,18 +145,20 @@ what the user saw.
   none. Report it as unreached even when a `setup` call shows the node is in
   the state the outcome describes. An unreached outcome is a gap in what the
   user can do, and it is handled as a blocking surprise: list it among the
-  surprises with `severity` blocking. Set the surprise's `call` to the call
-  that shows the gap, such as the `user` call that could not do the step; when
-  no tool of a `user` position could even attempt it, set `call` to null and
-  say so in `observed`.
+  surprises with `severity` blocking, and name the outcome in its `explains`.
+  Set the surprise's `call` to the call that shows the gap, such as the `user`
+  call that could not do the step. Only when no tool of a `user` position
+  could even attempt it, set `call` to null, set `repeated` to `no` and say so
+  in `observed`.
 
 A pass or a fail cites at least one `user` call and no call of another kind.
 Cite the calls that show the outcome, not every call you made.
 
 ## Surprises
 
-A surprise is a call whose result, or a step that no call could attempt, differs from what the spec or the
-documentation led you to expect, whoever caused it. Report what happened to
+A surprise is a call whose result, or a step that no call could attempt,
+differs from what the spec or the documentation led you to expect, whoever
+caused it. Report what happened to
 the user even when the defect plainly predates the change: a journey exists to
 tell the maintainer what the user meets.
 
@@ -173,7 +181,8 @@ the journey is judged.
 Return one entry in `outcomes` for each outcome the spec expects, in its
 order, and one in `surprises` for each surprise. A journey with a fail, an
 unreached outcome or a surprise is a failed journey; `failed_state` is then
-not null, and each fail or unreached outcome needs a blocking surprise, which
-the judge answers. `surprises` and `failed_state` describe the whole journey:
+not null. Each fail or unreached outcome must be named in the `explains` of
+a blocking surprise, which the judge answers; two outcomes with independent
+causes need a surprise each. `surprises` and `failed_state` describe the whole journey:
 they are empty and null only when every outcome passed and nothing surprised
 you at any step.
