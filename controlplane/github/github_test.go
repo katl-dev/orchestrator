@@ -332,7 +332,7 @@ func TestDuplicateWebhook(t *testing.T) {
 	})
 	var queued []int
 	cache := NewCache(fake.Client, func(n int) { queued = append(queued, n) })
-	handler := NewWebhook(cache, "secret", nil)
+	handler := NewWebhook(cache, "secret", nil, nil)
 	fetch := func(wantCalls int) {
 		t.Helper()
 		if _, err := cache.Issue(t.Context(), 42); err != nil {
@@ -373,7 +373,7 @@ func TestWebhookSignatures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var queued []int
 			cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued = append(queued, n) })
-			handler := NewWebhook(cache, "secret", nil)
+			handler := NewWebhook(cache, "secret", nil, nil)
 			if code := webhookRequest(handler, "issues", "G", issueDelivery, signature); code != http.StatusUnauthorized || len(queued) != 0 {
 				t.Fatalf("forged webhook = %d, requeues = %v", code, queued)
 			}
@@ -391,7 +391,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 	const deadline = 250 * time.Millisecond
 	queued := make(chan int, 8)
 	cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued <- n })
-	server := httptest.NewServer(newWebhook(cache, "secret", nil, deadline, 2))
+	server := httptest.NewServer(newWebhook(cache, "secret", nil, nil, deadline, 2))
 	t.Cleanup(server.Close)
 
 	readStatus := func(reader *bufio.Reader, want int) {
@@ -480,7 +480,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 func TestWebhookAcceptsLargestPayload(t *testing.T) {
 	// Reject a body size cap that excludes a full-size signed GitHub delivery.
 	cache := NewCache(&Client{owner: "o", repo: "r"}, nil)
-	server := httptest.NewServer(NewWebhook(cache, "secret", nil))
+	server := httptest.NewServer(NewWebhook(cache, "secret", nil, nil))
 	t.Cleanup(server.Close)
 	body := issueDelivery + strings.Repeat(" ", maxWebhookBytes-len(issueDelivery))
 	sendSignedIssue(t, server, "largest", body)
@@ -516,7 +516,8 @@ func TestWebhookRoutesRepositoryEvents(t *testing.T) {
 	var issues []int
 	var changes int
 	cache := NewCache(fake.Client, func(n int) { issues = append(issues, n) })
-	handler := NewWebhook(cache, "secret", func() { changes++ })
+	var branches []string
+	handler := NewWebhook(cache, "secret", func() { changes++ }, func(branch string) { branches = append(branches, branch) })
 	deliver := func(event, body string) {
 		t.Helper()
 		if code := webhookRequest(handler, event, event, body, webhookSignature("secret", body)); code != http.StatusOK {
@@ -543,6 +544,21 @@ func TestWebhookRoutesRepositoryEvents(t *testing.T) {
 	readPR(3)
 	if changes != 2 {
 		t.Fatalf("measures wakeups = %d, want 2", changes)
+	}
+	// A push to an attempt ref is no branch move. A push to a branch
+	// invalidates open snapshots and wakes the controller.
+	deliver("push", `{"repository":{"full_name":"o/r"},"ref":"refs/katl/attempts/1/abc"}`)
+	readPR(3)
+	branchPush := `{"repository":{"full_name":"o/r"},"ref":"refs/heads/work/1"}`
+	if code := webhookRequest(handler, "push", "branch-push", branchPush, webhookSignature("secret", branchPush)); code != http.StatusOK {
+		t.Fatalf("branch push webhook = %d, want 200", code)
+	}
+	readPR(4)
+	if !slices.Equal(branches, []string{"work/1"}) {
+		t.Fatalf("branch pushes = %v, want only work/1", branches)
+	}
+	if changes != 3 {
+		t.Fatalf("measures wakeups = %d after pushes, want 3", changes)
 	}
 }
 

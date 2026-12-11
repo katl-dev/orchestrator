@@ -425,6 +425,21 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL,
 			PRIMARY KEY (attempt_id, number)
 		);
+		CREATE TABLE IF NOT EXISTS branch_activity (
+			id INTEGER PRIMARY KEY,
+			ref TEXT NOT NULL,
+			after TEXT NOT NULL,
+			actor_id INTEGER NOT NULL,
+			type TEXT NOT NULL,
+			recorded_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS branch_activity_by_after ON branch_activity(after);
+		CREATE TABLE IF NOT EXISTS head_waits (
+			work_item TEXT PRIMARY KEY,
+			branch TEXT NOT NULL,
+			head TEXT NOT NULL,
+			since INTEGER NOT NULL
+		);
 	`); err != nil {
 		return err
 	}

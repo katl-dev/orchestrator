@@ -25,14 +25,16 @@ const (
 )
 
 // NewWebhook receives signed deliveries for the cache's target repository.
-// A nil cache leaves the endpoint unavailable.
-func NewWebhook(cache *Cache, secret string, prChanged func()) http.Handler {
-	return newWebhook(cache, secret, prChanged, webhookBodyDeadline, maxUnverifiedBodies)
+// A nil cache leaves the endpoint unavailable. A push to a branch calls
+// branchPushed with its name so the caller can requeue the WorkItems it affects;
+// the delivery is never a record of who moved the branch.
+func NewWebhook(cache *Cache, secret string, prChanged func(), branchPushed func(branch string)) http.Handler {
+	return newWebhook(cache, secret, prChanged, branchPushed, webhookBodyDeadline, maxUnverifiedBodies)
 }
 
-func newWebhook(cache *Cache, secret string, prChanged func(), deadline time.Duration, slots int) http.Handler {
+func newWebhook(cache *Cache, secret string, prChanged func(), branchPushed func(string), deadline time.Duration, slots int) http.Handler {
 	hook := &webhook{
-		cache: cache, secret: []byte(secret), prChanged: prChanged,
+		cache: cache, secret: []byte(secret), prChanged: prChanged, branchPushed: branchPushed,
 		bodyDeadline: deadline, unverified: make(chan struct{}, slots),
 		seen: make(map[string]struct{}),
 	}
@@ -45,6 +47,7 @@ type webhook struct {
 	cache        *Cache
 	secret       []byte
 	prChanged    func()
+	branchPushed func(string)
 	bodyDeadline time.Duration
 	unverified   chan struct{}
 
@@ -95,6 +98,7 @@ type webhookPayload struct {
 	PR            webhookItem       `json:"pull_request"`
 	CheckRun      webhookChecks     `json:"check_run"`
 	CheckSuite    webhookChecks     `json:"check_suite"`
+	Ref           string
 }
 
 func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +209,18 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 		}
 	case "merge_group":
 		h.cache.invalidateOpenPRs()
+	case "push":
+		// A move of a branch may change a pull request's head. The delivery
+		// only prompts a fresh read and a requeue; it records nothing about
+		// who moved the branch. Attempt refs are no branch.
+		branch, ok := strings.CutPrefix(payload.Ref, "refs/heads/")
+		if !ok || branch == "" {
+			return
+		}
+		h.cache.invalidateOpenPRs()
+		if h.branchPushed != nil {
+			h.branchPushed(branch)
+		}
 	default:
 		return
 	}
@@ -214,7 +230,7 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 	if len(prs) != 0 {
 		h.cache.invalidatePRs(prs)
 	}
-	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group") && h.prChanged != nil {
+	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group" || event == "push") && h.prChanged != nil {
 		h.prChanged()
 	}
 }
