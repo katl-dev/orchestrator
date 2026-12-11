@@ -10,7 +10,7 @@ The current setup keeps working at every phase of the move, so stopping halfway 
 | --- | --- |
 | Main (front desk, relay) | `seter` and `seter mcp`; reads on request, never woken |
 | Coordinator | Scope, Budget and Release controllers, the Release planner, Decisions, and the escalation set of [releases.md](releases.md#the-escalation-set) in place of its approvals |
-| Team A and Team B leads | WorkItem and Review controllers, configured per lane |
+| Team A and Team B leads | WorkItem and Review controllers over one work order, with no lanes ([control-plane.md](control-plane.md#the-work-order)) |
 | Release agent | Release controller plus Decision, release-notes and implementer workers |
 | Engineers, debuggers, reviewers, journeys, planner | Worker templates; the Engineer itself splits into the WorkItem controller, the runner's delivery job and implementer workers |
 | `policy.toml` and the spawn hook | Role templates and profiles; policy holds by construction |
