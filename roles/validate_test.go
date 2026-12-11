@@ -14,6 +14,9 @@ const (
 	carried  = `{"at":{"path":"main.go","line":2},"severity":"blocking","origin":"unresolved","ground":"regression","carries":"2","body":"The old input still fails."}`
 )
 
+// followUp is a complete, valid follow-up that is not a task.
+const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The work.","kind":"design","areas":[],"parent":null,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[],"blocks":[]}`
+
 func reviewResult(verdict string, findings ...string) string {
 	return `{"verdict":"` + verdict + `","summary":"The review.","findings":[` +
 		strings.Join(findings, ",") + `],"follow_ups":[]}`
@@ -42,7 +45,7 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "unknown property", result: strings.Replace(approve, `"summary"`, `"unknown"`, 1), paths: []string{"summary", "unknown"}},
 		{name: "missing property", result: strings.Replace(approve, `"summary":"The review.",`, "", 1), paths: []string{"summary"}},
 		{name: "unknown verdict", result: reviewResult("reject", nit), paths: []string{"verdict"}},
-		{name: "zero issue number", result: strings.Replace(approve, `"follow_ups":[]`, `"follow_ups":[{"title":"Follow up","body":"The work.","blocked_by":[0]}]`, 1), paths: []string{"follow_ups[0].blocked_by[0]"}},
+		{name: "zero issue number", result: strings.Replace(approve, `"follow_ups":[]`, `"follow_ups":[`+strings.Replace(followUp, `"blocked_by":[]`, `"blocked_by":[0]`, 1)+`]`, 1), paths: []string{"follow_ups[0].blocked_by[0]"}},
 		{name: "noninteger location", result: strings.Replace(approve, `"line":2`, `"line":2.0`, 1), paths: []string{"findings[0].at.line"}},
 		{name: "multiple findings in one refusal", result: reviewResult("changes", strings.Replace(nit, `"ground":null`, `"ground":"rule"`, 1)), paths: []string{"findings[0].ground", "verdict"}},
 		{name: "multiple documents", result: approve + " {}", paths: []string{"$"}},
@@ -57,8 +60,14 @@ func TestValidateReviewer(t *testing.T) {
 
 func TestValidateImplementer(t *testing.T) {
 	role := loadRole(t, "implementer")
-	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null}`
-	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null}`
+	const done = `{"status":"done","summary":"The change.","commit":{"subject":"Fix the input","body":"The old input fails."},"risks":[],"follow_ups":[],"need":null,"met":null}`
+	const stopped = `{"status":"stopped","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":null}`
+	const metResult = `{"status":"met","summary":null,"commit":null,"risks":null,"follow_ups":null,"need":null,"met":{"account":"Already done.","references":["roles/common.md"]}}`
+	const epic = `{"key":"input-epic","title":"Epic","body":"The work.","kind":"epic","areas":["area/roles"],"parent":12,"parent_draft":null,"accepts":null,"after":[],"blocked_by":[3],"blocks":[4]}`
+	const acceptance = `{"key":"input-acceptance","title":"Accept","body":"The work.","kind":"task","areas":[],"parent":null,"parent_draft":"input-epic","accepts":"yes","after":["input-epic"],"blocked_by":[],"blocks":[]}`
+	withFollowUps := func(followUps ...string) string {
+		return strings.Replace(done, `"follow_ups":[]`, `"follow_ups":[`+strings.Join(followUps, ",")+`]`, 1)
+	}
 	const environment = `{"kind":"environment","missing":"A tool","blocks":null,"why":null,"issue":null,"commands":["tool"],"tried":null,"state":null,"concluded":null,"suggest":null,"category":null,"steps":null}`
 	const handover = `{"kind":"handover","missing":"A fix","blocks":null,"why":null,"issue":null,"commands":null,"tried":"Tried the focused check.","state":"The check still fails.","concluded":"The input is empty.","suggest":"retry","category":null,"steps":null}`
 	withNeed := func(result, need string) string {
@@ -79,6 +88,13 @@ func TestValidateImplementer(t *testing.T) {
 		{name: "environment with commands", result: withNeed(stopped, environment)},
 		{name: "environment with empty commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "[]", 1)), paths: []string{"need.commands"}},
 		{name: "environment with null commands", result: withNeed(stopped, strings.Replace(environment, `["tool"]`, "null", 1)), paths: []string{"need.commands"}},
+		{name: "done with every follow-up field", result: withFollowUps(epic, acceptance)},
+		{name: "accepts on a non-task", result: withFollowUps(strings.Replace(followUp, `"accepts":null`, `"accepts":"no"`, 1)), paths: []string{"follow_ups[0].accepts"}},
+		{name: "task without accepts", result: withFollowUps(strings.Replace(followUp, `"kind":"design"`, `"kind":"task"`, 1)), paths: []string{"follow_ups[0].accepts"}},
+		{name: "met with references", result: metResult},
+		{name: "met without a reference", result: strings.Replace(metResult, `["roles/common.md"]`, `[]`, 1), paths: []string{"met.references"}},
+		{name: "met without met", result: strings.Replace(metResult, `"met":{"account":"Already done.","references":["roles/common.md"]}`, `"met":null`, 1), paths: []string{"met"}},
+		{name: "done with met", result: strings.Replace(done, `"met":null`, `"met":{"account":"Already done.","references":["roles/common.md"]}`, 1), paths: []string{"met"}},
 		{name: "handover with blocks", result: withNeed(stopped, strings.Replace(handover, `"blocks":null`, `"blocks":"The work."`, 1)), paths: []string{"need.blocks"}},
 	}
 	for _, tc := range cases {
@@ -93,7 +109,7 @@ func TestValidateCommitReportsConstructorRefusal(t *testing.T) {
 	result := document{
 		"status": "done", "summary": "The change.",
 		"commit": document{"subject": "Fix the input", "body": "Some prose.\nCo-authored-by: Name <n@example.com>"},
-		"risks":  []any{}, "follow_ups": []any{}, "need": nil,
+		"risks":  []any{}, "follow_ups": []any{}, "need": nil, "met": nil,
 	}
 	data, err := json.Marshal(result)
 	if err != nil {

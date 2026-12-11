@@ -233,3 +233,13 @@ func TestParseRoleSettings(t *testing.T) {
 		t.Errorf("implementer limits = %+v, want %+v", implementer.Limits, want)
 	}
 }
+
+func TestImplementerNamesNoTargetTool(t *testing.T) {
+	data, err := templates.ReadFile("implementer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "katl-check") {
+		t.Error("implementer.md names a target tool; the brief names the focused check")
+	}
+}

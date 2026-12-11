@@ -275,3 +275,49 @@ doc = "The report."
 		t.Errorf("validation requires a file property: %v", err)
 	}
 }
+
+func TestFollowUpSchema(t *testing.T) {
+	_, root := orderedProperties(t, readSchema(t, loadRole(t, "implementer").Schema()).Properties)
+	items := readSchema(t, readSchema(t, root["follow_ups"]).Items)
+	keys, properties := orderedProperties(t, items.Properties)
+	want := []string{"key", "title", "body", "kind", "areas", "parent", "parent_draft", "accepts", "after", "blocked_by", "blocks"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("follow-up properties = %v, want %v", keys, want)
+	}
+	for name, fragment := range map[string]string{
+		"accepts": "Null unless kind is task.",
+		"parent":  "It may be null.",
+		"blocks":  "Never null: an empty list when there is none.",
+		"key":     "64",
+	} {
+		if description := readSchema(t, properties[name]).Description; !strings.Contains(description, fragment) {
+			t.Errorf("%s description %q omits %q", name, description, fragment)
+		}
+	}
+}
+
+func TestImplementerMetSchema(t *testing.T) {
+	_, root := orderedProperties(t, readSchema(t, loadRole(t, "implementer").Schema()).Properties)
+
+	enum := readSchema(t, root["status"]).Enum
+	if !slices.Equal(enum, []any{"done", "stopped", "met"}) {
+		t.Errorf("status enum = %v", enum)
+	}
+
+	met := readSchema(t, root["met"])
+	if len(met.AnyOf) != 2 {
+		t.Fatalf("met is not nullable: %s", root["met"])
+	}
+	_, metFields := orderedProperties(t, readSchema(t, met.AnyOf[0]).Properties)
+	if references := readSchema(t, metFields["references"]); references.MinItems == nil || *references.MinItems != 1 {
+		t.Errorf("met.references has no minimum of one: %s", metFields["references"])
+	}
+
+	need := readSchema(t, readSchema(t, root["need"]).AnyOf[0])
+	_, needFields := orderedProperties(t, need.Properties)
+	commands := readSchema(t, needFields["commands"]).Description
+	if !strings.Contains(commands, "Null unless kind is environment. When it holds, it is a list") ||
+		strings.Contains(commands, "empty when there is none") {
+		t.Errorf("need.commands description lacks its null rule: %q", commands)
+	}
+}
