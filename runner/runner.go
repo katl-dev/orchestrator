@@ -206,7 +206,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
-		if r.units != nil && r.nixReady {
+		if r.units != nil && r.nixReady && r.cfg.Slots["build"] > 0 {
 			free[slot] = total - r.held[slot]
 		}
 	}

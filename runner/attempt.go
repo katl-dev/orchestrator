@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 
@@ -46,12 +47,12 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	out := r.layout.outDir(item, id)
 	// A scratch folder left by an interrupted start of this attempt holds
 	// nothing the unit may see.
-	if err := os.RemoveAll(scratch); err != nil {
+	if err := removeScratch(scratch); err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
 	defer func() {
 		if a.phase != started {
-			_ = os.RemoveAll(scratch)
+			_ = removeScratch(scratch)
 		}
 	}()
 	for _, dir := range []string{out, scratch, r.layout.cacheDir(item)} {
@@ -259,9 +260,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	if ctx.Err() != nil {
 		return nil
 	}
-	// The unit has exited, so its scratch folder is no one's.
-	if err := os.RemoveAll(r.layout.scratchDir(a.lease.GetWorkItem(), id)); err != nil {
-		return err
+	// The unit has exited, so its scratch folder is no one's. A leftover must
+	// not keep the result from being recorded; the disk reconcile owns it.
+	if err := removeScratch(r.layout.scratchDir(a.lease.GetWorkItem(), id)); err != nil {
+		slog.Warn("remove attempt scratch", "attempt", id, "err", err)
 	}
 	logSize, err := fileSize(files.log)
 	if err != nil {

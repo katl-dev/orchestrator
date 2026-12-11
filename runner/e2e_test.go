@@ -695,7 +695,7 @@ func TestRunnerUploadsRecordedRoundFiles(t *testing.T) {
 func TestRunnerUploadsResultsThatDoNotFitTheSync(t *testing.T) {
 	sys := startLeaseSystem(t)
 	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
-	cfg.Slots = map[string]int{"agent": 2}
+	cfg.Slots = map[string]int{"agent": 2, "build": 1}
 	for _, id := range []string{"1", "2"} {
 		sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: id})
 	}
@@ -770,7 +770,7 @@ func TestResultWaitsForRoundFilesAcrossASyncBeforeTheUpload(t *testing.T) {
 func TestOversizedResultDoesNotBlockOtherAttempts(t *testing.T) {
 	sys := startLeaseSystem(t)
 	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
-	cfg.Slots = map[string]int{"agent": 2}
+	cfg.Slots = map[string]int{"agent": 2, "build": 1}
 	for _, id := range []string{"1", "2"} {
 		sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: id})
 	}
@@ -867,5 +867,70 @@ func TestAcknowledgementDeletesTheAttemptsRoundFiles(t *testing.T) {
 	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{id}})
 	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&attempts); err != nil || attempts != 0 || roundFileCount(t, r) != 0 {
 		t.Fatalf("acknowledgement left %d attempts and %d round file rows (error %v)", attempts, roundFileCount(t, r), err)
+	}
+}
+
+type scratchWriter struct {
+	agent.Harness
+	scratch func() string
+}
+
+// Decode leaves what a tool copying from the Nix store leaves in the sandbox's
+// /tmp: a directory without write permission that holds a file.
+func (h *scratchWriter) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
+	dir := filepath.Join(h.scratch(), "copied")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o444); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		return err
+	}
+	return h.Harness.Decode(resume, stream, emit)
+}
+
+// A scratch folder the runner cannot empty with os.RemoveAll must neither stop
+// the runner nor keep the attempt from ending with its result.
+func TestReadOnlyScratchDoesNotKeepTheResult(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", nil)
+	harness := &scratchWriter{Harness: buildHarness(t)}
+	cfg.Harnesses["test"] = harness
+	harness.scratch = func() string {
+		matches, _ := filepath.Glob(filepath.Join(cfg.Root, "work", "*", "tmp", "*"))
+		if len(matches) != 1 {
+			t.Errorf("scratch folders = %v, want one", matches)
+			return t.TempDir()
+		}
+		return matches[0]
+	}
+	a := testRunner(t, cfg)
+	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	syncOnce(t, a)
+	waitForAttempts(t, a)
+	select {
+	case err := <-a.failures:
+		t.Fatalf("runner stopped: %v", err)
+	default:
+	}
+	uploadOnce(t, a)
+	syncOnce(t, a)
+	assertFakeResult(t, sys.check(t, onlyReport(t, a).GetAttemptId(), measures.StateEnded), 1)
+	if matches, _ := filepath.Glob(filepath.Join(cfg.Root, "work", "*", "tmp", "*")); len(matches) != 0 {
+		t.Fatalf("scratch folders left: %v", matches)
+	}
+}
+
+// A runner with no build slot cannot realise a shell, so it must not take
+// agent leases it would then fail.
+func TestRunnerWithoutBuildSlotAdvertisesNoCapacity(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	cfg.Slots = map[string]int{"agent": 1}
+	a := testRunner(t, cfg)
+	if free := a.request().GetFreeSlots()["agent"]; free != 0 {
+		t.Fatalf("free agent slots = %d, want 0", free)
 	}
 }
