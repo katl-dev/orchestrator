@@ -202,6 +202,16 @@ func TestSystemdRunArgs(t *testing.T) {
 	}
 }
 
+func TestSystemdRunArgsKeepArgvLiteral(t *testing.T) {
+	// systemd expands $NAME and ${NAME} in a command's arguments unless the
+	// dollar sign is doubled.
+	got := systemdRunArgs(unitSpec{Argv: []string{"/bin/bwrap", "--setenv", "V", "${HOME}/$USER"}})
+	want := []string{"--", "/bin/bwrap", "--setenv", "V", "$${HOME}/$$USER"}
+	if tail := got[len(got)-len(want):]; !slices.Equal(tail, want) {
+		t.Fatalf("command arguments = %q, want %q", tail, want)
+	}
+}
+
 func TestSystemdUnitOutput(t *testing.T) {
 	for out, want := range map[string]unitState{
 		"Result=success\nActiveState=active\n": {Active: true},

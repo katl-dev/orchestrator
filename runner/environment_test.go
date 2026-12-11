@@ -429,3 +429,27 @@ func indexOfRun(haystack, run []string) int {
 	}
 	return -1
 }
+
+// specHarness records the Spec of each Prepare.
+type specHarness struct {
+	agent.Harness
+	specs *[]agent.Spec
+}
+
+func (h specHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	*h.specs = append(*h.specs, spec)
+	return h.Harness.Prepare(spec)
+}
+
+func TestPrepareGivesTheAdapterTheHostFolderAndTheSandboxPath(t *testing.T) {
+	// Adapters write under LaunchDir, where the runner sees the folder, and
+	// name files by LaunchPath, where the sandbox mounts it.
+	var specs []agent.Spec
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", specHarness{buildHarness(t), &specs}))
+	if _, err := r.prepareLaunch(testLease("attempt", testRepo(t).main)); err != nil {
+		t.Fatal(err)
+	}
+	if len(specs) != 1 || specs[0].LaunchPath != "/launch" || specs[0].LaunchDir != r.layout.roleDir("test", "implementer") {
+		t.Fatalf("adapter specs = %+v, want the role folder and /launch", specs)
+	}
+}

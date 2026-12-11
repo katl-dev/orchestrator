@@ -64,14 +64,9 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if err := os.WriteFile(files.stdin, p.launch.Stdin, 0o600); err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
-	signIns, err := sandbox.CredentialBinds(p.launch.Needs, r.layout.signIns(p.harnessName))
+	signIns, err := r.signInBinds(p.harnessName, p.launch.Needs)
 	if err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
-	}
-	for _, bind := range signIns {
-		if err := os.MkdirAll(bind.Host, 0o700); err != nil {
-			return r.finishAttempt(a, measures.OutcomeFailed)
-		}
 	}
 	box := sandbox.Box{
 		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
@@ -105,6 +100,21 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	// request. The watcher resolves the outcome from the unit and its files.
 	r.watch(ctx, a, p.harness, p.model, false)
 	return nil
+}
+
+// signInBinds maps the sign-in paths an adapter declares to the harness's
+// directory under the runner's root, which it creates when missing.
+func (r *Runner) signInBinds(harness string, needs agent.SandboxNeeds) ([]sandbox.Bind, error) {
+	binds, err := sandbox.CredentialBinds(needs, r.layout.signIns(harness))
+	if err != nil {
+		return nil, err
+	}
+	for _, bind := range binds {
+		if err := os.MkdirAll(bind.Host, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return binds, nil
 }
 
 func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {

@@ -15,18 +15,46 @@ import (
 	"github.com/katl-dev/orchestrator/agent/claude"
 	"github.com/katl-dev/orchestrator/agent/codex"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
-var adapters = []struct {
+type adapter struct {
 	name, variable, fallback string
 	newHarness               func(string, string) agent.Harness
-}{
+}
+
+var adapters = []adapter{
 	{"claude", "CLAUDE_CONFIG_DIR", ".claude", func(bin, dir string) agent.Harness { return claude.New(bin, dir) }},
 	{"codex", "CODEX_HOME", ".codex", func(bin, dir string) agent.Harness { return codex.New(bin, dir) }},
 }
 
 // Harnesses discovers local executables and their configuration directories.
 func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
+	return discover(func(h adapter) (string, error) {
+		dir := getenv(h.variable)
+		if dir == "" {
+			var err error
+			if dir, err = homePath(getenv, h.fallback); err != nil {
+				return "", err
+			}
+		}
+		return filepath.Abs(dir)
+	}, false)
+}
+
+// SandboxHarnesses discovers local executables like Harnesses, but gives each
+// adapter the sign-in directory the sandbox shows it under its home. The
+// host's configuration variables do not apply there.
+func SandboxHarnesses(func(string) string) (map[string]agent.Harness, error) {
+	return discover(func(h adapter) (string, error) {
+		return filepath.Join(sandboxlayout.HomeDir, h.fallback), nil
+	}, true)
+}
+
+// discover builds each adapter found on PATH. A sandbox mounts a Nix store
+// object and not the profile symlink that names it, so resolveLinks makes the
+// executable the store path the sandbox can run.
+func discover(configDir func(adapter) (string, error), resolveLinks bool) (map[string]agent.Harness, error) {
 	harnesses := make(map[string]agent.Harness)
 	for _, h := range adapters {
 		bin, err := exec.LookPath(h.name)
@@ -34,17 +62,13 @@ func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 			continue
 		}
 		bin, err = filepath.Abs(bin)
+		if err == nil && resolveLinks {
+			bin, err = filepath.EvalSymlinks(bin)
+		}
 		if err != nil {
 			return nil, err
 		}
-		dir := getenv(h.variable)
-		if dir == "" {
-			dir, err = homePath(getenv, h.fallback)
-			if err != nil {
-				return nil, err
-			}
-		}
-		dir, err = filepath.Abs(dir)
+		dir, err := configDir(h)
 		if err != nil {
 			return nil, err
 		}

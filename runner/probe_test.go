@@ -2,8 +2,14 @@ package runner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/orchestrator/runner/sandbox"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -38,6 +44,7 @@ func TestRunnerProbeReadingSurvivesFailedSync(t *testing.T) {
 		"unsupported": {Harness: "unsupported"},
 	}
 	r := testRunner(t, cfg)
+	seedEnvironment(t, r, "tree")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	before := time.Now()
@@ -99,5 +106,156 @@ func TestRunnerProbeReadingSurvivesFailedSync(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("unit %s started %d times", name, count)
 		}
+	}
+}
+
+// seedEnvironment stores a realised shell the way a previous Prepare would.
+func seedEnvironment(t *testing.T, r *Runner, tree string) sandbox.Env {
+	t.Helper()
+	id, path, closure := shellFixture(t)
+	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(id, r.layout.envProfile(tree)); err != nil {
+		t.Fatal(err)
+	}
+	env := sandbox.Env{ID: id, Vars: map[string]string{"PATH": path, "SHELL_VAR": "from the shell", "TREE": tree}, Closure: closure}
+	if err := r.storeEnvironment(t.Context(), tree, "default", env); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func probeRunner(t *testing.T) (*Runner, *probeTestClient) {
+	t.Helper()
+	harness := buildHarness(t).WithPlanUsage(agent.PlanUsage{Limits: []agent.LimitRow{{Window: agent.WindowSession, Used: 7}}}).
+		WithProbeSandbox([]string{"PROBE_VAR=probe"}, agent.SandboxNeeds{CredentialPaths: []string{"/home/agent/.fake/auth.json"}})
+	client := &probeTestClient{}
+	cfg := runnerConfig(t, client, "token", harness)
+	cfg.Agent.Pools = map[string]agent.Pool{"pool": {Harness: "test"}}
+	return testRunner(t, cfg), client
+}
+
+func TestProbeRunsInTheSandboxWithOnlyItsDeclaredSignIn(t *testing.T) {
+	// The probe holds the adapter's sign-in and variables and nothing of the
+	// runner's: not its environment, and not other harnesses' sign-ins.
+	t.Setenv("HOST_CANARY", "from the runner")
+	r, client := probeRunner(t)
+	seedEnvironment(t, r, "tree")
+	var readings []*apiv1.PlanUsageReading
+	// Only the first sync asks for a probe, so none starts while the test reads the units.
+	asked := false
+	client.sync = func(req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
+		readings = append(readings, req.GetPlanUsage()...)
+		if asked {
+			return &apiv1.SyncResponse{}, nil
+		}
+		asked = true
+		return &apiv1.SyncResponse{ReadPlanUsage: []string{"pool"}}, nil
+	}
+	ctx := t.Context()
+	if err := r.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	if err := r.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(readings) == 0 || readings[0].GetPool() != "pool" || readings[0].GetLimits()[0].GetUsed() != 7 {
+		t.Fatalf("readings = %v, want the probe's reading through the sandbox", readings)
+	}
+
+	u := r.units.(*processUnits)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.specs) != 1 {
+		t.Fatalf("started units %v, want one", u.specs)
+	}
+	for _, spec := range u.specs {
+		argv := spec.Argv
+		if len(spec.Env) != 0 || !slices.Contains(argv, "--clearenv") {
+			t.Fatalf("unit passes environment %q or is not sandboxed: %q", spec.Env, argv)
+		}
+		vars := setenvPairs(t, argv)
+		if vars["PROBE_VAR"] != "probe" || vars["HOME"] != "/home/agent" || vars["SHELL_VAR"] != "from the shell" || vars["HOST_CANARY"] != "" {
+			t.Errorf("sandbox variables = %v", vars)
+		}
+		if slices.Contains(argv, "from the runner") {
+			t.Errorf("the runner's environment reached the sandbox: %q", argv)
+		}
+		var signIns [][2]string
+		for i, arg := range argv {
+			if arg == "--bind" && strings.HasPrefix(argv[i+1], filepath.Join(r.layout.root, "signin")) {
+				signIns = append(signIns, [2]string{argv[i+1], argv[i+2]})
+			}
+		}
+		if want := [][2]string{{filepath.Join(r.layout.signIns("test"), ".fake"), "/home/agent/.fake"}}; !slices.Equal(signIns, want) {
+			t.Errorf("sign-in binds = %v, want %v", signIns, want)
+		}
+		work := slices.Index(argv, "/work")
+		if work < 2 || argv[work-2] != "--ro-bind" || strings.HasPrefix(argv[work-1], r.layout.worktree("")) {
+			t.Errorf("/work is not an empty read-only folder in %q", argv)
+		}
+		if slices.Contains(argv, "/cache") || slices.Contains(argv, "/launch") || slices.Contains(argv, "/out") {
+			t.Errorf("the probe mounts a folder of an attempt: %q", argv)
+		}
+	}
+}
+
+func TestProbeWaitsForAnEnvironment(t *testing.T) {
+	// With no environment to run in, the runner reports no reading and starts nothing.
+	r, client := probeRunner(t)
+	asked := false
+	client.sync = func(req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
+		if len(req.GetPlanUsage()) != 0 {
+			t.Fatalf("unexpected reading %v", req.GetPlanUsage())
+		}
+		if asked {
+			return &apiv1.SyncResponse{}, nil
+		}
+		asked = true
+		return &apiv1.SyncResponse{ReadPlanUsage: []string{"pool"}}, nil
+	}
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if starts := r.units.(*processUnits).starts; len(starts) != 0 {
+		t.Fatalf("units started without an environment: %v", starts)
+	}
+}
+
+func TestNewestEnvironmentSkipsProfilesThatNoLongerResolve(t *testing.T) {
+	r, _ := probeRunner(t)
+	seedEnvironment(t, r, "old")
+	seedEnvironment(t, r, "new")
+	for _, want := range []string{"new", "old"} {
+		got, ok, err := r.newestEnvironment(t.Context())
+		if err != nil || !ok || got.Vars["TREE"] != want {
+			t.Fatalf("newest environment = %v, %v, %v; want tree %s", got, ok, err, want)
+		}
+		if err := os.Remove(r.layout.envProfile(want)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, err := r.newestEnvironment(t.Context()); ok || err != nil {
+		t.Fatalf("with no profile left, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestNewestEnvironmentIsTheOneStoredLast(t *testing.T) {
+	// Storing a tree again moves it ahead of trees stored since.
+	r, _ := probeRunner(t)
+	old := seedEnvironment(t, r, "old")
+	seedEnvironment(t, r, "new")
+	if err := r.storeEnvironment(t.Context(), "old", "default", old); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := r.newestEnvironment(t.Context())
+	if err != nil || !ok || got.Vars["TREE"] != "old" {
+		t.Fatalf("newest environment = %v, %v, %v; want the re-stored tree", got, ok, err)
 	}
 }

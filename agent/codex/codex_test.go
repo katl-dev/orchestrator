@@ -151,3 +151,48 @@ func TestPrepare(t *testing.T) {
 		t.Errorf("schema = %q, want %q", schema, spec.ResultSchema)
 	}
 }
+
+func TestPrepareNamesLaunchFilesWhereTheProcessSeesThem(t *testing.T) {
+	// The adapter writes through the host folder and names the files by the
+	// path the sandbox shows, so a sandboxed process can read what the runner wrote.
+	harness := codex.New("/tools/codex", "/home/agent/.codex")
+	spec := agent.Spec{
+		Profile: agent.Profile{Harness: "codex", Model: "alias", Effort: "high"}, ModelID: "resolved-model",
+		LaunchDir: t.TempDir(), LaunchPath: "/launch", Access: agent.ReadOnly,
+		ResultSchema: json.RawMessage(`{"type":"object"}`),
+	}
+	argValue := func(argv []string, name string) string {
+		i := slices.Index(argv, name)
+		if i < 0 || i+1 >= len(argv) {
+			t.Fatalf("argv = %q, missing %s", argv, name)
+		}
+		return argv[i+1]
+	}
+	launch, err := harness.Prepare(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue(launch.Argv, "--output-schema"); got != "/launch/result-schema.json" {
+		t.Errorf("--output-schema = %q", got)
+	}
+	if got := argValue(launch.Argv, "--cd"); got != "/launch" {
+		t.Errorf("--cd = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(spec.LaunchDir, "result-schema.json")); err != nil {
+		t.Errorf("schema is not under the host folder: %v", err)
+	}
+	if !slices.Equal(launch.Needs.CredentialPaths, []string{"/home/agent/.codex/auth.json"}) ||
+		!slices.Equal(launch.Env, []string{"CODEX_HOME=/home/agent/.codex"}) {
+		t.Errorf("sign-in = %q, env = %q", launch.Needs.CredentialPaths, launch.Env)
+	}
+
+	// Without a sandbox the process sees the folder itself.
+	spec.LaunchPath = ""
+	launch, err = harness.Prepare(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue(launch.Argv, "--cd"); got != spec.LaunchDir {
+		t.Errorf("--cd = %q, want %q", got, spec.LaunchDir)
+	}
+}

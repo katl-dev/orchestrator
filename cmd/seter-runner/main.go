@@ -39,7 +39,7 @@ func main() {
 		dial: func(address string) (grpc.ClientConnInterface, error) {
 			return apitransport.Dial(address)
 		},
-		harnesses: standalone.Harnesses,
+		harnesses: standalone.SandboxHarnesses,
 	}))
 }
 

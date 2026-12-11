@@ -13,12 +13,23 @@ type Spec struct {
 	ModelID      string // concrete model ID resolved from the profile by configuration
 	Instructions string // role instructions shared by all attempts for the role
 	Brief        string // per-job text, placed last
-	LaunchDir    string // fixed folder for the harness and role
+	LaunchDir    string // fixed folder for the harness and role, where Prepare writes
+	LaunchPath   string // where the process sees LaunchDir; empty when it sees LaunchDir itself
 	Dirs         []Dir  // worktree and report folders
 	Access       Access
 	ResultSchema json.RawMessage
 	Web          bool     // the harness's own web search and fetch are on; off unless the role template asks
 	Resume       *Session // reference from the previous End event, nil starts a fresh session
+}
+
+// LaunchSeen is the path at which the process sees the launch folder, and so
+// the one that adapters put in arguments. It is the only place that applies
+// the default for a process that runs without a sandbox.
+func (s Spec) LaunchSeen() string {
+	if s.LaunchPath != "" {
+		return s.LaunchPath
+	}
+	return s.LaunchDir
 }
 
 // Access is the mode requested for an attempt or a directory.
@@ -43,8 +54,8 @@ type Session string
 type Harness interface {
 	Capabilities() Capabilities
 
-	// Prepare writes the harness's files under spec.LaunchDir and returns the
-	// launch description. Repeating it for the same spec uses the same paths
+	// Prepare writes the harness's files under spec.LaunchDir, names them in
+	// the launch by spec.LaunchSeen, and returns the launch description. Repeating it for the same spec uses the same paths
 	// and contents. The runner starts the process.
 	Prepare(Spec) (Launch, error)
 
