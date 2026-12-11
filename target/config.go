@@ -4,8 +4,10 @@ package target
 import (
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,9 @@ type Config struct {
 	Intake      Intake              `toml:"intake"`
 	Scope       Scope               `toml:"scope"`
 	Queue       struct{}            `toml:"queue"`
+	// Release is nil when the file has no [release] table, which leaves the
+	// release cycle off.
+	Release *Release `toml:"release"`
 }
 
 type Environment struct {
@@ -124,17 +129,29 @@ type Scope struct {
 
 type duration struct{ time.Duration }
 
+// UnmarshalTOML reads a Go duration string, and also a whole number of days
+// written with a "d" suffix, such as "7d".
 func (d *duration) UnmarshalTOML(value any) error {
 	raw, ok := value.(string)
 	if !ok {
-		return fmt.Errorf("timeout must be a duration string")
+		return fmt.Errorf("duration must be a string")
 	}
-	parsed, err := time.ParseDuration(raw)
-	if err != nil {
+	var (
+		parsed time.Duration
+		err    error
+	)
+	if days, found := strings.CutSuffix(raw, "d"); found && days != "" && strings.Trim(days, "0123456789") == "" {
+		var n int64
+		n, err = strconv.ParseInt(days, 10, 64)
+		if err != nil || n > int64(math.MaxInt64/(24*time.Hour)) {
+			return fmt.Errorf("duration %q is out of range", raw)
+		}
+		parsed = time.Duration(n) * 24 * time.Hour
+	} else if parsed, err = time.ParseDuration(raw); err != nil {
 		return err
 	}
 	if parsed <= 0 {
-		return fmt.Errorf("timeout must be positive")
+		return fmt.Errorf("duration must be positive")
 	}
 	d.Duration = parsed
 	return nil
@@ -142,9 +159,16 @@ func (d *duration) UnmarshalTOML(value any) error {
 
 // Parse decodes and validates the entire target file.
 func Parse(data []byte) (Config, error) {
-	var cfg Config
+	// The decoder leaves a key the file omits as it finds it, so decoding into
+	// the starting limits gives an absent limit its starting value.
+	cfg := Config{Release: defaultRelease()}
 	metadata, err := toml.Decode(string(data), &cfg)
 	if err != nil {
+		return Config{}, err
+	}
+	if !releaseTablePresent(metadata) {
+		cfg.Release = nil
+	} else if err := checkReleaseKeyCases(string(data)); err != nil {
 		return Config{}, err
 	}
 	if keys := metadata.Undecoded(); len(keys) != 0 {
@@ -236,6 +260,9 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 		if err := validateGlobs("paths."+class, cfg.Paths[class]); err != nil {
 			return err
 		}
+	}
+	if cfg.Release != nil {
+		return cfg.Release.validate()
 	}
 	return nil
 }
@@ -389,5 +416,6 @@ func (cfg Config) Clone() Config {
 	}
 	cfg.Intake.Kinds = slices.Clone(cfg.Intake.Kinds)
 	cfg.Intake.BugKinds = slices.Clone(cfg.Intake.BugKinds)
+	cfg.Release = cfg.Release.clone()
 	return cfg
 }

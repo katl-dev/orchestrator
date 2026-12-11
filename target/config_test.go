@@ -271,3 +271,242 @@ func TestParseRejectsMixedGateKeysInAnySpelling(t *testing.T) {
 		})
 	}
 }
+
+func TestParseReleaseExample(t *testing.T) {
+	data, err := os.ReadFile("testdata/example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ReleaseCycle() {
+		t.Fatal("ReleaseCycle() = false, want true with a [release] table")
+	}
+	tpl := func(s string) *Template { v := Template(s); return &v }
+	want := Release{
+		Scheme: "calendar", Branch: "release/{version}", Environment: "release",
+		NotesAsset: "RELEASE_NOTES.md", ChecksumsAsset: "SHA256SUMS",
+		Cadence: duration{168 * time.Hour}, Size: 20, Soak: duration{24 * time.Hour},
+		ApprovalWindow: duration{24 * time.Hour},
+		// Absent: the starting values of releases.md.
+		Replans: 3, AdmitPriority: 2, FoundAdmitted: 10, FoundFiled: 30, PostCutAdmitted: 3,
+		Cut: ReleaseCut{
+			Workflow: ".github/workflows/cut-release.yml", Ref: "main",
+			Inputs: map[string]Template{"version": "{version}", "revision": "{revision}"},
+		},
+		Publish:    ReleasePublish{Workflow: ".github/workflows/release.yml", RetryInput: "retry", DecideJob: "Decide"},
+		Credential: []ReleaseWorkflow{{Workflow: ".github/workflows/release-credential.yml"}},
+		AfterFinal: []AfterFinal{
+			{Write: tpl("scripts/production-upgrade-baseline.txt"), Content: tpl("v{version}\n")},
+			{Move: tpl("docs/releases/next.md"), To: tpl("docs/releases/{version}.md")},
+		},
+		Admission: []Admission{{Name: "data-loss", Text: "Shipped code causes data loss."}},
+	}
+	if !reflect.DeepEqual(*cfg.Release, want) {
+		t.Errorf("release = %+v, want %+v", *cfg.Release, want)
+	}
+	clone := cfg.Clone()
+	*clone.Release.AfterFinal[0].Content = "changed"
+	clone.Release.Cut.Inputs["version"] = "changed"
+	clone.Release.Credential[0].Workflow = "changed"
+	if !reflect.DeepEqual(*cfg.Release, want) {
+		t.Errorf("changing a clone changed the original: %+v", *cfg.Release)
+	}
+}
+
+const validReleaseTable = `
+[release]
+scheme = "calendar"
+branch = "release/{version}"
+environment = "release"
+[release.cut]
+workflow = ".github/workflows/cut.yml"
+ref = "main"
+inputs = { version = "{version}" }
+[release.publish]
+workflow = ".github/workflows/release.yml"
+retry_input = "retry"
+decide_job = "Decide"
+`
+
+func TestParseReleaseDefaultsAndOff(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReleaseCycle() || cfg.Release != nil {
+		t.Errorf("release = %+v, want the cycle off without a [release] table", cfg.Release)
+	}
+	cfg, err = Parse([]byte(base + validReleaseTable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Release
+	if !cfg.ReleaseCycle() || r.Cadence.Duration != 7*24*time.Hour || r.Size != 20 || r.Soak.Duration != 24*time.Hour ||
+		r.ApprovalWindow.Duration != 24*time.Hour || r.Replans != 3 || r.AdmitPriority != 2 ||
+		r.FoundAdmitted != 10 || r.FoundFiled != 30 || r.PostCutAdmitted != 3 {
+		t.Errorf("release = %+v, want the starting limits", r)
+	}
+	cfg, err = Parse([]byte(base + validReleaseTable + "[release.limits]\n"))
+	if err == nil {
+		t.Errorf("unknown release table accepted: %+v", cfg.Release)
+	}
+}
+
+func TestParseRejectsInvalidRelease(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	replace := func(old, new string) string {
+		if !strings.Contains(validReleaseTable, old) {
+			t.Fatalf("fixture lacks %q", old)
+		}
+		return base + strings.Replace(validReleaseTable, old, new, 1)
+	}
+	for _, tt := range []struct{ name, input, key string }{
+		{"empty release table", base + "[release]\n", "release.scheme"},
+		{"semver scheme", replace(`"calendar"`, `"semver"`), "release.scheme"},
+		{"branch without version", replace(`release/{version}`, `release/{revision}`), "release.branch"},
+		{"branch without placeholder", replace(`release/{version}`, `release/next`), "release.branch"},
+		{"workflow outside directory", replace(`.github/workflows/cut.yml`, `scripts/cut.yml`), "release.cut.workflow"},
+		{"workflow escaping directory", replace(`.github/workflows/cut.yml`, `.github/workflows/../../evil.yml`), "release.cut.workflow"},
+		{"workflow in subdirectory", replace(`.github/workflows/release.yml`, `.github/workflows/sub/x.yml`), "release.publish.workflow"},
+		{"credential workflow outside directory", replace(`decide_job = "Decide"`, "decide_job = \"Decide\"\n[[release.credential]]\nworkflow = \"cred.yml\""), "release.credential[0].workflow"},
+		{"unknown release key", replace(`environment = "release"`, "environment = \"release\"\nfoo = 1"), "release.foo"},
+		{"unknown cut key", replace(`ref = "main"`, "ref = \"main\"\nbar = 1"), "release.cut.bar"},
+		{"unknown placeholder in input", replace(`{ version = "{version}" }`, `{ version = "{Version}" }`), "release.cut.inputs"},
+		{"unknown placeholder in branch", replace(`release/{version}`, `release/{version}/{branch}`), "release.branch"},
+		{"unclosed placeholder", replace(`{ version = "{version}" }`, `{ version = "{version" }`), "release.cut.inputs"},
+		{"unmatched closing brace", replace(`{ version = "{version}" }`, `{ version = "version}" }`), "release.cut.inputs"},
+		{"zero size", replace(`environment = "release"`, "environment = \"release\"\nsize = 0"), "release.size"},
+		{"bad cadence", replace(`environment = "release"`, "environment = \"release\"\ncadence = \"1.5d\""), "release.cadence"},
+		{"duplicate admission", replace(`decide_job = "Decide"`, "decide_job = \"Decide\"\n[[release.admission]]\nname = \"a\"\ntext = \"t\"\n[[release.admission]]\nname = \"a\"\ntext = \"u\""), "release.admission[1]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tt.input)); err == nil || !strings.Contains(err.Error(), tt.key) {
+				t.Fatalf("Parse error = %v, want an error for %s", err, tt.key)
+			}
+		})
+	}
+}
+
+func TestParseRejectsInvalidAfterFinal(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	for _, tt := range []struct{ name, entry string }{
+		{"neither form", ""},
+		{"write without content", `write = "a.txt"`},
+		{"content without write", `content = "x"`},
+		{"move without to", `move = "a.md"`},
+		{"write with to", "write = \"a.txt\"\nto = \"b.txt\""},
+		{"move with content", "move = \"a.md\"\ncontent = \"x\""},
+		{"both forms", "write = \"a.txt\"\ncontent = \"x\"\nmove = \"a.md\"\nto = \"b.md\""},
+		{"absolute write", "write = \"/etc/passwd\"\ncontent = \"x\""},
+		{"write leaving the repository", "write = \"../x\"\ncontent = \"x\""},
+		{"write leaving through a subdirectory", "write = \"a/../../x\"\ncontent = \"x\""},
+		{"move leaving the repository", "move = \"a.md\"\nto = \"../{version}.md\""},
+		{"move from outside", "move = \"..\"\nto = \"a.md\""},
+		{"empty path", "write = \"\"\ncontent = \"x\""},
+		{"unknown placeholder in content", "write = \"a.txt\"\ncontent = \"{tag}\""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := base + validReleaseTable + "[[release.after_final]]\n" + tt.entry + "\n"
+			if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "release.after_final") && !strings.Contains(err.Error(), "placeholder") {
+				t.Fatalf("Parse error = %v, want an after_final error", err)
+			}
+		})
+	}
+	input := base + validReleaseTable + "[[release.after_final]]\nwrite = \"a/b.txt\"\ncontent = \"\"\n"
+	if _, err := Parse([]byte(input)); err != nil {
+		t.Errorf("a write of empty content: %v", err)
+	}
+}
+
+func TestTemplateFill(t *testing.T) {
+	got := Template("v{version}/{revision}/{version}-{revision}\n").Fill("2026.12.1", "abc")
+	if want := "v2026.12.1/abc/2026.12.1-abc\n"; got != want {
+		t.Errorf("Fill = %q, want %q", got, want)
+	}
+	// A filled value that looks like a placeholder is not filled again.
+	if got, want := Template("{version}").Fill("{revision}", "x"), "{revision}"; got != want {
+		t.Errorf("Fill = %q, want %q", got, want)
+	}
+}
+
+func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	for _, tt := range []struct{ name, old, new string }{
+		{"scheme", `scheme = "calendar"`, "scheme = \"semver\"\nScheme = \"calendar\""},
+		{"cut workflow", `workflow = ".github/workflows/cut.yml"`, "workflow = \"scripts/cut.yml\"\nWorkflow = \".github/workflows/cut.yml\""},
+		{"table", `[release.cut]`, "[release.Cut]\nworkflow = \"x\"\n[release.cut]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(validReleaseTable, tt.old) {
+				t.Fatalf("fixture lacks %q", tt.old)
+			}
+			input := base + strings.Replace(validReleaseTable, tt.old, tt.new, 1)
+			// The decoder's choice between the spellings varies from read to read.
+			for range 50 {
+				if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "more than once") {
+					t.Fatalf("Parse error = %v, want a key set more than once", err)
+				}
+			}
+		})
+	}
+	// Cut inputs are map keys, so names that differ in case are distinct inputs.
+	input := base + strings.Replace(validReleaseTable, `{ version = "{version}" }`, `{ version = "{version}", Version = "{revision}" }`, 1)
+	if _, err := Parse([]byte(input)); err != nil {
+		t.Errorf("inputs differing in case: %v", err)
+	}
+}
+
+func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	limits := "cadence = \"3d\"\nsize = 11\nsoak = \"5h\"\napproval_window = \"7h\"\nreplans = 12\n" +
+		"admit_priority = 13\nfound_admitted = 14\nfound_filed = 15\npost_cut_admitted = 16\n"
+	cfg, err := Parse([]byte(base + strings.Replace(validReleaseTable, "[release.cut]", limits+"[release.cut]", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Release
+	if r.Cadence.Duration != 72*time.Hour || r.Size != 11 || r.Soak.Duration != 5*time.Hour ||
+		r.ApprovalWindow.Duration != 7*time.Hour || r.Replans != 12 || r.AdmitPriority != 13 ||
+		r.FoundAdmitted != 14 || r.FoundFiled != 15 || r.PostCutAdmitted != 16 {
+		t.Errorf("release limits = %+v, want each key in its own field", r)
+	}
+}
+
+func TestParseReleaseKeyCollisionsFollowTheDecoder(t *testing.T) {
+	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	const credential = "\n[[release.credential]]\nworkflow = \".github/workflows/a.yml\"\n"
+	reject := []struct{ name, old, new string }{
+		// U+017F folds to s under strings.EqualFold, which the decoder uses.
+		{"long s spelling", `scheme = "calendar"`, "scheme = \"semver\"\n\"ſcheme\" = \"calendar\""},
+		{"dotted inputs in two cases", `inputs = { version = "{version}" }`, "inputs.version = \"{version}\"\nInputs.version = \"{revision}\""},
+		{"inputs inline and dotted", `inputs = { version = "{version}" }`, "inputs = { version = \"{version}\" }\nInputs.other = \"{revision}\""},
+		{"two keys in one credential", `decide_job = "Decide"`, "decide_job = \"Decide\"" + credential + "Workflow = \"cred.yml\""},
+		{"two release tables", `[release.cut]`, "[Release]\n[release.cut]"},
+	}
+	for _, tt := range reject {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(validReleaseTable, tt.old) {
+				t.Fatalf("fixture lacks %q", tt.old)
+			}
+			input := base + strings.Replace(validReleaseTable, tt.old, tt.new, 1)
+			for range 50 {
+				if _, err := Parse([]byte(input)); err == nil {
+					t.Fatal("Parse accepted keys the decoder resolves to one field")
+				}
+			}
+		})
+	}
+	// Successive entries are separate tables, so each may spell its key differently.
+	input := base + validReleaseTable + credential + "\n[[release.credential]]\nWorkflow = \".github/workflows/b.yml\"\n"
+	cfg, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatalf("credentials spelled differently in successive entries: %v", err)
+	}
+	if got := cfg.Release.Credential; len(got) != 2 || got[0].Workflow != ".github/workflows/a.yml" || got[1].Workflow != ".github/workflows/b.yml" {
+		t.Errorf("credential = %+v, want both workflows", got)
+	}
+}
