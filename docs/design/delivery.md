@@ -88,7 +88,7 @@ The Groomer does not set it. It updates issues one at a time, on a cheap profile
 | Plan every issue the Designer did not draft | Replaced by the maintainer's decision on #148. It spends a strong-profile run on follow-ups and prerequisites that their drafter already scoped. |
 | Plan only issues marked as needing one, and send the rest direct | Rejected. Hand-written issues, which most need a plan, would go direct unless someone remembered to mark them. Each miss costs a failed attempt and the plan's risk mark. |
 | A cheap model call per issue to classify it | Rejected. Criteria 2 to 4 need the code read. A call that reads it costs most of a plan, and a call that reads only the issue guesses. |
-| Rules in the target configuration that classify issues by `area/*` or other labels | Rejected. A label says where a change is, not whether its approach is decided or whether it changes an owner, and the maintainer can apply the one label wherever a rule would. |
+| Rules in the target configuration that classify issues by area or other labels | Rejected. A label says where a change is, not whether its approach is decided or whether it changes an owner, and the maintainer can apply the one label wherever a rule would. |
 | The Groomer classifies | Rejected, as above. |
 | A `no-plan` label set by the role that drafts the issue or by the maintainer, a plan by default, and one plan before triage for an issue that had none | Chosen. |
 

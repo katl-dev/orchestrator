@@ -202,7 +202,9 @@ The Scope controller admits the release's issues as WorkItems in the work order,
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
 - **a priority**, from a Choice in the result of the role that drafted it, over the configured priorities without the top one, or the configured default for found work where the result has none. An architecture review's `issue` takes its priority from its Risk ([delivery.md](delivery.md#what-code-does-with-it)). Only the maintainer gives the top priority, apart from what admission after a cut makes a release blocker.
-The scheduled Groomer may later change the priority of an issue the App filed, never to the top priority and never a label the maintainer set.
+- **a lane**, copied from the issue or pull request it came from, as its area labels are ([issues.md](issues.md#labels)).
+
+The scheduled Groomer may later change the priority or lane of an issue the App filed, never to the top priority and never a label the maintainer set.
 
 **Before the cut**, found work at or above `release.admit_priority` (the second priority to start) joins the release in work, after its planned issues, while fewer than `release.found_admitted` found issues (ten to start) have joined it. Otherwise it gets no milestone, and the next Release planner sees it among the candidates.
 
@@ -488,7 +490,7 @@ The maintainer steers through GitHub, and each input is something a controller r
 | A milestone's due date | Moves its release's cut |
 | A comment on an issue | Goes into the next brief of every attempt on that issue |
 | A comment on a release issue | Re-plans the release before its cut, and is read by the next release's planner |
-| Configuration: the milestone seter works, work in flight, caps, cadence, soak, admission categories, priorities | Read when it changes. The milestone names what is worked ([Working a named milestone](#working-a-named-milestone)) |
+| Configuration: the milestone seter works, work in flight, lanes, caps, cadence, soak, admission categories, the priority labels in order ([issues.md](issues.md#labels)) | Read when it changes. The milestone names what is worked ([Working a named milestone](#working-a-named-milestone)) |
 
 **The control issue** is one issue that the App opens and keeps open, so that pausing new work has a GitHub form; the one-word hold is the same label and the same rule as everywhere else. It is the GitHub form of `seter pause` ([control-plane.md](control-plane.md#fields-and-where-they-live), the maintainer's writes).
 
@@ -611,7 +613,7 @@ The requirement differs from the release issue's in the way that decides the mec
 
 ## The target repository's contract
 
-The contract of [target-repository.md](target-repository.md#the-file) gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the priorities in order, the `release.*` limits, the `washup.*` limits, which also apply to a target without release operations, and the release environment the App answers: its name, the workflow whose run publishes the final and the workflows that only check the publishing credential ([Answering the release environment](#answering-the-release-environment)).
+The contract of [target-repository.md](target-repository.md#the-file) gains release operations, each a configured command with JSON out against a schema this repository owns: the next version; cut, given a version and a revision; the status of a version, with its candidates, their qualification and publication, the next step, and any refusal marked terminal or not; advance a version by one step, given an optional retry reason; the journeys gate; the generated notes of a version; the confirmation of a final; and the draft advisories a published version resolves, with the update each needs. Each operation must succeed without acting when its step is already done. katl fulfils them with `scripts/katl-release` and its subcommands. The configuration beside them holds the admission categories, each a Choice value with the text the admission Decision is given, the `release.*` limits, the `washup.*` limits, which also apply to a target without release operations, and the release environment the App answers: its name, the workflow whose run publishes the final and the workflows that only check the publishing credential ([Answering the release environment](#answering-the-release-environment)). The priorities a draft may take are the target's `[labels]` priorities ([issues.md](issues.md#labels)), not part of this configuration.
 
 ## Measures
 
