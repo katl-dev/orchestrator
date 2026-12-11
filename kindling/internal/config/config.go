@@ -87,8 +87,8 @@ type Issues struct {
 // Self describes kindling's own code in the target repository.
 type Self struct {
 	// MaintainerMerges keeps kindling from merging a pull request that changes
-	// one of Paths, because kindling runs outside the sandbox with the
-	// maintainer's sign-in. When false, Paths is empty and kindling merges such
+	// one of Paths until a trusted login approves it, because kindling runs
+	// outside the sandbox. When false, Paths is empty and kindling merges such
 	// a pull request like any other.
 	MaintainerMerges bool `toml:"maintainer_merges"`
 	// Paths hold kindling. While MaintainerMerges is set, Load always includes

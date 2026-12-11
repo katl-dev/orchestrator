@@ -16,11 +16,13 @@ type laneEntry struct {
 }
 
 // owned reports whether kindling would merge the open pull request itself:
-// not one left to the maintainer for changing kindling, and not one held by
-// the action-needed label.
+// not one that changes kindling and has no trusted login's approval, which
+// waits for it, and not one held by the action-needed label. A change to
+// kindling that holds such an approval takes its place in the merge lane and
+// counts against the cap like any other.
 func (o observed) owned() bool {
 	return o.issue.State == "open" && !o.held() &&
-		o.pr != nil && o.pr.State == "open" && !o.pr.Merged && len(o.own) == 0
+		o.pr != nil && o.pr.State == "open" && !o.pr.Merged && (len(o.own) == 0 || o.maintainerApproved)
 }
 
 // approved reports whether the head holds an approving review. A head that

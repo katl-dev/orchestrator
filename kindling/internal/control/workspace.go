@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -232,6 +234,22 @@ func (w *workspace) changes(ctx context.Context, base, head string, paths []stri
 	args := append([]string{"diff", "--name-only", "-z", "--no-renames", base + "..." + head, "--"}, paths...)
 	out, err := w.git(ctx, w.mirror(), nil, args...)
 	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
+}
+
+// changeID names the change rev makes against its merge base with base: the
+// hash of that diff, byte for byte. Two revs with the same ID make the same
+// change whatever they are based on, so it is the one definition of "the same
+// change" for a rebase that kept the diff. A rev the mirror lacks has none.
+func (w *workspace) changeID(ctx context.Context, base, rev string) (string, error) {
+	if !w.hasCommit(ctx, rev) {
+		return "", fmt.Errorf("change of %s: not in the mirror", rev)
+	}
+	out, err := w.gitRaw(ctx, w.mirror(), nil, "diff", "--no-color", "--no-ext-diff", "--binary", "--full-index", base+"..."+rev)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(out))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // changedFrom lists added and modified paths in the worktree since its merge base.

@@ -732,9 +732,11 @@ func (c *Client) Comments(ctx context.Context, n int) ([]Comment, error) {
 }
 
 type Review struct {
+	ID          int64     `json:"id"`
 	User        User      `json:"user"`
 	State       string    `json:"state"`
 	Body        string    `json:"body"`
+	CommitID    string    `json:"commit_id"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
 

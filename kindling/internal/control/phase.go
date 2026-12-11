@@ -80,11 +80,19 @@ type observed struct {
 	unmarked           []string
 	architectureMarker string
 	// own lists the paths of kindling's own that the open PR changes. Any
-	// makes the PR the maintainer's to merge.
+	// makes the PR need the maintainer's approval before it merges.
 	own  []string
 	risk riskMarks
-	// ready is set when the maintainer has been asked to merge the head's
-	// change, and asked when they have since commented on the PR.
+	// change identifies the head's change when own is not empty, and
+	// maintainerApproved says that a trusted login's approving review holds for it.
+	// requested holds the trusted logins' standing requests for changes. The
+	// verdicts are read from GitHub on every pass.
+	change             string
+	maintainerApproved bool
+	requested          []github.Review
+	// ready is set when the maintainer has been asked to approve the head's
+	// change. asked is set for a review submitted after the author started or
+	// a comment replying to an approval request for that author attempt.
 	ready bool
 	asked bool
 	// subIssues are the sub-issues of a parent, open and closed.
@@ -115,7 +123,7 @@ type actionKind int
 const (
 	actNone        actionKind = iota // finished: nothing more to do
 	actWait                          // waiting on CI or the maintainer; resync looks again
-	actAskMerge                      // tell the maintainer a PR is theirs to merge
+	actAskMerge                      // ask the maintainer for an approving review
 	actRecordHold                    // the issue is labelled kindling/action-needed: record the hold
 	actEscalate                      // make the issue action needed
 	actRelease                       // the maintainer removed kindling/action-needed: record the release
@@ -212,13 +220,14 @@ func escalation(cause, reason string, facts ...string) action {
 // fixInput is what a fix attempt must address on the PR head.
 type fixInput struct {
 	head       string
-	ci         []github.Job // failing CI jobs
-	group      bool         // the jobs ran in the merge queue
-	review     *Review      // blocking review of the head, or nil
-	asked      bool         // the maintainer asked for changes in a comment
-	conflict   bool         // the worktree holds a replay of the PR onto the default branch
-	conflicted []string     // paths left after replaying a conflicting PR for its author
-	arch       *Review      // blocking architectural review of the head, or nil
+	ci         []github.Job    // failing CI jobs
+	group      bool            // the jobs ran in the merge queue
+	review     *Review         // blocking review of the head, or nil
+	asked      bool            // the maintainer asked for changes in a review or a comment
+	requested  []github.Review // the reviews that asked, whose text the author reads
+	conflict   bool            // the worktree holds a replay of the PR onto the default branch
+	conflicted []string        // paths left after replaying a conflicting PR for its author
+	arch       *Review         // blocking architectural review of the head, or nil
 }
 
 // derive decides the next step for an issue from the observation. It is the
@@ -286,8 +295,11 @@ func derive(o observed, limits config.Limits) action {
 	case act.kind == actEscalate && act.statement.Cause != causeHarness &&
 		act.statement.Cause != causeDelivery && act.statement.Cause != causeNeed:
 		return action{kind: actTriage, reason: act.reason, final: !triageable(o, limits)}
+	case merging && len(o.own) > 0 && o.maintainerApproved:
+		// A trusted login approved this change: merge it as any other.
+		return act
 	case merging && len(o.own) > 0 && o.ready:
-		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer to merge", o.pr.Number)}
+		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.pr.Number)}
 	case merging && len(o.own) > 0:
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
@@ -535,7 +547,7 @@ func step(o observed, limits config.Limits) action {
 	case o.mergeQueue.Queued:
 		return action{kind: actWait, reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	case o.asked:
-		return implement(o, limits, &fixInput{head: head, asked: true}, "the maintainer asked for changes")
+		return implement(o, limits, &fixInput{head: head, asked: true, requested: o.requested}, "the maintainer asked for changes")
 	// A design change is not reviewed, whatever review the PR holds.
 	case !o.design() && !reviewed && o.review != nil && o.ledger.rewriteOf(head, o.review.Head) && !o.ledger.recheckRefused(head, o.planScope()):
 		// A cheap check that the rebase kept the change replaces a full review.
@@ -765,7 +777,7 @@ func ciFix(o observed, limits config.Limits, head string, jobs []github.Job, gro
 		}
 		return fixChecks(o, limits, head, jobs, group, reason)
 	}
-	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked}
+	fix := &fixInput{head: head, ci: jobs, group: group, asked: o.asked, requested: o.requested}
 	if o.review != nil && o.review.Head == head && o.review.Verdict != outcomeApprove {
 		fix.review = o.review
 	}

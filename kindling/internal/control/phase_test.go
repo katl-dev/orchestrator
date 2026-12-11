@@ -70,7 +70,7 @@ func rejected(plan *Plan, ledger ...Attempt) observed {
 }
 
 // The queue takes a green head even when it is behind, but a conflict still
-// needs a rebase and only the maintainer can queue a change to kindling.
+// needs a rebase and a change to kindling queues only once the maintainer approves it.
 func TestMergeQueueDecision(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -82,6 +82,16 @@ func TestMergeQueueDecision(t *testing.T) {
 		{"own paths", func(o *observed) { o.own = []string{"kindling/README.md"} }, actAskMerge},
 		{"maintainer already asked", func(o *observed) { o.own, o.ready = []string{"kindling/README.md"}, true }, actWait},
 		{"queued with a change request", func(o *observed) { o.mergeQueue.Queued, o.asked = true, true }, actWait},
+		{"maintainer approved", func(o *observed) { o.own, o.ready, o.maintainerApproved = []string{"kindling/README.md"}, true, true }, actQueue},
+		{"maintainer approved, queue off", func(o *observed) {
+			o.own, o.ready, o.maintainerApproved = []string{"kindling/README.md"}, true, true
+			o.queueConfigured, o.mergeQueue = false, github.MergeQueueState{}
+		}, actMerge},
+		// The maintainer's approval does not stand in for the reviewer's.
+		{"maintainer approved, not reviewed", func(o *observed) {
+			o.own, o.ready, o.maintainerApproved, o.review = []string{"kindling/README.md"}, true, true, nil
+		}, actReview},
+		{"maintainer asked for changes", func(o *observed) { o.own, o.ready, o.asked = []string{"kindling/README.md"}, true, true }, actImplement},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{
