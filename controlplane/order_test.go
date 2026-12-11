@@ -34,15 +34,24 @@ func TestWorkOrder(t *testing.T) {
 		topSet  []int
 	}{
 		{
-			name:    "admitted finding and its blocker before a top-priority issue",
-			rejects: "no release-path key, or a path that leaves out the finding's blockers",
+			name:    "a ready finding before a top-priority issue",
+			rejects: "no release-path key",
 			in: OrderInput{
-				Open:      []OrderIssue{oi(1, p0), oi(2, p2, onPath), oi(3, none)},
+				Open: []OrderIssue{oi(1, p0), oi(2, p2, onPath)},
+			},
+			want:   []int{2, 1},
+			topSet: []int{1, 2},
+		},
+		{
+			name:    "a finding waiting on a blocker puts the blocker on the release path",
+			rejects: "propagating release-path status only from ready findings, which leaves the blocker behind top-priority work",
+			in: OrderInput{
+				// The finding waits, so only its blocker and the competitor are ready.
+				Open:      []OrderIssue{oi(1, p0, started), oi(2, p2, onPath, notReady), oi(3, none)},
 				BlockedBy: map[int][]int{2: {3}},
 			},
-			// 3 blocks 2, so it ranks with it; the top-priority 1 is last.
-			want:   []int{3, 2, 1},
-			topSet: []int{1, 2, 3},
+			want:   []int{3, 1},
+			topSet: []int{1, 3},
 		},
 		{
 			name:    "blockers of a top-priority issue, through another, before started work",
@@ -70,10 +79,17 @@ func TestWorkOrder(t *testing.T) {
 			want:    []int{2, 1},
 		},
 		{
-			name:    "p1 before a milestone p2, and the plan before issue number",
-			rejects: "milestone ahead of priority, or the issue number ahead of the milestone and plan",
+			name:    "p1 before a milestone p2, and milestone and plan before waiting work",
+			rejects: "milestone ahead of priority, or the issue number or waiting work ahead of the milestone and plan",
 			in: OrderInput{
-				Open:      []OrderIssue{oi(4, p2), oi(12, p2), oi(9, p2), oi(3, p2), oi(20, p1)},
+				// Each later issue has more selected waiters, which are not ready
+				// and so are not listed in the result.
+				Open: []OrderIssue{
+					oi(4, p2), oi(12, p2), oi(9, p2), oi(3, p2), oi(20, p1),
+					oi(30, none, notReady), oi(31, none, notReady), oi(32, none, notReady),
+					oi(33, none, notReady), oi(34, none, notReady), oi(35, none, notReady),
+				},
+				BlockedBy: map[int][]int{30: {3}, 31: {12}, 32: {12}, 33: {4}, 34: {4}, 35: {4}},
 				Milestone: map[int]bool{12: true, 9: true, 3: true},
 				Plan:      []int{9, 3},
 			},

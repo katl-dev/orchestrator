@@ -17,8 +17,12 @@ type OrderIssue struct {
 	// Started marks work with a pull request or an attempt in its history.
 	Started bool
 	// ReleasePath marks an admitted finding or backport of a cut release, and
-	// the Release controller's attempts, which are keyed by their release
-	// issue's number.
+	// the Release controller's attempts for a release from its cut until its
+	// final publishes or it is abandoned, and for the release its cut opened.
+	// Such attempts are keyed by their release issue's number. The release
+	// planner's attempt before a cut is not on the path. A finding that still
+	// waits on open blockers is not Ready but keeps this mark, which puts its
+	// blockers on the path.
 	ReleasePath bool
 	// Ready marks work that may be ranked: an admitted WorkItem whose
 	// blockers have merged and that is neither held nor skipped, an issue
