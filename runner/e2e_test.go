@@ -803,6 +803,12 @@ func TestRecordRoundFilesRefusesNamesTheControlPlaneRefuses(t *testing.T) {
 	if n := roundFileCount(t, r); n != 0 {
 		t.Fatalf("refused round left %d outbox rows", n)
 	}
+	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure\xff.md": []byte("red")}); err == nil {
+		t.Fatal("a name that is not valid UTF-8 was recorded")
+	}
+	if n := roundFileCount(t, r); n != 0 {
+		t.Fatalf("refused round left %d outbox rows", n)
+	}
 	// The producer can correct the round it got wrong, with an empty file beside a nonempty one.
 	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("red"), "empty": nil}); err != nil {
 		t.Fatal(err)
@@ -831,8 +837,23 @@ func TestAcknowledgementDeletesTheAttemptsRoundFiles(t *testing.T) {
 	if err := r.recordRoundFiles(id, 1, map[string][]byte{"failure.md": []byte("red")}); err != nil {
 		t.Fatal(err)
 	}
-	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{id}})
+	// A failure while deleting the outbox must leave the attempt loadable, so a
+	// restart cannot strand rows that no attempt owns.
+	if _, err := r.db.Exec(`CREATE TRIGGER refuse_outbox_delete BEFORE DELETE ON round_files
+		BEGIN SELECT RAISE(ABORT, 'outbox delete refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.receive(t.Context(), &apiv1.SyncResponse{Acknowledged: []string{id}}); err == nil {
+		t.Fatal("acknowledgement succeeded while the outbox delete failed")
+	}
 	var attempts int
+	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&attempts); err != nil || attempts != 1 || roundFileCount(t, r) != 1 {
+		t.Fatalf("failed acknowledgement left %d attempts and %d round file rows, want 1 and 1 (error %v)", attempts, roundFileCount(t, r), err)
+	}
+	if _, err := r.db.Exec("DROP TRIGGER refuse_outbox_delete"); err != nil {
+		t.Fatal(err)
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{id}})
 	if err := r.db.QueryRow("SELECT count(*) FROM attempts").Scan(&attempts); err != nil || attempts != 0 || roundFileCount(t, r) != 0 {
 		t.Fatalf("acknowledgement left %d attempts and %d round file rows (error %v)", attempts, roundFileCount(t, r), err)
 	}
