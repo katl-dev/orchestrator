@@ -20,7 +20,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 		name, action, category, cause, script string
 		spawned                               bool
 	}{
-		{name: "spawned issue returning retry", action: triageRetry, cause: causeBudget, spawned: true},
+		{name: "issue at the generation bound returning retry", action: triageRetry, cause: causeBudget, spawned: true},
 		{name: "spent triage requesting closure", action: triageClose, cause: causeBudget},
 		{name: "failed final triage", script: "exit 1", cause: causeBudget, spawned: true},
 		{name: "maintainer statement", action: triageMaintainer, category: categoryInstallation, cause: causeTriage},
@@ -36,7 +36,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			f.s.config().Limits.Attempts, f.s.config().Limits.Triages = 1, 1
 			f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeNoProgress})
 			if tc.spawned {
-				marker, err := encodeMarker(kindOrigin, origin{For: 9, Key: "lease-format"})
+				marker, err := encodeMarker(kindOrigin, origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -56,7 +56,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				len(f.statements()) != 1 || !f.state().Issue.HasLabel(labelActionNeeded) {
 				t.Fatalf("calls %d, ledger %q, statements %q, labels %q", len(h.specs), f.outcomes(), f.statements(), f.labels())
 			}
-			reason, other := "spent its ordinary triage allowance", "Kindling filed this issue"
+			reason, other := "spent its ordinary triage allowance", "ends a chain of issues that triage filed"
 			if tc.spawned {
 				reason, other = other, reason
 			}

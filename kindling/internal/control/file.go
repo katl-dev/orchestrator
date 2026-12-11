@@ -21,6 +21,19 @@ type origin struct {
 	For     int       `json:"for"`
 	Key     string    `json:"key,omitempty"`
 	Started time.Time `json:"started,omitzero"`
+	// Generation counts the triage filings in the chain that produced the
+	// issue. Markers written before it existed lack it; see generation.
+	Generation int `json:"generation,omitempty"`
+}
+
+// generation returns the number of triage filings in the chain that produced
+// the issue. A marker without one whose key triage derived from Started was
+// filed by triage, so it counts as the first.
+func (o origin) generation() int {
+	if o.Generation == 0 && strings.HasPrefix(o.key(), "triage-") {
+		return 1
+	}
+	return o.Generation
 }
 
 func (o origin) key() string {
@@ -77,7 +90,10 @@ type draft struct {
 	// draft, so a designer's draft can never carry it.
 	Defect    string `json:"-"`
 	OriginKey string `json:"-"`
-	Distinct  bool   `json:"-"` // a split or closure draft requires its own issue
+	// Generation is the origin generation of the issue filed for the draft; only
+	// triage and closure set it, to the source's plus one.
+	Generation int  `json:"-"`
+	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
 }
 
 func (d draft) originKey() string {
@@ -481,7 +497,7 @@ func hasDoneWhen(body string) bool {
 // parent. A repeat is detected by the next pass, which finds the origin marker
 // in the issue kindling authored.
 func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft, parent int) (github.Issue, error) {
-	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey()})
+	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
 	if err != nil {
 		return github.Issue{}, err
 	}

@@ -652,8 +652,15 @@ author attempt and a split adds two after the blocker closes. Spent attempts
 still count and the replacement plan begins with zero rejecting reviews.
 A maintainer release renews the budgets and preserves the accepted scope and
 disposition. Failed runs count toward the `limits.triages` allowance for
-ordinary decisions. When that allowance is spent, or when kindling filed
-the stopped issue, one final triage can write the maintainer's statement.
+ordinary decisions. Issues kindling filed are triaged like any other, but
+each issue carries a generation in its origin marker: the number of triage
+filings in the chain that produced it. Triage and closure filings get the
+source's generation plus one, and other roles' drafts get zero. Markers
+written before the field existed count as generation 1 when triage filed
+them. An issue of generation 2 or more, such as the prerequisite of a
+triage-filed prerequisite, gets no ordinary triage. When that allowance is
+spent, or the generation bound is reached, one final triage can write the
+maintainer's statement.
 If final triage fails or returns another action, kindling raises Action
 needed with the stop reason and evidence.
 

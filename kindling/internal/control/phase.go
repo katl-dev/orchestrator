@@ -64,7 +64,8 @@ type observed struct {
 	mergeQueue      github.MergeQueueState // zero until the queue is read
 	defaultBranch   string
 	groupFailed     []github.Job // failing merge-group jobs for this head after removal
-	spawned         bool         // triage opened this issue
+	spawned         bool         // kindling filed this issue
+	generation      int          // triage filings in the chain that produced this issue
 	needsBuild      *rebuildNeed
 
 	scout              *Attempt
@@ -350,10 +351,16 @@ func parent(o observed) action {
 	return action{kind: actCloseParent, reason: fmt.Sprintf("parent: all %d sub-issues completed", len(o.subIssues))}
 }
 
-// triageable reports whether triage may decide what kindling does. For issues
-// kindling filed, triage may only write a statement for the maintainer.
+// maxTriageGeneration bounds chains of issues that triage files for one
+// another: an issue that many triage filings from its root gets only a final
+// triage. Triage may thus split an issue and split a prerequisite it filed,
+// but not the prerequisite's own prerequisites.
+const maxTriageGeneration = 2
+
+// triageable reports whether triage may decide what kindling does: the issue
+// is within the generation bound and has triage allowance left.
 func triageable(o observed, limits config.Limits) bool {
-	return !o.spawned && o.ledger.triages() < limits.Triages
+	return o.generation < maxTriageGeneration && o.ledger.triages() < limits.Triages
 }
 
 // triaged follows the triager's latest attempt: its decision is carried out,
