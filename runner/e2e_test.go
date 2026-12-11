@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 const testProfile = "test/m/default"
@@ -796,6 +797,77 @@ func TestOversizedResultDoesNotBlockOtherAttempts(t *testing.T) {
 		t.Fatalf("round files of the later attempt = %v (error %v), want round 1 held", files, err)
 	}
 	sys.check(t, ids[1], measures.StateEnded)
+}
+
+func TestOversizedRoundFilesAreRefusedAndDoNotBlockOtherAttempts(t *testing.T) {
+	sys := startLeaseSystem(t)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runnerConfig(t, sys.client, "a-token", stderrHarness{Harness: buildHarness(t), bash: bash})
+	cfg.Slots = map[string]int{"agent": 2, "build": 1}
+	for _, id := range []string{"1", "2"} {
+		sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: id})
+	}
+	r := testRunner(t, cfg)
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	ids := slices.Sorted(maps.Keys(r.attempts))
+	if len(ids) != 2 {
+		t.Fatalf("runner holds attempts %v, want two", ids)
+	}
+
+	// Pick the file length where the round alone fits and the request that
+	// carries it does not, so neither a sum of data lengths nor the size of the
+	// round without its envelope passes.
+	generation := r.attempts[ids[0]].lease.GetGeneration()
+	var oversized map[string][]byte
+	for n := apitransport.MaxMessageSize; n > 0; n-- {
+		round := &apiv1.RoundFiles{Round: 1, Files: map[string][]byte{"failure.md": make([]byte, n)}}
+		request := &apiv1.UploadRequest{AttemptId: ids[0], Generation: generation, Body: &apiv1.UploadRequest_RoundFiles{RoundFiles: round}}
+		if proto.Size(round) <= apitransport.MaxMessageSize && proto.Size(request) > apitransport.MaxMessageSize {
+			oversized = round.Files
+			break
+		}
+	}
+	if oversized == nil {
+		t.Fatal("no file length makes the request exceed the limit while the round fits")
+	}
+	if n := len(oversized["failure.md"]); n >= apitransport.MaxMessageSize {
+		t.Fatalf("summed data %d is not under the limit %d", n, apitransport.MaxMessageSize)
+	}
+	if err := r.recordRoundFiles(ids[0], 1, oversized); err == nil {
+		t.Fatal("a round whose request exceeds the upload limit was recorded")
+	}
+	if n := roundFileCount(t, r); n != 0 {
+		t.Fatalf("refused round left %d outbox rows", n)
+	}
+
+	// The producer corrects the round it got wrong, under the same sequence.
+	if err := r.recordRoundFiles(ids[0], 1, map[string][]byte{"failure.md": []byte("red")}); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, r)
+	syncOnce(t, r)
+	files, err := sys.store.AttemptRoundFiles(t.Context(), ids[0])
+	if err != nil || len(files) != 1 || string(files[1]["failure.md"]) != "red" {
+		t.Fatalf("round files = %v (error %v), want round 1 with red", files, err)
+	}
+	if n := roundFileCount(t, r); n != 0 {
+		t.Fatalf("outbox holds %d rows after upload", n)
+	}
+	events, err := sys.store.AttemptEvents(t.Context(), ids[1])
+	if err != nil || len(events) == 0 {
+		t.Fatalf("events of the later attempt = %+v (error %v), want some", events, err)
+	}
+	log, err := sys.store.AttemptLog(t.Context(), ids[1])
+	if err != nil || len(log) == 0 {
+		t.Fatalf("log of the later attempt = %q (error %v), want some", log, err)
+	}
 }
 
 func TestRecordRoundFilesRefusesNamesTheControlPlaneRefuses(t *testing.T) {
