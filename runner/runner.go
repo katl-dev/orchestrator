@@ -438,8 +438,8 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			}
 			continue
 		}
-		for slot := range slots {
-			claimed[slot] = true
+		for slot, count := range slots {
+			claimed[slot] = claimed[slot] || count > 0
 		}
 		queued = append(queued, a)
 	}
@@ -448,9 +448,10 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 	return nil
 }
 
+// anyClaimed counts only the kinds a step needs; a zero entry needs nothing.
 func anyClaimed(claimed map[string]bool, slots map[string]int32) bool {
-	for slot := range slots {
-		if claimed[slot] {
+	for slot, count := range slots {
+		if count > 0 && claimed[slot] {
 			return true
 		}
 	}

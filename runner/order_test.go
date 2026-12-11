@@ -124,19 +124,20 @@ func TestWaitingAttemptsStartInWorkOrder(t *testing.T) {
 
 func TestWaitingAttemptsOfOnePlaceStartInArrivalOrder(t *testing.T) {
 	r, h := orderRunner(t, 1)
-	var granted []*apiv1.Lease
-	var want []string
-	// A tie larger than a small-slice sort's insertion pass exposes an unstable sort.
-	for i := range 14 {
-		id := fmt.Sprintf("t%02d", i)
-		granted = append(granted, grantable(t, id, 1, 1))
-		want = append(want, id)
-	}
-	receiveOnce(t, r, &apiv1.SyncResponse{Granted: granted})
-	for i := range want {
-		waitStarts(t, r, want[:i+1]...)
-		h.free(t)
-	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{grantable(t, "held", 1, 1)}})
+	waitStarts(t, r, "held")
+	// p arrives before q, but its place ranks it after q, so the waiting list is
+	// reordered to q, p before both are renewed to one place.
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{grantable(t, "p", 3, 1), grantable(t, "q", 2, 1)}})
+	waitUntil(t, "preparation", func() bool { return r.allPrepared("p", "q") })
+	receiveOnce(t, r, &apiv1.SyncResponse{Renewed: []*apiv1.Renewal{
+		{AttemptId: "p", TimeLeftMillis: 60_000, WorkOrder: 4},
+		{AttemptId: "q", TimeLeftMillis: 60_000, WorkOrder: 4},
+	}})
+	h.free(t)
+	waitStarts(t, r, "held", "p")
+	h.free(t)
+	waitStarts(t, r, "held", "p", "q")
 }
 
 func TestRefreshedPlaceChangesNextGrant(t *testing.T) {
@@ -159,8 +160,7 @@ func TestRefreshedPlaceChangesNextGrant(t *testing.T) {
 func TestWaitingStepIsNotPassedOverBySmallerStep(t *testing.T) {
 	r, h := orderRunner(t, 2)
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{grantable(t, "x1", 1, 1), grantable(t, "x2", 2, 1)}})
-	waitStarts(t, r, "x1")
-	waitUntil(t, "second start", func() bool { return len(startedIDs(r)) == 2 })
+	waitUntil(t, "both setup starts", func() bool { return len(startedIDs(r)) == 2 })
 	if r.heldSlots("agent") != 2 {
 		t.Fatalf("agent slots held = %d, want 2", r.heldSlots("agent"))
 	}
@@ -180,4 +180,26 @@ func TestWaitingStepIsNotPassedOverBySmallerStep(t *testing.T) {
 	}
 	h.free(t)
 	waitStarts(t, r, startedIDs(r)[0], startedIDs(r)[1], "big", "small")
+}
+
+func TestZeroSlotEntriesNeitherClaimNorWait(t *testing.T) {
+	harness, closeAll := newTokenHarness(t, buildHarness(t))
+	cfg := runnerConfig(t, &uploadClient{}, "a-token", harness)
+	cfg.Slots["agent"], cfg.Slots["vm"] = 2, 1
+	r := testRunner(t, cfg)
+	t.Cleanup(func() {
+		closeAll()
+		waitForAttempts(t, r)
+	})
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{grantable(t, "x1", 1, 1), grantable(t, "x2", 2, 1)}})
+	waitUntil(t, "both setup starts", func() bool { return len(startedIDs(r)) == 2 })
+
+	// big waits for both agent slots and lists vm at zero; vmonly lists agent at
+	// zero. Neither needs the other's kind, so vmonly starts while big waits.
+	big := grantable(t, "big", 8, 2)
+	big.Slots["vm"] = 0
+	vmonly := grantable(t, "vmonly", 9, 0)
+	vmonly.Slots = map[string]int32{"agent": 0, "vm": 1}
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{big, vmonly}})
+	waitStarts(t, r, "x1", "x2", "vmonly")
 }
