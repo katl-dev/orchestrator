@@ -815,7 +815,6 @@ func TestOversizedRoundFilesAreRefusedAndDoNotBlockOtherAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForAttempts(t, r)
-	uploadOnce(t, r)
 	ids := slices.Sorted(maps.Keys(r.attempts))
 	if len(ids) != 2 {
 		t.Fatalf("runner holds attempts %v, want two", ids)
