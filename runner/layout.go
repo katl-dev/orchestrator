@@ -77,51 +77,116 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	return d.syncTrustedMain(ctx)
 }
 
+// trustedSyncMarker names the file in the worktree's git directory, under the
+// mirror, that records the commit trusted/main was last fully synced to. It
+// lives outside the read-only tree, and is removed before any step that
+// rewrites the tree and written after the tree is read-only again, so an
+// interrupted sync leaves no marker.
+const trustedSyncMarker = "seter-trusted-sync"
+
 // syncTrustedMain keeps trusted/main a read-only worktree at the commit the
 // mirror's HEAD names, which clone --mirror sets to the target's default
 // branch. The caller holds d.mu. A repeat is detected by the linked-mirror
-// check in linkWorktree and by comparing the worktree's HEAD with the commit;
-// the read-only pass sets modes already set, so a crash between checkout and
-// that pass heals on the next one.
+// check in linkWorktree and by comparing the worktree's HEAD and the sync
+// marker with the commit. A matching HEAD alone does not show that checkout
+// finished, so a missing or stale marker forces a checkout of the commit
+// again. The read-only pass sets modes already set, so every exit, a failed
+// one included, leaves the tree read-only.
 func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 	commit, err := runGit(ctx, "--git-dir", d.mirror(), "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
 	}
 	dir := d.trustedMain()
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+	// Both entries are the runner's own. A symlink there would redirect git and
+	// the permission walk to a tree that is not trusted/main, so it is unlinked,
+	// never followed.
+	parent := filepath.Dir(dir)
+	if err := unlinkNonDir(parent); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	if err := unlinkNonDir(dir); err != nil {
 		return err
 	}
 	created, err := d.linkWorktree(ctx, dir, commit)
 	if err != nil {
+		return errors.Join(err, makeReadOnly(dir))
+	}
+	gitDir, err := runGit(ctx, "-C", dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return errors.Join(err, makeReadOnly(dir))
+	}
+	marker := filepath.Join(gitDir, trustedSyncMarker)
+	synced, _ := os.ReadFile(marker)
+	head, err := runGit(ctx, "-C", dir, "rev-parse", "HEAD")
+	if err != nil {
+		return errors.Join(err, makeReadOnly(dir))
+	}
+	// A fresh worktree is complete when worktree add returns, and a synced one needs no work.
+	if !created && (head != commit || string(synced) != commit) {
+		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errors.Join(err, makeReadOnly(dir))
+		}
+		// Checking out in place rewrites only what changed, which keeps a large tree cheap to move.
+		// Git replaces files by unlinking them, so only directories need to be writable.
+		err := makeDirsWritable(dir)
+		if err == nil {
+			_, err = runGit(ctx, "-C", dir, "checkout", "--force", "--detach", commit)
+		}
+		if err == nil {
+			_, err = runGit(ctx, "-C", dir, "clean", "-ffdx")
+		}
+		if err != nil {
+			return errors.Join(err, makeReadOnly(dir))
+		}
+	}
+	if err := makeReadOnly(dir); err != nil {
 		return err
 	}
-	if !created {
-		head, err := runGit(ctx, "-C", dir, "rev-parse", "HEAD")
-		if err != nil {
-			return err
-		}
-		if head != commit {
-			// Checking out in place rewrites only what changed, which keeps a large tree cheap to move.
-			if err := setWritable(dir, true); err != nil {
-				return err
-			}
-			if _, err := runGit(ctx, "-C", dir, "checkout", "--force", "--detach", commit); err != nil {
-				return err
-			}
-			if _, err := runGit(ctx, "-C", dir, "clean", "-ffdx"); err != nil {
-				return err
-			}
-		}
-	}
-	return setWritable(dir, false)
+	return os.WriteFile(marker, []byte(commit), 0o600)
 }
 
-// setWritable adds or clears the owner write bit on every file and directory
-// under dir, keeping the other bits. It skips symlinks, because chmod follows
-// them and a link in the target's tree can point outside it, and it changes
-// no mode that already matches.
-func setWritable(dir string, writable bool) error {
+// unlinkNonDir removes path when it exists and is not a directory. Lstat and
+// Remove both act on a symlink itself, not on what it points to.
+func unlinkNonDir(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+	return os.Remove(path)
+}
+
+// makeReadOnly clears the write bits on every file and directory under dir.
+func makeReadOnly(dir string) error {
+	return adjustModes(dir, func(_ fs.DirEntry, mode fs.FileMode) fs.FileMode { return mode &^ 0o222 })
+}
+
+// makeDirsWritable gives the owner write access to every directory under dir.
+// It leaves files alone: removing or replacing a file needs only its
+// directory, and a file can be a hard link to something outside the tree.
+func makeDirsWritable(dir string) error {
+	return adjustModes(dir, func(entry fs.DirEntry, mode fs.FileMode) fs.FileMode {
+		if entry.IsDir() {
+			return mode | 0o200
+		}
+		return mode
+	})
+}
+
+// adjustModes rewrites the permission bits of every file and directory under
+// dir, keeping the others. It skips symlinks, because chmod follows them and a
+// link in the target's tree can point outside it, and it changes no mode that
+// already matches. A directory is changed before it is read.
+func adjustModes(dir string, change func(fs.DirEntry, fs.FileMode) fs.FileMode) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -134,10 +199,7 @@ func setWritable(dir string, writable bool) error {
 			return err
 		}
 		mode := info.Mode().Perm()
-		want := mode &^ 0o222
-		if writable {
-			want = mode | 0o200
-		}
+		want := change(entry, mode)
 		if want == mode {
 			return nil
 		}
@@ -176,8 +238,8 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		// Removing entries from a read-only directory fails.
-		if err := setWritable(dir, true); err != nil {
+		// Removing entries from a read-only directory fails. Files need no change: unlinking one needs only its directory.
+		if err := makeDirsWritable(dir); err != nil {
 			return false, err
 		}
 		if err := os.RemoveAll(dir); err != nil {
