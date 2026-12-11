@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fixtureWritable records the tests that already have a cleanup making their
@@ -377,4 +379,70 @@ func TestTrustedMainStaysReadOnlyWhenMoveFails(t *testing.T) {
 		t.Fatalf("trusted/main did not recover to %s: HEAD %s", second, f.head())
 	}
 	f.requireReadOnly()
+}
+
+func TestFetchRetryStopsWhenTheContextEnds(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	breakRemote(t, repo)
+	ctx, cancel := context.WithCancel(t.Context())
+	waits := 0
+	r.layout.retryWait = func(ctx context.Context, _ time.Duration) error {
+		waits++
+		cancel()
+		return ctx.Err()
+	}
+	err := r.layout.ensureMirror(ctx, repo.remote)
+	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "git fetch") {
+		t.Fatalf("ensureMirror = %v, want the fetch failure joined with the cancellation", err)
+	}
+	if waits != 1 {
+		t.Fatalf("waited %d times, want once", waits)
+	}
+}
+
+func TestCloneRetrySucceedsOnceTheRemoteExists(t *testing.T) {
+	repo := newRepo(t, false)
+	restore := breakRemote(t, repo)
+	layout := diskLayout{root: t.TempDir()}
+	waits := 0
+	layout.retryWait = func(context.Context, time.Duration) error {
+		if waits++; waits == 1 {
+			// A failed clone can leave a nonempty staging directory behind.
+			leftover := filepath.Join(layout.mirror()+".partial", "objects")
+			if err := os.MkdirAll(leftover, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			restore()
+		}
+		return nil
+	}
+	if err := layout.ensureMirror(t.Context(), repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	if waits != 1 {
+		t.Fatalf("waited %d times, want once", waits)
+	}
+}
+
+func TestCloneRetryDoesNotStartAfterTheContextEnds(t *testing.T) {
+	repo := newRepo(t, false)
+	breakRemote(t, repo)
+	layout := diskLayout{root: t.TempDir()}
+	ctx, cancel := context.WithCancel(t.Context())
+	// The wait returns normally although the context ended, as a timer that
+	// fires together with the deadline does.
+	layout.retryWait = func(context.Context, time.Duration) error {
+		if err := os.MkdirAll(filepath.Join(layout.mirror()+".partial", "objects"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		return nil
+	}
+	err := layout.ensureMirror(ctx, repo.remote)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "git clone") {
+		t.Fatalf("ensureMirror = %v, want git's failure joined with the cancellation", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(layout.mirror()+".partial", "objects")); statErr != nil {
+		t.Fatalf("the staging directory was touched after the context ended: %v", statErr)
+	}
 }

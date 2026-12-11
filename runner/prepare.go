@@ -68,23 +68,33 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 
 // finishPrepare runs with mu held.
 func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
-	var envErr *envError
-	switch {
-	case outcome.err == nil:
+	if outcome.err == nil {
 		a.prepared = outcome.prepared
 		return nil
-	case !errors.As(outcome.err, &envErr):
+	}
+	// Every failure leaves its cause in the attempt log, which the upload
+	// cursor sends to the control plane.
+	var envErr *envError
+	isEnv := errors.As(outcome.err, &envErr)
+	log := "prepare failed: " + outcome.err.Error() + "\n"
+	if isEnv {
+		log = envErr.log + "\n"
+	}
+	// A lease whose identity cannot name a report directory has no log to
+	// write or upload, and still ends as a failure.
+	if a.reportable() {
+		files := r.layout.reports(a.lease.GetWorkItem(), a.lease.GetAttemptId())
+		if err := os.MkdirAll(filepath.Dir(files.log), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(files.log, []byte(log), 0o600); err != nil {
+			return err
+		}
+		a.logTotal = int64(len(log))
+	}
+	if !isEnv {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
-	files := r.layout.reports(a.lease.GetWorkItem(), a.lease.GetAttemptId())
-	if err := os.MkdirAll(filepath.Dir(files.log), 0o700); err != nil {
-		return err
-	}
-	log := envErr.log + "\n"
-	if err := os.WriteFile(files.log, []byte(log), 0o600); err != nil {
-		return err
-	}
-	a.logTotal = int64(len(log))
 	if outcome.defaultBranch {
 		// The target's shell is broken, not the work: no attempt ran, and the
 		// control plane counts this against no limit.
@@ -100,6 +110,11 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
 	p, err := r.prepareLaunch(lease)
 	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	// A log left by an interrupted run of this step is not this run's. Nothing
+	// uploads a waiting attempt's log, so removing it makes the step safe to repeat.
+	if err := os.Remove(r.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return prepareOutcome{err: err}
 	}
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond

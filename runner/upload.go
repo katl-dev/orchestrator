@@ -38,6 +38,12 @@ func (r *Runner) upload(ctx context.Context) error {
 	return nil
 }
 
+// reportable reports whether the lease's identity can name the attempt's
+// report directory. Only such an attempt has a log.
+func (a *attempt) reportable() bool {
+	return pathComponent(a.lease.GetWorkItem()) && attemptIDPattern.MatchString(a.lease.GetAttemptId())
+}
+
 func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 	r.mu.Lock()
 	a := r.attempts[id]
@@ -78,9 +84,13 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 		r.mu.Unlock()
 	}
 
-	item := a.lease.GetWorkItem()
-	if pathComponent(item) && attemptIDPattern.MatchString(id) {
-		if err := r.uploadLog(ctx, a, request, r.layout.reports(item, id).log); err != nil {
+	// A waiting attempt is still preparing: a log on disk is a leftover of an
+	// interrupted run, and its failure is not yet recorded.
+	r.mu.Lock()
+	preparing := a.phase == waiting
+	r.mu.Unlock()
+	if a.reportable() && !preparing {
+		if err := r.uploadLog(ctx, a, request, r.layout.reports(a.lease.GetWorkItem(), id).log); err != nil {
 			return err
 		}
 	}
@@ -195,13 +205,19 @@ func (r *Runner) uploadLog(ctx context.Context, a *attempt, request *apiv1.Uploa
 	}
 	buf := make([]byte, maxLogChunk)
 	for {
+		end := info.Size()
 		r.mu.Lock()
 		offset := a.logAcked
+		// An ended attempt can still have log bytes from an interrupted
+		// Prepare on disk. Its result records how many bytes may be sent.
+		if a.phase == ended {
+			end = min(end, a.logTotal)
+		}
 		r.mu.Unlock()
-		if offset >= info.Size() {
+		if offset >= end {
 			return nil
 		}
-		chunk := buf[:min(int64(len(buf)), info.Size()-offset)]
+		chunk := buf[:min(int64(len(buf)), end-offset)]
 		if _, err := log.ReadAt(chunk, offset); err != nil {
 			if errors.Is(err, io.EOF) {
 				return fmt.Errorf("attempt log shrank during upload: %w", err)

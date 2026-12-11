@@ -3,6 +3,7 @@ package runner
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -451,5 +452,162 @@ func TestPrepareGivesTheAdapterTheHostFolderAndTheSandboxPath(t *testing.T) {
 	}
 	if len(specs) != 1 || specs[0].LaunchPath != "/launch" || specs[0].LaunchDir != r.layout.roleDir("test", "implementer") {
 		t.Fatalf("adapter specs = %+v, want the role folder and /launch", specs)
+	}
+}
+
+// breakRemote moves the fixture's remote away and returns a function that
+// moves it back.
+func breakRemote(t *testing.T, repo repoFixture) (restore func()) {
+	t.Helper()
+	away := repo.remote + ".away"
+	if err := os.Rename(repo.remote, away); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Rename(away, repo.remote); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrepareRetriesATransientFetchFailure(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	restore := breakRemote(t, repo)
+	waits := 0
+	r.layout.retryWait = func(context.Context, time.Duration) error {
+		if waits++; waits == 1 {
+			restore()
+		}
+		return nil
+	}
+	if outcome := r.prepareAttempt(t.Context(), testLease("attempt", repo.main)); outcome.err != nil {
+		t.Fatalf("prepare after a transient fetch failure = %v", outcome.err)
+	}
+	if waits != 1 {
+		t.Fatalf("waited %d times, want once", waits)
+	}
+}
+
+func TestPersistentFetchFailureEndsTheAttemptWithItsCause(t *testing.T) {
+	client := &uploadClient{}
+	r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+	fake := newFakeNix(t)
+	r.nix = fake.run
+	r.checkNix(t.Context())
+	repo := testRepo(t)
+	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	breakRemote(t, repo)
+	waits := 0
+	r.layout.retryWait = func(context.Context, time.Duration) error { waits++; return nil }
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", repo.main)}})
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != string(measures.OutcomeFailed) {
+		t.Fatalf("result = %v, want a failed attempt", result)
+	}
+	if waits != fetchTries-1 {
+		t.Fatalf("waited %d times, want %d", waits, fetchTries-1)
+	}
+	// Git's own diagnostic must reach the control plane, not only the command's name.
+	if log := string(client.logs); !strings.Contains(log, "git fetch") || !strings.Contains(log, "does not appear to be a git repository") {
+		t.Fatalf("uploaded log = %q, want git's missing-remote diagnostic", log)
+	}
+}
+
+func TestInterruptedPrepareLeavesNoLogForTheRepeat(t *testing.T) {
+	client := &uploadClient{}
+	r, _, repo := prepareFixture(t)
+	r.cfg.Client = client
+	breakRemote(t, repo)
+	r.layout.retryWait = func(context.Context, time.Duration) error { return nil }
+	lease := testLease("attempt", repo.main)
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+
+	// A crash after the log was written and before the failure was saved reloads
+	// the attempt as waiting with a log on disk that the repeat will not match.
+	a := r.attempts["attempt"]
+	if err := os.WriteFile(r.layout.reports("1", "attempt").log, []byte(strings.Repeat("interrupted run\n", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	a.phase, a.result, a.logTotal, a.logAcked = waiting, nil, 0, 0
+	r.mu.Unlock()
+	uploadOnce(t, r)
+	if len(client.logs) != 0 || a.logAcked != 0 {
+		t.Fatalf("a preparing attempt uploaded %q (acked %d)", client.logs, a.logAcked)
+	}
+
+	// Prepare runs again and fails with a shorter log; the result must settle.
+	outcome := r.prepareAttempt(t.Context(), lease)
+	r.mu.Lock()
+	err := r.finishPrepare(a, outcome)
+	r.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadOnce(t, r)
+	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != string(measures.OutcomeFailed) {
+		t.Fatalf("result = %v, want the failure to be reportable", result)
+	}
+	if strings.Contains(string(client.logs), "interrupted run") {
+		t.Fatalf("uploaded log = %q, want only the repeat's cause", client.logs)
+	}
+}
+
+func TestInterruptedPrepareReportsStoppedAfterLeaseExpiry(t *testing.T) {
+	client := &uploadClient{}
+	cfg := Config{Client: client, Root: t.TempDir(), Slots: map[string]int{"build": 1}}
+	before := testRunner(t, cfg)
+	before.nixReady = false
+	lease := &apiv1.Lease{AttemptId: "attempt", WorkItem: "1", Generation: 1}
+	receiveOnce(t, before, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+
+	// The log made it to disk before the interrupted Prepare saved its result.
+	log := before.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("prepare failed: interrupted run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := before.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	after := testRunner(t, cfg)
+	receiveOnce(t, after, &apiv1.SyncResponse{Stop: []string{lease.GetAttemptId()}})
+	uploadOnce(t, after)
+	result := onlyReport(t, after).GetResult()
+	if result.GetOutcome() != string(measures.OutcomeStopped) || len(client.logs) != 0 {
+		t.Fatalf("result = %v, uploaded log = %q, want a stopped result and no log", result, client.logs)
+	}
+}
+
+func TestInvalidLeaseIdentityStillReportsAFailure(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("bad/id", repo.main)}})
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != string(measures.OutcomeFailed) {
+		t.Fatalf("result = %v, want a failed attempt for an invalid identity", result)
+	}
+}
+
+func TestInvalidPrepareConfigurationEndsTheAttemptWithItsCause(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	lease := testLease("attempt", repo.main)
+	lease.CommandTimeoutMillis = 0
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != string(measures.OutcomeFailed) {
+		t.Fatalf("result = %v, want a failed attempt", result)
+	}
+	log, err := os.ReadFile(r.layout.reports("1", "attempt").log)
+	if err != nil || !strings.Contains(string(log), "command timeout") {
+		t.Fatalf("log = %q (error %v), want the configuration error", log, err)
 	}
 }

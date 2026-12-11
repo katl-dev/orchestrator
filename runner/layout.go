@@ -16,6 +16,9 @@ import (
 type diskLayout struct {
 	root string
 	mu   sync.Mutex
+	// retryWait waits d between tries of a mirror fetch and returns the
+	// context's error when that ends first. Nil waits on a timer; tests replace it.
+	retryWait func(ctx context.Context, d time.Duration) error
 }
 
 func pathComponent(name string) bool {
@@ -53,7 +56,14 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	defer d.mu.Unlock()
 	mirror := d.mirror()
 	if _, err := os.Stat(mirror); err == nil {
-		if _, err = runGit(ctx, "--git-dir", mirror, "fetch", "--prune", "origin"); err != nil {
+		if err = d.retryFetch(ctx, func() error {
+			_, err := runGit(ctx, "--git-dir", mirror, "fetch", "--prune", "origin")
+			// The git wrapper names the leading option, so name the command here.
+			if err != nil {
+				return fmt.Errorf("git fetch --prune origin: %w", err)
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 		return d.syncTrustedMain(ctx)
@@ -66,10 +76,13 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	}
 	// The rename publishes a complete mirror. A later pass discards a partial clone.
 	staging := mirror + ".partial"
-	if err := os.RemoveAll(staging); err != nil {
+	if err := d.retryFetch(ctx, func() error {
+		if err := os.RemoveAll(staging); err != nil {
+			return err
+		}
+		_, err := runGit(ctx, "clone", "--mirror", "--", remote, staging)
 		return err
-	}
-	if _, err := runGit(ctx, "clone", "--mirror", "--", remote, staging); err != nil {
+	}); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, mirror); err != nil {
@@ -302,4 +315,61 @@ func removeScratch(dir string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
+}
+
+const (
+	fetchTries     = 5
+	fetchFirstWait = 2 * time.Second
+	fetchMaxWait   = 30 * time.Second
+)
+
+// retryFetch runs a step that reaches the remote until it succeeds, using at
+// most fetchTries tries with capped exponential backoff and jitter between
+// them, and stops when ctx is done or its deadline falls before the next try.
+// Git exits 128 for network and configuration failures alike, so no error is
+// classified: every failure is retried. It returns the last error, joined with
+// ctx's error when that ended the retries. A repeat is safe: a fetch is
+// idempotent, and each clone try removes the previous try's .partial first.
+// The caller holds d.mu, so other Prepares wait for the same remote while this
+// waits, for at most about fetchMaxWait between tries.
+func (d *diskLayout) retryFetch(ctx context.Context, try func() error) error {
+	wait := fetchFirstWait
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = try(); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		if attempt == fetchTries {
+			return err
+		}
+		delay := jitter(wait)
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay {
+			return errors.Join(err, context.DeadlineExceeded)
+		}
+		if werr := d.waitRetry(ctx, delay); werr != nil {
+			return errors.Join(err, werr)
+		}
+		// The timer and the context can both be ready; an ended context starts nothing.
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		wait = min(wait*2, fetchMaxWait)
+	}
+}
+
+func (d *diskLayout) waitRetry(ctx context.Context, delay time.Duration) error {
+	if d.retryWait != nil {
+		return d.retryWait(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
