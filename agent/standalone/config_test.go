@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -20,6 +21,62 @@ func pathWith(t *testing.T, names ...string) {
 		}
 	}
 	t.Setenv("PATH", bin)
+}
+
+func TestHarnessesGiveAbsoluteConfigDirectoriesForARelativeHome(t *testing.T) {
+	pathWith(t, "codex")
+	t.Chdir(t.TempDir())
+	harnesses, err := standalone.Harnesses(func(name string) string {
+		if name == "HOME" {
+			return "./home"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, err := harnesses["codex"].Prepare(agent.Spec{
+		Profile: agent.Profile{Harness: "codex", Model: "m", Effort: "high"}, ModelID: "id",
+		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("adapter rejects the discovered paths: %v", err)
+	}
+	if got := launch.Needs.CredentialPaths; len(got) != 1 || !filepath.IsAbs(got[0]) || !strings.HasSuffix(got[0], "/home/.codex/auth.json") {
+		t.Errorf("credential paths = %q", got)
+	}
+}
+
+func TestSandboxHarnessesRunTheStorePathOfAProfileLink(t *testing.T) {
+	// The sandbox mounts store objects, so a symlink such as a Nix profile's
+	// bin entry must not reach the launch.
+	store, bin := t.TempDir(), t.TempDir()
+	real := filepath.Join(store, "codex-real")
+	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(bin, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	harnesses, err := standalone.SandboxHarnesses(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, err := harnesses["codex"].Prepare(agent.Spec{
+		Profile: agent.Profile{Harness: "codex", Model: "m", Effort: "high"}, ModelID: "id",
+		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launch.Argv[0] != want {
+		t.Errorf("executable = %q, want %q", launch.Argv[0], want)
+	}
 }
 
 func TestSandboxHarnessesDeclareSignInsUnderTheSandboxHome(t *testing.T) {

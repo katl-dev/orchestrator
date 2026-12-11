@@ -33,10 +33,13 @@ func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 	return discover(func(h adapter) (string, error) {
 		dir := getenv(h.variable)
 		if dir == "" {
-			return homePath(getenv, h.fallback)
+			var err error
+			if dir, err = homePath(getenv, h.fallback); err != nil {
+				return "", err
+			}
 		}
 		return filepath.Abs(dir)
-	})
+	}, false)
 }
 
 // SandboxHarnesses discovers local executables like Harnesses, but gives each
@@ -45,10 +48,13 @@ func Harnesses(getenv func(string) string) (map[string]agent.Harness, error) {
 func SandboxHarnesses(func(string) string) (map[string]agent.Harness, error) {
 	return discover(func(h adapter) (string, error) {
 		return filepath.Join(sandboxlayout.HomeDir, h.fallback), nil
-	})
+	}, true)
 }
 
-func discover(configDir func(adapter) (string, error)) (map[string]agent.Harness, error) {
+// discover builds each adapter found on PATH. A sandbox mounts a Nix store
+// object and not the profile symlink that names it, so resolveLinks makes the
+// executable the store path the sandbox can run.
+func discover(configDir func(adapter) (string, error), resolveLinks bool) (map[string]agent.Harness, error) {
 	harnesses := make(map[string]agent.Harness)
 	for _, h := range adapters {
 		bin, err := exec.LookPath(h.name)
@@ -56,6 +62,9 @@ func discover(configDir func(adapter) (string, error)) (map[string]agent.Harness
 			continue
 		}
 		bin, err = filepath.Abs(bin)
+		if err == nil && resolveLinks {
+			bin, err = filepath.EvalSymlinks(bin)
+		}
 		if err != nil {
 			return nil, err
 		}

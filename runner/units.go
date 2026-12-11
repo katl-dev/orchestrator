@@ -69,13 +69,20 @@ func systemdRunArgs(u unitSpec) []string {
 		"-p", "StandardOutput=truncate:" + u.Stdout,
 		"-p", "StandardError=append:" + u.Stderr,
 	}
-	// Only the usage probe, which runs outside the sandbox, passes variables
-	// through the manager. A sandboxed unit clears its environment with bwrap
-	// and carries its variables in its argv.
+	// A sandboxed unit clears its environment with bwrap and carries its
+	// variables in its argv, so Env is for a unit that runs outside the sandbox
+	// and none sets it today.
 	for _, env := range u.Env {
 		args = append(args, "--setenv="+env)
 	}
-	return append(append(args, "--"), u.Argv...)
+	args = append(args, "--")
+	for _, arg := range u.Argv {
+		// systemd expands $NAME and ${NAME} in a command's arguments, and
+		// "$$" stands for a literal dollar sign. The sandbox's --setenv values
+		// and the harness's arguments must reach the command unchanged.
+		args = append(args, strings.ReplaceAll(arg, "$", "$$"))
+	}
+	return args
 }
 
 func (systemdUnits) start(ctx context.Context, u unitSpec) error {

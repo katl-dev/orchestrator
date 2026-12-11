@@ -143,8 +143,14 @@ func TestProbeRunsInTheSandboxWithOnlyItsDeclaredSignIn(t *testing.T) {
 	r, client := probeRunner(t)
 	seedEnvironment(t, r, "tree")
 	var readings []*apiv1.PlanUsageReading
+	// Only the first sync asks for a probe, so none starts while the test reads the units.
+	asked := false
 	client.sync = func(req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
 		readings = append(readings, req.GetPlanUsage()...)
+		if asked {
+			return &apiv1.SyncResponse{}, nil
+		}
+		asked = true
 		return &apiv1.SyncResponse{ReadPlanUsage: []string{"pool"}}, nil
 	}
 	ctx := t.Context()
@@ -199,10 +205,15 @@ func TestProbeRunsInTheSandboxWithOnlyItsDeclaredSignIn(t *testing.T) {
 func TestProbeWaitsForAnEnvironment(t *testing.T) {
 	// With no environment to run in, the runner reports no reading and starts nothing.
 	r, client := probeRunner(t)
+	asked := false
 	client.sync = func(req *apiv1.SyncRequest) (*apiv1.SyncResponse, error) {
 		if len(req.GetPlanUsage()) != 0 {
 			t.Fatalf("unexpected reading %v", req.GetPlanUsage())
 		}
+		if asked {
+			return &apiv1.SyncResponse{}, nil
+		}
+		asked = true
 		return &apiv1.SyncResponse{ReadPlanUsage: []string{"pool"}}, nil
 	}
 	if err := r.sync(t.Context()); err != nil {
@@ -232,5 +243,19 @@ func TestNewestEnvironmentSkipsProfilesThatNoLongerResolve(t *testing.T) {
 	}
 	if _, ok, err := r.newestEnvironment(t.Context()); ok || err != nil {
 		t.Fatalf("with no profile left, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestNewestEnvironmentIsTheOneStoredLast(t *testing.T) {
+	// Storing a tree again moves it ahead of trees stored since.
+	r, _ := probeRunner(t)
+	old := seedEnvironment(t, r, "old")
+	seedEnvironment(t, r, "new")
+	if err := r.storeEnvironment(t.Context(), "old", "default", old); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := r.newestEnvironment(t.Context())
+	if err != nil || !ok || got.Vars["TREE"] != "old" {
+		t.Fatalf("newest environment = %v, %v, %v; want the re-stored tree", got, ok, err)
 	}
 }

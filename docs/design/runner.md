@@ -451,7 +451,7 @@ Every agent turn and every target command that does not run as a host unit runs 
 | Fetch | `prepare`, `refresh` | The worktree, read-write | The work item's, read-write | The mirror read-only | As the Agent profile |
 | Check | `fix`, `context`, `check`, and a gate or `journeys.build` the target configuration does not mark `host`, with the builds of such operations from `trusted/main` that fill the shared cache | The worktree, read-write | The work item's, read-write; for a build from `trusted/main` only, the shared cache of its environment identity | The mirror read-only; the devices of `environment.paths` for a gate or build that requires them ([Devices](#devices)) | Loopback only |
 
-The usage probe has no commit, so it runs in the newest environment the runner holds and is skipped until there is one. It receives only the sign-in paths its adapter declares and the adapter's own variables.
+The usage probe has no commit, so it runs in the environment the runner stored last and is skipped until there is one. It receives only the sign-in paths its adapter declares and the adapter's own variables.
 
 Every profile runs with no capability: `bwrap` is told to drop them all, because inside pasta's user namespace it starts as uid 0 and would otherwise hand the command a full ambient set, with which the command could remount a read-only bind of the mirror, `/launch` or a reading role's `/work` read-write. Those binds are how the runner's state stays out of reach, so they must be binds the kernel enforces, and one flag and a test that tries the remount cost little.
 
