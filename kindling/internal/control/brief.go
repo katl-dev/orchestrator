@@ -294,9 +294,10 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	var b strings.Builder
 	b.WriteString(text)
 	writeConflict(&b, o.pr.Number, conflicted)
-	writeAuthorDrafts(&b, o, o.replaceNote())
-
+	// Only the author's result carries the drafts; the resolver's has no field
+	// for them.
 	if author {
+		writeAuthorDrafts(&b, o, o.replaceNote())
 		writeTriageGuidance(&b, o)
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())

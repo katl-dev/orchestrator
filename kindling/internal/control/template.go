@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/roles"
@@ -92,7 +93,7 @@ func validationProblems(err error) []string {
 // decodeImplementer validates an implementer result against its template and
 // translates it into the result type the rest of kindling reads. A non-empty
 // list of problems means the result is refused and the list says why.
-func decodeImplementer(t *roles.Template, raw json.RawMessage) (implementerResult, []string) {
+func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) (implementerResult, []string) {
 	if err := t.Validate(raw, roles.Context{}); err != nil {
 		return implementerResult{}, validationProblems(err)
 	}
@@ -107,7 +108,7 @@ func decodeImplementer(t *roles.Template, raw json.RawMessage) (implementerResul
 	if len(in.Risks) > 0 {
 		out.Summary += "\n\nRisks:\n- " + strings.Join(in.Risks, "\n- ")
 	}
-	drafts, problems := translateFollowUps("follow_ups", in.FollowUps)
+	drafts, problems := translateFollowUps("follow_ups", in.FollowUps, inForce)
 	if len(problems) > 0 {
 		return implementerResult{}, problems
 	}
@@ -145,7 +146,7 @@ func translateNeed(in templateNeed) Need {
 // after becomes the one-based position of an earlier follow-up, and one that
 // names no earlier follow-up is refused with its path under prefix. What a
 // draft must satisfy to be filed is left to checkDrafts.
-func translateFollowUps(prefix string, in []followUp) ([]draft, []string) {
+func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft, []string) {
 	var problems []string
 	positions := map[string]int{}
 	drafts := make([]draft, 0, len(in))
@@ -162,6 +163,12 @@ func translateFollowUps(prefix string, in []followUp) ([]draft, []string) {
 			Areas: nonNil(f.Areas), Parent: deref(f.Parent), Accepts: deref(f.Accepts) == "yes",
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
 			KindlingChange: strings.Contains(f.Title, kindlingPathMention) || strings.Contains(f.Body, kindlingPathMention),
+		}
+		// A follow-up returned unchanged keeps the classification recorded for
+		// its key, which the template cannot carry: a fixer may have set it for
+		// work whose text does not name the path.
+		if i := slices.IndexFunc(inForce, func(k draft) bool { return k.Key == f.Key }); i >= 0 && inForce[i].KindlingChange {
+			d.KindlingChange = true
 		}
 		if f.ParentDraft != nil {
 			d.ParentDraft = earlier("parent_draft", *f.ParentDraft)

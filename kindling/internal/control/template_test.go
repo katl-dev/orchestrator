@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -105,7 +106,7 @@ func TestDecodeImplementerTranslatesTheTemplateResult(t *testing.T) {
 	     "parent": null, "parent_draft": "group", "accepts": "yes", "after": ["first"], "blocked_by": [], "blocks": [4]}
 	  ],
 	  "need": null, "met": null}`
-	got, problems := decodeImplementer(tmpl, json.RawMessage(raw))
+	got, problems := decodeImplementer(tmpl, json.RawMessage(raw), nil)
 	if len(problems) != 0 {
 		t.Fatalf("problems %q", problems)
 	}
@@ -138,7 +139,7 @@ func TestDecodeImplementerNeeds(t *testing.T) {
 		"maintainer":  {Kind: needMaintainer, Summary: "sign in", What: "blocks", Why: "why", Category: "access", Do: "log in"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: outcomeStopped, Need: want})))
+			got, problems := decodeImplementer(tmpl, json.RawMessage(templated(t, implementerResult{Status: outcomeStopped, Need: want})), nil)
 			if len(problems) != 0 {
 				t.Fatalf("problems %q", problems)
 			}
@@ -160,7 +161,7 @@ func TestDecodeImplementerNeeds(t *testing.T) {
 
 func TestDecodeImplementerRefusesWhatTheTemplateRefuses(t *testing.T) {
 	tmpl := implementerTemplate(t)
-	_, problems := decodeImplementer(tmpl, json.RawMessage(`{"status":"done"}`))
+	_, problems := decodeImplementer(tmpl, json.RawMessage(`{"status":"done"}`), nil)
 	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), "summary: required property is missing") {
 		t.Errorf("problems %q, want the path and reason of the first missing property", problems)
 	}
@@ -185,7 +186,7 @@ func TestTranslateFollowUpsRefusesKeysThatNameNoEarlierFollowUp(t *testing.T) {
 		{"an unknown parent_draft", []followUp{task("a"), withParent(task("b"), "x")}, `follow_ups[1].parent_draft: "x" names no earlier follow-up`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			drafts, problems := translateFollowUps("follow_ups", tt.in)
+			drafts, problems := translateFollowUps("follow_ups", tt.in, nil)
 			if drafts != nil || len(problems) != 1 || problems[0] != tt.want {
 				t.Errorf("drafts %v, problems %q, want %q", drafts, problems, tt.want)
 			}
@@ -201,7 +202,7 @@ func TestFollowUpsNamingKindlingAreMarked(t *testing.T) {
 		{Key: "b", Title: "t", Body: "Touches kindling/README.md", Kind: draftTask},
 		{Key: "c", Title: "Change the roles", Body: "Touches roles/ only", Kind: draftTask},
 	}
-	drafts, problems := translateFollowUps("follow_ups", in)
+	drafts, problems := translateFollowUps("follow_ups", in, nil)
 	if len(problems) != 0 {
 		t.Fatal(problems)
 	}
@@ -364,7 +365,7 @@ func TestTemplateFollowUpKeysThatNameNoEarlierFollowUpGoBack(t *testing.T) {
 // runs the same path end to end; this holds the translation to the claim.
 func TestTemplateMetResultBecomesAMetClaim(t *testing.T) {
 	raw := mustTemplated(implementerResult{Status: outcomeMet, Met: metClaim{Account: "It is met.", Refs: []string{"docs/a.md"}}})
-	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw))
+	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), nil)
 	if len(problems) != 0 || got.Status != outcomeMet || got.Met.Account != "It is met." || !slices.Equal(got.Met.Refs, []string{"docs/a.md"}) {
 		t.Errorf("result %+v, problems %q", got, problems)
 	}
@@ -376,7 +377,7 @@ func refusingRounds(t *testing.T, results ...string) (rounds, *int) {
 	return rounds{
 		max: 1, role: config.RoleImplementer, canResume: true, refusalRound: true,
 		decode: func(raw json.RawMessage) (implementerResult, []string) {
-			return decodeImplementer(implementerTemplate(t), raw)
+			return decodeImplementer(implementerTemplate(t), raw, nil)
 		},
 		attempt: func(_ *Attempt, _ agentTurn) (agentRun, error) {
 			turns++
@@ -424,8 +425,12 @@ func TestRefusedImplementerResultsNameResultValidation(t *testing.T) {
 			t.Errorf("attempt %+v, err %v", res.record, err)
 		}
 	})
-	t.Run("refusals that differ until the extra round is spent", func(t *testing.T) {
-		r, turns := refusingRounds(t, `{"status":"done","x":1}`, `{"status":"stopped","y":1}`)
+	// A repaired result that is refused again ends the attempt, whatever rounds
+	// the limit leaves. Wrong implementation: the limit alone ends it, so the
+	// refusal that differs from the last starts a third turn.
+	t.Run("a second refusal that differs ends the attempt", func(t *testing.T) {
+		r, turns := refusingRounds(t, `{"status":"done","x":1}`, `{"status":"stopped","y":1}`, doneJSON(t))
+		r.max = 3
 
 		res, err := r.run(Attempt{}, "brief", "")
 		if err != nil || res.record.Outcome != outcomeChecksFailed || *turns != 2 ||
@@ -460,5 +465,68 @@ func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
 
 	if err != nil || res.record.Outcome != outcomeNoProgress || *turns != 3 {
 		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+	}
+}
+
+// A follow-up a fixer marked as touching kindling/ keeps the mark when the
+// implementer returns it unchanged, though its text does not name the path.
+// Wrong implementation: recomputing the flag from the text alone, which drops
+// the issue's priority/p0 at filing.
+func TestCarriedFollowUpKeepsItsKindlingMark(t *testing.T) {
+	kept := leaseDraft()
+	kept.KindlingChange = true
+	other := tableDraft()
+	raw := doneJSON(t, followUpJSON(kept.Key, draftTask, map[string]any{"title": kept.Title, "body": kept.Body}),
+		followUpJSON(other.Key, draftTask, map[string]any{"title": other.Title, "body": other.Body}))
+
+	got, problems := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), []draft{kept, other})
+
+	if len(problems) != 0 || len(got.Drafts) != 2 || !got.Drafts[0].KindlingChange || got.Drafts[1].KindlingChange {
+		t.Errorf("drafts %s, problems %q", marshal(t, got.Drafts), problems)
+	}
+	if again, _ := decodeImplementer(implementerTemplate(t), json.RawMessage(raw), nil); again.Drafts[0].KindlingChange {
+		t.Error("a follow-up with no recorded mark was marked")
+	}
+}
+
+// A result that translates but cannot be filed goes back with the filing
+// problem and not as a failed check.
+func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
+	var asked []string
+	r, turns := refusingRounds(t, doneJSON(t), doneJSON(t))
+	attempt := r.attempt
+	r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+		asked = append(asked, turn.text)
+		return attempt(rec, turn)
+	}
+	r.max = 3
+	r.validate = func(implementerResult, json.RawMessage) (string, error) {
+		if *turns == 1 {
+			return "Your result's drafts cannot be filed: too many.", nil
+		}
+		return "", nil
+	}
+
+	res, err := r.run(Attempt{}, "brief", "")
+
+	if err != nil || res.record.Outcome != outcomeDone || len(asked) != 2 ||
+		!strings.Contains(asked[1], "too many") || strings.Contains(asked[1], "The checks failed") {
+		t.Errorf("attempt %+v, err %v, asked %q", res.record, err, asked)
+	}
+}
+
+// Only the author handles an escalated conflict with the follow-ups in force
+// to replace; the resolver's result has no field for them.
+func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
+	f := newFiling(t)
+	o := observed{issue: openIssue(), pr: openPR("h1", false), followUps: []draft{leaseDraft()}}
+	for _, author := range []bool{true, false} {
+		brief, err := f.s.conflictBrief(context.Background(), o, []string{"a.txt"}, author)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(brief, "Follow-ups in force"); got != author {
+			t.Errorf("author %v: brief shows follow-ups in force: %v", author, got)
+		}
 	}
 }

@@ -515,10 +515,12 @@ are unchanged:
 
 A result the template's validator refuses, or that has an unknown follow-up key,
 goes back to the same session with the problems and their paths, and the checks
-do not run. It gets one round beyond `limits.rounds`, once per attempt. An
-attempt that ends on such a refusal says so in its detail: `result validation
-refused the result after N rounds: …`, or `the same result validation failure
-twice in a row`. Its outcome is `checks_failed` or `no_progress` as for a failed
+do not run. It gets one round beyond `limits.rounds`, once per attempt, and a
+repaired result that is refused again ends the attempt whatever rounds remain.
+A follow-up returned unchanged keeps the `kindling/` classification recorded for
+its key, since the template cannot carry it. An attempt that ends on a refusal
+says so in its detail: `result validation refused the result after N rounds: …`,
+or `the same result validation failure twice in a row`. Its outcome is `checks_failed` or `no_progress` as for a failed
 check. A change under `roles/` is merged by the maintainer, as one under
 `kindling/` is ([Changes to kindling](#changes-to-kindling)).
 

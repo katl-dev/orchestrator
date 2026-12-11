@@ -6,8 +6,11 @@
 - Read `/work/AGENTS.md` and `/work/docs/north-star.md` before changing anything;
   they bind every change. The design for each part is under `/work/docs/design/`.
 - Do not change anything under `/work/kindling/` unless the issue is about kindling.
-- Kindling runs `scripts/check`, the linters and the formatter after each turn,
-  and resumes you with a short report when one fails.
+- Your brief names no focused check. Compile the change, and write and run the
+  focused tests for what it touches without `-v`: pipe the combined output
+  through `tail -n 40` and keep the test command's exit status. Do not run the
+  full suite. Kindling runs `scripts/check`, the linters and the formatter after
+  each turn, and resumes you with a short report when one fails.
 
 ## Follow-ups
 
@@ -49,3 +52,9 @@ Kindling closes the issue on verified evidence without a human reading it
 first, and discards any change you made to files when you return `met`. A
 result with unverifiable references, or with an open pull request, goes to
 triage.
+
+Kindling accepts a reference that is a commit hash on the default branch, in
+lower-case hexadecimal of 7 to 64 characters, or a path in its tree relative to
+the repository root. A path may contain no whitespace or colon, may not start
+with a dash and has no `..` component; cite a commit instead when the file's
+name breaks one of these.
