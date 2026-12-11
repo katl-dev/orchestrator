@@ -283,7 +283,7 @@ func TestApproveShowsEvidence(t *testing.T) {
 	if strings.ContainsRune(shown, '\x1b') {
 		t.Errorf("approval evidence printed an ESC byte: %q", shown)
 	}
-	assertText(t, shown, "remove the action-needed label to approve")
+	assertText(t, shown, "names each action-needed label to remove to approve")
 
 	key := controlplane.Key{Kind: controlplane.Approval, ID: id}
 	before, err := f.store.Get(t.Context(), key)
@@ -318,7 +318,7 @@ func TestApproveShowsEvidence(t *testing.T) {
 			t.Errorf("granted Approval printed label instructions: %q", output)
 		}
 	}
-	assertText(t, f.run(token, 0, "approve", "41/merge-protected-section/def456"), "Different change.", "remove the action-needed label")
+	assertText(t, f.run(token, 0, "approve", "41/merge-protected-section/def456"), "Different change.", "names each action-needed label to remove")
 }
 
 // Recording a choice is durable, and a later pass publishes it exactly once.

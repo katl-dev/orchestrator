@@ -799,6 +799,10 @@ func TestHoldLabelsAndPointsAtOpenPullRequest(t *testing.T) {
 	f := setup(t)
 	f.gh.openPR = map[int]int{7: 70}
 	r := holdRequest()
+	// Raise-time writes go to the pull request open at the raise, not to
+	// whichever one is open on a later pass.
+	f.holdPass(r)
+	f.gh.openPR[7] = 71
 	if state := f.raiseHold(r); state != decisions.Held {
 		t.Fatalf("hold = %s", state)
 	}
@@ -860,7 +864,11 @@ func TestHoldPointerWaitsForStatement(t *testing.T) {
 		f.holdPass(r)
 	}
 	f.gh.hiddenID, f.gh.hideFor = f.gh.comments[7][0].ID, 1
-	f.holdPass(r)
+	// The miss is an error, so the controller backs off rather than polling
+	// every millisecond.
+	if _, after, err := f.decisions.Hold(t.Context(), r); err == nil || after != 0 {
+		t.Fatalf("hold while the statement is not listed = %v, %v", after, err)
+	}
 	if len(f.gh.comments[70]) != 0 {
 		t.Fatalf("pointer posted while the statement was not listed: %+v", f.gh.comments[70])
 	}
@@ -897,8 +905,10 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 		f := setup(t)
 		f.gh.openPR = map[int]int{7: 70}
 		r := holdRequest()
-		f.raiseHold(r)
+		f.holdPass(r)
 		delete(f.gh.openPR, 7)
+		f.raiseHold(r)
+		f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
 		delete(f.gh.labels, 7)
 		if state := f.holdPass(r); state != decisions.Released {
 			t.Fatalf("hold after the pull request closed = %s", state)
@@ -908,8 +918,9 @@ func TestHoldReadsTheCurrentOpenPullRequest(t *testing.T) {
 		f := setup(t)
 		f.gh.openPR = map[int]int{7: 70}
 		r := holdRequest()
-		f.raiseHold(r)
+		f.holdPass(r)
 		f.gh.openPR[7] = 71
+		f.raiseHold(r)
 		f.gh.labels[71] = []string{actionLabel}
 		delete(f.gh.labels, 7)
 		if state := f.raiseHold(r); state != decisions.Held {

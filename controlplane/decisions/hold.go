@@ -118,10 +118,12 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 			return false, nextPass, nil
 		}
 		if g.pr != 0 && (*posts)[g.pointerKind].ObjectID == 0 {
+			// Without the statement's link there is nothing to point at. A
+			// statement that is not listed yet is an error, so the controller
+			// retries with its capped, jittered backoff.
 			body, err := d.renderPointerFor(ctx, g.number, (*posts)[g.kind].ObjectID, g.body)
-			if err != nil || body == "" {
-				// Without the statement's link there is nothing to point at.
-				return false, nextPass, err
+			if err != nil {
+				return false, 0, err
 			}
 			if after, err := d.post(ctx, key, &row, record, posts, now, g.pr, g.pointerKind, key.ID, body); after > 0 || err != nil {
 				return false, after, err
@@ -172,7 +174,9 @@ func (d *Decisions) labelHolds(ctx context.Context, issue int) (bool, error) {
 }
 
 // renderPointerFor renders the pointer to the statement comment on the issue.
-// It returns an empty body while the statement is not yet listed.
+// It fails with errStatementNotListed while the comment list lacks the statement.
+var errStatementNotListed = errors.New("statement comment is not yet listed")
+
 func (d *Decisions) renderPointerFor(ctx context.Context, issue int, statementID int64, statement string) (string, error) {
 	first, _, _ := strings.Cut(statement, "\n")
 	heading, ok := strings.CutPrefix(first, statementHeadingPrefix)
@@ -188,5 +192,5 @@ func (d *Decisions) renderPointerFor(ctx context.Context, issue int, statementID
 			return d.renderPointer(issue, heading, comment.URL), nil
 		}
 	}
-	return "", nil
+	return "", errStatementNotListed
 }
