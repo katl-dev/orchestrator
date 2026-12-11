@@ -503,10 +503,10 @@ func TestDeriveReviewsDoNotConverge(t *testing.T) {
 			reason: "did not converge",
 		},
 		{
-			name: "an issue triage opened gets final triage",
+			name: "an issue at the generation bound gets final triage",
 			o: func() observed {
 				o := rejected(inForce, impl1, reviewed(outcomeDesign))
-				o.spawned = true
+				o.spawned, o.generation = true, maxTriageGeneration
 				return o
 			}(),
 			want:   actTriage,
@@ -782,7 +782,7 @@ func TestDeriveTriage(t *testing.T) {
 		{"retries once the blocker closes", observed{issue: openIssue(), plan: inForce, ledger: ledger(blocked, triaged, deferred)}, actImplement, ""},
 		{"triage runs out", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, deferred, blocked)}, actTriage, ""},
 		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
-		{"an issue triage opened gets final triage", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actTriage, ""},
+		{"an issue kindling filed gets triage", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actTriage, ""},
 		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
 		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
 		{"a release grants attempts afresh", observed{issue: openIssue(), plan: inForce, ledger: ledger(failed, failed, held, released)}, actImplement, ""},
@@ -1079,6 +1079,31 @@ func TestKeptScoutedChange(t *testing.T) {
 	for head, want := range map[string]bool{"rebased": true, "resolved": true, "implementation": false, "unchecked": false} {
 		if got := l.keptChange(head, "scouted"); got != want {
 			t.Errorf("keptChange(%q, scouted) = %t, want %t", head, got, want)
+		}
+	}
+}
+
+func TestTriageableBoundsGenerations(t *testing.T) {
+	limits := config.Limits{Triages: 2}
+	for _, tt := range []struct {
+		name       string
+		generation int
+		triages    int
+		want       bool
+	}{
+		// A blanket rule against issues kindling filed fails the first case.
+		{"a draft of another role", 0, 0, true},
+		{"one below the bound", maxTriageGeneration - 1, 0, true},
+		{"at the bound", maxTriageGeneration, 0, false},
+		{"past the bound", maxTriageGeneration + 1, 0, false},
+		{"allowance spent", 0, 2, false},
+	} {
+		o := observed{issue: openIssue(), spawned: true, generation: tt.generation}
+		for range tt.triages {
+			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged})
+		}
+		if got := triageable(o, limits); got != tt.want {
+			t.Errorf("%s: triageable = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

@@ -1496,6 +1496,12 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		o.plan = doc.latestPlan(planned.Started)
 	}
 	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	if o.spawned {
+		// An unreadable marker leaves the generation at zero.
+		if mark, err := s.originOf(o.issue); err == nil && mark != nil {
+			o.generation = mark.generation()
+		}
+	}
 	pr := v.PR
 	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
 		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded

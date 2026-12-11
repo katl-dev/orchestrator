@@ -326,6 +326,7 @@ func (s *Kindling) transferClosure(ctx context.Context, o observed, decision, as
 	drafts := slices.Clone(r.Drafts)
 	for k := range drafts {
 		drafts[k].Distinct = true
+		drafts[k].Generation = o.generation + 1
 		drafts[k].OriginKey = (origin{Started: decision.Started}).key() + "-closure-" + drafts[k].Key
 	}
 	if len(drafts) == 0 {

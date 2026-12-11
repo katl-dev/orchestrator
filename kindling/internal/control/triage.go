@@ -120,8 +120,8 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	}
 	b.WriteString("\n## Allowed actions\n\n")
 	if final {
-		if o.spawned {
-			b.WriteString("Kindling filed this issue, so it is ineligible for ordinary triage. ")
+		if o.generation >= maxTriageGeneration {
+			b.WriteString("This issue ends a chain of issues that triage filed, so it is ineligible for ordinary triage. ")
 		} else {
 			b.WriteString("This issue has spent its ordinary triage allowance. ")
 		}
@@ -251,7 +251,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
 			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: []int{n}, Defect: t.Defect, Distinct: t.Action == triageSplit,
-			KindlingChange: t.KindlingChange,
+			KindlingChange: t.KindlingChange, Generation: o.generation + 1,
 		}}, markSplit)
 		var refused refusal
 		if errors.As(err, &refused) {
