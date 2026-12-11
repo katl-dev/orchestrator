@@ -109,7 +109,9 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 			"--no-map-gw", "--map-guest-addr", "none", "--dns-forward", sandboxlayout.DNSForward, "-q", "--",
 		}
 	}
-	args = append(args, b.Tools.Bwrap, "--unshare-all")
+	// Inside pasta's user namespace bwrap starts as uid 0. Explicitly drop
+	// capabilities so bwrap does not pass its root defaults to the command.
+	args = append(args, b.Tools.Bwrap, "--unshare-all", "--cap-drop", "ALL")
 	if profile.network {
 		args = append(args, "--share-net")
 	}
