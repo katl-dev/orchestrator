@@ -9,6 +9,7 @@ Paths are in `katl-dev/katl`.
 | Change | Why |
 | --- | --- |
 | Add `.seter/target.toml` and the commands it names: the check with its report, the focused check, the context command and the gate wrappers | [The target contract](design/target-repository.md#the-file). katl's `scripts/check-fast` prints text and no command emits the check report |
+| In `.seter/target.toml`, mark the image-build and VM gates and `journeys.build` `host`, with one VM gate per kernel flavour, and leave the fast checks unmarked | Image builds need the subordinate IDs, network and `NoNewPrivs` unset that no sandbox gives, and VM tests drive the system libvirt; they run as host units ([runner.md](design/runner.md#host-units)) |
 | Set the development shell's variables as attributes of the shell instead of in its `shellHook` (`flake.nix`) | The runner reads a shell's exported variables and never runs its hook ([runner.md](design/runner.md#naming-the-environment)) |
 | Remove from `AGENTS.md` the instructions to commit, push, label, call `katl-queue` and write `Fixes #N` ("Task and Delivery Workflow") | Every role reads the target's guidance, and the runner and control plane carry out those side effects ([delivery.md](design/delivery.md)) |
 | Install the orchestrator and runner GitHub Apps, and add the ruleset that confines the runner App with Renovate, the release Apps and the kernel automation on its bypass list | [Repository settings](design/target-repository.md#repository-settings) |
