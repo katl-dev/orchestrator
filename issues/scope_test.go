@@ -57,8 +57,10 @@ func TestScopeRejectsUntrustedMilestoneIssuesAndBlockers(t *testing.T) {
 	root.Admitted = false
 	blocker := sel(3, 0)
 	blocker.Admitted = false
-	got := Scope([]ScopeIssue{root, sel(2, named, 3), blocker, sel(4, 0, 3)}, true, named)
-	if want := []int{2}; !slices.Equal(got.Admissible, want) {
+	// Issue 3 is reached only through trusted issue 4, so the walk must check
+	// trust beyond the first blocker.
+	got := Scope([]ScopeIssue{root, sel(2, named, 4), blocker, sel(4, 0, 3), sel(5, 0, 3)}, true, named)
+	if want := []int{2, 4}; !slices.Equal(got.Admissible, want) {
 		t.Fatalf("Admissible = %v, want %v", got.Admissible, want)
 	}
 }

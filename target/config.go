@@ -116,8 +116,12 @@ func Parse(data []byte) (Config, error) {
 	}
 	// A present, empty title is a mistake, not the absence of a milestone, so
 	// the decoded value alone cannot tell the two apart. The decoder matches
-	// keys without regard to case, so presence does too.
-	if cfg.Scope.Milestone == "" && definesScopeMilestone(metadata) {
+	// keys without regard to case, so presence does too, and spellings that
+	// differ only in case would write the same field in an arbitrary order.
+	switch spellings := scopeMilestoneKeys(metadata); {
+	case spellings > 1:
+		return Config{}, fmt.Errorf("scope.milestone is set more than once")
+	case spellings == 1 && cfg.Scope.Milestone == "":
 		return Config{}, fmt.Errorf("scope.milestone must be a milestone title")
 	}
 	if err := cfg.validate(); err != nil {
@@ -126,13 +130,15 @@ func Parse(data []byte) (Config, error) {
 	return cfg, nil
 }
 
-func definesScopeMilestone(metadata toml.MetaData) bool {
+// scopeMilestoneKeys counts the keys the decoder resolves to scope.milestone.
+func scopeMilestoneKeys(metadata toml.MetaData) int {
+	n := 0
 	for _, key := range metadata.Keys() {
 		if len(key) == 2 && strings.EqualFold(key[0], "scope") && strings.EqualFold(key[1], "milestone") {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 func (cfg Config) validate() error {
