@@ -415,7 +415,7 @@ Agents work inside their worktree and return a structured result; the runner and
 | Evidence and gate results on the PR | Agent | Runner gathers, control plane posts |
 | Review findings | Reviewer | Control plane posts the reviewer's JSON |
 | Follow-up issues | Agent, through `scripts/katl-issue` | Control plane, from the result, through intake ([issues.md](issues.md#filing-an-issue)) |
-| Labels, enqueue, auto-merge, stacks | Agent with `katl-queue` | Merge controller, with the `queue` package that takes over from `katl-queue` |
+| Labels, enqueue, auto-merge, stacks | Agent with `katl-queue` | Merge controller, which enqueues a checked head directly and keeps no state labels or stacks ([control-plane.md](control-plane.md#the-merge-controller)) |
 | Watching CI and the queue | Agent, waiting | Control plane |
 | Worktree and VM clean-up | Agent with trusted scripts | Runner |
 | Checkpoints and status reports | Agent | Gone; the event log replaces them |
