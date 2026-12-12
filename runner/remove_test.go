@@ -89,7 +89,7 @@ func TestRemoveRefusesMountedTreeAndReportsIt(t *testing.T) {
 	if got := readTestFile(t, file); got != "mounted" {
 		t.Fatalf("mounted file = %q", got)
 	}
-	failures := r.request().GetRemovalFailures()
+	failures := requestOnce(t, r).GetRemovalFailures()
 	if len(failures) != 1 || failures[0].GetPath() != path || !strings.Contains(failures[0].GetReason(), point) ||
 		!slices.Equal(failures[0].GetLeftovers(), []string{point}) {
 		t.Fatalf("runner mount failure = %v", failures)
@@ -99,7 +99,7 @@ func TestRemoveRefusesMountedTreeAndReportsIt(t *testing.T) {
 	makeRemovalDue(&r.layout, path)
 	r.layout.drain(t.Context())
 	assertRemovalAbsent(t, path)
-	if failures := r.request().GetRemovalFailures(); len(failures) != 0 {
+	if failures := requestOnce(t, r).GetRemovalFailures(); len(failures) != 0 {
 		t.Fatalf("runner reports removal after the mount has gone: %v", failures)
 	}
 }
@@ -135,7 +135,7 @@ func TestDrainReportsRetriesAndClearsUnlinkFailure(t *testing.T) {
 
 	r.layout.drain(t.Context())
 	assertRemovalAbsent(t, goodTrash)
-	failure := r.request().GetRemovalFailures()
+	failure := requestOnce(t, r).GetRemovalFailures()
 	if len(failure) != 1 || !strings.HasPrefix(failure[0].GetPath(), filepath.Join(r.layout.root, "trash", "work-a-")) ||
 		failure[0].GetReason() != "injected unlink failure" {
 		t.Fatalf("runner unlink failure = %v", failure)
@@ -144,7 +144,7 @@ func TestDrainReportsRetriesAndClearsUnlinkFailure(t *testing.T) {
 	if want := []string{filepath.Join(badTrash, "nested", "held")}; !slices.Equal(failure[0].GetLeftovers(), want) {
 		t.Fatalf("leftovers = %v, want %v", failure[0].GetLeftovers(), want)
 	}
-	if got := r.request().GetDiskBytes()["trash"]; got <= 0 || got%512 != 0 {
+	if got := requestOnce(t, r).GetDiskBytes()["trash"]; got <= 0 || got%512 != 0 {
 		t.Fatalf("trash bytes = %d, want allocated blocks", got)
 	}
 
@@ -156,7 +156,7 @@ func TestDrainReportsRetriesAndClearsUnlinkFailure(t *testing.T) {
 	makeRemovalDue(&r.layout, badTrash)
 	r.layout.drain(t.Context())
 	assertRemovalAbsent(t, badTrash)
-	if req := r.request(); len(req.GetRemovalFailures()) != 0 || req.GetDiskBytes()["trash"] != 0 {
+	if req := requestOnce(t, r); len(req.GetRemovalFailures()) != 0 || req.GetDiskBytes()["trash"] != 0 {
 		t.Fatalf("runner status after successful retry = %v", req)
 	}
 }

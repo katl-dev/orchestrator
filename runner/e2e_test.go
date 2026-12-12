@@ -148,7 +148,7 @@ func uploadOnce(t *testing.T, r *Runner) {
 
 func onlyReport(t *testing.T, r *Runner) *apiv1.AttemptReport {
 	t.Helper()
-	reports := r.request().GetAttempts()
+	reports := requestOnce(t, r).GetAttempts()
 	if len(reports) != 1 {
 		t.Fatalf("reports = %v, want one", reports)
 	}
@@ -297,7 +297,7 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 			t.Fatalf("settle current result = (%t, %v)", settled, err)
 		}
 		syncOnce(t, a)
-		if reports := a.request().GetAttempts(); len(reports) != 0 {
+		if reports := requestOnce(t, a).GetAttempts(); len(reports) != 0 {
 			t.Fatalf("runner kept reporting after acknowledgement: %v", reports)
 		}
 	})
@@ -336,7 +336,7 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 			t.Fatalf("late result settled as %s, want fenced", late.Settlement)
 		}
 		assertFakeResult(t, late, 1)
-		if reports := a.request().GetAttempts(); len(reports) != 0 {
+		if reports := requestOnce(t, a).GetAttempts(); len(reports) != 0 {
 			t.Fatalf("late attempt was not acknowledged: %v", reports)
 		}
 
@@ -368,7 +368,7 @@ func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {
 	if report.GetOutcome() != "stopped" || report.GetUsageFinal() || report.GetUsage()["model-a"].GetInput() != 7 {
 		t.Fatalf("interrupted result = %v, want stopped with partial usage", report)
 	}
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 {
 		t.Fatalf("slots after stop = %v, want agent:1", slots)
 	}
 	syncOnce(t, r)
@@ -558,10 +558,10 @@ func TestRestartAdoptsRunningAttempt(t *testing.T) {
 	if settled, err := sys.store.SettleApplied(t.Context(), id); !settled || err != nil {
 		t.Fatalf("settle current result = (%t, %v)", settled, err)
 	}
-	waitUntil(t, "runner to drop the settled lease", func() bool { return len(b.request().GetAttempts()) == 0 })
+	waitUntil(t, "runner to drop the settled lease", func() bool { return len(requestOnce(t, b).GetAttempts()) == 0 })
 	stopB()
 	reloaded := testRunner(t, cfg)
-	if reports := reloaded.request().GetAttempts(); len(reports) != 0 {
+	if reports := requestOnce(t, reloaded).GetAttempts(); len(reports) != 0 {
 		t.Fatalf("settled leases remained in runner.db: %v", reports)
 	}
 }
@@ -1019,7 +1019,7 @@ func TestRunnerWithoutBuildSlotAdvertisesNoCapacity(t *testing.T) {
 	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
 	cfg.Slots = map[string]int{"agent": 1}
 	a := testRunner(t, cfg)
-	if free := a.request().GetFreeSlots()["agent"]; free != 0 {
+	if free := requestOnce(t, a).GetFreeSlots()["agent"]; free != 0 {
 		t.Fatalf("free agent slots = %d, want 0", free)
 	}
 }

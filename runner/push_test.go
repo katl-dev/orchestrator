@@ -122,7 +122,7 @@ func TestPushesGoToTheAttemptRefAndNothingElse(t *testing.T) {
 	if err := p.r.push(p.lease, one, pushPassing); err != nil {
 		t.Fatal(err)
 	}
-	if request := p.r.request(); !request.GetPushWanted() || len(request.GetPushes()) != 0 {
+	if request := requestOnce(t, p.r); !request.GetPushWanted() || len(request.GetPushes()) != 0 {
 		t.Fatalf("request with an intent and no token = wanted %v, pushes %v, want a request for a token", request.GetPushWanted(), request.GetPushes())
 	}
 	p.pushPending(t)
@@ -131,7 +131,7 @@ func TestPushesGoToTheAttemptRefAndNothingElse(t *testing.T) {
 	}
 
 	p.giveToken(t, "token", time.Hour)
-	if request := p.r.request(); request.GetPushWanted() {
+	if request := requestOnce(t, p.r); request.GetPushWanted() {
 		t.Fatal("asked for a token while holding one with an hour left")
 	}
 	// Both rounds are queued before the control plane has heard of either.
@@ -150,7 +150,7 @@ func TestPushesGoToTheAttemptRefAndNothingElse(t *testing.T) {
 	// Round 2 is reported only once round 1 has an answer, and it replaces the
 	// commit the branch was then moved to. Reporting both at once would have
 	// the control plane hold round 1 as superseded and fail round 2's compare.
-	reports := p.r.request().GetPushes()
+	reports := requestOnce(t, p.r).GetPushes()
 	if len(reports) != 1 {
 		t.Fatalf("reports = %v, want only push 1 while it is unacknowledged", reports)
 	}
@@ -160,7 +160,7 @@ func TestPushesGoToTheAttemptRefAndNothingElse(t *testing.T) {
 	}
 	p.ack(t, 1, true)
 	p.ack(t, 1, true) // An acknowledgement is final.
-	reports = p.r.request().GetPushes()
+	reports = requestOnce(t, p.r).GetPushes()
 	if len(reports) != 1 || reports[0].GetNumber() != 2 || reports[0].GetCommit() != two || reports[0].GetReplaces() != one {
 		t.Fatalf("reports after acknowledging push 1 = %v, want push 2 replacing %s", reports, one)
 	}
@@ -197,7 +197,7 @@ func TestPushWaitsWhenTheRefHoldsSomethingElse(t *testing.T) {
 	if got := p.remoteRefs(t)[attemptRef("2", other.GetAttemptId())]; got != one {
 		t.Fatalf("other attempt's ref = %q, want %s: one overwritten ref must not stop other pushes", got, one)
 	}
-	request := p.r.request()
+	request := requestOnce(t, p.r)
 	if got := reportedNumbers(request.GetPushes()); !slices.Equal(got, []int64{1}) || request.GetPushes()[0].GetAttemptId() != other.GetAttemptId() {
 		t.Fatalf("reports = %v, want only the other attempt's push", request.GetPushes())
 	}
@@ -232,7 +232,7 @@ func TestRefusedPushWaitsForSyncWhileAnotherAttemptPushes(t *testing.T) {
 	}
 	waitFor(t, p.r.pushWake)
 	p.pushPending(t)
-	if !p.r.request().GetPushWanted() {
+	if !requestOnce(t, p.r).GetPushWanted() {
 		t.Fatal("a refused push did not request a fresh token")
 	}
 
@@ -268,7 +268,7 @@ func TestPushAlreadyOnTheRemoteCountsAsPushed(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.pushPending(t)
-	if reports := p.r.request().GetPushes(); len(reports) != 1 || reports[0].GetCommit() != one {
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 1 || reports[0].GetCommit() != one {
 		t.Fatalf("reports = %v, want the repeated push reported", reports)
 	}
 }
@@ -294,7 +294,7 @@ func TestPushNumbersAndReplacedHeads(t *testing.T) {
 	// latest acknowledged move put the branch at.
 	step := func(wantNumber int64, wantCommit, wantReplaces, wantKind string) {
 		t.Helper()
-		reports := p.r.request().GetPushes()
+		reports := requestOnce(t, p.r).GetPushes()
 		if len(reports) != 1 || reports[0].GetNumber() != wantNumber || reports[0].GetCommit() != wantCommit ||
 			reports[0].GetReplaces() != wantReplaces || reports[0].GetKind() != wantKind {
 			t.Fatalf("reports = %v, want push %d of %s replacing %s", reports, wantNumber, wantCommit, wantReplaces)
@@ -308,7 +308,7 @@ func TestPushNumbersAndReplacedHeads(t *testing.T) {
 	p.ack(t, 3, true)
 	step(4, c4, c3, pushSalvage)
 	p.ack(t, 4, false)
-	if reports := p.r.request().GetPushes(); len(reports) != 0 {
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 0 {
 		t.Fatalf("reports after the last acknowledgement = %v, want none", reports)
 	}
 
@@ -377,7 +377,7 @@ func TestPushRefusesTransportsOtherThanTheRunnersOwn(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a push to an SSH remote ran with the machine's SSH identity")
 	}
-	if reports := p.r.request().GetPushes(); len(reports) != 0 {
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 0 {
 		t.Fatalf("reports = %v, want none for a push that did not happen", reports)
 	}
 }
@@ -418,11 +418,11 @@ func TestRequestKeepsPushReportsWithinTheTransportLimit(t *testing.T) {
 	lease := &apiv1.Lease{AttemptId: "ffffffffffffffffffffffffffffffff", Generation: 1, WorkItem: "9"}
 	result := &apiv1.AttemptResult{Outcome: "done"}
 	p.r.attempts[lease.GetAttemptId()] = &attempt{lease: lease, phase: ended, result: result}
-	withPush := p.r.request()
+	withPush := requestOnce(t, p.r)
 	pushBytes := proto.Size(&apiv1.SyncRequest{Pushes: withPush.GetPushes()})
 	// The result would fit if the push reports were not counted.
 	result.Body = make([]byte, apitransport.MaxMessageSize-proto.Size(withPush)+pushBytes-32)
-	request := p.r.request()
+	request := requestOnce(t, p.r)
 	if size := proto.Size(request); size > apitransport.MaxMessageSize {
 		t.Fatalf("request is %d bytes, over the %d byte limit", size, apitransport.MaxMessageSize)
 	}
@@ -492,7 +492,7 @@ func TestPushHandsTheTokenToGitThroughTheCredentialHelperOnly(t *testing.T) {
 	// runner asks for another token at its sync.
 	p.giveToken(t, "expired-token", time.Hour)
 	p.pushPending(t)
-	if _, pushed := p.remoteRefs(t)[p.ref()]; pushed || !p.r.request().GetPushWanted() || len(p.r.request().GetPushes()) != 0 {
+	if _, pushed := p.remoteRefs(t)[p.ref()]; pushed || !requestOnce(t, p.r).GetPushWanted() || len(requestOnce(t, p.r).GetPushes()) != 0 {
 		t.Fatal("a refused push was recorded or the runner kept the refused token")
 	}
 
@@ -540,7 +540,7 @@ func TestPushHandsTheTokenToGitThroughTheCredentialHelperOnly(t *testing.T) {
 
 func TestPushTokenWantedBeforeItRunsOut(t *testing.T) {
 	p := newPushRepo(t, nil)
-	if request := p.r.request(); request.GetPushWanted() {
+	if request := requestOnce(t, p.r); request.GetPushWanted() {
 		t.Fatal("asked for a token with nothing to push")
 	}
 	one := p.commit(t, "one")
@@ -548,11 +548,11 @@ func TestPushTokenWantedBeforeItRunsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.giveToken(t, "token", 9*time.Minute)
-	if !p.r.request().GetPushWanted() {
+	if !requestOnce(t, p.r).GetPushWanted() {
 		t.Fatal("did not ask for the next token with 9 minutes left")
 	}
 	p.giveToken(t, "token", 11*time.Minute)
-	if p.r.request().GetPushWanted() {
+	if requestOnce(t, p.r).GetPushWanted() {
 		t.Fatal("asked for the next token with 11 minutes left")
 	}
 	p.giveToken(t, "token", 10*time.Second)

@@ -69,7 +69,7 @@ func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
 		return os.Remove(path)
 	}
 	r.layout.drain(t.Context())
-	failures := r.request().GetRemovalFailures()
+	failures := requestOnce(t, r).GetRemovalFailures()
 	prefix := filepath.Join(r.layout.root, "trash", "services-"+id+"-")
 	if len(failures) != 1 || !strings.HasPrefix(failures[0].GetPath(), prefix) || failures[0].GetReason() != fault.Error() {
 		t.Fatalf("service removal failures = %v, want one for %s", failures, prefix)
@@ -79,7 +79,7 @@ func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
 	makeRemovalDue(&r.layout, path)
 	r.layout.drain(t.Context())
 	assertRemovalAbsent(t, path)
-	if failures := r.request().GetRemovalFailures(); len(failures) != 0 {
+	if failures := requestOnce(t, r).GetRemovalFailures(); len(failures) != 0 {
 		t.Fatalf("service removal failure persisted after retry: %v", failures)
 	}
 }
@@ -140,7 +140,9 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 			err = fmt.Errorf("second service directory = %q, want %q", dir, want)
 		}
 		started <- err
-		r.request()
+		if _, err := r.request(); err != nil {
+			t.Error(err)
+		}
 		close(heartbeat)
 	})
 	if err := waitFor(t, started); err != nil {
@@ -295,7 +297,7 @@ func TestAttemptServices(t *testing.T) {
 			t.Errorf("services directory survived unit exit: %s (stat error %v)", filepath.Dir(path), err)
 		}
 	}
-	if reports := r.request().GetAttempts(); len(reports) != 2 {
+	if reports := requestOnce(t, r).GetAttempts(); len(reports) != 2 {
 		t.Errorf("runner holds %d attempts before acknowledgement, want 2", len(reports))
 	}
 }

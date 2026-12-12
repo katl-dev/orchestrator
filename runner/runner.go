@@ -272,9 +272,12 @@ func (r *Runner) apiContext(ctx context.Context) (context.Context, context.Cance
 }
 
 func (r *Runner) sync(ctx context.Context) error {
+	req, err := r.request()
+	if err != nil {
+		return err
+	}
 	call, cancel := r.apiContext(ctx)
 	defer cancel()
-	req := r.request()
 	response, err := r.cfg.Client.Sync(call, req)
 	if err != nil {
 		return err
@@ -298,10 +301,14 @@ func (r *Runner) labels() []string {
 	return slices.Compact(labels)
 }
 
-func (r *Runner) request() *apiv1.SyncRequest {
+func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	items, err := r.heldWorkItems()
+	if err != nil {
+		return nil, fmt.Errorf("list held work items: %w", err)
+	}
 	free := make(map[string]int, len(r.cfg.Slots))
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
@@ -332,6 +339,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 			AttemptId: id, Generation: a.lease.GetGeneration(),
 		})
 	}
+	req.WorkItems = items
 	r.addPushes(req)
 	remaining := apitransport.MaxMessageSize - proto.Size(req)
 	for _, reading := range r.readings {
@@ -342,7 +350,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 		req.PlanUsage = append(req.PlanUsage, reading)
 	}
 	r.addResults(req)
-	return req
+	return req, nil
 }
 
 // Running and ended leases both get an identity report first. Results share
@@ -414,16 +422,13 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		}
 	}
 
-	for _, lease := range response.GetGranted() {
-		id := lease.GetAttemptId()
-		if _, exists := r.attempts[id]; !exists {
-			a := &attempt{lease: lease, phase: waiting, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond}
-			if err := r.saveAttempt(a); err != nil {
-				return err
-			}
-			r.attempts[id] = a
-			r.enqueue(a)
-		}
+	granted, err := r.takeInLeases(response)
+	if err != nil {
+		return err
+	}
+	for _, a := range granted {
+		r.attempts[a.lease.GetAttemptId()] = a
+		r.enqueue(a)
 	}
 	for _, renewal := range response.GetRenewed() {
 		if a := r.attempts[renewal.GetAttemptId()]; a != nil {
@@ -462,6 +467,64 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		delete(r.attempts, id)
 	}
 	return r.startWaiting(ctx)
+}
+
+// takeInLeases records the answer's releases and new leases in one transaction
+// and returns the new attempts. It commits before startWaiting creates any
+// work directory. A release never marks an item that any lease in the same
+// answer names, including a lease whose attempt is already held, so taking in
+// the same answer twice leaves the item kept. It runs with mu held.
+func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) {
+	var granted []*attempt
+	seen := make(map[string]bool)
+	leased := make(map[string]bool)
+	for _, lease := range response.GetGranted() {
+		if item := lease.GetWorkItem(); item != "" {
+			leased[item] = true
+		}
+		id := lease.GetAttemptId()
+		if r.attempts[id] == nil && !seen[id] {
+			seen[id] = true
+			granted = append(granted, &attempt{lease: lease, phase: waiting, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond})
+		}
+	}
+	var released []string
+	for _, item := range response.GetReleased() {
+		if !leased[item] {
+			released = append(released, item)
+		}
+	}
+	if len(granted) == 0 && len(released) == 0 {
+		return nil, nil
+	}
+	// Deliberate duplication: recordRoundFiles and forgetAttempt in runner/state.go
+	// also begin, roll back on error, and commit their own transactions. Share the
+	// wrapper if runner.db transactions need a common cancellation or retry policy.
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, item := range released {
+		if err := markWorkItemReleased(tx, item); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range granted {
+		if err := writeAttempt(tx, a); err != nil {
+			return nil, err
+		}
+		// An item that fails pathComponent never gets a directory.
+		if item := a.lease.GetWorkItem(); pathComponent(item) {
+			if err := recordWorkItem(tx, item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return granted, nil
 }
 
 func (r *Runner) stop(ctx context.Context, id string) error {

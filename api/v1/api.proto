@@ -57,6 +57,8 @@ message SyncRequest {
   map<string, int64> disk_bytes = 11;
   // Model sign-in matches by boundary (push or result), since runner startup.
   map<string, int64> credential_matches = 12;
+  // Every work item runner.db records; see runner.md#work-items-the-runner-holds.
+  repeated string work_items = 13;
 }
 
 message RemovalFailure {
@@ -142,6 +144,8 @@ message SyncResponse {
   // If the latest validation rejected the target configuration, this is its
   // commit. The settings above still apply at that commit.
   string rejected_config_commit = 12;
+  // Recorded work items that are released; see runner.md#work-items-the-runner-holds.
+  repeated string released = 13;
 }
 
 // PushAck settles a push report. The runner stops resending it.
