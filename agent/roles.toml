@@ -122,3 +122,6 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.release-notes-check]
 profiles = ["claude/sonnet/medium", "codex/sol/medium"]
+
+[roles.washup]
+profiles = ["claude/opus/medium", "codex/sol/medium"]

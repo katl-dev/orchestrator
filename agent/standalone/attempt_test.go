@@ -32,15 +32,23 @@ func reviewer(t *testing.T) *roles.Template {
 	return tmpl
 }
 
-// A post-exit spend check hangs against the paused fake. A decoder that accepts
-// a result without validation incorrectly succeeds on a fake whose end gives no continuation.
-func TestRunFake(t *testing.T) {
+func buildFakeHarness(t *testing.T) string {
+	t.Helper()
+	// Deliberate duplication: TestFakeHarness in agent/fake/fake_test.go and
+	// buildHarness in runner/e2e_test.go also build the fake executable.
+	// Share a test helper when the build needs common setup beyond one go build.
 	bin := filepath.Join(t.TempDir(), "fake-harness")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../fake/cmd/fake-harness")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fake harness: %v\n%s", err, output)
 	}
+	return bin
+}
 
+// A post-exit spend check hangs against the paused fake. A decoder that accepts
+// a result without validation incorrectly succeeds on a fake whose end gives no continuation.
+func TestRunFake(t *testing.T) {
+	bin := buildFakeHarness(t)
 	for _, tc := range []struct {
 		name    string
 		result  string
@@ -225,6 +233,69 @@ func TestRunRepairsTypedResult(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type repairRecordingHarness struct {
+	*fake.Harness
+	repair string
+}
+
+func (h *repairRecordingHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	if spec.Resume != nil {
+		h.repair = spec.Brief
+	}
+	return h.Harness.Prepare(spec)
+}
+
+// Dropping the attempt's context would reject valid record citations and miss
+// a draft count above the configured cap but within the template's limit.
+func TestRunWashupRepairsInvalidDrafts(t *testing.T) {
+	bin := buildFakeHarness(t)
+	tmpl, err := roles.Load("washup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const draft = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","priority":"priority/p1","evidence":[12,13],"mode":"plan","reason":null}`
+	result := func(drafts ...string) string {
+		return `{"status":"done","need":null,"drafts":[` + strings.Join(drafts, ",") + `]}`
+	}
+	valid := result(draft)
+	const session agent.Session = "washup-session"
+	script := func(result string, resume agent.Session) []byte {
+		return fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", result, resume)
+	}
+	for _, tc := range []struct {
+		name, first, path string
+	}{
+		{name: "valid first result", first: valid},
+		{name: "one cited item", first: strings.Replace(valid, "[12,13]", "[12]", 1), path: "drafts[0].evidence"},
+		{name: "repeated citation", first: strings.Replace(valid, "[12,13]", "[12,12]", 1), path: "drafts[0].evidence"},
+		{name: "outside the record", first: strings.Replace(valid, "[12,13]", "[12,14]", 1), path: "drafts[0].evidence[1]"},
+		{name: "above the configured cap", first: result(draft, strings.Replace(draft, "fix-ci-wait", "fix-review-wait", 1)), path: "drafts"},
+		{name: "highest priority", first: strings.Replace(valid, "priority/p1", "priority/p0", 1), path: "drafts[0].priority"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := &repairRecordingHarness{Harness: fake.New(bin, script(tc.first, session)).WithResume(session, script(valid, session))}
+			report, err := standalone.Run(t.Context(), standalone.Attempt{
+				Harness: h, ModelID: "model", Template: tmpl, Dir: dir, LaunchDir: dir, Runtime: 5 * time.Second,
+				Context: roles.Context{Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"}, DraftCap: 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTurns := 1
+			if tc.path != "" {
+				wantTurns = 2
+				if !strings.Contains(h.repair, "- "+tc.path+":") {
+					t.Errorf("repair brief = %q, want a problem at %s", h.repair, tc.path)
+				}
+			}
+			if report.End != agent.EndDone || report.Turns != wantTurns || string(report.Result) != valid {
+				t.Errorf("report = %+v, want done with a valid result in %d turns", report, wantTurns)
+			}
+		})
 	}
 }
 

@@ -292,6 +292,7 @@ func TestCommittedRoles(t *testing.T) {
 		"log-reader":                 "claude/haiku/low codex/luna/low",
 		"groomer":                    "claude/sonnet/low codex/sol/low",
 		"release-notes-check":        "claude/sonnet/medium codex/sol/medium",
+		"washup":                     "claude/opus/medium codex/sol/medium",
 	}
 	got := map[string]string{}
 	for role, profiles := range config.Roles {

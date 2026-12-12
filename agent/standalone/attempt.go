@@ -25,6 +25,7 @@ type Attempt struct {
 	Profile   agent.Profile
 	ModelID   string
 	Template  *roles.Template
+	Context   roles.Context
 	Brief     string
 	Dir       string
 	LaunchDir string
@@ -55,14 +56,14 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		a.Stderr = os.Stderr
 	}
 	tmpl := a.Template
-	var validation roles.Context
+	validation := a.Context
 	if tmpl.Role == "reviewer" {
 		head, closeHead, err := openReviewerContext(a.Dir)
 		if err != nil {
 			return report, err
 		}
 		defer func() { _ = closeHead() }()
-		validation = head
+		validation.HeadLine = head.HeadLine
 	}
 	spec := agent.Spec{
 		Profile: a.Profile, ModelID: a.ModelID, LaunchDir: a.LaunchDir,

@@ -290,3 +290,42 @@ func TestValidateJourneyRunner(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateWashup(t *testing.T) {
+	role := loadRole(t, "washup")
+	const task = `{"key":"fix-ci-wait","kind":"task","title":"Fix the CI wait","body":"The same check stalled across changes.","priority":"priority/p1","evidence":[12,13],"mode":"direct","reason":"The affected check is known."}`
+	const design = `{"key":"settle-ci-ownership","kind":"design","title":"Settle CI ownership","body":"Two controllers retry the same check.","priority":"priority/p1","evidence":[12,13],"mode":null,"reason":null}`
+	result := func(drafts ...string) string {
+		return `{"status":"done","need":null,"drafts":[` + strings.Join(drafts, ",") + `]}`
+	}
+
+	for _, tc := range []struct {
+		name, result string
+		cap          int
+		onlyTop      bool
+		paths        []string
+	}{
+		{name: "valid task and design", result: result(task, design), cap: 2},
+		{name: "no findings", result: result()},
+		{name: "one cited item", result: result(strings.Replace(task, "[12,13]", "[12]", 1)), paths: []string{"drafts[0].evidence"}},
+		{name: "repeated citation", result: result(strings.Replace(task, "[12,13]", "[12,12]", 1)), paths: []string{"drafts[0].evidence"}},
+		{name: "outside the record", result: result(strings.Replace(task, "[12,13]", "[12,14]", 1)), paths: []string{"drafts[0].evidence[1]"}},
+		{name: "highest priority", result: result(strings.Replace(task, "priority/p1", "priority/p0", 1)), paths: []string{"drafts[0].priority"}},
+		{name: "unconfigured priority", result: result(strings.Replace(task, "priority/p1", "priority/p2", 1)), paths: []string{"drafts[0].priority"}},
+		{name: "missing priority when a lower one exists", result: result(strings.Replace(task, `"priority/p1"`, "null", 1)), paths: []string{"drafts[0].priority"}},
+		{name: "null priority when only the top exists", result: result(strings.Replace(task, `"priority/p1"`, "null", 1)), onlyTop: true},
+		{name: "above the default cap", result: result(task, task, task, task, task, task), paths: []string{"drafts"}},
+		{name: "above the configured cap", result: result(task, design, task), cap: 2, paths: []string{"drafts"}},
+		{name: "above the template cap even with a higher configured cap", result: result(task, task, task, task, task, task), cap: 6, paths: []string{"drafts"}},
+		{name: "mode on a design", result: result(strings.Replace(design, `"mode":null`, `"mode":"plan"`, 1)), paths: []string{"drafts[0].mode"}},
+		{name: "direct task without a reason", result: result(strings.Replace(task, `"The affected check is known."`, "null", 1)), paths: []string{"drafts[0].reason"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := Context{Record: []int{12, 13}, Priorities: []string{"priority/p0", "priority/p1"}, DraftCap: tc.cap}
+			if tc.onlyTop {
+				ctx.Priorities = ctx.Priorities[:1]
+			}
+			assertProblems(t, role.Validate([]byte(tc.result), ctx), tc.paths...)
+		})
+	}
+}

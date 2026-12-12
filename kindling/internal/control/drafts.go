@@ -144,6 +144,9 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 	refused := func(why string) string {
 		return fmt.Sprintf("Your result's drafts cannot be filed: %s. Correct the drafts and end your turn with the result again.", why)
 	}
+	// Deliberate duplication: washupProblems in roles/validate.go also enforces
+	// a configured draft cap. Share the check when both paths use the same
+	// rules for counting drafts already in force against the cap.
 	// A result with no drafts adds nothing, so a set already over the cap does
 	// not refuse it.
 	if len(drafts) > 0 && len(kept)+len(drafts) > limit {
