@@ -128,62 +128,8 @@ func TestValidateInstances(t *testing.T) {
 	}
 }
 
-// The record rule depends on both the decision and the relation, per instance.
-// A mark covers only its own file, and removed files need no record.
-func TestUnmarkedFiles(t *testing.T) {
-	duplicateLeave := duplicateInstance()
-	duplicateLeave.Decision = decisionLeave
-	similarLeave := duplicateInstance()
-	similarLeave.Relation, similarLeave.Decision = "similar", decisionLeave
-	similarIssue := duplicateInstance()
-	similarIssue.Relation, similarIssue.Decision = "similar", decisionIssue
-	otherSimilarLeave := similarLeave
-	otherSimilarLeave.Added.Path = "d.go"
-	otherSimilarLeave.Existing = []Location{{Path: "c.go", Line: 3}}
-	withRemovedSite := duplicateLeave
-	withRemovedSite.Existing = append(withRemovedSite.Existing, Location{Path: "removed.go", Line: 1})
-
-	for _, tt := range []struct {
-		name      string
-		instances []Instance
-		marks     []Mark
-		removed   string
-		want      []string
-	}{
-		{name: "similar leave", instances: []Instance{similarLeave}},
-		{name: "duplicate leave", instances: []Instance{duplicateLeave}, want: []string{"a.go", "b.go"}},
-		{name: "similar issue", instances: []Instance{similarIssue}, want: []string{"a.go", "b.go"}},
-		{
-			name:      "mixed leaves",
-			instances: []Instance{otherSimilarLeave, duplicateLeave},
-			want:      []string{"a.go", "b.go"},
-		},
-		{
-			name:      "one marked site and one removed site",
-			instances: []Instance{withRemovedSite, withRemovedSite},
-			marks:     []Mark{{Path: "a.go", Line: 2}},
-			removed:   "removed.go",
-			want:      []string{"b.go"},
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			missing := unmarkedFiles(tt.instances, tt.marks, func(path string) bool {
-				return path != tt.removed
-			})
-			if !slices.Equal(missing, tt.want) {
-				t.Errorf("unmarked = %v, want %v", missing, tt.want)
-			}
-			if len(tt.want) == 0 {
-				if findings := archFindings(tt.instances, missing, "Deliberate duplication:"); len(findings) != 0 {
-					t.Errorf("findings = %+v, want none", findings)
-				}
-			}
-		})
-	}
-}
-
-// This exercises the persisted handoff, so merely returning success from a
-// role, bypassing the second role, or overlooking the requested fix all fail.
+// Reject a missing scout handoff, a consolidation sent back for a fix, and a
+// leave decision that still requires markers in the files.
 func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 	const added = "func projectName() string { return \"repo\" }\n"
 	const existing = "func repoName() string { return \"repo\" }\n"
@@ -202,7 +148,6 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 3 })
 			f.configure(func(c *config.Config) {
 				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1, Marker: "Deliberate duplication:"}
 			})
@@ -278,60 +223,14 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 
 			o = observe()
 			act = derive(o, f.s.config().Limits)
-			if o.arch == nil || o.arch.Outcome != outcomeRestructure || act.kind != actImplement || act.fix.arch == nil {
-				t.Fatalf("architecture = %+v, next action = %+v, want restructuring", o.arch, act)
+			if o.arch == nil || o.arch.Outcome != outcomeStructured || act.kind != actReview {
+				t.Fatalf("architecture = %+v, next action = %+v, want recorded judgment and correctness review", o.arch, act)
 			}
-			if !slices.ContainsFunc(act.fix.arch.Findings, func(f Finding) bool {
-				return f.Path == "b.go" && f.Severity == severityBlocking &&
-					(decision == decisionLeave && strings.Contains(f.Body, "Deliberate duplication:") || decision == decisionConsolidate && f.Line == 3)
-			}) {
-				t.Errorf("findings = %+v, want a blocking finding at the added site", act.fix.arch.Findings)
+			if !slices.Equal(o.arch.JudgedLines, []string{strings.TrimSpace(added)}) {
+				t.Errorf("stored added lines = %q, want the judged line for filing after a rebase", o.arch.JudgedLines)
 			}
-			if decision != decisionConsolidate {
-				return
-			}
-
-			// An empty report still hands the comment-only answer to the judge.
-			// The inserted comment moves the existing site, so its old line
-			// must be refused and its current line accepted on repair.
-			fix := f.repo.commit("kindling/issue-7", map[string]string{
-				"a.go": "package example\n\n// Resolver documentation.\n" + existing,
-				"b.go": "package example\n\n" + added + "// Deliberate duplication: see a.go.\n",
-			}, "add a comment instead of consolidating")
-			f.edit(func(st *ghState) { st.PR.Head.SHA = fix })
-			author.Head = fix
-			if err := f.s.appendAttempt(ctx, 7, author); err != nil {
-				t.Fatal(err)
-			}
-			current := duplicateInstance()
-			current.Existing[0].Line++
-			h.results = append(h.results,
-				mustJSON(scoutResult{Searched: []string{"name"}}),
-				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{duplicateInstance()}}),
-				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{current}}),
-			)
-			o = observe()
-			act = derive(o, f.s.config().Limits)
-			if act.kind != actScout || act.scout.trigger != scoutConsolidate {
-				t.Fatalf("next action = %s with scout input %+v and %d added lines, want consolidation scout", act.kind, act.scout, o.addedSince)
-			}
-			if err := f.s.scoutJob(ctx, o, act); err != nil {
-				t.Fatal(err)
-			}
-			o = observe()
-			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
-				t.Fatalf("next action after empty report = %+v, want architecture review", act)
-			}
-			if err := f.s.archReviewJob(ctx, o, profile); err != nil {
-				t.Fatal(err)
-			}
-			if len(h.specs) != 6 || !strings.Contains(h.specs[4].Brief, "a.go:4") ||
-				!strings.Contains(h.specs[5].Brief, "instances[0].existing[0]") {
-				t.Fatal("expected the current location in the brief and a repair for the stale location")
-			}
-			o = observe()
-			if act = derive(o, f.s.config().Limits); act.kind != actImplement || o.arch == nil || o.arch.Head != fix || o.arch.Outcome != outcomeRestructure {
-				t.Fatalf("next action = %+v, judgment = %+v, want restructuring on the new head", act, o.arch)
+			if len(f.commentsOn(70, "**"+decision+"**")) != 1 {
+				t.Errorf("PR lacks the published %s decision", decision)
 			}
 		})
 	}
@@ -376,7 +275,7 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 		want       actionKind
 	}{
 		{"CI fix after nonempty scout", fix, []Attempt{scout, impl(outcomeDone, fix, 0)}, records, 3, actArchReview},
-		{"rebase after empty consolidation scout", rebased, []Attempt{scout, judged, answerScout, rebase}, nil, 0, actArchReview},
+		{"rebase after empty consolidation scout", rebased, []Attempt{scout, judged, answerScout, rebase}, nil, 0, actReview},
 		{"rebase after nonempty consolidation scout", rebased, []Attempt{scout, judged, withCandidates, rebase}, []displayRecord[scoutReport]{{Value: answerReport}}, 4, actArchReview},
 		{"removed range needs a replacement report", removed, []Attempt{scout}, records, 0, actScout},
 		{"replacement search with no findings", removed, []Attempt{scout, replacement}, records, 0, actReview},
@@ -413,6 +312,336 @@ func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
 	}
 }
 
+// Losing the old commit must neither drop a stored finding about surviving
+// code nor prevent the issue closing on an unrecoverable legacy judgment.
+func TestArchitecturalFollowUpsSurviveMissingJudgedHead(t *testing.T) {
+	f := newFiling(t)
+	const branch = "kindling/issue-7"
+	const kept = "// Keep this resolver"
+	f.repo.commit("main", map[string]string{"a.go": "package fixture\n"}, "existing resolver")
+	old := f.repo.commit("abandoned", map[string]string{"b.go": "package fixture\n// Removed\n" + kept + "\n"}, "unrebased head")
+	ancestor := f.repo.commit(branch, map[string]string{"c.go": "package fixture\n// Observer\n"}, "judged ancestor of merged head")
+	head := f.repo.commit(branch, map[string]string{"b.go": "package fixture\n" + kept + "\n"}, "rebased head")
+	f.repo.run(f.repo.origin, "branch", "-D", "abandoned")
+	f.repo.run(f.repo.origin, "update-ref", "refs/pull/70/head", head)
+	f.repo.run(f.repo.origin, "branch", "-D", branch)
+	if f.s.ws.hasCommit(context.Background(), old) || f.s.ws.hasCommit(context.Background(), head) {
+		t.Fatal("the fixture mirror already has a head")
+	}
+	legacy := duplicateInstance()
+	legacy.Decision = decisionLeave
+	removed := duplicateInstance()
+	removed.What, removed.Added.Line = "Join the obsolete collector", 2
+	in := duplicateInstance()
+	recovered := duplicateInstance()
+	recovered.Added = Location{Path: "c.go", Line: 2}
+	recovered.What = "Share queue observation"
+	f.record(
+		Attempt{Role: config.RoleArchitecture, Head: old, Started: planStarted, Outcome: outcomeRestructure, Instances: []Instance{legacy}},
+		Attempt{
+			Role: config.RoleArchitecture, Head: old, Started: planStarted.Add(time.Minute), Outcome: outcomeStructured,
+			Instances: []Instance{in, removed}, JudgedLines: []string{kept, "// Removed"},
+		},
+		Attempt{Role: config.RoleArchitecture, Head: ancestor, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeRestructure, Instances: []Instance{recovered}},
+		impl(outcomeDone, head, 1),
+	)
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
+	})
+	f.must()
+	f.must()
+	if filed := f.created(); len(filed) != 2 || filed[0].Title != in.What || filed[1].Title != recovered.What || f.state().Issue.State != "closed" {
+		t.Fatalf("filed %+v, issue %s, want both surviving findings and a closed issue", filed, f.state().Issue.State)
+	}
+}
+
+// Reject a generated title that holds the entire batch, a GitHub body larger
+// than the limit, and a match comment that loses the sites.
+func TestArchitecturalDraftsFitFilingAndNameSitesOnMatches(t *testing.T) {
+	for _, match := range []bool{false, true} {
+		name := "create"
+		if match {
+			name = "match"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFiling(t)
+			head := f.approvedPR(func(dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package fixture\n\n// Added\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+			author := f.ledger()[0]
+			in := duplicateInstance()
+			in.What = "resolve\x1bthe repository name"
+			in.Divergence = "A renamed repository still shows its old name. " + strings.Repeat("@word ", 15000)
+			f.record(author, Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: outcomeStructured, Instances: []Instance{in}})
+			f.postDrafts(author.Started, leaseDraft())
+			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+			if match {
+				o, err := f.s.observe(context.Background(), 7)
+				if err != nil || len(o.archFollowUps) != 1 {
+					t.Fatalf("observe = %v, architecture drafts = %+v", err, o.archFollowUps)
+				}
+				d := o.archFollowUps[0]
+				f.add(github.Issue{Number: 41, Title: d.Title, Body: d.Body})
+			}
+			f.must()
+			f.must()
+			wantCreated := 2
+			if match {
+				wantCreated = 1
+				comments := f.commentsOn(41, markerPrefix(kindDraft))
+				if len(comments) != 1 || !strings.Contains(comments[0], "a.go:3") || !strings.Contains(comments[0], "b.go:3") {
+					t.Fatalf("match comments lack the sites: %q", comments)
+				}
+			} else {
+				for _, issue := range f.created() {
+					if issue.Title == "resolve the repository name" {
+						if len(issue.Body) > maxCommentBody || !strings.Contains(issue.Body, in.Cost) ||
+							!strings.Contains(issue.Body, in.Reason) || !strings.Contains(doneWhen(issue.Body), "b.go:3") {
+							t.Errorf("body has %d bytes, want bounded divergence and remaining evidence with sites", len(issue.Body))
+						}
+					} else if issue.Title != leaseDraft().Title {
+						t.Errorf("unexpected title %q", issue.Title)
+					}
+				}
+			}
+			if len(f.created()) != wantCreated || f.state().Issue.State != "closed" || len(f.statements()) != 0 {
+				t.Fatalf("created %d issues, issue %s, statements %q", len(f.created()), f.state().Issue.State, f.statements())
+			}
+		})
+	}
+}
+
+// Reject recovering a display only when a correctness review runs. An
+// approved head may still need the architecture judgment or refusal record.
+func TestArchitecturalRecordsRecoverOnApprovedHead(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		name := "judgment"
+		if refused {
+			name = "incomplete"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			head := f.approvedPR(write(t, "kindling/change.go"))
+			attempts := f.ledger()
+			in := duplicateInstance()
+			in.Decision = decisionLeave
+			judgment := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted, Outcome: outcomeStructured, Instances: []Instance{in}}
+			want := "**leave**"
+			if refused {
+				first := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeFailed, Refused: true, Detail: "result refused again after the repair turn"}
+				next := first
+				next.Started = first.Started.Add(time.Minute)
+				attempts = append(attempts, first, next)
+				want = first.Detail
+			} else {
+				attempts = append(attempts, judgment)
+			}
+			f.record(attempts...)
+			f.edit(func(st *ghState) { st.FailOn = "POST issues/70/comments" })
+			if err := f.reconcile(); err == nil {
+				t.Fatal("expected the first PR comment write to fail")
+			}
+			f.must()
+			f.must()
+			if comments := f.commentsOn(70, markerPrefix(kindArchitecture)); len(comments) != 1 || !strings.Contains(comments[0], want) {
+				t.Errorf("architecture comments = %q, want one with %q", comments, want)
+			}
+			if len(f.postedReviews()) != 1 || len(f.statements()) != 0 {
+				t.Errorf("reviews = %+v, statements = %q", f.postedReviews(), f.statements())
+			}
+		})
+	}
+}
+
+// Reject filing all judgments, filing only the final judgment, or filing the
+// same draft again when closing the issue takes more than one pass.
+func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
+	f := newFiling(t)
+	f.addEpic(40)
+	f.edit(func(st *ghState) { st.Parent = 40 })
+	const branch = "kindling/issue-7"
+	f.repo.commit("main", map[string]string{
+		"kindling/owners.go": "package fixture\n// Existing name resolver\n",
+		"owners.go":          "package fixture\n// Existing display formatter\n",
+	}, "existing sites")
+	earlier := f.repo.commit(branch, map[string]string{
+		"b.go": "package fixture\n// Removed line\n// Settled line\n// Kept line\n",
+	}, "earlier duplicates")
+	head := f.repo.commit(branch, map[string]string{
+		"b.go": "package fixture\n// Settled line\n\t// Kept line\n// New name resolver\n// New display formatter\n// Leave this line\n",
+	}, "replace and add sites")
+	// Only the earlier head is in the mirror when the merged PR reaches observe.
+	// Fetch it first by putting the earlier head at a separate local ref.
+	f.repo.run(f.repo.origin, "branch", "earlier", earlier)
+	f.repo.run(f.repo.ws.mirror(), "fetch", "-q", "origin", "earlier")
+
+	instance := func(line int, title, decision, other string) Instance {
+		in := duplicateInstance()
+		in.Added.Line, in.What, in.Decision = line, title, decision
+		in.Existing = []Location{{Path: other, Line: 2}}
+		return in
+	}
+	f.record(
+		Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: outcomeRestructure, Instances: []Instance{
+			instance(2, "Removed collector merge", decisionConsolidate, "owners.go"),
+			instance(3, "Settled queue refresh", decisionConsolidate, "owners.go"),
+			instance(4, "Join the lease expiry checks", decisionIssue, "owners.go"),
+		}},
+		impl(outcomeDone, head, 1),
+		Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeStructured, Instances: []Instance{
+			instance(2, "Keep queue refresh separate", decisionLeave, "owners.go"),
+			instance(4, "Reuse the existing name resolver", decisionConsolidate, "kindling/owners.go"),
+			instance(5, "Share the display formatting", decisionIssue, "owners.go"),
+			instance(6, "Keep the status output separate", decisionLeave, "owners.go"),
+		}},
+	)
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.State, st.PR.Merged, st.PR.Head.Ref = "closed", true, branch
+		st.HideParent = 40
+	})
+	if err := f.reconcile(); err == nil || f.state().Issue.State != "open" || len(f.created()) != 3 {
+		t.Fatalf("first filing should create three issues and stop before closing: %v, issues %+v", err, f.created())
+	}
+	f.edit(func(st *ghState) { st.HideParent = 0 })
+	f.must()
+	f.must()
+
+	want := map[string][]string{
+		"Join the lease expiry checks":     {shortSHA(earlier), "b.go:4", "owners.go:2"},
+		"Reuse the existing name resolver": {shortSHA(head), "b.go:4", "kindling/owners.go:2"},
+		"Share the display formatting":     {shortSHA(head), "b.go:5", "owners.go:2"},
+	}
+	keys := map[string]bool{}
+	for _, i := range f.created() {
+		evidence, ok := want[i.Title]
+		if !ok {
+			t.Errorf("unexpected follow-up %q", i.Title)
+			continue
+		}
+		delete(want, i.Title)
+		for _, text := range append(evidence, "**Done when:**", "duplicate, present risk", "Divergence", "Cost", "Both callers need the current name.") {
+			if !strings.Contains(i.Body, text) {
+				t.Errorf("%q lacks %q in its body", i.Title, text)
+			}
+		}
+		origin, err := f.s.originOf(i)
+		if err != nil || origin == nil || origin.For != 70 || !strings.HasPrefix(origin.Key, "architecture-") || keys[origin.Key] {
+			t.Errorf("%q origin = %+v, %v, want a unique architecture key for PR 70", i.Title, origin, err)
+		} else {
+			keys[origin.Key] = true
+		}
+		if len(f.commentsOn(i.Number, "")) != 0 {
+			t.Errorf("%q got a repeat filing comment", i.Title)
+		}
+	}
+	if len(want) != 0 || f.writes("POST issues") != 3 || f.state().Issue.State != "closed" {
+		t.Errorf("unfiled = %v, writes = %q, issue = %s", want, f.state().Writes, f.state().Issue.State)
+	}
+}
+
+// Reject another architectural retry or escalation after the repair limit, and
+// an incomplete review that goes unrecorded or publishes again on a retry.
+func TestArchitecturalRefusalsProceedToCorrectnessReview(t *testing.T) {
+	for _, role := range []string{config.RoleScout, config.RoleArchitecture} {
+		t.Run(role, func(t *testing.T) {
+			valid := duplicateCandidate()
+			valid.Added.Path = "a.go"
+			valid.Sites[0].At = Range{Path: "b.txt", Line: 1, Lines: 1}
+			invalid := valid
+			invalid.Added.Line = 40
+			judgment := duplicateInstance()
+			judgment.Added = Location{Path: "a.go", Line: 40}
+			judgment.Existing = []Location{{Path: "b.txt", Line: 1}}
+			bad := mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []Candidate{invalid}})
+			h := &scriptedReviewer{}
+			var actions []actionKind
+			refusedAction := actScout
+			if role == config.RoleArchitecture {
+				h.results = append(h.results, mustJSON(scoutResult{Searched: []string{"name"}, Candidates: []Candidate{valid}}))
+				actions = append(actions, actScout)
+				bad = mustJSON(archResult{Status: "judged", Instances: []Instance{judgment}})
+				refusedAction = actArchReview
+			}
+			for range maxHarnessFailures {
+				h.results = append(h.results, bad, bad)
+				actions = append(actions, refusedAction)
+			}
+			approval := reviewResultJSON(outcomeApprove)
+			h.results = append(h.results, approval, approval)
+			f, _ := reviewFixture(t, h, false, "")
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
+				c.Roles = map[string]config.RoleSpec{config.RoleScout: {Profiles: []string{"two/c/low"}}}
+			})
+			ctx := context.Background()
+			for _, want := range actions {
+				o, err := f.s.observe(ctx, 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				act := derive(o, f.s.config().Limits)
+				if act.kind != want {
+					t.Fatalf("action = %+v, want %v", act, want)
+				}
+				if act.kind == actScout {
+					err = f.s.scoutJob(ctx, o, act)
+				} else {
+					err = f.s.archReviewJob(ctx, o, "two/c/low")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if last := f.lastAttempt(role); !last.Refused || !strings.Contains(last.Detail, "after the repair turn") {
+				t.Fatalf("attempt = %+v, want result refused after repair", last)
+			}
+			if act := f.next(); act.kind != actReview {
+				t.Fatalf("action = %+v, want correctness review", act)
+			}
+			for range 2 {
+				if err := f.runReview(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			comments := f.commentsOn(70, "did not complete")
+			if len(comments) != 1 || !strings.Contains(comments[0], role) ||
+				!strings.Contains(comments[0], "result refused again after the repair turn") ||
+				!strings.Contains(comments[0], "The head goes to the correctness review") {
+				t.Errorf("incomplete architecture comments = %q", comments)
+			}
+			if len(f.postedReviews()) != 2 || len(f.statements()) != 0 || slices.Contains(f.labels(), labelActionNeeded) {
+				t.Errorf("reviews = %+v, statements = %q, labels = %q", f.postedReviews(), f.statements(), f.labels())
+			}
+		})
+	}
+}
+
+// Reject dropping the compatibility path for a judgment already in the store.
+func TestStoredRestructureStillRendersAndProceeds(t *testing.T) {
+	f := newFixture(t)
+	head := f.repo.commit("kindling/issue-7", map[string]string{"b.go": "package fixture\n\n// Added\n"}, "first change")
+	f.edit(func(st *ghState) {
+		st.PR = openPR(head, true)
+		st.PR.Head.Ref = "kindling/issue-7"
+	})
+	f.record(
+		impl(outcomeDone, head, 1),
+		Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure, Detail: "Reuse the existing resolver.", Instances: []Instance{duplicateInstance()}},
+	)
+	stored := f.lastAttempt(config.RoleArchitecture)
+	if record := renderArchitecture(stored); stored.Outcome != outcomeRestructure ||
+		!strings.Contains(record, "Reuse the existing resolver.") || !strings.Contains(record, "**consolidate**") {
+		t.Errorf("stored judgment rendered as %q", record)
+	}
+	if act := f.next(); act.kind != actReview {
+		t.Errorf("action = %+v, want correctness review", act)
+	}
+}
+
 // Recounting the full change after either a documentation-only fix or a
 // clean rebase would scout the original addition again.
 func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
@@ -446,8 +675,8 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	}
 }
 
-// A record fix should not rescout code already searched, but it must add
-// every mark. Code added across unscouted heads still accumulates.
+// A judgment with no duplication record still settles the search. Code added
+// across unscouted heads still accumulates toward the scout floor.
 func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	f := newFixture(t)
 	const marker = "Deliberate duplication:"
@@ -472,15 +701,14 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 	for _, tt := range []struct {
 		name, head, judgment string
 		floor, added         int
-		unmarked             []string
 		want                 actionKind
 	}{
-		{"one missing mark", oneMark, outcomeStructured, 1, 0, []string{"a.go"}, actImplement},
-		{"both marks present", bothMarks, outcomeStructured, 1, 0, nil, actReview},
-		{"both marks after blocking judgment", bothMarks, outcomeRestructure, 1, 0, nil, actReview},
-		{"one code line", oneLine, outcomeStructured, 1, 1, nil, actScout},
-		{"one line below the floor", oneLine, outcomeStructured, 2, 1, nil, actReview},
-		{"two lines across heads", twoLines, outcomeStructured, 2, 2, nil, actScout},
+		{"one missing mark proceeds to correctness review", oneMark, outcomeStructured, 1, 0, actReview},
+		{"both marks present", bothMarks, outcomeStructured, 1, 0, actReview},
+		{"both marks after restructuring judgment", bothMarks, outcomeRestructure, 1, 0, actReview},
+		{"one code line", oneLine, outcomeStructured, 1, 1, actScout},
+		{"one line below the floor", oneLine, outcomeStructured, 2, 1, actReview},
+		{"two lines across heads", twoLines, outcomeStructured, 2, 2, actScout},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f.configure(func(c *config.Config) { c.Architecture.MinAdded = tt.floor })
@@ -492,8 +720,8 @@ func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
 			if err := f.s.observeArchitecture(context.Background(), &o, pullRequestRecords{}); err != nil {
 				t.Fatal(err)
 			}
-			if o.addedSince != tt.added || !slices.Equal(o.unmarked, tt.unmarked) {
-				t.Fatalf("addedSince = %d, unmarked = %v, want %d and %v", o.addedSince, o.unmarked, tt.added, tt.unmarked)
+			if o.addedSince != tt.added {
+				t.Fatalf("addedSince = %d, want %d", o.addedSince, tt.added)
 			}
 			act := derive(o, testLimits)
 			if act.kind != tt.want || tt.want == actScout && act.scout.trigger != scoutAdded {
@@ -537,7 +765,6 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 2 })
 			f.configure(func(c *config.Config) {
 				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
 			})
@@ -588,7 +815,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			}
 
 			latest := f.document().Ledger.last()
-			if latest == nil || latest.Outcome != outcomeRestructure || len(latest.Instances) != len(decisions) {
+			if latest == nil || latest.Outcome != outcomeStructured || len(latest.Instances) != len(decisions) {
 				t.Fatalf("architectural review = %+v, want %d accepted consolidation decisions", latest, len(decisions))
 			}
 			brief := h.specs[1].Brief
@@ -602,8 +829,8 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 	}
 }
 
-// A repeated scout candidate needs no new judgment, but an empty judgment
-// still requires the records from the earlier decision.
+// A repeated scout candidate needs no new judgment. An empty judgment lets
+// the later head proceed to correctness review with or without records.
 func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 	const marker = "Deliberate duplication:"
 	const added = "func projectName() string { return \"repo\" }\n"
@@ -618,7 +845,7 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 		want    actionKind
 	}{
 		{"records present", true, actReview},
-		{"records missing", false, actImplement},
+		{"records missing", false, actReview},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := duplicateInstance()
@@ -631,7 +858,6 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			f.fakeDelivery(h)
 			f.configure(func(c *config.Config) {
 				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: marker}
-				c.Limits.ArchitectureRounds = 2
 				c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}}
 			})
 			const branch = "kindling/issue-7"
@@ -690,18 +916,6 @@ func TestArchitecturalReviewOnLaterHead(t *testing.T) {
 			act := f.next()
 			if act.kind != tt.want {
 				t.Fatalf("next action = %s, want %s", act.kind, tt.want)
-			}
-			if !tt.records {
-				if act.fix == nil || act.fix.arch == nil {
-					t.Fatal("implement action lacks the architectural findings")
-				}
-				for _, path := range []string{"a.go", "b.go"} {
-					if !slices.ContainsFunc(act.fix.arch.Findings, func(f Finding) bool {
-						return f.Path == path && f.Severity == severityBlocking && strings.Contains(f.Body, marker)
-					}) {
-						t.Errorf("missing blocking duplication record finding for %s", path)
-					}
-				}
 			}
 		})
 	}

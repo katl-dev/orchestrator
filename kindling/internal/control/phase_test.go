@@ -1009,7 +1009,7 @@ func TestChooseAuthorAfterHandover(t *testing.T) {
 			if profile != tc.want || resume != "" {
 				t.Errorf("profile = %s, resume = %q, want %s fresh", profile, resume, tc.want)
 			}
-			if l.trailingHarnessFailures() != 0 {
+			if n, _ := l.trailingHarnessFailures(); n != 0 {
 				t.Error("a handover was counted as a harness failure")
 			}
 		})
@@ -1058,8 +1058,8 @@ func TestMergedSpikeObservation(t *testing.T) {
 }
 
 // These observations distinguish a skipped scout, a wider search and a
-// blocking architectural decision. An obsolete trigger would scout an approved
-// head whose stored review contains a structure finding.
+// nonblocking architectural decision. An obsolete trigger would scout an
+// approved head whose stored review contains a structure finding.
 func TestDeriveArchitecturalReview(t *testing.T) {
 	const head = "h1"
 	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded, Started: planStarted}
@@ -1069,8 +1069,6 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		Instances: []Instance{duplicateInstance()},
 	}
 	storedReview := Review{Head: head, Verdict: outcomeApprove, Findings: []Finding{{Severity: "structure", Body: "a second name resolver"}}}
-	limits := withTriage
-	limits.ArchitectureRounds = 2
 	for _, tt := range []struct {
 		name    string
 		edit    func(*observed)
@@ -1099,43 +1097,29 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 			o.scout, o.arch = &wider, &again
 			o.ledger.Attempts = []Attempt{scout, more, wider, again}
 		}, actReview, ""},
-		{"consolidate", func(o *observed) {
+		{"legacy consolidation proceeds to correctness review", func(o *observed) {
 			o.arch = &restructure
 			o.ledger.Attempts = []Attempt{restructure}
-		}, actImplement, ""},
-		{"consolidation answer adds no code", func(o *observed) {
-			o.pr.Head.SHA = "fix"
-			o.scout, o.latestJudged = &scout, &restructure
-			o.ledger.Attempts = []Attempt{scout, restructure}
-		}, actScout, scoutConsolidate},
-		{"consolidation answer scouted with no candidates", func(o *observed) {
-			o.pr.Head.SHA = "fix"
-			rescout := Attempt{Role: config.RoleScout, Head: "fix", Outcome: outcomeDone, Trigger: scoutConsolidate}
-			o.scout, o.arch, o.latestJudged = &rescout, &restructure, &restructure
-			o.scoutReport = &scoutReport{Head: "fix"}
-			o.ledger.Attempts = []Attempt{scout, restructure, rescout}
-		}, actArchReview, ""},
-		{"missing mark blocks correctness review", func(o *observed) {
-			o.arch = &Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeStructured}
-			o.unmarked = []string{"a.go"}
-		}, actImplement, ""},
-		{"two rounds stop before the third", func(o *observed) {
+		}, actReview, ""},
+		{"leave with no marks proceeds to correctness review", func(o *observed) {
+			in := duplicateInstance()
+			in.Decision = decisionLeave
+			o.arch = &Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeStructured, Instances: []Instance{in}}
+		}, actReview, ""},
+		{"two restructuring decisions proceed to correctness review", func(o *observed) {
 			o.arch = &restructure
 			o.ledger.Attempts = []Attempt{restructure, restructure}
-		}, actTriage, ""},
+		}, actReview, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := observed{issue: openIssue(), pr: openPR(head, true), ci: ciSuccess}
 			tt.edit(&o)
-			act := derive(o, limits)
+			act := derive(o, withTriage)
 			if act.kind != tt.want {
 				t.Fatalf("next action = %s, want %s (%s)", act.kind, tt.want, act.reason)
 			}
 			if tt.trigger != "" && (act.scout == nil || act.scout.trigger != tt.trigger) {
 				t.Errorf("scout input = %+v, want %s", act.scout, tt.trigger)
-			}
-			if tt.want == actImplement && (act.fix == nil || act.fix.arch == nil || len(act.fix.arch.Findings) == 0) {
-				t.Errorf("implementation action lacks architecture findings: %+v", act)
 			}
 		})
 	}
@@ -1149,6 +1133,22 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 	// Counting stored structure findings as misses would select the second profile.
 	if got := s.scoutProfile(observed{ledger: Ledger{Attempts: []Attempt{scout}}, reviews: []Review{storedReview}}); got != "one/a/low" {
 		t.Errorf("profile with a stored structure finding = %q, want first profile", got)
+	}
+}
+
+// Reject exempting harness failures as well as refused results.
+func TestArchitecturalHarnessFailureStillEscalates(t *testing.T) {
+	for _, role := range []string{config.RoleScout, config.RoleArchitecture} {
+		t.Run(role, func(t *testing.T) {
+			const head = "h1"
+			o := observed{issue: openIssue(), pr: openPR(head, true), ci: ciSuccess, addedSince: 1}
+			failed := Attempt{Role: role, Head: head, Outcome: outcomeFailed, Detail: "harness could not start"}
+			o.ledger.Attempts = []Attempt{failed, failed}
+			act := derive(o, withTriage)
+			if act.kind != actEscalate || act.statement == nil || act.statement.Cause != causeHarness {
+				t.Fatalf("next action = %+v, want harness escalation", act)
+			}
+		})
 	}
 }
 

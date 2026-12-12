@@ -328,14 +328,15 @@ issue after its push is confirmed, or after it applies a replacement plan to
 an unchanged head. At merge, Kindling uses the drafts of the
 implementer that wrote the change and the fixers on the merged head's rewrite
 chain, in order. The last review of the exact merged head adds its follow-ups
-to the same batch. Kindling files the batch from the pull request under the
+to the same batch, along with architectural follow-ups that still apply to
+the merged head. Kindling files the batch from the pull request under the
 parent of the source issue, then posts the closing comment and closes the
 issue, even when the batch is empty.
 
-When the merged head has no recorded author, Kindling files the review's
-follow-ups for that head. If the store also holds implementer or fixer
-follow-ups, Kindling names them in an Action needed statement so you can file
-or drop them before releasing the issue for closure.
+When the merged head has no recorded author, Kindling still files applicable
+correctness and architectural follow-ups. If the store also holds implementer
+or fixer follow-ups, Kindling names them in an Action needed statement so you
+can file or drop them before releasing the issue for closure.
 
 ## What it does with an issue
 
@@ -346,8 +347,9 @@ most one step and moves on. Waiting on CI or on you costs nothing.
 added code lines for a scout run, and the duplication marker. Blank lines and
 lines starting with one of `comments` after leading whitespace are excluded
 from the count. Leave `comments` empty to exclude only blank lines.
-`limits.architecture_rounds` sets how many restructuring decisions send a pull
-request to triage.
+Architectural decisions never block a pull request. Kindling files
+`consolidate` and `issue` decisions that still apply when the pull request
+merges. A `leave` decision stays in the published review.
 
 | What GitHub shows | Next step |
 | --- | --- |
@@ -360,13 +362,13 @@ request to triage.
 | The PR conflicts with the default branch | Rebase it, and run the fix commands and the check before pushing. Kindling pushes a clean rebase that passes and carries its review forward. The ledger row records the profile that wrote the source head at zero cost, so the new head is judged against that profile's model family. A source head that no attempt wrote leaves the profile empty. A rebase that fails gets one fix from the fixer, a model a tier below the implementer, folded into the PR's last commit; if the fix fails too, kindling pushes the rebase as it is and the implementer fixes what CI reports. On a conflict, the resolver, a cheap model, resolves the conflict markers in the PR's change replayed onto the default branch, and kindling commits the result with the PR's own message; it costs no implementer attempt. A conflict the resolver cannot resolve mechanically goes to the implementer as one of its attempts, and its result is checked like any implementer attempt. When the resolver or the fixer changed how the PR applies, the rechecker, a cheap model of another family than whichever of them wrote the head when one can run (chosen and kept as the reviewer is), compares the change as reviewed with the change now and carries the review over if the rebase kept the change, and is not asked at all when the interdiff is empty, which is recorded as the same answer with a summary that no model was asked; otherwise, and after the implementer resolves a conflict, the head is reviewed again |
 | CI failing on the head | If the head is behind the default branch, rebase it as above so CI reruns on the current default branch. If CI fails on an up-to-date head, the implementer fixes it with the failing job's log in the brief. On a design issue the fixer gets one attempt, and a failure it leaves goes to Action needed |
 | CI running | Wait |
-| A checked implementation head adds code matching the scout threshold | The scout reports similar sites. When it finds candidates, an independent architecture reviewer judges them before correctness review. Consolidation or a missing duplication record sends the change back for a fix. |
+| A checked implementation head adds code matching the scout threshold | The scout reports similar sites. When it finds candidates, an independent architecture reviewer judges them before correctness review. If architectural results are still refused after retries, Kindling records why that review did not complete and starts correctness review. Harness failures still follow the normal escalation path. |
 | Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the plan in force marks boot, disk, update, security or trust. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every finding as facts, and kindling applies the disposition rule to identify what blocks. A result the template validator refuses, for example for a missing trigger or an invalid `carries`, gets one repair turn in the same session. A later review gets the numbered earlier findings and the diff since it. A blocking finding must carry an earlier finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. Return work worth an issue of its own that falls outside the Done-when in `follow_ups`. A review with follow-ups and no blocking finding is an approval. At most `limits.review_followups` (3) are allowed, and a result over the limit, with a draft that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | With `merge.queue` on, proceed as for an up-to-date pull request. With it off, only the [head of the merge lane](#which-pull-request-rebases) rebases so CI can check exactly what would merge. The other pull requests wait and name the one ahead of them. If the merge check fails, the implementer gets the failing jobs and is told the failure may come from work merged since. The fix is reviewed again |
 | Approved, green and up to date, changing none of kindling's own paths | With `merge.queue` on, [add it to GitHub's queue](#merging-through-githubs-merge-queue), guarded by its head commit. With it off, squash-merge it with the same head guard. The direct squash takes the head commit's message, with `(#PR)` on the subject and a `Kindling-Refs: #N` trailer. Kindling closes the issue after filing |
-| The issue's pull request merged | File the drafts of the author and fixers on the merged head's rewrite chain and, for ordinary issues, the last review of that head. Read every parent and link back, then post the closing comment and close the issue. Filing also runs if the issue was already closed before kindling posted its closing account. Action needed when filing is refused, the design's author or draft record is missing, or stored follow-ups need a filing decision |
+| The issue's pull request merged | File the drafts of the author and fixers on the merged head's rewrite chain and, for ordinary issues, the last correctness review of that head. While the issue is open, include architectural follow-ups that still apply to the merged head. Read every parent and link back, then post the closing comment and close the issue. Filing also runs if the issue was already closed before kindling posted its closing account. Action needed when filing is refused, the design's author or draft record is missing, or stored follow-ups need a filing decision |
 | Approved by its reviewer and green, changing kindling's own paths, without a trusted login's approving review of its head | Take it out of draft and ask you for an approving review, then wait. A review that requests changes, or a comment of yours after the request, sends the head back to the author |
 | Approved, green and up to date, changing kindling's own paths, and approved by a trusted login | Merge it as above, guarded by its head commit |
 | An author reports an `environment` need | Reload the shell and report which tools it provides. When reloads are spent, send a `prerequisite` need to triage |

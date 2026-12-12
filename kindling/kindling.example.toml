@@ -56,8 +56,6 @@ min_added = 1
 marker = "Deliberate duplication:"
 
 [limits]
-# Send unconverging architectural reviews to triage.
-architecture_rounds = 2
 rounds = 3               # check-and-fix rounds within one implementer attempt
 attempts = 4             # base author or planner allowance between releases
 review_rounds = 3        # reviews asking for changes before the issue goes to triage

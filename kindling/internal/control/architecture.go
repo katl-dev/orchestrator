@@ -2,11 +2,14 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 )
 
 type scoutResult struct {
@@ -241,46 +244,104 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	return problems
 }
 
-func needsRecord(in Instance) bool {
-	return in.Decision == decisionIssue || in.Decision == decisionLeave && in.Relation == "duplicate"
-}
-
-func unmarkedFiles(instances []Instance, marks []Mark, present func(path string) bool) []string {
-	marked := make(map[string]bool, len(marks))
-	for _, m := range marks {
-		marked[m.Path] = true
+// architectureFollowUps takes the last judgment about each added line, even
+// when it says to leave the sites apart. A changed or removed line drops out
+// at merge, while moving a line within the same file keeps its decision.
+func architectureFollowUps(attempts []Attempt, head string, scope time.Time, linesAt func(rev, path string) ([]string, error)) ([]draft, error) {
+	type blob struct{ head, path string }
+	read := map[blob][]string{}
+	lines := func(rev, path string) ([]string, error) {
+		key := blob{rev, path}
+		if contents, ok := read[key]; ok {
+			return contents, nil
+		}
+		contents, err := linesAt(rev, path)
+		read[key] = contents
+		return contents, err
 	}
-	missing := map[string]bool{}
-	for _, in := range instances {
-		if !needsRecord(in) {
+
+	seen := map[string]bool{}
+	unverified := map[string]bool{}
+	var drafts []draft
+	for _, a := range slices.Backward(attempts) {
+		if !a.archJudgment() || !a.PlanStarted.Equal(scope) {
 			continue
 		}
-		for _, at := range append([]Location{in.Added}, in.Existing...) {
-			if !marked[at.Path] && !missing[at.Path] && present(at.Path) {
-				missing[at.Path] = true
+		for i, in := range slices.Backward(a.Instances) {
+			path, line := in.Added.Path, in.Added.Line
+			if unverified[path] {
+				continue
+			}
+			var lineText string
+			if i < len(a.JudgedLines) {
+				lineText = a.JudgedLines[i]
+			} else {
+				atJudgment, err := lines(a.Head, path)
+				if err != nil {
+					return nil, err
+				}
+				if line < 1 || line > len(atJudgment) {
+					// Without the old line, an earlier decision in this file
+					// could have been superseded by this one.
+					unverified[path] = true
+					continue
+				}
+				lineText = strings.TrimSpace(atJudgment[line-1])
+			}
+			key := path + "\x00" + lineText
+			if lineText == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			if in.Decision != decisionConsolidate && in.Decision != decisionIssue {
+				continue
+			}
+			merged, err := lines(head, path)
+			if err != nil {
+				return nil, err
+			}
+			if slices.ContainsFunc(merged, func(s string) bool { return strings.TrimSpace(s) == lineText }) {
+				drafts = append(drafts, architectureDraft(key, a.Head, in))
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(missing))
+	slices.Reverse(drafts)
+	return drafts, nil
 }
 
-func archFindings(instances []Instance, unmarked []string, marker string) []Finding {
-	var findings []Finding
-	for _, in := range instances {
-		if in.Decision == decisionConsolidate {
-			findings = append(findings, Finding{
-				Location: in.Added, Severity: severityBlocking, Ground: groundRule,
-				Body: fmt.Sprintf("Call or extend %s for %s. %s", locations(in.Existing), in.What, in.Reason),
-			})
-		}
+func architectureDraft(key, head string, in Instance) draft {
+	sum := sha256.Sum256([]byte(key + "\x00" + in.What))
+	clean := func(text string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, text)
 	}
-	for _, path := range unmarked {
-		findings = append(findings, Finding{
-			Location: Location{Path: path}, Severity: severityBlocking, Ground: groundRule,
-			Body: fmt.Sprintf("Write a comment beginning with %q at the site in this file. Name the other sites and say what would make joining them worth it.", marker),
-		})
+	what := clean(in.What)
+	title := oneLine(what, 120)
+	if title == "" {
+		title = "Consolidate a duplicated responsibility"
+		what = title
 	}
-	return findings
+	// The match comment keeps only the Done-when. Put the locations there so
+	// the issue that stands for this draft gets the full list of sites.
+	criterion := fmt.Sprintf("%s One implementation serves the sites at %s and %s (as of %s).",
+		doneWhenHeading, located(in.Added), locations(in.Existing), shortSHA(head))
+	// Leave room for filing's note, origin marker and fixed body text. Give
+	// each evidence field space so a long divergence cannot crowd out cost.
+	evidenceBytes := max(0, (maxCommentBody-1024-len(neutralise(criterion)))/4-len("…"))
+	evidence := func(text string) string {
+		return truncateBytes(neutralise(strings.Join(strings.Fields(clean(text)), " ")), evidenceBytes)
+	}
+	body := fmt.Sprintf("The architectural review identified %s (%s, %s risk).\n\nDivergence: %s\n\nCost: %s\n\nReason: %s\n\n%s",
+		evidence(what), in.Relation, in.Risk, evidence(in.Divergence), evidence(in.Cost), evidence(in.Reason), criterion)
+	return draft{
+		Key: fmt.Sprintf("architecture-%x", sum[:6]), Title: title, Body: body, Kind: draftTask,
+		KindlingChange: mentionsKindling(title, body),
+		Areas:          []string{}, After: []int{}, BlockedBy: []int{}, Blocks: []int{},
+	}
 }
 
 func located(at Location) string {
@@ -323,7 +384,10 @@ func renderScoutReport(report scoutReport) string {
 	return neutralise(b.String())
 }
 
-func renderArchitecture(a Attempt, missing []string) string {
+func renderArchitecture(a Attempt) string {
+	if a.archRefused() {
+		return neutralise(fmt.Sprintf("Architectural review on %s did not complete: %s %s. The head goes to the correctness review without it.\n", shortSHA(a.Head), a.Role, a.Detail))
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Architectural review on %s\n\n", shortSHA(a.Head))
 	if a.Outcome == outcomeMore {
@@ -331,9 +395,6 @@ func renderArchitecture(a Attempt, missing []string) string {
 	} else {
 		fmt.Fprintln(&b, a.Detail)
 		writeInstances(&b, a.Instances)
-		if len(missing) > 0 {
-			fmt.Fprintf(&b, "\nFiles needing a duplication record: %s\n", strings.Join(missing, ", "))
-		}
 	}
 	return neutralise(b.String())
 }

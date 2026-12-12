@@ -18,6 +18,10 @@ import (
 // role supplements tell the agent to write the path in this form.
 const kindlingPathMention = "kindling/"
 
+func mentionsKindling(title, body string) bool {
+	return strings.Contains(title, kindlingPathMention) || strings.Contains(body, kindlingPathMention)
+}
+
 // templateResult mirrors the implementer template's result. Template.Validate
 // has checked the document's shape before it is decoded into this type, so a
 // null here is one the template allows.
@@ -263,7 +267,7 @@ func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft,
 			Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind,
 			Areas: nonNil(f.Areas), Parent: deref(f.Parent), Accepts: deref(f.Accepts) == "yes",
 			After: []int{}, BlockedBy: nonNil(f.BlockedBy), Blocks: nonNil(f.Blocks),
-			KindlingChange: strings.Contains(f.Title, kindlingPathMention) || strings.Contains(f.Body, kindlingPathMention),
+			KindlingChange: mentionsKindling(f.Title, f.Body),
 		}
 		// The template has no field for the classification. A follow-up returned
 		// unchanged keeps what was recorded for its key, true or false, because a

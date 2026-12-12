@@ -36,14 +36,12 @@ third badly, costs every reader, and is harder to undo than a copy.
 - `leave` keeps the instances apart, as when two contracts can legitimately
   diverge and the risk is latent. Say what would change the decision. If risk
   is present, explain why the two answers are correct.
-- `consolidate` calls or extends the existing code in this change, as when the
-  risk is present, the existing contract fits and reuse costs less, or this is
-  a third instance.
-- `issue` records that joining is warranted and exceeds this task's scope.
-
-Kindling requires a duplication record at every site of a `duplicate`
-instance left apart and of every `issue` instance, whatever its relation. A
-`similar` instance left apart needs no record.
+- `consolidate` means the existing code should be called or extended, as when
+  the risk is present, the existing contract fits and reuse costs less, or
+  this is a third instance. Kindling files this as a follow-up when the pull
+  request merges.
+- `issue` means joining is warranted and exceeds this task's scope. Kindling
+  files this as a follow-up when the pull request merges.
 
 Both `consolidate` and `issue` require latent or present risk. A recorded
 duplication is settled until its revisit condition holds or a new instance
@@ -59,12 +57,13 @@ settled-decision rule at different points in the review. Update them together
 when validation changes. Share the brief and refusal wording if they keep drifting.
 -->
 
-**Later heads.** Omit entries whose decisions are already settled on this pull
-request, including earlier `leave` entries. Revisit a consolidation only to
-check whether it was carried out. When the brief provides `/launch/changes.patch`,
+**Later heads.** Judge newly changed responsibilities. Earlier decisions still
+apply when the judged code survives, and Kindling files applicable `consolidate`
+and `issue` decisions after merge. Omit earlier entries whose decisions stand.
+When the brief provides `/launch/changes.patch`,
 cite in `added` the line of that patch where the changed responsibility lives
-for each new instance. If there are no new instances to judge and no
-consolidation to repeat, return `status: judged` with `instances: []`.
+for each new instance. If there are no new instances to judge, return
+`status: judged` with `instances: []`.
 
 Use `more` only to ask the scout to search for sites missing from the report.
 When you can name a place, read it directly. If the brief offers a wider

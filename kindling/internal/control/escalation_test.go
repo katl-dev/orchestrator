@@ -1202,7 +1202,8 @@ func TestHoldReleaseRequiresBothLabelsRemoved(t *testing.T) {
 			}
 			second()
 			f.must()
-			if f.outcomes() != "failed failed escalated released" || f.document().Ledger.trailingHarnessFailures() != 0 {
+			failures, _ := f.document().Ledger.trailingHarnessFailures()
+			if f.outcomes() != "failed failed escalated released" || failures != 0 {
 				t.Errorf("removing both labels did not grant a fresh allowance: %q", f.outcomes())
 			}
 		})

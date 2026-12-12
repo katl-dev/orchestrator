@@ -140,11 +140,10 @@ type Architecture struct {
 }
 
 type Limits struct {
-	ArchitectureRounds int      `toml:"architecture_rounds"`
-	Reloads            int      `toml:"reloads"`
-	HandoverTimeout    Duration `toml:"handover_timeout"`
-	Rounds             int      `toml:"rounds"`   // check and fix rounds within one attempt
-	Attempts           int      `toml:"attempts"` // base author or planner allowance between releases
+	Reloads         int      `toml:"reloads"`
+	HandoverTimeout Duration `toml:"handover_timeout"`
+	Rounds          int      `toml:"rounds"`   // check and fix rounds within one attempt
+	Attempts        int      `toml:"attempts"` // base author or planner allowance between releases
 	// ReviewRounds is how many reviews may ask for changes before the issue
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
@@ -244,7 +243,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, ArchitectureRounds: 2, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
+		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
 		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
@@ -260,6 +259,8 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 			switch key.String() {
 			case "github.maintainer", "issues.authors":
 				return nil, fmt.Errorf("%s: github.maintainer and issues.authors were replaced by github.trusted", path)
+			case "limits.architecture_rounds":
+				return nil, fmt.Errorf("%s: delete limits.architecture_rounds, which has been removed", path)
 			}
 		}
 		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
@@ -381,7 +382,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			return fmt.Errorf("scratch.tokens.%q: token must be a regular file", name)
 		}
 	}
-	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.ArchitectureRounds < 1 || c.Limits.FiledDrafts < 1 {
+	if c.Slots < 1 || c.Limits.Rounds < 1 || c.Limits.Attempts < 1 || c.Limits.ReviewRounds < 1 || c.Limits.FiledDrafts < 1 {
 		return fmt.Errorf("slots and every count in limits must be positive")
 	}
 	if !c.Self.MaintainerMerges && len(c.Self.Paths) > 0 {
