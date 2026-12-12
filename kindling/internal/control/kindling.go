@@ -1935,6 +1935,10 @@ func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string
 // sameChange says whether commit is the head or makes the head's change. A
 // commit the mirror lacks, or one whose diff cannot be read, is not the same:
 // the approval it carries then does not hold and the maintainer is asked again.
+//
+// Deliberate duplication: Checker.Check in controlplane/ownpaths/approval.go
+// also checks commit coverage. Joining it and reviewVerdicts is worth it when
+// kindling compares account IDs and reads changes from GitHub.
 func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change string) bool {
 	if commit == "" {
 		return false

@@ -380,6 +380,9 @@ func TestPRMaterial(t *testing.T) {
 	}
 	review := func(node map[string]any, comments map[string]any) map[string]any {
 		node["comments"] = comments
+		node["state"] = "APPROVED"
+		node["submittedAt"] = at(time.Minute)
+		node["commit"] = map[string]string{"oid": "head"}
 		return node
 	}
 	e.reviews = []any{

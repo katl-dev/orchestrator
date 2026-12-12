@@ -14,7 +14,9 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/ownpaths"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const interval = time.Minute
@@ -40,18 +42,19 @@ type reconciler struct {
 	issues     issueSource
 	repo       repository
 	material   materialSource
+	ownPaths   ownpaths.Checker
 	moveBranch func(context.Context, controlplane.Key) (time.Duration, error)
 }
 
 // NewController creates the controller for admitted WorkItems.
 func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *github.Client, cache *github.Cache, admitter *admission.Admitter) (*controlplane.Controller, error) {
-	r := newReconciler(store, leases, gh, cache, admitter)
+	r := newReconciler(store, leases, gh, cache, admitter, ownpaths.New(gh, admitter))
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
-func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource) reconciler {
+func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource, ownPaths ownpaths.Checker) reconciler {
 	return reconciler{
-		store: store, leases: leases, repo: repo, issues: issues, material: material,
+		store: store, leases: leases, repo: repo, issues: issues, material: material, ownPaths: ownPaths,
 		moveBranch: controlplane.NewBranchStep(store, repo),
 	}
 }
@@ -88,15 +91,15 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (_ time
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return 0, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
-	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds)
+	facts, err := r.observe(ctx, key, item, cfg)
 	if err != nil {
 		return 0, err
 	}
 	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel)
 }
 
-func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, riskLabel string, reviewRounds int) (Facts, error) {
-	f := Facts{Plans: item.Plans, ReviewRounds: reviewRounds}
+func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, cfg target.Config) (Facts, error) {
+	f := Facts{Plans: item.Plans, ReviewRounds: cfg.Work.ReviewRounds}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
 		return Facts{}, err
@@ -153,10 +156,17 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 	for label := range snapshot.Labels {
-		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
+		f.Risky = f.Risky || cfg.Risk.Label != "" && strings.EqualFold(cfg.Risk.Label, label)
 	}
 	if f.IssueClosed {
 		return f, nil
+	}
+	if f.PR != nil && !f.PR.Merged && !f.PR.Closed {
+		approval, err := r.ownPaths.Check(ctx, f.PR.Number, f.PR.Head, cfg)
+		if err != nil {
+			return Facts{}, err
+		}
+		f.OwnPaths, f.MaintainerApproved = approval.OwnPaths, approval.Approved
 	}
 	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
 		return Facts{}, err

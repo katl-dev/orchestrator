@@ -22,6 +22,10 @@ type verdicts struct {
 // nothing. The bot account never counts, even when it is listed as trusted:
 // GitHub rejects its approval of its own pull request, and an approval from a
 // bot account is no one's reading of the change.
+//
+// Deliberate duplication: controlplane/ownpaths/approval.go has the account-ID
+// reviewVerdicts. Joining it and sameChange is worth it when kindling compares
+// account IDs and reads changes from GitHub.
 func reviewVerdicts(reviews []github.Review, trusted []string, bot string) verdicts {
 	latest := map[string]github.Review{}
 	for _, r := range reviews {

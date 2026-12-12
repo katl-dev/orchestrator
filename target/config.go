@@ -24,19 +24,20 @@ const ConfigPath = ".seter/target.toml"
 // Config is the validated contents of .seter/target.toml. Its TOML tags define
 // the exact spelling of schema keys. Names within maps are chosen by the target.
 type Config struct {
-	Environment Environment         `toml:"environment"`
-	Commands    Commands            `toml:"commands"`
-	Check       Check               `toml:"check"`
-	Gates       map[string]Gate     `toml:"gates"`
-	Journeys    Journeys            `toml:"journeys"`
-	Agents      Agents              `toml:"agents"`
-	Risk        Risk                `toml:"risk"`
-	Paths       map[string][]string `toml:"paths"`
-	Labels      Labels              `toml:"labels"`
-	Intake      issues.Config       `toml:"intake"`
-	Scope       Scope               `toml:"scope"`
-	Work        Work                `toml:"work"`
-	Queue       struct{}            `toml:"queue"`
+	Environment  Environment         `toml:"environment"`
+	Commands     Commands            `toml:"commands"`
+	Check        Check               `toml:"check"`
+	Gates        map[string]Gate     `toml:"gates"`
+	Journeys     Journeys            `toml:"journeys"`
+	Agents       Agents              `toml:"agents"`
+	Risk         Risk                `toml:"risk"`
+	Orchestrator Orchestrator        `toml:"orchestrator"`
+	Paths        map[string][]string `toml:"paths"`
+	Labels       Labels              `toml:"labels"`
+	Intake       issues.Config       `toml:"intake"`
+	Scope        Scope               `toml:"scope"`
+	Work         Work                `toml:"work"`
+	Queue        struct{}            `toml:"queue"`
 	// Release is nil when the file has no [release] table, which leaves the
 	// release cycle off.
 	Release *Release `toml:"release"`
@@ -133,6 +134,17 @@ type Agents struct {
 type Risk struct {
 	Paths []string `toml:"paths"`
 	Label string   `toml:"label"`
+}
+
+// Orchestrator names paths whose changes require the maintainer's approval.
+type Orchestrator struct {
+	Paths []string `toml:"paths"`
+}
+
+// OwnPath reports whether name is protected by the configured own-paths rule.
+func (cfg Config) OwnPath(name string) bool {
+	globs := cfg.Orchestrator.Paths
+	return len(globs) != 0 && (name == ConfigPath || MatchPath(globs, name))
 }
 
 // Labels names the target's labels for each meaning (issues.md, Labels).
@@ -370,6 +382,9 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 	if err := validateGlobs("risk.paths", cfg.Risk.Paths); err != nil {
 		return err
 	}
+	if err := validateGlobs("orchestrator.paths", cfg.Orchestrator.Paths); err != nil {
+		return err
+	}
 	for _, class := range slices.Sorted(maps.Keys(cfg.Paths)) {
 		if err := validateGlobs("paths."+class, cfg.Paths[class]); err != nil {
 			return err
@@ -559,8 +574,9 @@ func validateCommand(key string, args []string) error {
 func validateGlobs(key string, globs []string) error {
 	for _, glob := range globs {
 		for segment := range strings.SplitSeq(glob, "/") {
-			if segment == "**" {
-				continue
+			switch segment {
+			case "", ".", "..":
+				return fmt.Errorf("%s glob %q: invalid path segment %q", key, glob, segment)
 			}
 			// On a mismatch against the empty name, Match still checks the
 			// remaining pattern for syntax errors.
@@ -570,6 +586,34 @@ func validateGlobs(key string, globs []string) error {
 		}
 	}
 	return nil
+}
+
+// MatchPath reports whether a validated glob matches the entire repository
+// path. A ** segment matches zero or more segments.
+func MatchPath(globs []string, name string) bool {
+	parts := strings.Split(name, "/")
+	for _, glob := range globs {
+		// matched[i] tracks whether the pattern read so far matches parts[:i].
+		matched := make([]bool, len(parts)+1)
+		matched[0] = true
+		for segment := range strings.SplitSeq(glob, "/") {
+			if segment == "**" {
+				for i := 1; i <= len(parts); i++ {
+					matched[i] = matched[i] || matched[i-1]
+				}
+				continue
+			}
+			for i := len(parts); i > 0; i-- {
+				ok, _ := path.Match(segment, parts[i-1])
+				matched[i] = matched[i-1] && ok
+			}
+			matched[0] = false
+		}
+		if matched[len(parts)] {
+			return true
+		}
+	}
+	return false
 }
 
 // Clone returns a snapshot whose fields can be changed independently.
@@ -607,6 +651,7 @@ func (cfg Config) Clone() Config {
 	cfg.Journeys.Clean = slices.Clone(cfg.Journeys.Clean)
 	cfg.Journeys.Requires = slices.Clone(cfg.Journeys.Requires)
 	cfg.Risk.Paths = slices.Clone(cfg.Risk.Paths)
+	cfg.Orchestrator.Paths = slices.Clone(cfg.Orchestrator.Paths)
 	cfg.Paths = maps.Clone(cfg.Paths)
 	for name, globs := range cfg.Paths {
 		cfg.Paths[name] = slices.Clone(globs)

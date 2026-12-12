@@ -73,20 +73,9 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 
 func materialClient(t *testing.T) *github.Client {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return workItemGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
-		case "/repos/o/r/installation":
-			body = `{"id":123}`
-		case "/app/installations/123/access_tokens":
-			if err := json.NewEncoder(w).Encode(map[string]any{"token": "token", "expires_at": time.Now().Add(time.Hour)}); err != nil {
-				t.Errorf("write token response: %v", err)
-			}
-			return
-		case "/app":
-			body = `{"id":42,"slug":"seter"}`
-		case "/users/seter[bot]":
-			body = `{"id":99}`
 		case "/repos/o/r/activity":
 			body = `[]`
 		case "/graphql":
@@ -122,6 +111,32 @@ func materialClient(t *testing.T) *github.Client {
 		default:
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
 			http.NotFound(w, r)
+			return
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Errorf("write fake GitHub response for %s: %v", r.URL.Path, err)
+		}
+	})
+}
+
+func workItemGitHub(t *testing.T, handle http.HandlerFunc) *github.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/repos/o/r/installation":
+			body = `{"id":123}`
+		case "/app/installations/123/access_tokens":
+			if err := json.NewEncoder(w).Encode(map[string]any{"token": "token", "expires_at": time.Now().Add(time.Hour)}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
+			return
+		case "/app":
+			body = `{"id":42,"slug":"seter"}`
+		case "/users/seter[bot]":
+			body = `{"id":99}`
+		default:
+			handle(w, r)
 			return
 		}
 		if _, err := io.WriteString(w, body); err != nil {

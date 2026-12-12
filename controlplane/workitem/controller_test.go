@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/ownpaths"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	_ "modernc.org/sqlite"
@@ -111,10 +112,7 @@ type fixture struct {
 	reconciler
 }
 
-func setup(t *testing.T) *fixture {
-	t.Helper()
-	ctx := t.Context()
-	const target = `
+const testTargetConfig = `
 [commands]
 check = ["test"]
 timeout = "1m"
@@ -125,6 +123,10 @@ bug = ["bug"]
 priorities = ["p0"]
 area_prefix = "area/"
 `
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "seter.db")
 	if _, err := controlplane.Init(ctx, path, "o/r", false); err != nil {
 		t.Fatal(err)
@@ -134,7 +136,7 @@ area_prefix = "area/"
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte(target), defaultHead); err != nil {
+	if err := store.RecordTarget([]byte(testTargetConfig), defaultHead); err != nil {
 		t.Fatal(err)
 	}
 	key := controlplane.IssueKey(issueNumber)
@@ -145,7 +147,7 @@ area_prefix = "area/"
 	}
 	f := &fixture{t: t, key: key, repo: &fakeRepository{state: "OPEN"}, now: time.Now()}
 	f.store = store
-	f.reconciler = newReconciler(store, f.newLeases(), f.repo, f.repo, fakeMaterial(true))
+	f.reconciler = newReconciler(store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), ownpaths.Checker{})
 	return f
 }
 
@@ -286,7 +288,9 @@ func TestWorkItemLifecycle(t *testing.T) {
 		}
 	}
 	row, item := f.phase(WaitChecks)
-	facts, err := f.observe(ctx, f.key, item, "", 3)
+	cfg, _, _ := f.store.Target()
+	cfg.Work.ReviewRounds = 3
+	facts, err := f.observe(ctx, f.key, item, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

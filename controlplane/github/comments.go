@@ -28,12 +28,21 @@ type Comment struct {
 	CreatedAt time.Time
 }
 
-// Reviews are a pull request's review bodies and review comments. Unread counts
-// review comments that did not fit the nested page, which the caller treats as
-// withheld text.
+// Reviews holds a pull request's submitted reviews and its review text. Unread
+// counts review comments that did not fit the nested page, which the caller
+// treats as withheld text.
 type Reviews struct {
-	Comments []Comment
-	Unread   int
+	Submitted []Review
+	Comments  []Comment
+	Unread    int
+}
+
+// Review is a submitted review's current state and original attribution.
+type Review struct {
+	State       string
+	CommitOID   string
+	AuthorID    int64
+	SubmittedAt time.Time
 }
 
 // commentFields reads the full-width ID, because databaseId is a 32-bit Int
@@ -69,6 +78,7 @@ const reviewsQuery = `query Reviews($owner: String!, $repo: String!, $number: In
 				pageInfo { hasNextPage endCursor }
 				nodes {
 					` + commentFields + `
+					state submittedAt commit { oid }
 					comments(first: 100) { totalCount nodes { ` + commentFields + ` } }
 				}
 			}
@@ -82,7 +92,14 @@ type graphComment struct {
 	CreatedAt      time.Time
 	LastEditedAt   time.Time
 	Author, Editor graphActor
-	Comments       connection[graphComment]
+}
+
+type graphReview struct {
+	graphComment
+	Comments    connection[graphComment]
+	State       string
+	SubmittedAt time.Time
+	Commit      struct{ OID string }
 }
 
 // comment converts a node. A node with no usable ID is an error, because a
@@ -149,7 +166,7 @@ func (c *Client) conversation(ctx context.Context, n int, pr bool) ([]Comment, e
 	}
 }
 
-// PRReviews reads every review body and review comment of a pull request.
+// PRReviews reads the submitted reviews and review text of a pull request.
 func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 	var result Reviews
 	var after *string
@@ -159,7 +176,7 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 			return Reviews{}, err
 		}
 		data, err := graphQuery[struct {
-			PullRequest *struct{ Reviews connection[graphComment] }
+			PullRequest *struct{ Reviews connection[graphReview] }
 		}](ctx, c, reviewsQuery, map[string]any{"number": n, "after": after})
 		if err != nil {
 			return Reviews{}, err
@@ -173,6 +190,12 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 				return Reviews{}, err
 			}
 			result.Comments = append(result.Comments, body)
+			if !review.SubmittedAt.IsZero() {
+				result.Submitted = append(result.Submitted, Review{
+					State: review.State, CommitOID: review.Commit.OID,
+					AuthorID: body.Author.ID, SubmittedAt: review.SubmittedAt,
+				})
+			}
 			for _, node := range review.Comments.Nodes {
 				nested, err := node.comment(KindReviewComment)
 				if err != nil {

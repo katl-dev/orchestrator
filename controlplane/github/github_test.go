@@ -38,6 +38,7 @@ type fakeQuery struct {
 		Number        int
 		Branch        string
 		Path          string
+		Commit        string
 	}
 }
 

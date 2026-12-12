@@ -50,6 +50,12 @@ guidance = "AGENTS.md"              # the agent guidance file every template tel
 paths = ["mkosi.conf", "mkosi.profiles/**", "kernels/**", "containers-policy.json"]
 label = "risk"
 
+# Paths the maintainer approves (issues.md, The maintainer approves them).
+# Absent or empty disables the rule. A nonempty list also protects .seter/target.toml.
+# Globs match whole repository paths. A ** segment matches zero or more segments.
+[orchestrator]
+paths = []                         # for example, ["controlplane/**", "roles/**"]
+
 [paths]
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
 

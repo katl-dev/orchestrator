@@ -69,8 +69,8 @@ func (t trust) account(id int64) bool {
 	return id > 0 && (id == t.app || slices.Contains(t.maintainers, id))
 }
 
-// maintainer reports whether this account may vouch with a label. The App never
-// does, even when the list names it.
+// maintainer reports whether this account may act as the maintainer. The App
+// never does, even when the list names it.
 func (t trust) maintainer(id int64) bool {
 	return id > 0 && id != t.app && slices.Contains(t.maintainers, id)
 }
@@ -84,6 +84,16 @@ func (a *Admitter) trust(ctx context.Context) (trust, error) {
 		return trust{}, errors.New("the App's account ID is unknown")
 	}
 	return trust{app: app, maintainers: a.maintainers}, nil
+}
+
+// MaintainerPredicate resolves the App's account before checking which
+// accounts can act as the maintainer.
+func (a *Admitter) MaintainerPredicate(ctx context.Context) (func(int64) bool, error) {
+	t, err := a.trust(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.maintainer, nil
 }
 
 // lastWriter is who wrote a field last and when. A field with no sign of an

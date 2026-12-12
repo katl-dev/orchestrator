@@ -498,6 +498,59 @@ func TestCloneDoesNotShareGateConfiguration(t *testing.T) {
 	}
 }
 
+func TestMatchPath(t *testing.T) {
+	for _, tc := range []struct {
+		glob, name string
+		want       bool
+	}{
+		{"roles/**", "roles/author.md", true},
+		{"roles/**", "roles/review/author.md", true},
+		{"roles", "roles/author.md", false},
+		{"**/*.md", "AGENTS.md", true},
+		{"**/*.md", "docs/design/issues.md", true},
+		{"*.md", "docs/issues.md", false},
+		{"kindling/**", "kindling-x/a", false},
+		{"docs/**/draft/[ab]?.md", "docs/draft/a1.md", true},
+		{"docs/**/draft/[ab]?.md", "docs/design/draft/b2.md", true},
+		{"docs/**/draft/[ab]?.md", "docs/design/draft/c2.md", false},
+	} {
+		if got := MatchPath([]string{"unrelated/**", tc.glob}, tc.name); got != tc.want {
+			t.Errorf("MatchPath(%q, %q) = %v, want %v", tc.glob, tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestParseOwnPaths(t *testing.T) {
+	base := labelsTable(validLabels...)
+	for _, table := range []string{"", "[orchestrator]\npaths = []\n"} {
+		cfg, err := Parse([]byte(base + table))
+		if err != nil || cfg.OwnPath(ConfigPath) {
+			t.Fatalf("empty own paths protect the target configuration: %v (parse error %v)", cfg.OwnPath(ConfigPath), err)
+		}
+	}
+	cfg, err := Parse([]byte(base + "[orchestrator]\npaths = [\"roles/**\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := cfg.Clone()
+	clone.Orchestrator.Paths[0] = "other/**"
+	if !cfg.OwnPath("roles/author.md") || !cfg.OwnPath(ConfigPath) || cfg.OwnPath("other/file") {
+		t.Fatalf("original own paths after changing the clone = %v", cfg.Orchestrator.Paths)
+	}
+}
+
+func TestParseRejectsInvalidGlobSegments(t *testing.T) {
+	base := labelsTable(validLabels...)
+	for _, glob := range []string{"", "/roles/**", "kindling/", "foo//bar", "./roles", "foo/../bar", "roles/["} {
+		for _, table := range []string{"orchestrator", "risk"} {
+			input := base + "[" + table + "]\npaths = [\"" + glob + "\"]\n"
+			if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), table+".paths") {
+				t.Errorf("Parse %s path %q error = %v, want a glob error", table, glob, err)
+			}
+		}
+	}
+}
+
 func TestGateCheckPrefersFirstOverlappingEntry(t *testing.T) {
 	cfg, err := Parse([]byte(labelsTable(validLabels...) + `
 [gates.ci]
