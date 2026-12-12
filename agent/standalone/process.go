@@ -15,6 +15,10 @@ import (
 
 var errRuntime = errors.New("turn runtime expired")
 
+// Deliberate duplication: Runner.enforceTurn in runner/attempt.go also stops a
+// turn at its runtime limit. Standalone execution owns a local process group
+// and uses a context deadline. Share the clock if standalone turns gain
+// request pauses and need the same budget accounting as runner turns.
 func (a Attempt) runTurn(ctx context.Context, spec agent.Spec, emit func(agent.Event) error) error {
 	launch, err := a.Harness.Prepare(spec)
 	if err != nil {

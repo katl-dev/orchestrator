@@ -21,15 +21,15 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	syncInterval   = 5 * time.Second
-	maxBackoff     = time.Minute
-	attemptTimeout = time.Minute
+	syncInterval = 5 * time.Second
+	maxBackoff   = time.Minute
 )
 
 // Config supplies the API client, local capacity and signed-in harnesses.
@@ -74,7 +74,7 @@ type Runner struct {
 	// pushProtocols are the git transports a push may use. Production pushes
 	// to GitHub over HTTPS only.
 	pushProtocols []string
-	runtimeLimit  time.Duration
+	loadRole      func(string) (*roles.Template, error)
 	nix           nixCommand
 	currentUser   func() (*user.User, error)
 
@@ -147,6 +147,7 @@ type attempt struct {
 	prepared      *prepared
 	delivery      *deliveryJob  // Present only in the process driving the loop.
 	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
+	clock         *turnClock    // In-memory timing for the current turn.
 }
 
 // New loads held leases from Root. Sandboxed execution requires bwrap, pasta
@@ -191,13 +192,13 @@ func New(cfg Config) (*Runner, error) {
 		walk = []string{executable, "remove-tree"}
 	}
 	r := &Runner{
-		cfg: cfg, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
+		cfg: cfg, poll: time.Second, recheckEvery: time.Minute,
 		layout: diskLayout{
 			root: root, cacheRoot: cfg.CacheRoot, runtimeRoot: runtimeRoot,
 			unshare: cfg.Unshare, hostPath: cfg.HostPath, walk: walk,
 			removal: removalState{wake: make(chan struct{}, 1)},
 		},
-		nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
+		loadRole: roles.Load, nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops:      make(map[string]func()),

@@ -248,7 +248,7 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 		!pathComponent(profile.Harness) || !pathComponent(role) {
 		return nil, fmt.Errorf("lease %q has an invalid identity", id)
 	}
-	tmpl, err := roles.Load(role)
+	tmpl, err := r.loadRole(role)
 	if err != nil {
 		return nil, err
 	}

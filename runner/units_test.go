@@ -228,20 +228,25 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	}
 	p := &testProcess{cmd: cmd, state: unitState{Active: true}, done: make(chan struct{})}
 	u.processes[spec.Name] = p
-	timer := time.AfterFunc(spec.Runtime, func() {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		if p.state.Active {
-			if err := killTestUnit(cmd); err == nil {
-				p.state.TimedOut = true
+	var timer *time.Timer
+	if spec.Runtime > 0 {
+		timer = time.AfterFunc(spec.Runtime, func() {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if p.state.Active {
+				if err := killTestUnit(cmd); err == nil {
+					p.state.TimedOut = true
+				}
 			}
-		}
-	})
+		})
+	}
 	go func() {
 		err := cmd.Wait()
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		timer.Stop()
+		if timer != nil {
+			timer.Stop()
+		}
 		p.state.Active = false
 		p.state.Failed = err != nil
 		p.state.ExitStatus = cmd.ProcessState.ExitCode()
@@ -384,6 +389,14 @@ func TestSystemdRunArgsForHost(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("systemd argv = %q, want %q", got, want)
+	}
+}
+
+func TestSystemdRunArgsWithoutRuntime(t *testing.T) {
+	for _, arg := range systemdRunArgs(unitSpec{}) {
+		if strings.HasPrefix(arg, "RuntimeMaxSec=") {
+			t.Fatalf("unlimited unit sets %s", arg)
+		}
 	}
 }
 

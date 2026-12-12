@@ -113,14 +113,20 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		return err
 	}
 	r.reserve(a, 1)
+	limits := p.role.Limits
+	runtime := limits.TurnRuntime
+	if runtime > 0 {
+		runtime += limits.RequestRuntime
+	}
 	// The sandbox clears the environment, so nothing passes through the unit.
 	_ = r.units.start(ctx, unitSpec{
 		Name: unitPrefix + id, Slice: attemptSlice, Dir: p.launchDir, Argv: argv,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
-		Limits: r.cfg.Limits, Runtime: r.runtimeLimit, Needs: p.launch.Needs,
+		Limits: r.cfg.Limits, Runtime: runtime, Needs: p.launch.Needs,
 	})
 	// Even when start returns an error, the manager may have received the
 	// request. The watcher resolves the outcome from the unit and its files.
+	a.clock = newTurnClock(limits)
 	r.watch(ctx, a, p.harness, p.model, false)
 	return nil
 }
@@ -198,11 +204,13 @@ func (r *Runner) adopt(ctx context.Context) error {
 
 	for _, a := range r.attempts {
 		services := ""
+		var limits roles.Limits
 		if a.phase == started {
-			role, err := roles.Load(a.lease.GetRole())
+			role, err := r.loadRole(a.lease.GetRole())
 			if err != nil {
 				return err
 			}
+			limits = role.Limits
 			if role.Access == agent.Write && a.turn == nil {
 				a.turn = &deliveryTurn{}
 			}
@@ -235,17 +243,49 @@ func (r *Runner) adopt(ctx context.Context) error {
 					return err
 				}
 			}
+			a.clock = newTurnClock(limits)
 		}
 		r.watch(ctx, a, harness, model, replay)
 	}
 	return nil
 }
 
+// pauseTurn grants a hold on the caller's current turn, if it has request time.
+func (r *Runner) pauseTurn(attemptID string) *turnHold {
+	r.mu.Lock()
+	a := r.attempts[attemptID]
+	var clock *turnClock
+	if a != nil {
+		clock = a.clock
+	}
+	r.mu.Unlock()
+	if clock == nil {
+		return nil
+	}
+	return clock.pause()
+}
+
 // watch starts with mu held. Decoding and file polling run outside it.
 func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, model string, replay bool) {
-	latest, turn := a.usageLatest, a.turn
+	latest, turn, clock := a.usageLatest, a.turn, a.clock
+	var endClock func() turnTiming
+	if clock != nil {
+		enforce, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		name := unitPrefix + a.lease.GetAttemptId()
+		r.running.Go(func() {
+			defer close(done)
+			r.enforceTurn(enforce, name, clock)
+		})
+		endClock = func() turnTiming {
+			clock.end()
+			cancel()
+			<-done
+			return clock.timing()
+		}
+	}
 	r.running.Go(func() {
-		if err := r.decodeAttempt(ctx, a, harness, model, latest, turn, replay); err != nil && ctx.Err() == nil {
+		if err := r.decodeAttempt(ctx, a, harness, model, latest, turn, replay, endClock); err != nil && ctx.Err() == nil {
 			select {
 			case r.failures <- fmt.Errorf("watch attempt %s: %w", a.lease.GetAttemptId(), err):
 			default:
@@ -254,7 +294,35 @@ func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, m
 	})
 }
 
-func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, turn *deliveryTurn, replay bool) error {
+// Deliberate duplication: Attempt.runTurn in agent/standalone/process.go also
+// stops a turn at its runtime limit. The runner accounts for request pauses
+// and stops an adoptable systemd unit. Share the clock if standalone turns
+// gain request pauses and need the same budget accounting.
+func (r *Runner) enforceTurn(ctx context.Context, name string, clock *turnClock) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-clock.expired:
+	}
+	_ = retryObservation(ctx, func() error {
+		call, cancel := context.WithTimeout(ctx, hostManagerTimeout)
+		state, err := r.units.state(call, name)
+		cancel()
+		if err != nil || !state.Active || ctx.Err() != nil {
+			return err
+		}
+		clock.markLimitReached()
+		// After an uncertain stop, observe the unit before repeating it.
+		call, cancel = context.WithTimeout(ctx, hostManagerTimeout)
+		defer cancel()
+		return r.units.stop(call, name)
+	})
+}
+
+func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, turn *deliveryTurn, replay bool, endClock func() turnTiming) error {
+	if endClock != nil {
+		defer endClock()
+	}
 	id := a.lease.GetAttemptId()
 	files := r.layout.reports(a.lease.GetWorkItem(), id)
 	var sequence int64
@@ -345,6 +413,9 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		}
 		return nil
 	}
+	// A fix turn reuses the unit name. Wait for the enforcer to finish before
+	// releasing the unit or making the next turn eligible to start.
+	timing := endClock()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -368,6 +439,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		return nil
 	}
 	if r.attempts[id] == a {
+		a.clock = nil
 		if decodeErr == nil {
 			switch end {
 			case agent.EndDone:
@@ -380,7 +452,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 				result.UsageFinal = len(usage.Tokens) != 0
 			}
 		}
-		if a.stopRequested || follow.timedOut {
+		limitReached := follow.timedOut || timing.limitReached
+		slog.Info("turn ended", "attempt", id, "role", a.lease.GetRole(),
+			"runtime", timing.runtime, "request_time", timing.requestTime, "limit_reached", limitReached)
+		if a.stopRequested || limitReached {
 			result.Outcome = string(measures.OutcomeStopped)
 			result.UsageFinal = false
 		}

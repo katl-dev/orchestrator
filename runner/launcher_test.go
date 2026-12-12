@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -16,6 +17,7 @@ type stalledHarness struct {
 	agent.Harness
 	argv    []string
 	started chan struct{}
+	once    sync.Once
 }
 
 func (h *stalledHarness) Prepare(agent.Spec) (agent.Launch, error) {
@@ -28,7 +30,7 @@ func (h *stalledHarness) Decode(resume *agent.Session, stream io.Reader, emit fu
 			return err
 		}
 		if event.Kind == agent.EventUsage {
-			close(h.started)
+			h.once.Do(func() { close(h.started) })
 		}
 		return nil
 	})

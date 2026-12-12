@@ -30,6 +30,12 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 	})
 	waitFor(t, gate.started)
 
+	if got := r.units.(*processUnits).spec(unitPrefix + "attempt").Runtime; got != 30*time.Minute {
+		t.Errorf("checker unit runtime = %s, want 30m", got)
+	}
+	if r.pauseTurn("attempt") != nil {
+		t.Fatal("pause granted for a checker with no request budget")
+	}
 	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 0 {
 		t.Fatalf("slots during attempt = %v, want agent:0", slots)
 	}
@@ -87,16 +93,38 @@ func TestRunnerReservesRoomForHeartbeatsAndRotatesResults(t *testing.T) {
 }
 
 func TestRunnerBoundsTemporaryExecution(t *testing.T) {
+	// Reject a one-shot stop and a result that depends on the backstop firing.
+	const runtime, request = 400 * time.Millisecond, 5 * time.Second
 	harness := stallWithInheritedStdout(t)
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", harness))
-	r.runtimeLimit = 200 * time.Millisecond
+	r.loadRole = roleWithTurnLimits(runtime, request)
+	u := &turnUnitProbe{processUnits: r.units.(*processUnits)}
+	stops := 0
+	u.stopAttempt = func(ctx context.Context, name string) error {
+		stops++
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > hostManagerTimeout {
+			t.Error("stop has no bounded manager deadline")
+		}
+		if stops == 1 {
+			if elapsed := time.Since(u.started); elapsed < runtime {
+				t.Errorf("stop after %s, want at least the role's %s runtime", elapsed, runtime)
+			}
+			return context.DeadlineExceeded
+		}
+		return u.processUnits.stop(ctx, name)
+	}
+	r.units = u
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
 
+	waitFor(t, harness.started)
 	waitForAttempts(t, r)
-	uploadOnce(t, r)
-	if report := onlyReport(t, r).GetResult(); report.GetOutcome() != "stopped" || report.GetUsageFinal() {
-		t.Fatalf("runtime-limited attempt result = %v, want stopped with incomplete usage", report)
+	if got := u.spec(unitPrefix + "attempt").Runtime; got != runtime+request {
+		t.Errorf("unit runtime = %s, want %s", got, runtime+request)
 	}
+	if stops != 2 || u.ended.TimedOut {
+		t.Fatalf("stop calls = %d, unit state = %+v, want a retry before the backstop", stops, u.ended)
+	}
+	requireStoppedTurn(t, r)
 	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 {
 		t.Fatalf("slots after deadline = %v, want agent:1", slots)
 	}
