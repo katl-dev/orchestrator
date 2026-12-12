@@ -14,6 +14,10 @@ import (
 // change so far, so the head commit always holds the one to merge with, and a
 // clean rebase carries it along unchanged.
 
+// Deliberate duplication: commitDelivery in runner/delivery.go also appends
+// a trailer paragraph to an implementer's message. Share assembly when both
+// callers can use the same body wrapping and supply their own trailer.
+//
 // commitMessage renders the implementer's message for a commit on issue n's
 // branch: its subject on one line, its body wrapped at 72 columns by fmt, and
 // the trailer that names the issue.

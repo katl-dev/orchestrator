@@ -568,6 +568,9 @@ func (r *Runner) flakeInput(ctx context.Context, lease *apiv1.Lease, failures []
 	return slices.Compact(only), nil
 }
 
+// Deliberate duplication: logTail in kindling/internal/control/mainci.go also
+// bounds failure logs. Share the tailing code if both callers can use the same
+// streaming input and size limits while rendering for their own audiences.
 func commandLogTail(path string) string {
 	file, err := os.Open(path)
 	if err != nil {
@@ -621,6 +624,9 @@ const (
 	runnerCommitEmail = runnerCommitName + "@localhost"
 )
 
+// Deliberate duplication: commitMessage in kindling/internal/control/message.go
+// also appends a trailer paragraph to an implementer's message. Share assembly
+// when both callers can use the same body wrapping and supply their own trailer.
 func (r *Runner) commitDelivery(ctx context.Context, lease *apiv1.Lease, tree string, message field.CommitMessage) (string, error) {
 	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
 	defer cancel()
@@ -646,6 +652,9 @@ func advanceDeliveryWorktree(ctx context.Context, lease *apiv1.Lease, worktreeGi
 	return err
 }
 
+// Deliberate duplication: hasTrailer in field/commit.go also rejects
+// worker-supplied trailers. This check uses Git on the assembled message.
+// Share a check if field validation can use Git on that same input.
 func verifyDeliveryTrailers(ctx context.Context, gitDir, message, trailer string) error {
 	parsed, err := runGitInput(ctx, nil, strings.NewReader(message), "--git-dir", gitDir, "interpret-trailers", "--parse")
 	if err != nil {

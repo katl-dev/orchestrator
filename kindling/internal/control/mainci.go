@@ -86,6 +86,10 @@ func (s *Kindling) fileDefaultBranchFailure(ctx context.Context, sha string, fai
 	return err
 }
 
+// Deliberate duplication: commandLogTail in runner/delivery.go also bounds
+// failure logs. Share the tailing code if both callers can use the same
+// streaming input and size limits while rendering for their own audiences.
+//
 // logTail returns the end of a job log, cut at a line, without its control
 // characters or anything that would close the code fence it is shown in.
 func logTail(log string) string {

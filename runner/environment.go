@@ -130,6 +130,10 @@ func (r *Runner) worktreeGitArgs(ctx context.Context, worktree string) ([]string
 	return []string{"-C", worktree, "--git-dir", dir, "--work-tree", worktree}, nil
 }
 
+// Deliberate duplication: worktreeTree in kindling/internal/control/workspace.go
+// also snapshots a worktree with a temporary index. Share the Git sequence when
+// both callers can use the same repository addressing and index lifecycle.
+//
 // worktreeTree returns the tree the round would commit: the files of the
 // worktree that are tracked or not ignored. A temporary index outside the
 // worktree leaves the worktree's own index and the files untouched.

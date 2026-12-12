@@ -340,6 +340,10 @@ func (w *workspace) stage(ctx context.Context, dir, index string) error {
 	return err
 }
 
+// Deliberate duplication: worktreeTree in runner/environment.go also snapshots
+// a worktree with a temporary index. Share the Git sequence when both callers
+// can use the same repository addressing and index lifecycle.
+//
 // worktreeTree identifies the files a commit would include, including new files
 // and deletions. Seed a private index from HEAD so even unresolved conflict
 // stages in the worktree's real index survive taking the snapshot.

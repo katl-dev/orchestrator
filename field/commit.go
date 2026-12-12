@@ -60,6 +60,9 @@ func NewCommitMessage(subject, body string) (CommitMessage, error) {
 func (m CommitMessage) Subject() string { return m.subject }
 func (m CommitMessage) Body() string    { return m.body }
 
+// Deliberate duplication: verifyDeliveryTrailers in runner/delivery.go also
+// rejects worker-supplied trailers. This check validates the body without Git.
+// Share a check if field validation can use Git on the assembled message.
 func hasTrailer(body string) bool {
 	lines := strings.Split(strings.TrimRight(body, " \t\n"), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
