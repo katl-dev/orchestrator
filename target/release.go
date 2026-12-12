@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 // Release is the [release] table: the target's data for the release cycle
@@ -95,17 +93,6 @@ func defaultRelease() *Release {
 // ReleaseCycle reports whether the release cycle is on, which is whether the
 // file has a [release] table.
 func (cfg Config) ReleaseCycle() bool { return cfg.Release != nil }
-
-// releaseTablePresent reports whether any key lies under [release]. The
-// decoder matches keys without regard to case, so presence does too.
-func releaseTablePresent(metadata toml.MetaData) bool {
-	for _, key := range metadata.Keys() {
-		if strings.EqualFold(key[0], "release") {
-			return true
-		}
-	}
-	return false
-}
 
 // Template is a string whose only placeholders are {version} and {revision}.
 // Literal braces cannot be written.
@@ -290,71 +277,4 @@ func cloneTemplate(t *Template) *Template {
 	}
 	c := *t
 	return &c
-}
-
-// checkReleaseKeyCases rejects keys of one table under [release] that the
-// decoder resolves to the same field, which it does by strings.EqualFold. It
-// writes them in map iteration order, so the value that took effect, and
-// whether validation passed, would differ between reads of the same file. The
-// data is decoded into plain maps, which keep the entries of an array of
-// tables apart and the spellings of every key as written. The names of a cut
-// input are map keys, so they stay distinct.
-func checkReleaseKeyCases(data string) error {
-	var root map[string]any
-	if _, err := toml.Decode(data, &root); err != nil {
-		return err
-	}
-	var tables []map[string]any
-	for key, value := range root {
-		if !strings.EqualFold(key, "release") {
-			continue
-		}
-		if table, ok := value.(map[string]any); ok {
-			tables = append(tables, table)
-		}
-	}
-	if len(tables) > 1 {
-		return fmt.Errorf("release is set more than once")
-	}
-	if len(tables) == 1 {
-		return checkKeyCases("release", tables[0], false)
-	}
-	return nil
-}
-
-func checkKeyCases(prefix string, table map[string]any, cut bool) error {
-	for _, key := range slices.Sorted(maps.Keys(table)) {
-		for other := range table {
-			if other != key && strings.EqualFold(other, key) {
-				return fmt.Errorf("%s.%s is set more than once, as %q and %q", prefix, strings.ToLower(key), key, other)
-			}
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(table)) {
-		name := prefix + "." + strings.ToLower(key)
-		if cut && strings.EqualFold(key, "inputs") {
-			continue
-		}
-		switch value := table[key].(type) {
-		case map[string]any:
-			if err := checkKeyCases(name, value, prefix == "release" && strings.EqualFold(key, "cut")); err != nil {
-				return err
-			}
-		case []map[string]any:
-			for i, entry := range value {
-				if err := checkKeyCases(fmt.Sprintf("%s[%d]", name, i), entry, false); err != nil {
-					return err
-				}
-			}
-		case []any:
-			for i, element := range value {
-				if entry, ok := element.(map[string]any); ok {
-					if err := checkKeyCases(fmt.Sprintf("%s[%d]", name, i), entry, false); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	return nil
 }
