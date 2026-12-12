@@ -217,15 +217,8 @@ func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
 	if c.accountID != 0 {
 		return c.accountID, nil
 	}
-	if err := c.auth.limited(); err != nil {
-		return 0, err
-	}
-	jwt, err := c.auth.jwt()
-	if err != nil {
-		return 0, err
-	}
 	var app struct{ Slug string }
-	if err := c.auth.appRequest(ctx, http.MethodGet, "/app", jwt, nil, &app); err != nil {
+	if err := c.auth.readApp(ctx, &app); err != nil {
 		return 0, err
 	}
 	if app.Slug == "" {

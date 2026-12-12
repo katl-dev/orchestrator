@@ -45,7 +45,9 @@ type fakeAPI struct {
 	calls, installations, mints int
 	permissions                 map[string]string // From the latest mint.
 	privateKey                  []byte
+	issuer                      string
 	ref                         func(http.ResponseWriter, *http.Request)
+	rest                        func(http.ResponseWriter, *http.Request)
 }
 
 func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fakeQuery)) *fakeAPI {
@@ -62,7 +64,7 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 			t.Fatal(err)
 		}
 	}
-	fake := &fakeAPI{now: time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)}
+	fake := &fakeAPI{now: time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC), issuer: "42"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/o/r/installation":
@@ -70,14 +72,14 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 			if r.Method != http.MethodGet {
 				t.Errorf("installation method = %q", r.Method)
 			}
-			verifyJWT(t, r, &key.PublicKey, fake.now)
+			verifyJWT(t, r, &key.PublicKey, fake.now, fake.issuer)
 			reply(t, w, map[string]int{"id": 123})
 		case "/app/installations/123/access_tokens":
 			fake.mints++
 			if r.Method != http.MethodPost {
 				t.Errorf("token mint method = %q", r.Method)
 			}
-			verifyJWT(t, r, &key.PublicKey, fake.now)
+			verifyJWT(t, r, &key.PublicKey, fake.now, fake.issuer)
 			var payload struct {
 				Repositories []string
 				Permissions  map[string]string
@@ -108,6 +110,10 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 			}
 			graphql(w, req)
 		default:
+			if fake.rest != nil {
+				fake.rest(w, r)
+				return
+			}
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -122,7 +128,7 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 	return fake
 }
 
-func verifyJWT(t *testing.T, request *http.Request, public *rsa.PublicKey, now time.Time) {
+func verifyJWT(t *testing.T, request *http.Request, public *rsa.PublicKey, now time.Time, issuer string) {
 	t.Helper()
 	parts := strings.Split(strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer "), ".")
 	if len(parts) != 3 {
@@ -149,7 +155,7 @@ func verifyJWT(t *testing.T, request *http.Request, public *rsa.PublicKey, now t
 		Iss      string
 		Iat, Exp int64
 	}
-	if err := json.Unmarshal(payload, &claims); err != nil || claims.Iss != "42" ||
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Iss != issuer ||
 		claims.Iat != now.Add(-time.Minute).Unix() || claims.Exp != now.Add(9*time.Minute).Unix() {
 		t.Errorf("JWT claims = %+v, decode error = %v", claims, err)
 	}
