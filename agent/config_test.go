@@ -206,7 +206,7 @@ limits = [{ window = "weekly", length = "168h", anchor = "2026-12-03T08:00:00Z" 
 		_, err := agent.LoadConfig(path, map[string]agent.Capabilities{"one": caps, "two": caps})
 		return err
 	}
-	for _, role := range []string{"reviewer", "risky-change-reviewer", "architecture", "spike-reviewer", "rechecker"} {
+	for _, role := range []string{"reviewer", "risky-change-reviewer", "architecture", "spike-reviewer", "rechecker", "checker"} {
 		t.Run(role, func(t *testing.T) {
 			if err := load(t, strings.Replace(source, "ROLE", role, 1)); err != nil {
 				t.Errorf("one-family binding should load: %v", err)
@@ -279,6 +279,7 @@ func TestCommittedRoles(t *testing.T) {
 		"resolver":                   "claude/haiku/low codex/luna/low",
 		"fixer":                      "claude/sonnet/low codex/sol/low",
 		"rechecker":                  "claude/sonnet/low codex/sol/low",
+		"checker":                    "claude/sonnet/low codex/sol/low",
 		"design-proposer":            "claude/opus/medium codex/astra/medium",
 		"designer":                   "claude/fable/medium claude/opus/high codex/astra/high",
 		"investigator":               "claude/opus/high codex/sol/high",

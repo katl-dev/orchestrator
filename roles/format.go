@@ -168,14 +168,34 @@ func Parse(role string, common, body []byte) (*Template, error) {
 
 	files := make(map[string]bool)
 	t.groups = make(map[string][]Entry, len(declared.Group))
-	for _, name := range slices.Sorted(maps.Keys(declared.Group)) {
-		group, err := parseEntries(declared.Group[name], nil, files)
-		if err != nil {
-			return nil, fmt.Errorf("%s.md: group %q: %w", role, name, err)
+	visiting := make(map[string]bool)
+	var resolveGroup func(string) error
+	resolveGroup = func(name string) error {
+		if _, resolved := t.groups[name]; resolved {
+			return nil
 		}
+		if visiting[name] {
+			return fmt.Errorf("group cycle through %q", name)
+		}
+		declarations, exists := declared.Group[name]
+		if !exists {
+			return fmt.Errorf("unknown group %q", name)
+		}
+		visiting[name] = true
+		group, err := parseEntries(declarations, resolveGroup, files)
+		if err != nil {
+			return fmt.Errorf("group %q: %w", name, err)
+		}
+		delete(visiting, name)
 		t.groups[name] = group
+		return nil
 	}
-	t.Result, err = parseEntries(declared.Result, t.groups, files)
+	for _, name := range slices.Sorted(maps.Keys(declared.Group)) {
+		if err := resolveGroup(name); err != nil {
+			return nil, fmt.Errorf("%s.md: %w", role, err)
+		}
+	}
+	t.Result, err = parseEntries(declared.Result, resolveGroup, files)
 	if err != nil {
 		return nil, fmt.Errorf("%s.md: result: %w", role, err)
 	}
@@ -242,11 +262,11 @@ func (d limitDeclaration) parse() (Limits, error) {
 	return limits, nil
 }
 
-func parseEntries(declarations []entryDeclaration, groups map[string][]Entry, files map[string]bool) ([]Entry, error) {
+func parseEntries(declarations []entryDeclaration, resolveGroup func(string) error, files map[string]bool) ([]Entry, error) {
 	entries := make([]Entry, 0, len(declarations))
 	siblings := make(map[string]Entry, len(declarations))
 	for _, declaration := range declarations {
-		entry, err := declaration.parse(groups, files)
+		entry, err := declaration.parse(resolveGroup, files)
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", declaration.Name, err)
 		}
@@ -272,7 +292,7 @@ func parseEntries(declarations []entryDeclaration, groups map[string][]Entry, fi
 	return entries, nil
 }
 
-func (d entryDeclaration) parse(groups map[string][]Entry, files map[string]bool) (Entry, error) {
+func (d entryDeclaration) parse(resolveGroup func(string) error, files map[string]bool) (Entry, error) {
 	e := d.Entry
 	switch {
 	case e.Name == "":
@@ -280,8 +300,8 @@ func (d entryDeclaration) parse(groups map[string][]Entry, files map[string]bool
 	case e.Type != "" && e.Group != "":
 		return Entry{}, fmt.Errorf("entry cannot declare both type and group")
 	case e.Group != "":
-		if _, exists := groups[e.Group]; !exists {
-			return Entry{}, fmt.Errorf("unknown group %q", e.Group)
+		if err := resolveGroup(e.Group); err != nil {
+			return Entry{}, err
 		}
 	default:
 		if _, exists := fieldTypes[e.Type]; !exists {

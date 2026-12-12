@@ -350,7 +350,7 @@ The correctness reviewers stop weighing duplication and treat this result as set
 
 | Role | Profiles, in order | Prefers another family than | Started by | Returns |
 | --- | --- | --- | --- | --- |
-| Checker | `claude/sonnet/low`, `codex/sol/low` | The author of the head | Review, after each reviewer or risky-change reviewer result | For each finding: whether it holds, the verified origin, trigger and consequence, the confirmed sites elsewhere, and optionally a duplicate and a group key. No disposition and no new finding |
+| Checker | `claude/sonnet/low`, `codex/sol/low` | The author of the head | Review, after each reviewer or risky-change reviewer result | For each finding: whether it holds, the verified origin, trigger and consequence, the confirmed sites elsewhere, and optionally a duplicate and a group key. No disposition and no new finding ([template](../../roles/checker.md)) |
 
 It runs on a cheap profile because verifying a stated fact at a cited place is narrow reading, and the judgment that is left after it is code's. In the experiment of [delivery.md](delivery.md#the-disposition), `codex/sol/low` on Claude-written heads and `claude/sonnet/low` on Sol-written ones confirmed all 52 of a strong finder's findings and corrected a fact on 10. With every authoring role on Claude, the checker usually runs on the finder's family; independence is from the author, whose work it judges. It has no web tools and runs nothing, as the reviewers do.
 

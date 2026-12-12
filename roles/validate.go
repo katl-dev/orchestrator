@@ -17,7 +17,11 @@ import (
 // Context supplies facts from the brief needed to check a role's result.
 type Context struct {
 	LaterRound      bool
-	EarlierBlocking []int
+	EarlierFindings int
+	// Elsewhere lists the sites for each of the finder's numbered findings,
+	// including an empty slice for each finding without sites.
+	Elsewhere    [][]field.Location
+	FollowUpKeys []string
 	// CallKinds maps each call number of a journey's record to its
 	// position's kind: user, world or setup.
 	CallKinds map[int]string
@@ -46,6 +50,7 @@ type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
 	"reviewer":       reviewerProblems,
+	"checker":        checkerProblems,
 	"journey-runner": journeyRunnerProblems,
 }
 
@@ -191,30 +196,78 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 
 func reviewerProblems(doc document, c Context) []Problem {
 	var problems []Problem
-	blocking := false
 	findings, _ := doc["findings"].([]any)
 	for i, item := range findings {
 		finding, ok := item.(document)
 		if !ok {
 			continue
 		}
-		if finding["severity"] == "blocking" {
-			blocking = true
+		carries, ok := finding["carries"].(string)
+		if !ok {
+			continue
 		}
-		if origin, ok := finding["origin"].(string); ok && !c.LaterRound && origin != "new" {
-			path := fmt.Sprintf("findings[%d].origin", i)
-			problems = append(problems, Problem{path, "first review findings must be new"})
+		path := fmt.Sprintf("findings[%d].carries", i)
+		number, valid := citedNumber(carries)
+		switch {
+		case !c.LaterRound:
+			problems = append(problems, Problem{path, "must be null in a first review"})
+		case !valid || number > c.EarlierFindings:
+			problems = append(problems, Problem{path, "must name a finding from the earlier review"})
 		}
-		if carries, ok := finding["carries"].(string); ok && c.LaterRound {
-			number, ok := citedNumber(carries)
-			if !ok || !slices.Contains(c.EarlierBlocking, number) {
-				path := fmt.Sprintf("findings[%d].carries", i)
-				problems = append(problems, Problem{path, "must name a blocking finding from the earlier review"})
+	}
+	return problems
+}
+
+func checkerProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	seen := make([]bool, len(c.Elsewhere))
+	checks, _ := doc["checks"].([]any)
+	for i, item := range checks {
+		check, ok := item.(document)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("checks[%d]", i)
+		finding, _ := check["finding"].(string)
+		number, ok := citedNumber(finding)
+		if !ok || number > len(seen) {
+			problems = append(problems, Problem{path + ".finding", "must name a finding in this review"})
+			continue
+		}
+		if seen[number-1] {
+			problems = append(problems, Problem{path + ".finding", "finding already has a check"})
+		}
+		seen[number-1] = true
+
+		confirmed, _ := check["confirmed"].([]any)
+		for j, value := range confirmed {
+			site, ok := value.(document)
+			if !ok {
+				continue
+			}
+			listed := slices.ContainsFunc(c.Elsewhere[number-1], func(candidate field.Location) bool {
+				return site["path"] == candidate.Path() &&
+					site["line"] == json.Number(strconv.Itoa(candidate.Line()))
+			})
+			if !listed {
+				problems = append(problems, Problem{fmt.Sprintf("%s.confirmed[%d]", path, j), "must match a path and line listed for this finding"})
+			}
+		}
+
+		if duplicate, ok := check["duplicate"].(string); ok {
+			prior, valid := citedNumber(duplicate)
+			switch {
+			case valid && prior < number:
+			case strings.TrimLeft(duplicate, "0123456789") != "" && slices.Contains(c.FollowUpKeys, duplicate):
+			default:
+				problems = append(problems, Problem{path + ".duplicate", "must name an earlier finding or an author follow-up in force"})
 			}
 		}
 	}
-	if verdict := doc["verdict"]; (verdict == "changes" || verdict == "design") && !blocking {
-		problems = append(problems, Problem{"verdict", "changes and design require a blocking finding"})
+	for i, checked := range seen {
+		if !checked {
+			problems = append(problems, Problem{"checks", fmt.Sprintf("missing check for finding %d", i+1)})
+		}
 	}
 	return problems
 }

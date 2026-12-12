@@ -57,20 +57,19 @@ func (t *Template) Schema() json.RawMessage {
 func (t *Template) Files() []Entry {
 	var files []Entry
 	seenGroups := make(map[string]bool)
-	for _, entry := range t.Result {
-		if entry.Type == fileType {
-			files = append(files, entry)
-		}
-		if entry.Group == "" || seenGroups[entry.Group] {
-			continue
-		}
-		seenGroups[entry.Group] = true
-		for _, field := range t.groups[entry.Group] {
-			if field.Type == fileType {
-				files = append(files, field)
+	var walk func([]Entry)
+	walk = func(entries []Entry) {
+		for _, entry := range entries {
+			if entry.Type == fileType {
+				files = append(files, entry)
+			}
+			if entry.Group != "" && !seenGroups[entry.Group] {
+				seenGroups[entry.Group] = true
+				walk(t.groups[entry.Group])
 			}
 		}
 	}
+	walk(t.Result)
 	return files
 }
 

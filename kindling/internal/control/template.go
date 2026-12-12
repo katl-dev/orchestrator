@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/field"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -124,19 +126,32 @@ func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) 
 }
 
 type templateReview struct {
-	Verdict   string            `json:"verdict"`
-	Summary   string            `json:"summary"`
-	Findings  []templateFinding `json:"findings"`
-	FollowUps []followUp        `json:"follow_ups"`
+	Summary      string            `json:"summary"`
+	Findings     []templateFinding `json:"findings"`
+	OpenDecision *string           `json:"open_decision"`
+	FollowUps    []followUp        `json:"follow_ups"`
 }
 
 type templateFinding struct {
-	At       Location `json:"at"`
-	Severity string   `json:"severity"`
-	Origin   string   `json:"origin"`
-	Ground   *string  `json:"ground"`
-	Carries  *string  `json:"carries"`
-	Body     string   `json:"body"`
+	Question    reviewpolicy.Question    `json:"question"`
+	At          Location                 `json:"at"`
+	Origin      reviewpolicy.Origin      `json:"origin"`
+	Trigger     reviewpolicy.Trigger     `json:"trigger"`
+	Consequence reviewpolicy.Consequence `json:"consequence"`
+	Effect      string                   `json:"effect"`
+	OnMain      string                   `json:"on_main"`
+	Elsewhere   []Location               `json:"elsewhere"`
+	Evidence    string                   `json:"evidence"`
+	Edit        []templateLineEdit       `json:"edit"`
+	Title       string                   `json:"title"`
+	DoneWhen    string                   `json:"done_when"`
+	Carries     *string                  `json:"carries"`
+}
+
+type templateLineEdit struct {
+	At      Location `json:"at"`
+	Text    *string  `json:"text"`
+	Replace []string `json:"replace"`
 }
 
 // decodeReviewer validates the result before translating it into the findings
@@ -145,12 +160,7 @@ func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (re
 	c := roles.Context{LaterRound: earlier != nil}
 	var inForce []draft
 	if earlier != nil {
-		// The brief numbers every finding, including non-blocking ones.
-		for i, f := range earlier.Findings {
-			if f.Severity == severityBlocking {
-				c.EarlierBlocking = append(c.EarlierBlocking, i+1)
-			}
-		}
+		c.EarlierFindings = len(earlier.Findings)
 		inForce = followUpDrafts(earlier.Findings)
 	}
 	if err := t.Validate(raw, c); err != nil {
@@ -164,17 +174,49 @@ func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (re
 	if len(problems) > 0 {
 		return reviewerResult{}, problems
 	}
-	out := reviewerResult{Verdict: in.Verdict, Summary: in.Summary, Findings: make([]Finding, 0, len(in.Findings)+len(drafts))}
-	for _, f := range in.Findings {
+	out := reviewerResult{Summary: in.Summary, Findings: make([]Finding, 0, len(in.Findings)+len(drafts))}
+	if in.OpenDecision != nil {
+		out.Summary += "\n\n" + *in.OpenDecision
+	}
+	dispositions := make([]reviewpolicy.Disposition, 0, len(in.Findings))
+	for i, f := range in.Findings {
+		facts := reviewpolicy.Facts{
+			Question: f.Question, Origin: f.Origin, Trigger: f.Trigger,
+			Consequence: f.Consequence, HasEdit: len(f.Edit) > 0,
+		}
+		for j, site := range f.Elsewhere {
+			// Kindling classifies the reported sites without checking them
+			// against main. The cited line is the only bound available here.
+			location, err := field.NewLocation(site.Path, site.Line, func(string) (int, bool) { return site.Line, true })
+			if err != nil {
+				return reviewerResult{}, []string{fmt.Sprintf("findings[%d].elsewhere[%d]: %v", i, j, err)}
+			}
+			facts.Elsewhere = append(facts.Elsewhere, location)
+		}
+		disposition := reviewpolicy.Decide(facts).Disposition
+		dispositions = append(dispositions, disposition)
+		severity, ground := severityNit, ""
+		if disposition == reviewpolicy.Block {
+			severity = severityBlocking
+			switch f.Question {
+			case reviewpolicy.DoneWhen:
+				ground = groundDoneWhen
+			case reviewpolicy.Rule:
+				ground = groundRule
+			default:
+				ground = groundRegression
+			}
+		}
 		var carries int
 		if f.Carries != nil {
-			// Validation checked that this names an earlier blocking finding.
+			// Validation checked that this names an earlier finding.
 			carries, _ = strconv.Atoi(*f.Carries)
 		}
 		out.Findings = append(out.Findings, Finding{
-			Location: f.At, Severity: f.Severity, Ground: deref(f.Ground), Carries: carries, Body: f.Body,
+			Location: f.At, Severity: severity, Ground: ground, Carries: carries, Body: f.Effect + "\n\n" + f.Evidence,
 		})
 	}
+	out.Verdict = string(reviewpolicy.VerdictOf(dispositions, in.OpenDecision != nil))
 	for _, d := range drafts {
 		out.Findings = append(out.Findings, Finding{Severity: severityFollowUp, Body: d.Title, Draft: &d})
 	}

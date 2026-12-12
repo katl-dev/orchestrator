@@ -10,8 +10,7 @@ const (
 	// when the pull request merges.
 	severityFollowUp = "follow-up"
 
-	// The grounds a reviewer may give a blocking finding. A reviewer leaves a
-	// nit's ground empty.
+	// The grounds Kindling records for blocking findings.
 	groundDoneWhen   = "done_when"
 	groundRegression = "regression"
 	groundRule       = "rule"

@@ -83,6 +83,9 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 [roles.rechecker]
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
+[roles.checker]
+profiles = ["claude/sonnet/low", "codex/sol/low"]
+
 # One attempt on each profile, not an escalation order.
 [roles.design-proposer]
 profiles = ["claude/opus/medium", "codex/astra/medium"]

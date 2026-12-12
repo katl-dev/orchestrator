@@ -38,31 +38,32 @@ func TestRareFailureRule(t *testing.T) {
 	}
 }
 
-func TestReviewerGrounds(t *testing.T) {
-	reviewer := loadRole(t, "reviewer")
-	finding := reviewer.groups["finding"]
-	i := slices.IndexFunc(finding, func(e Entry) bool { return e.Name == "ground" })
-	if i < 0 {
-		t.Fatal("finding has no ground")
+func TestFinderAndCheckerInstructions(t *testing.T) {
+	design, err := os.ReadFile("../docs/design/delivery.md")
+	if err != nil {
+		t.Fatal(err)
 	}
-	ground := finding[i]
-	if ground.Type != "Choice" || !slices.Equal(ground.Values, []string{"done_when", "regression", "rule"}) ||
-		len(ground.When) != 1 || !slices.Equal(ground.When["severity"], []string{"blocking"}) {
-		t.Errorf("unexpected ground declaration: %+v", ground)
-	}
-
-	body := strings.Join(strings.Fields(reviewer.Body), " ")
-	const grounds = "the change does not meet the issue's Done-when; it breaks behaviour that worked before it; or it breaks a rule of the repository's guidance or its north star in ordinary operation."
-	const repeat = "A side effect that is unsafe to repeat is the third ground."
-	for _, sentence := range []string{grounds, repeat} {
-		if !strings.Contains(body, sentence) {
-			t.Errorf("reviewer body omits %q", sentence)
+	for _, name := range []string{"reviewer", "checker"} {
+		body := loadRole(t, name).Body
+		for _, trigger := range []string{"ordinary", "untrusted", "operator", "coinciding", "none"} {
+			prefix := "- `" + trigger + "`: "
+			_, definition, found := strings.Cut(string(design), prefix)
+			definition, _, _ = strings.Cut(definition, "\n")
+			if !found || !strings.Contains(body, prefix+definition) {
+				t.Errorf("%s body omits the design's %s definition", name, trigger)
+			}
 		}
 	}
 
-	const exclusion = "A failure that needs two independent faults, or a race with the maintainer, is not a finding of any severity"
-	if !strings.Contains(body, exclusion) {
-		t.Error("reviewer body omits the two-faults or maintainer-race exclusion")
+	body := strings.Join(strings.Fields(loadRole(t, "reviewer").Body), " ")
+	for _, exclusion := range []string{
+		"Duplication belongs to the architectural review.",
+		"Leave out anything the plan in force explicitly defers.",
+		"Code with no caller yet is outside the change's reachable behaviour.",
+	} {
+		if !strings.Contains(body, exclusion) {
+			t.Errorf("reviewer body omits %q", exclusion)
+		}
 	}
 }
 
@@ -129,23 +130,26 @@ func TestTableTemplates(t *testing.T) {
 
 func tableTemplates(doc string) (map[string][]string, error) {
 	lines := strings.Split(doc, "\n")
-	header := slices.IndexFunc(lines, func(line string) bool {
-		cells := strings.SplitN(line, "|", 3)
-		return len(cells) == 3 && cells[0] == "" && strings.TrimSpace(cells[1]) == "Role"
-	})
-	if header < 0 {
-		return nil, errors.New("roles table is missing")
-	}
-
 	templateLink := regexp.MustCompile(`\]\(\.\./\.\./roles/([a-z0-9-]+)\.md\)`)
 	rows := make(map[string][]string)
-	for i := header + 2; i < len(lines); i++ {
+	inRoleTable := false
+	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if !strings.HasPrefix(line, "|") {
-			break
+		cells := strings.SplitN(line, "|", 3)
+		if len(cells) != 3 || cells[0] != "" {
+			inRoleTable = false
+			continue
 		}
-		cell := strings.SplitN(line, "|", 3)[1]
-		role := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(cell)), " ", "-")
+		cell := strings.TrimSpace(cells[1])
+		if cell == "Role" {
+			inRoleTable = true
+			i++ // Skip the table separator.
+			continue
+		}
+		if !inRoleTable {
+			continue
+		}
+		role := strings.ReplaceAll(strings.ToLower(cell), " ", "-")
 		var links []string
 		for _, match := range templateLink.FindAllStringSubmatch(line, -1) {
 			links = append(links, match[1])
@@ -153,7 +157,7 @@ func tableTemplates(doc string) (map[string][]string, error) {
 		rows[role] = append(rows[role], links...)
 	}
 	if len(rows) == 0 {
-		return nil, errors.New("roles table has no rows")
+		return nil, errors.New("no roles table rows found")
 	}
 	return rows, nil
 }
@@ -191,6 +195,8 @@ func TestParseRefuses(t *testing.T) {
 		{"unknown limit", header + "[limits]\nunknown = 1\n" + line, common, "unknown key"},
 		{"unknown type", header + strings.Replace(line, "Line", "Text", 1), common, "unknown type"},
 		{"unknown group", header + "[[result]]\nname = \"detail\"\ngroup = \"missing\"\n", common, "unknown group"},
+		{"group cycle", header + "[[group.first]]\nname = \"next\"\ngroup = \"second\"\n" +
+			"[[group.second]]\nname = \"next\"\ngroup = \"first\"\n", common, "group cycle"},
 		{"values on Line", header + line + "values = []\n", common, "only Choice accepts values"},
 		{"Choice without values", header + strings.Split(choice, "values")[0], common, "values are required for Choice"},
 		{"file on Line", header + line + "file = \"\"\n", common, "only File accepts file"},
@@ -223,6 +229,11 @@ func TestParseRoleSettings(t *testing.T) {
 	reviewer := loadRole(t, "reviewer")
 	if reviewer.Access != agent.ReadOnly || reviewer.Web || !reviewer.DifferFromAuthor {
 		t.Errorf("unexpected reviewer access: %s, web %t, independence %t", reviewer.Access, reviewer.Web, reviewer.DifferFromAuthor)
+	}
+	checker := loadRole(t, "checker")
+	if checker.Access != agent.ReadOnly || checker.Web || !checker.DifferFromAuthor || checker.Limits != reviewer.Limits {
+		t.Errorf("unexpected checker access %s, web %t, independence %t or limits %+v",
+			checker.Access, checker.Web, checker.DifferFromAuthor, checker.Limits)
 	}
 	implementer := loadRole(t, "implementer")
 	if implementer.Access != agent.Write || !implementer.Web || implementer.DifferFromAuthor {
