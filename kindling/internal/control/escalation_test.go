@@ -423,6 +423,13 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 					(*edges)[n] = append((*edges)[n], i.Number)
 				}
 			}
+		case r.Method == "DELETE" && len(parts) == 5 && parts[3] == "blocked_by":
+			n, _ := strconv.Atoi(parts[1])
+			id, _ := strconv.ParseInt(parts[4], 10, 64)
+			st.Edges[n] = slices.DeleteFunc(st.Edges[n], func(b int) bool {
+				i, ok := st.find(b)
+				return ok && i.ID == id
+			})
 		case r.Method == "PATCH" && len(parts) == 2 && parts[0] == "issues":
 			n, _ := strconv.Atoi(parts[1])
 			st.update(n, func(i *github.Issue) {

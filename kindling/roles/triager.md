@@ -25,6 +25,11 @@ When the brief calls for final triage, return only `maintainer` and write the st
 - `existing` applies when open issues provide what the source issue needs.
   List every open prerequisite in `blocked_by`, including any issue outside
   the list whose unmerged change the planner needs. Set `issue` to 0.
+  When a prerequisite waits on the source issue, check why. A link can outlive
+  its reason, for example after a split moved what the dependant needed to an
+  issue that has since merged. Name each such dependant in `release_dependants`
+  and kindling removes its link before it adds yours, so this is no reason to
+  choose `maintainer`.
 - `task`: a separate change must land first, and an implementer can make it.
   Give its `title` and `body` and include `guidance` for the next author after it lands.
 - `design`: a decision the designs leave open must be made first, and a
@@ -35,6 +40,11 @@ When the brief calls for final triage, return only `maintainer` and write the st
 - `split`: file the independent part that must land first as a task blocking
   this issue. Give the first part its own `title` and `body`. State what remains
   in `guidance` so it can be planned afresh when the blocker closes.
+  Check every open dependant that the brief lists under Linked work. Name in
+  `release_dependants` each one that needs only the first part: it then waits on
+  that part instead of on this issue. Leave out any that also needs the
+  remainder. One left waiting on this issue for work that moved away can
+  deadlock it when the remainder comes to need that dependant.
 - `close_issue` recommends closing an obsolete issue. Give the reason and cite the evidence in `evidence`. The designer checks the finding and accounts for the remaining work. Choose this only when the brief offers it.
 - `maintainer`: only the maintainer can resolve it, for example by granting
   access, approving spend or changing a stated requirement.
@@ -99,6 +109,11 @@ When a need says the work's complexity comes from an existing contract that is s
   `existing`, or for the issue you file with `task`, `design` or `split`.
   Include each open issue whose change is needed on the default branch.
   Use an empty list for other actions.
+- `release_dependants` lists open issues that wait on the source issue and need
+  nothing that stays on it: for `split`, those that need only the first part,
+  and for `existing`, those whose need has already merged to the default branch.
+  Read each issue before you name it. Use an empty list when there are none and
+  for other actions.
 - `kindling_change`: true when the issue you file is expected to touch
   `kindling/`, including mixed changes, and false otherwise.
 - `defect`: `merged` when the issue you file (`task`, `design` or `split`) fixes a defect

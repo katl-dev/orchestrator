@@ -203,6 +203,13 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	}
 
 	var blockers []int
+	var released []github.Issue
+	if t.Action == triageSplit || t.Action == triageExisting {
+		var err error
+		if released, err = s.releasable(ctx, o.issue, t.ReleaseDependants); err != nil {
+			return err
+		}
+	}
 	switch t.Action {
 	case triageRetry, triageChange, triageRedo:
 	case triageExisting:
@@ -223,6 +230,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 				return refuse(problem)
 			}
 			links = append(links, link{waiting: o.issue, blocker: b})
+		}
+		// Released first, since a stale wait on this issue can be what makes a
+		// new blocker close a cycle. What these issues needed has merged, so the
+		// release stands even when a blocker below is refused.
+		if err := s.releaseDependants(ctx, o.issue, released); err != nil {
+			return err
 		}
 		for _, l := range links {
 			err := s.addLink(ctx, l, nil)
@@ -267,9 +280,13 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 				return nil
 			}
 		}
+		blocks := []int{n}
+		for _, d := range released {
+			blocks = append(blocks, d.Number)
+		}
 		filed, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Opened by kindling to unblock #%d._", n), []draft{{
 			Key: origin{Started: last.Started}.key(), Title: oneLine(t.Title, 200), Body: t.Body,
-			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: []int{n}, Defect: t.Defect, Distinct: t.Action == triageSplit,
+			Kind: kind, Areas: areas, BlockedBy: t.BlockedBy, Blocks: blocks, Defect: t.Defect, Distinct: t.Action == triageSplit,
 			KindlingChange: t.KindlingChange, Generation: o.generation + 1,
 		}}, markSplit)
 		var refused refusal
@@ -284,6 +301,11 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		if b.State == "open" {
 			blockers = []int{b.Number}
+		}
+		// Filing read back each dependant's link to the part, so none is free to
+		// start between the two writes.
+		if err := s.releaseDependants(ctx, o.issue, released); err != nil {
+			return err
 		}
 	default:
 		return refuse("The decision returned the unknown action " + t.Action + ".")
@@ -312,6 +334,13 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 			text = "**Replanning.**\n\n" + neutralise(t.Reason)
 		}
 	}
+	if len(released) > 0 {
+		var numbers []int
+		for _, d := range released {
+			numbers = append(numbers, d.Number)
+		}
+		text += fmt.Sprintf("\n\nNo longer waiting on this issue: %s.", issueRefs(numbers))
+	}
 	if err := s.stateBlocked(ctx, n, text); err != nil {
 		return err
 	}
@@ -335,6 +364,54 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	}
 	// A new blocker is only worked on once a resync selects it.
 	s.jobs.Go(func() { s.resync(ctx) })
+	return nil
+}
+
+// releasable returns the open dependants of source among the named issues. One
+// released by an earlier pass no longer waits on source and is left out. The
+// acceptance task of source's epic waits on every sub-issue, so it is never
+// released.
+func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []int) ([]github.Issue, error) {
+	if len(named) == 0 {
+		return nil, nil
+	}
+	dependants, err := s.openDependants(ctx, source.Number)
+	if err != nil {
+		return nil, err
+	}
+	accepts := acceptsRE(source.Parent)
+	return slices.DeleteFunc(dependants, func(d github.Issue) bool {
+		return !slices.Contains(named, d.Number) || accepts.MatchString(d.Body)
+	}), nil
+}
+
+// releaseDependants stops the dependants waiting on source. A dependant that
+// triage deferred also holds source in its ledger, which counts without a link.
+// That record is settled first, so a repeat finds any unfinished dependant by
+// its link.
+func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, dependants []github.Issue) error {
+	for _, d := range dependants {
+		doc, err := s.store.load(d.Number)
+		if err != nil {
+			return err
+		}
+		waits := func(a *Attempt) bool {
+			return a != nil && slices.Contains(a.recordedBlockers(), source.Number) && !slices.Contains(a.ReleasedBlockers, source.Number)
+		}
+		if waits(doc.Ledger.lastGrant()) {
+			if err := s.store.edit(d.Number, func(doc *issueDocument) {
+				if grant := doc.Ledger.lastGrant(); waits(grant) {
+					grant.ReleasedBlockers = append(grant.ReleasedBlockers, source.Number)
+				}
+			}); err != nil {
+				return err
+			}
+		}
+		if err := s.removeLink(ctx, link{waiting: d, blocker: source}); err != nil {
+			return err
+		}
+		s.log.Info("released dependant", "issue", d.Number, "from", source.Number)
+	}
 	return nil
 }
 

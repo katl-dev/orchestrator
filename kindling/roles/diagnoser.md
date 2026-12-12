@@ -81,6 +81,11 @@ body: after it comes nothing but, optionally, one final line that begins
 - `blocked_by`: for `existing`, the open issues this issue waits for. For `task`
   and `design`, the open issues the filed issue itself needs first. Otherwise
   empty.
+- `release_dependants`: for `existing`, the open issues that wait on this issue
+  although what they needed has already merged, for example because a split moved
+  it to an issue that has since closed. Read each one before you name it.
+  Kindling removes its link to this issue before it adds yours, so a cycle
+  through such a link needs no maintainer. Otherwise empty.
 - `kindling_change`: true when the issue you file is expected to touch
   `kindling/`, and false otherwise.
 - `defect`: `merged` when the issue you file fixes a defect in merged code;

@@ -565,6 +565,14 @@ func (c *Client) AddBlockedBy(ctx context.Context, n int, blocker int64) error {
 	return err
 }
 
+// RemoveBlockedBy removes the record that the issue with ID blocker blocks
+// issue n. GitHub refuses to remove one it does not hold, so callers read
+// BlockedBy first.
+func (c *Client) RemoveBlockedBy(ctx context.Context, n int, blocker int64) error {
+	_, err := c.api(ctx, "DELETE", fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by/%d", c.Repo, n, blocker), nil)
+	return err
+}
+
 // AddSubIssue makes the issue with ID child a sub-issue of parent. GitHub
 // refuses a child that already has a parent, so callers read the parent first.
 func (c *Client) AddSubIssue(ctx context.Context, parent int, child int64) error {
