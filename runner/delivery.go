@@ -1,0 +1,637 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
+	"google.golang.org/protobuf/proto"
+)
+
+type deliveryStep uint8
+
+const (
+	nextTurn deliveryStep = iota
+	runningTurn
+	nextCheck
+)
+
+type deliveryJob struct {
+	round       int64
+	step        deliveryStep
+	lastFailure roundFailure
+	reports     []string
+	session     *agent.Session
+	result      *apiv1.AttemptResult
+	commit      field.CommitMessage
+	usageFinal  bool
+	cancelCheck context.CancelFunc
+}
+
+type deliveryTurn struct {
+	eventsBase int64
+	resume     *agent.Session
+	usageBase  *apiv1.UsageSnapshot
+}
+
+func (t *deliveryTurn) streamPath(path string) string {
+	if t.eventsBase == 0 {
+		return path
+	}
+	// A crash before the new unit opens its stream must not replay the
+	// preceding turn's bytes as events of the new turn.
+	return path + "-" + strconv.FormatInt(t.eventsBase, 10)
+}
+
+func (t *deliveryTurn) totalUsage(current *agent.UsageReport) *agent.UsageReport {
+	base := t.usageBase
+	if base == nil {
+		return current
+	}
+	tokens, _ := apitransport.DecodeTokens(base.GetUsage())
+	total := &agent.UsageReport{
+		Tokens: tokens, Loads: make(map[agent.LoadKind]map[string]agent.Tokens),
+		Compactions:         int(base.GetCompactions()) + current.Compactions,
+		CompactionsObserved: base.GetCompactionsObserved() && current.CompactionsObserved,
+		LoadsObserved:       base.GetLoadsObserved() && current.LoadsObserved,
+	}
+	for model, usage := range current.Tokens {
+		total.Tokens[model] = total.Tokens[model].Add(usage)
+	}
+	for kind, byModel := range base.GetLoads() {
+		total.Loads[agent.LoadKind(kind)], _ = apitransport.DecodeTokens(byModel.GetTokens())
+	}
+	for kind, byModel := range current.Loads {
+		if total.Loads[kind] == nil {
+			total.Loads[kind] = make(map[string]agent.Tokens)
+		}
+		for model, usage := range byModel {
+			total.Loads[kind][model] = total.Loads[kind][model].Add(usage)
+		}
+	}
+	return total
+}
+
+func deliveryResult(previous *apiv1.AttemptResult, outcome measures.Outcome, need string) *apiv1.AttemptResult {
+	result := proto.CloneOf(previous)
+	result.Outcome, result.Need = string(outcome), need
+	return result
+}
+
+// deliveryTurnEnded runs with mu held. Only the process that prepared the
+// attempt can schedule more work. Adoption accounts for the last turn and
+// stops, leaving the worktree for the next attempt.
+func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, session *agent.Session, usage *agent.UsageReport) error {
+	job := a.delivery
+	if job == nil {
+		if a.turn.usageBase == nil && len(usage.Tokens) == 0 && a.usageLatest != nil {
+			result.Usage = a.usageLatest.GetUsage()
+		}
+		result.Outcome, result.UsageFinal = string(measures.OutcomeStopped), false
+		return r.endAttempt(a, result)
+	}
+	job.usageFinal = job.usageFinal && result.UsageFinal
+	result.UsageFinal = job.usageFinal
+	if result.Outcome != string(measures.OutcomeDone) {
+		return r.endAttempt(a, result)
+	}
+	if err := a.prepared.role.Validate(result.Body, roles.Context{}); err != nil {
+		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId(), "error", err)
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	var worker struct {
+		Status string
+		Commit struct{ Subject, Body string }
+		Need   struct{ Kind string }
+	}
+	if err := json.Unmarshal(result.Body, &worker); err != nil {
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	switch worker.Status {
+	case "stopped":
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind))
+	case "met":
+		return r.endAttempt(a, result)
+	}
+	message, err := field.NewCommitMessage(worker.Commit.Subject, worker.Commit.Body)
+	if err != nil {
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	job.result, job.session, job.commit = result, session, message
+	job.step = nextCheck
+	a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
+	if err := r.saveAttempt(a); err != nil {
+		return err
+	}
+	r.enqueue(a)
+	return nil
+}
+
+type roundFailure struct {
+	failing    target.FailingSet
+	operation  string
+	diagnostic [sha256.Size]byte
+}
+
+type checkOutcome struct {
+	env       sandbox.Env
+	report    string
+	failed    bool
+	failure   roundFailure
+	commit    string
+	commitErr error
+	unitErr   error
+}
+
+// startCheck holds one build slot until the mechanical round is recorded.
+func (r *Runner) startCheck(ctx context.Context, a *attempt) {
+	check, cancel := context.WithCancel(ctx)
+	job := a.delivery
+	job.cancelCheck = cancel
+	r.held["build"]++
+	r.running.Go(func() {
+		defer cancel()
+		outcome := r.checkRound(check, a.lease, a.prepared, job.round, job.commit)
+		err := outcome.unitErr
+		if err == nil && check.Err() == nil {
+			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{"report.md": []byte(outcome.report)})
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if outcome.unitErr == nil {
+			r.held["build"]--
+			job.cancelCheck = nil
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if r.attempts[a.lease.GetAttemptId()] == a {
+			if a.stopRequested && outcome.unitErr == nil {
+				err = r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, ""))
+			} else if err == nil {
+				err = r.finishCheck(check, a, outcome)
+			}
+		} else {
+			err = nil
+		}
+		if err == nil {
+			err = r.startWaiting(ctx)
+		}
+		if err != nil {
+			select {
+			case r.failures <- fmt.Errorf("check delivery %s: %w", a.lease.GetAttemptId(), err):
+			default:
+			}
+		}
+	})
+}
+
+func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutcome) error {
+	job := a.delivery
+	if !outcome.failed {
+		if outcome.commitErr != nil {
+			slog.Warn("commit delivery", "attempt", a.lease.GetAttemptId(), "error", outcome.commitErr)
+			return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeFailed, ""))
+		}
+		if err := r.finishPassingPush(a, outcome.commit, job.result); err != nil {
+			return err
+		}
+		// Keep mu until the checkout follows the recorded push. If the
+		// runner stops here, the next Prepare still has the edits on disk
+		// and aligns the checkout with the head its lease names.
+		if err := advanceDeliveryWorktree(ctx, a.lease, a.prepared.worktreeGit, outcome.commit); err != nil {
+			slog.Warn("advance delivery checkout", "attempt", a.lease.GetAttemptId(), "err", err)
+		}
+		return nil
+	}
+
+	switch {
+	case job.round > 1 && outcome.failure == job.lastFailure:
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, "no_progress"))
+	case job.round >= int64(a.lease.GetRoundLimit()):
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, "round_limit"))
+	}
+	job.lastFailure = outcome.failure
+	job.reports = append(job.reports, outcome.report)
+	p := a.prepared
+	p.env = outcome.env
+	brief, resume := outcome.report, job.session
+	if resume == nil || !p.harness.Capabilities().Resume {
+		var handover strings.Builder
+		handover.WriteString(p.brief)
+		handover.WriteString("\n\n## Mechanical handover\n")
+		for i, report := range job.reports {
+			fmt.Fprintf(&handover, "\n### Round %d\n\n%s", i+1, report)
+		}
+		brief, resume = handover.String(), nil
+	}
+	if err := r.prepareLaunch(p, brief, resume); err != nil {
+		slog.Warn("prepare delivery fix turn", "attempt", a.lease.GetAttemptId(), "error", err)
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeFailed, ""))
+	}
+	job.round++
+	job.step = nextTurn
+	r.enqueue(a)
+	return nil
+}
+
+func (r *Runner) checkRound(ctx context.Context, lease *apiv1.Lease, p *prepared, round int64, message field.CommitMessage) checkOutcome {
+	outcome := checkOutcome{env: p.env}
+	couldNotRun := func(operation, detail, log string) checkOutcome {
+		outcome.failed = true
+		outcome.failure.operation = operation + ": " + detail
+		diagnostic := strings.TrimSpace(log)
+		// Exclude runner-generated temporary names from the identity of an
+		// error. Keep the actual tool diagnostic, including target paths.
+		for _, prefix := range []string{filepath.Join(r.layout.envTemp(), ".src-"), filepath.Join(r.layout.envTemp(), checkWorktreePrefix)} {
+			name := regexp.MustCompile(regexp.QuoteMeta(prefix) + `[0-9]+`)
+			diagnostic = name.ReplaceAllLiteralString(diagnostic, prefix+"<temporary>")
+		}
+		outcome.failure.diagnostic = sha256.Sum256([]byte(diagnostic))
+		outcome.report = target.RenderError(operation, log)
+		return outcome
+	}
+	commandFailed := func(operation string, err error) checkOutcome {
+		var stop *commandStopError
+		if errors.As(err, &stop) {
+			outcome.unitErr = err
+		}
+		return couldNotRun(operation, "command failed", err.Error())
+	}
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	seedCache := func(env sandbox.Env) error {
+		seed, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
+	}
+	reloadFailed := func(err error) checkOutcome {
+		var evaluation *envError
+		if errors.As(err, &evaluation) {
+			return couldNotRun("reload", "environment evaluation failed", evaluation.log)
+		}
+		return couldNotRun("reload", "environment setup failed", err.Error())
+	}
+	env, err := r.reload(ctx, lease, p.worktreeGit)
+	if err != nil {
+		return reloadFailed(err)
+	}
+	if err := seedCache(env); err != nil {
+		return couldNotRun("seed cache", "cache setup failed", err.Error())
+	}
+	outcome.env = env
+	suffix := "-" + strconv.FormatInt(round, 10)
+	if command := lease.GetRefresh(); len(command.GetArgs()) != 0 {
+		state, spec, err := r.targetCommand(ctx, lease, sandbox.Fetch, "refresh"+suffix, command, nil, env)
+		if err != nil {
+			return commandFailed("refresh", err)
+		}
+		if state.Failed || state.ExitStatus != 0 {
+			return couldNotRun("refresh", fmt.Sprint(state.ExitStatus), commandLogTail(spec.Stderr))
+		}
+	}
+	for i, command := range lease.GetFix() {
+		if _, _, err := r.targetCommand(ctx, lease, sandbox.Check, fmt.Sprintf("fix-%d%s", i+1, suffix), command, nil, env); err != nil {
+			return commandFailed("fix", err)
+		}
+	}
+	snapshot, cancelSnapshot := context.WithTimeout(ctx, timeout)
+	tree, err := r.worktreeTree(snapshot, p.worktreeGit)
+	cancelSnapshot()
+	if err != nil {
+		return couldNotRun("snapshot", "capture candidate tree", err.Error())
+	}
+	// A fix can change the shell too. Realise and seed from the tree the
+	// authoritative check will see.
+	env, err = r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
+	if err != nil {
+		return reloadFailed(err)
+	}
+	if err := seedCache(env); err != nil {
+		return couldNotRun("seed cache", "cache setup failed", err.Error())
+	}
+	outcome.env = env
+	candidate, err := r.commitDelivery(ctx, lease, tree, message)
+	if err != nil {
+		outcome.commitErr = err
+		outcome.report = target.RenderError("create candidate commit", err.Error())
+		return outcome
+	}
+	op := "check" + suffix
+	report, spec, checkErr := r.runCheck(ctx, lease, op, nil, env, candidate)
+	operation := "check"
+	logs := []string{spec.Stderr}
+	if checkErr == nil && !report.Passed {
+		input, err := r.flakeInput(ctx, lease, report.Failures)
+		if err != nil {
+			operation, checkErr = "read flakes", err
+		} else if len(input) != 0 {
+			rerun, rerunSpec, err := r.runCheck(ctx, lease, op+"-rerun", input, env, candidate)
+			logs = append(logs, rerunSpec.Stderr)
+			if err != nil {
+				operation, checkErr = "check rerun", err
+			} else {
+				report = report.WithRerun(rerun, input)
+			}
+		}
+	}
+	var stop *commandStopError
+	if errors.As(checkErr, &stop) {
+		return commandFailed(operation, checkErr)
+	}
+	name := op + ".log"
+	out := r.layout.outDir(lease.GetWorkItem(), lease.GetAttemptId())
+	if err := publishCheckLog(out, name, logs); err != nil {
+		return couldNotRun("save check log", "write failed", err.Error())
+	}
+	if checkErr != nil {
+		tail := commandLogTail(filepath.Join(out, name))
+		return couldNotRun(operation, "check could not report", tail+"\n"+checkErr.Error())
+	}
+	outcome.report = report.Render(sandboxlayout.OutDir + "/" + name)
+	outcome.failed = !report.Passed
+	outcome.failure.failing = report.Failing()
+	if report.Passed {
+		outcome.commit = candidate
+	}
+	return outcome
+}
+
+func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation string, only []string, env sandbox.Env, candidate string) (target.CheckReport, unitSpec, error) {
+	worktree, cleanup, err := r.checkWorktree(ctx, lease, candidate)
+	if err != nil {
+		return target.CheckReport{}, unitSpec{}, err
+	}
+	var input []byte
+	if len(only) != 0 {
+		input, _ = json.Marshal(struct {
+			Only []string `json:"only"`
+		}{Only: only})
+	}
+	var stop *commandStopError
+	defer func() {
+		if !errors.As(err, &stop) {
+			cleanup()
+		}
+	}()
+	var spec unitSpec
+	spec, err = r.fetchCheckDependencies(ctx, lease, operation, env, worktree, candidate)
+	if err != nil {
+		return target.CheckReport{}, spec, err
+	}
+	state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Check, operation, lease.GetCheck(), input, env, worktree)
+	if err != nil {
+		return target.CheckReport{}, spec, err
+	}
+	if state.TimedOut || state.Failed && state.ExitStatus == 0 {
+		return target.CheckReport{}, spec, errors.New("check did not exit normally")
+	}
+	output, err := os.ReadFile(spec.Stdout)
+	if err != nil {
+		return target.CheckReport{}, spec, err
+	}
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		return target.CheckReport{}, spec, err
+	}
+	defer func() { _ = root.Close() }()
+	report, err := target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
+		info, err := root.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return 0, false
+		}
+		body, err := root.ReadFile(path)
+		lines := bytes.Count(body, []byte{'\n'})
+		if len(body) > 0 && body[len(body)-1] != '\n' {
+			lines++
+		}
+		return lines, err == nil
+	})
+	return report, spec, err
+}
+
+// fetchCheckDependencies runs the target's declared setup in each fresh
+// checkout. Restore tracked files after Fetch and verify the resulting source
+// still matches the candidate. Ignored dependency outputs stay available.
+func (r *Runner) fetchCheckDependencies(ctx context.Context, lease *apiv1.Lease, operation string, env sandbox.Env, worktree, candidate string) (unitSpec, error) {
+	if len(lease.GetPrepare().GetArgs()) == 0 && len(lease.GetRefresh().GetArgs()) == 0 {
+		return unitSpec{}, nil
+	}
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	inspect, cancel := context.WithTimeout(ctx, timeout)
+	gitArgs, err := r.worktreeGitArgs(inspect, worktree)
+	cancel()
+	if err != nil {
+		return unitSpec{}, err
+	}
+	for _, step := range []struct {
+		name    string
+		command *apiv1.Command
+	}{{"prepare", lease.GetPrepare()}, {"refresh", lease.GetRefresh()}} {
+		if len(step.command.GetArgs()) == 0 {
+			continue
+		}
+		state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Fetch, operation+"-"+step.name, step.command, nil, env, worktree)
+		if err != nil {
+			return spec, fmt.Errorf("%s check dependencies: %w", step.name, err)
+		}
+		if state.Failed || state.ExitStatus != 0 {
+			return spec, fmt.Errorf("%s check dependencies exited with status %d", step.name, state.ExitStatus)
+		}
+	}
+	restore, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// Restoring the same candidate again leaves its source unchanged.
+	if _, err := runGit(restore, append(slices.Clone(gitArgs), "restore", "--source="+candidate, "--worktree", "--", ".")...); err != nil {
+		return unitSpec{}, err
+	}
+	tree, err := r.worktreeTree(restore, gitArgs)
+	if err != nil {
+		return unitSpec{}, err
+	}
+	want, err := r.commitTree(restore, candidate)
+	if err != nil {
+		return unitSpec{}, err
+	}
+	if tree != want {
+		return unitSpec{}, errors.New("dependency setup left source files outside the candidate tree")
+	}
+	return unitSpec{}, nil
+}
+
+// checkWorktree gives each check (including a rerun) a fresh index and files
+// from the candidate. Writes by the check stay in its private checkout.
+func (r *Runner) checkWorktree(ctx context.Context, lease *apiv1.Lease, candidate string) (string, func(), error) {
+	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
+		return "", nil, err
+	}
+	dir, err := os.MkdirTemp(r.layout.envTemp(), checkWorktreePrefix)
+	if err != nil {
+		return "", nil, err
+	}
+	worktree := filepath.Join(dir, "src")
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	cleanup := func() {
+		if err := r.layout.remove(dir); err != nil {
+			slog.Warn("release check checkout", "path", dir, "error", err)
+			return
+		}
+		r.layout.pruneReleasedWorktrees(context.WithoutCancel(ctx))
+	}
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	unlock, err := r.layout.lock(call)
+	if err == nil {
+		_, err = r.layout.linkWorktree(call, worktree, candidate)
+		unlock()
+	}
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return worktree, cleanup, nil
+}
+
+func (r *Runner) flakeInput(ctx context.Context, lease *apiv1.Lease, failures []target.Failure) ([]string, error) {
+	path, commit := lease.GetFlakes(), lease.GetConfigCommit()
+	if path == "" || len(failures) == 0 {
+		return nil, nil
+	}
+	if !commitPattern.MatchString(commit) {
+		return nil, fmt.Errorf("invalid configuration commit %q", commit)
+	}
+	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	var list string
+	if err := retryObservation(call, func() error {
+		args := []string{"--git-dir", r.layout.mirror(), "--literal-pathspecs"}
+		entry, err := runGit(call, append(slices.Clone(args), "ls-tree", "-z", commit+"^{commit}", "--", path)...)
+		if err != nil || entry == "" {
+			return err
+		}
+		list, err = runGit(call, append(args, "show", commit+":"+path)...)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool)
+	for line := range strings.SplitSeq(list, "\n") {
+		known[strings.TrimSpace(line)] = true
+	}
+	var only []string
+	for _, failure := range failures {
+		if known[failure.Name] {
+			only = append(only, failure.Name)
+		}
+	}
+	return slices.Compact(only), nil
+}
+
+func commandLogTail(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+	if _, err := file.Seek(max(0, info.Size()-logKeepBytes), io.SeekStart); err != nil {
+		return ""
+	}
+	var tail logTail
+	_, _ = io.Copy(&tail, file)
+	return tail.String()
+}
+
+func publishCheckLog(out, name string, logs []string) error {
+	temp, err := os.CreateTemp(filepath.Dir(out), ".check-log-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(temp.Name())
+	}()
+	for _, log := range logs {
+		if log == "" {
+			continue
+		}
+		file, err := os.Open(log)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(temp, file)
+		if err := errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	// A repeat replaces the same round's log without following a symlink
+	// at the destination, which is in the agent's writable output folder.
+	return os.Rename(temp.Name(), filepath.Join(out, name))
+}
+
+const (
+	runnerCommitName  = "seter-runner"
+	runnerCommitEmail = runnerCommitName + "@localhost"
+)
+
+func (r *Runner) commitDelivery(ctx context.Context, lease *apiv1.Lease, tree string, message field.CommitMessage) (string, error) {
+	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	trailer := "Attempt-Id: " + lease.GetAttemptId()
+	finished := message.Subject() + "\n\n" + strings.TrimRight(message.Body(), "\n") + "\n\n" + trailer + "\n"
+	if err := verifyDeliveryTrailers(call, r.layout.mirror(), finished, trailer); err != nil {
+		return "", err
+	}
+	env := append(os.Environ(),
+		"GIT_AUTHOR_NAME="+runnerCommitName, "GIT_AUTHOR_EMAIL="+runnerCommitEmail,
+		"GIT_COMMITTER_NAME="+runnerCommitName, "GIT_COMMITTER_EMAIL="+runnerCommitEmail)
+	return runGitInput(call, env, strings.NewReader(finished),
+		"--git-dir", r.layout.mirror(), "-c", "commit.gpgsign=false",
+		"commit-tree", tree, "-p", lease.GetStartHead(), "-F", "-")
+}
+
+func advanceDeliveryWorktree(ctx context.Context, lease *apiv1.Lease, worktreeGit []string, commit string) error {
+	call, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	// A repeat sets both HEAD and the index to the same checked commit.
+	// Mixed reset keeps the worker's files, including any ignored outputs.
+	_, err := runGit(call, append(slices.Clone(worktreeGit), "reset", "--mixed", "--no-refresh", commit)...)
+	return err
+}
+
+func verifyDeliveryTrailers(ctx context.Context, gitDir, message, trailer string) error {
+	parsed, err := runGitInput(ctx, nil, strings.NewReader(message), "--git-dir", gitDir, "interpret-trailers", "--parse")
+	if err != nil {
+		return err
+	}
+	if parsed != trailer {
+		return errors.New("commit message has unexpected trailers")
+	}
+	return nil
+}

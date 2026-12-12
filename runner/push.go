@@ -77,17 +77,25 @@ type pushRow struct {
 // Result delivery waits for the last passing push's acknowledgement because
 // an attempt that has ended no longer admits a branch move.
 func (r *Runner) push(lease *apiv1.Lease, commit, kind string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := writePush(r.db, lease, commit, kind); err != nil {
+		return err
+	}
+	r.wakePusher()
+	return nil
+}
+
+func writePush(db stateWriter, lease *apiv1.Lease, commit, kind string) error {
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
 	if !attemptIDPattern.MatchString(id) || !pathComponent(item) || commit == "" ||
 		(kind != pushPassing && kind != pushSalvage) {
 		return fmt.Errorf("invalid push of %q to attempt %q of work item %q", kind, id, item)
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	var number int64
 	var latestCommit, latestKind string
-	err := r.db.QueryRow(`
+	err := db.QueryRow(`
 		SELECT number, commit_hash, kind FROM pushes WHERE attempt_id = ? ORDER BY number DESC LIMIT 1
 	`, id).Scan(&number, &latestCommit, &latestKind)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -96,12 +104,36 @@ func (r *Runner) push(lease *apiv1.Lease, commit, kind string) error {
 	if err == nil && latestCommit == commit && latestKind == kind {
 		return nil
 	}
-	if _, err := r.db.Exec(`
+	if _, err := db.Exec(`
 		INSERT INTO pushes (attempt_id, number, generation, work_item, commit_hash, start_head, kind, state)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, number+1, lease.GetGeneration(), item, commit, lease.GetStartHead(), kind, pushIntent); err != nil {
 		return err
 	}
+	return nil
+}
+
+// finishPassingPush persists the checked commit and its successful result
+// together. Recovery can publish that same push and replay the ended attempt.
+// The caller holds mu and writePush detects a repeat of the same commit.
+func (r *Runner) finishPassingPush(a *attempt, commit string, result *apiv1.AttemptResult) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := writePush(tx, a.lease, commit, pushPassing); err != nil {
+		return err
+	}
+	updated := *a
+	updated.phase, updated.result = ended, result
+	if err := writeAttempt(tx, &updated); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.phase, a.result = updated.phase, updated.result
 	r.wakePusher()
 	return nil
 }

@@ -150,6 +150,10 @@ func TestReloadCallsNixOnlyWhenTheTreeChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gitArgs, err := r.worktreeGitArgs(ctx, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tree, err := r.commitTree(ctx, repo.main)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +165,7 @@ func TestReloadCallsNixOnlyWhenTheTreeChanges(t *testing.T) {
 
 	reload := func(description string, wantCalls int) sandbox.Env {
 		t.Helper()
-		env, err := r.reload(ctx, lease, worktree)
+		env, err := r.reload(ctx, lease, gitArgs)
 		if err != nil {
 			t.Fatalf("%s: %v", description, err)
 		}
@@ -213,7 +217,7 @@ func TestReloadCallsNixOnlyWhenTheTreeChanges(t *testing.T) {
 	}
 	// A shell built without a lock would bypass the commit's input declaration.
 	var envErr *envError
-	if _, err := r.reload(ctx, lease, worktree); !errors.As(err, &envErr) || !strings.Contains(envErr.log, "flake.lock") {
+	if _, err := r.reload(ctx, lease, gitArgs); !errors.As(err, &envErr) || !strings.Contains(envErr.log, "flake.lock") {
 		t.Fatalf("reload without flake.lock = %v, want an environment error about the lock", err)
 	}
 	if got := fake.count("print-dev-env"); got != 3 {
@@ -407,7 +411,7 @@ func TestCommandUnitsUseTheirProfiles(t *testing.T) {
 		sandbox.Fetch: {"seter-fetch-attempt", "seter-fetch.slice", true},
 		sandbox.Check: {"seter-check-attempt", "seter-check.slice", false},
 	} {
-		unit, err := r.commandUnit(lease, profile, []string{"/bin/sh", "-c", "true"}, env)
+		unit, err := r.commandUnit(lease, profile, "test", []string{"/bin/sh", "-c", "true"}, nil, env, r.layout.worktree(lease.GetWorkItem()))
 		if err != nil {
 			t.Fatalf("%s: %v", profile, err)
 		}
@@ -420,7 +424,7 @@ func TestCommandUnitsUseTheirProfiles(t *testing.T) {
 			t.Errorf("%s unit does not bind the worktree writable: %q", profile, unit.Argv)
 		}
 	}
-	if _, err := r.commandUnit(lease, sandbox.Agent, []string{"true"}, env); err == nil {
+	if _, err := r.commandUnit(lease, sandbox.Agent, "test", []string{"true"}, nil, env, r.layout.worktree(lease.GetWorkItem())); err == nil {
 		t.Error("the agent profile started a command unit")
 	}
 }
@@ -535,7 +539,13 @@ func TestPrepareGivesTheAdapterTheHostFolderAndTheSandboxPath(t *testing.T) {
 	// name files by LaunchPath, where the sandbox mounts it.
 	var specs []agent.Spec
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", specHarness{buildHarness(t), &specs}))
-	if _, err := r.prepareLaunch(testLease("attempt", testRepo(t).main)); err != nil {
+	lease := testLease("attempt", testRepo(t).main)
+	lease.Role = "implementer"
+	p, err := r.prepareRole(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(specs) != 1 || specs[0].LaunchPath != "/launch" || specs[0].LaunchDir != r.layout.roleDir("test", "implementer") {

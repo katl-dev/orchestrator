@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"google.golang.org/protobuf/proto"
@@ -62,6 +63,16 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(roundFilesTable)
 	}
 	if err == nil {
+		// Replay uses the last turn's original resume reference and usage
+		// baseline, even if the process ended after uploading a snapshot.
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS delivery_turns (
+			attempt_id TEXT PRIMARY KEY NOT NULL,
+			events_base INTEGER NOT NULL,
+			resume TEXT NOT NULL,
+			usage_base BLOB
+		)`)
+	}
+	if err == nil {
 		_, err = db.Exec(environmentsSchema)
 	}
 	if err != nil {
@@ -91,17 +102,22 @@ func openState(path string) (*sql.DB, error) {
 }
 
 func (r *Runner) loadAttempts() error {
-	rows, err := r.db.Query("SELECT id, lease, phase, stop_requested, result, events_total, events_acked, log_total, log_acked, usage_latest, usage_held FROM attempts ORDER BY id")
+	rows, err := r.db.Query(`SELECT id, lease, phase, stop_requested, result, events_total, events_acked,
+		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base
+		FROM attempts LEFT JOIN delivery_turns ON id = attempt_id ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id string
-		var lease, result, usage []byte
+		var lease, result, usage, baseUsage []byte
+		var base sql.NullInt64
+		var resume sql.NullString
 		a := &attempt{lease: &apiv1.Lease{}}
 		if err := rows.Scan(&id, &lease, &a.phase, &a.stopRequested, &result,
-			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld); err != nil {
+			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld,
+			&base, &resume, &baseUsage); err != nil {
 			return err
 		}
 		if err := proto.Unmarshal(lease, a.lease); err != nil {
@@ -122,6 +138,19 @@ func (r *Runner) loadAttempts() error {
 				return err
 			}
 		}
+		if base.Valid {
+			a.turn = &deliveryTurn{eventsBase: base.Int64}
+			if resume.String != "" {
+				session := agent.Session(resume.String)
+				a.turn.resume = &session
+			}
+			if len(baseUsage) != 0 {
+				a.turn.usageBase = &apiv1.UsageSnapshot{}
+				if err := proto.Unmarshal(baseUsage, a.turn.usageBase); err != nil {
+					return err
+				}
+			}
+		}
 		r.attempts[id] = a
 		if a.phase == waiting {
 			r.enqueue(a)
@@ -130,8 +159,35 @@ func (r *Runner) loadAttempts() error {
 	return rows.Err()
 }
 
+// saveDeliveryTurn runs under mu before starting the unit. Repeating the
+// write for the same event base keeps the same replay inputs.
+func (r *Runner) saveDeliveryTurn(id string, turn *deliveryTurn) error {
+	var resume string
+	if turn.resume != nil {
+		resume = string(*turn.resume)
+	}
+	usage, err := proto.Marshal(turn.usageBase)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(`INSERT INTO delivery_turns VALUES (?, ?, ?, ?)
+		ON CONFLICT(attempt_id) DO UPDATE SET events_base=excluded.events_base,
+			resume=excluded.resume, usage_base=excluded.usage_base`, id, turn.eventsBase, resume, usage)
+	return err
+}
+
 // saveAttempt runs under mu. The lease ID identifies the row across every transition and retry.
 func (r *Runner) saveAttempt(a *attempt) error {
+	return writeAttempt(r.db, a)
+}
+
+// stateWriter lets a push and its successful result share one transaction.
+type stateWriter interface {
+	Exec(string, ...any) (sql.Result, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
+func writeAttempt(db stateWriter, a *attempt) error {
 	lease, err := proto.Marshal(a.lease)
 	if err != nil {
 		return err
@@ -144,7 +200,7 @@ func (r *Runner) saveAttempt(a *attempt) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(`
+	_, err = db.Exec(`
 		INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, stop_requested=excluded.stop_requested,
 			result=excluded.result, events_total=excluded.events_total, events_acked=excluded.events_acked,
@@ -250,7 +306,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?"} {
+	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?", "DELETE FROM delivery_turns WHERE attempt_id = ?"} {
 		if _, err := tx.Exec(table, id); err != nil {
 			return err
 		}

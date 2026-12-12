@@ -155,6 +155,8 @@ func (r *Runner) probeUsage(ctx context.Context, pool, harness string, probe age
 		defer timer.Stop()
 		hold = timer.C
 	}
+	// Deliberate duplication: runCommand in units.go polls a supervised unit
+	// without a stdin hold. Share the loop if target commands need that hold.
 	poll := time.NewTicker(r.poll)
 	defer poll.Stop()
 	for {

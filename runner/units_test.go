@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,40 @@ type testProcess struct {
 	cmd   *exec.Cmd
 	state unitState
 	done  chan struct{}
+}
+
+type transientUnitObservation struct {
+	units
+	lost bool
+}
+
+func (u *transientUnitObservation) state(ctx context.Context, name string) (unitState, error) {
+	if !u.lost {
+		u.lost = true
+		return unitState{}, errors.New("temporary manager read failure")
+	}
+	return u.units.state(ctx, name)
+}
+
+// A lost state observation must not abort a healthy command or start it again.
+func TestRunCommandRetriesUnitObservation(t *testing.T) {
+	dir := t.TempDir()
+	manager := newProcessUnits(t)
+	u := &transientUnitObservation{units: manager}
+	r := Runner{units: u, poll: time.Millisecond}
+	spec := unitSpec{
+		Name: "check", Dir: dir, Stdin: os.DevNull,
+		Stdout: filepath.Join(dir, "stdout"), Stderr: filepath.Join(dir, "stderr"),
+		Argv:    []string{"/bin/sh", "-c", "sleep .2; printf done; exit 1"},
+		Runtime: time.Second,
+	}
+	state, err := r.runCommand(t.Context(), spec)
+	if err != nil || state.ExitStatus != 1 || !u.lost || manager.startCount(spec.Name) != 1 {
+		t.Fatalf("command state = %+v, %v, want one command to run to completion", state, err)
+	}
+	if data, err := os.ReadFile(spec.Stdout); err != nil || string(data) != "done" {
+		t.Fatalf("command output = %q, %v, want completion", data, err)
+	}
 }
 
 func TestHostSweepObservesUnitAfterStopTimeout(t *testing.T) {
@@ -177,6 +212,7 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 		timer.Stop()
 		p.state.Active = false
 		p.state.Failed = err != nil
+		p.state.ExitStatus = cmd.ProcessState.ExitCode()
 		close(p.done)
 	}()
 	return nil
@@ -332,10 +368,12 @@ func TestSystemdRunArgsKeepArgvLiteral(t *testing.T) {
 
 func TestSystemdUnitOutput(t *testing.T) {
 	for out, want := range map[string]unitState{
-		"Result=success\nActiveState=active\n": {Active: true},
-		"Result=timeout\nActiveState=failed\n": {TimedOut: true, Failed: true},
-		"ActiveState=inactive\n":               {},
-		"":                                     {},
+		"Result=success\nActiveState=active\n":                 {Active: true},
+		"Result=timeout\nActiveState=failed\n":                 {TimedOut: true, Failed: true},
+		"Result=exit-code\nExecMainCode=1\nExecMainStatus=1\n": {Failed: true, ExitStatus: 1},
+		"Result=signal\nExecMainCode=2\nExecMainStatus=1\n":    {Failed: true, ExitStatus: -1},
+		"ActiveState=inactive\n":                               {},
+		"":                                                     {},
 	} {
 		if got := parseUnitState(out); got != want {
 			t.Errorf("state for %q = %+v, want %+v", out, got, want)
