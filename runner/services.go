@@ -1,0 +1,143 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
+)
+
+const (
+	serviceHeaderLimit   = 64
+	serviceHeaderTimeout = 10 * time.Second
+)
+
+// Service selects the roles it serves. Serve owns conn and closes it when done.
+// The context is cancelled when the attempt's listener closes.
+type Service struct {
+	Uses  func(*roles.Template) bool
+	Serve func(ctx context.Context, caller Caller, conn net.Conn)
+}
+
+// Caller identifies the attempt whose socket accepted a service call.
+type Caller struct {
+	Attempt, WorkItem, Role string
+}
+
+// startServices returns the directory to bind, or an empty path if the role
+// uses no registered service. The lease identity was validated during prepare.
+func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *roles.Template) (string, error) {
+	services := make(map[string]Service)
+	for name, svc := range r.cfg.Services {
+		if svc.Uses(role) {
+			services[name] = svc
+		}
+	}
+	if len(services) == 0 {
+		return "", nil
+	}
+
+	id := lease.GetAttemptId()
+	dir := r.layout.servicesDir(id)
+	path := filepath.Join(dir, filepath.Base(sandboxlayout.ServicesSocket))
+	r.servicesMu.Lock()
+	defer r.servicesMu.Unlock()
+	if r.serviceStops[id] != nil {
+		return dir, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	// A restart replaces a stale socket at the same path in the bound directory.
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := sync.OnceFunc(func() {
+		cancel()
+		_ = listener.Close()
+	})
+	r.serviceStops[id] = stop
+	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
+	r.running.Go(func() {
+		onCancel := context.AfterFunc(ctx, stop)
+		defer stop()
+		defer onCancel()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("accept attempt service", "attempt", id, "err", err)
+				}
+				return
+			}
+			go serveCall(ctx, caller, services, conn)
+		}
+	})
+	return dir, nil
+}
+
+func (r *Runner) removeServices(id string) {
+	// Persisted waiting or failed leases may have never passed preparation.
+	if !attemptIDPattern.MatchString(id) {
+		return
+	}
+	r.servicesMu.Lock()
+	defer r.servicesMu.Unlock()
+	if stop := r.serviceStops[id]; stop != nil {
+		stop()
+		delete(r.serviceStops, id)
+	}
+	// Removal is a no-op after the first pass has removed the directory.
+	if err := os.RemoveAll(r.layout.servicesDir(id)); err != nil {
+		slog.Warn("remove attempt services", "attempt", id, "err", err)
+	}
+}
+
+// serviceConn keeps any payload bytes buffered while reading the service name.
+type serviceConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c serviceConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func serveCall(ctx context.Context, caller Caller, services map[string]Service, conn net.Conn) {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if err := conn.SetReadDeadline(time.Now().Add(serviceHeaderTimeout)); err != nil {
+		_ = conn.Close()
+		return
+	}
+	reader := bufio.NewReaderSize(conn, serviceHeaderLimit)
+	header, err := reader.ReadSlice('\n')
+	name := strings.TrimSuffix(string(header), "\n")
+	service, ok := services[name]
+	if err != nil || name == "" || !ok {
+		if conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout)) == nil {
+			_, _ = fmt.Fprintf(conn, "unknown service %q\n", name)
+		}
+		_ = conn.Close()
+		return
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil || !stop() || ctx.Err() != nil {
+		_ = conn.Close()
+		return
+	}
+	service.Serve(ctx, caller, serviceConn{Conn: conn, reader: reader})
+}

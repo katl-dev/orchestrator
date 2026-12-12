@@ -14,4 +14,7 @@ const (
 	GID        = 1000
 	Hostname   = "seter"
 	DNSForward = "169.254.0.53"
+
+	ServicesDir    = "/run/seter"
+	ServicesSocket = ServicesDir + "/services.sock"
 )

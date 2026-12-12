@@ -45,6 +45,9 @@ func (d *diskLayout) reportsDir(item, attempt string) string {
 func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror", "target.git") }
 func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
 func (d *diskLayout) stateDB() string     { return filepath.Join(d.root, "state", "runner.db") }
+func (d *diskLayout) servicesDir(attempt string) string {
+	return filepath.Join(d.root, "services", attempt)
+}
 
 type reportFiles struct {
 	stdin, stream, log string

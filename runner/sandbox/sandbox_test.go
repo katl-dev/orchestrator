@@ -158,6 +158,9 @@ func TestArgvRefusesExcessMounts(t *testing.T) {
 	}{
 		{"check sign-in", Check, func(b *Box) { b.SignIns = []Bind{{p, sandboxlayout.HomeDir + "/.sign-in"}} }},
 		{"check output", Check, func(b *Box) { b.Out = p }},
+		{"check services", Check, func(b *Box) { b.Services = p }},
+		{"fetch services", Fetch, func(b *Box) { b.Services = p }},
+		{"relative services path", Agent, func(b *Box) { b.Services = "services" }},
 		{"check launch", Check, func(b *Box) { b.Launch = p }},
 		{"check harness", Check, func(b *Box) { b.Harness = b.Env.Closure }},
 		{"check adapter environment", Check, func(b *Box) { b.ExtraEnv = []string{"SECRET=value"} }},
@@ -174,6 +177,19 @@ func TestArgvRefusesExcessMounts(t *testing.T) {
 				t.Fatalf("accepted forbidden input: %q", args)
 			}
 		})
+	}
+}
+
+func TestAgentArgvBindsServicesDirectory(t *testing.T) {
+	box := fixtureBox(t, Agent)
+	box.Services = t.TempDir()
+	args, err := box.Argv([]string{"true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args, sandboxlayout.ServicesDir)
+	if i < 2 || args[i-2] != "--bind" || args[i-1] != box.Services {
+		t.Fatalf("argv does not bind the services directory: %q", args)
 	}
 }
 
