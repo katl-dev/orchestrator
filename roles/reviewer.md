@@ -212,11 +212,16 @@ if the head stays the same.
 
 ## Cosmetic edits
 
+A nit is a cosmetic point that a cheap model can make from the finding alone,
+with no judgment. Examples include a name, a wording, a misleading message or
+a missing comment. Use another Consequence if you cannot write out the edit
+in full. An edit that changes a value, a condition or a test's expectation is
+not cosmetic.
+
 For a cosmetic finding, return every line the edit touches, including every
-reference in a rename. The edit must preserve behaviour, including values,
-conditions and test expectations. For a deletion, give the head line's text
-and an empty `replace` list. For an insertion, use `text: null` and give the
-lines to insert after the named line. For other findings, use `edit: null`.
+reference in a rename. For a deletion, give the head line's text and an empty
+`replace` list. For an insertion, use `text: null` and give the lines to insert
+after the named line. For other findings, use `edit: null`.
 
 For example, to rename a local variable declared on line 10 and referenced
 only on lines 11 and 12, report the edit in this form.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -54,6 +55,15 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		a.Stderr = os.Stderr
 	}
 	tmpl := a.Template
+	var validation roles.Context
+	if tmpl.Role == "reviewer" {
+		head, closeHead, err := openReviewerContext(a.Dir)
+		if err != nil {
+			return report, err
+		}
+		defer func() { _ = closeHead() }()
+		validation = head
+	}
 	spec := agent.Spec{
 		Profile: a.Profile, ModelID: a.ModelID, LaunchDir: a.LaunchDir,
 		Instructions: tmpl.CommonBody + "\n\n" + tmpl.Body,
@@ -103,7 +113,7 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 			return report, errors.New("harness finished without a result")
 		}
 
-		err = tmpl.Validate(result, roles.Context{})
+		err = tmpl.Validate(result, validation)
 		if err == nil {
 			report.End, report.Result, report.Problems = agent.EndDone, result, []string{}
 			return report, nil
@@ -118,6 +128,27 @@ func Run(ctx context.Context, a Attempt) (Report, error) {
 		}
 		spec.Resume, spec.Brief = end.Resume, repairBrief(report.Problems)
 	}
+}
+
+func openReviewerContext(dir string) (roles.Context, func() error, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return roles.Context{}, nil, err
+	}
+	head := root.FS()
+	return roles.Context{HeadLine: func(path string, n int) (string, bool) {
+		content, err := fs.ReadFile(head, path)
+		if err != nil {
+			return "", false
+		}
+		for line := range strings.SplitAfterSeq(string(content), "\n") {
+			n--
+			if n == 0 && line != "" {
+				return strings.TrimSuffix(line, "\n"), true
+			}
+		}
+		return "", false
+	}}, root.Close, nil
 }
 
 // Deliberate duplication: kindling/internal/control/brief.go renders the same

@@ -30,6 +30,13 @@ func TestValidateReviewer(t *testing.T) {
 		return strings.Replace(finding, `"edit":null`, `"edit":`+edit, 1)
 	}
 	cosmetic := strings.Replace(defectFinding, `"wrong_result"`, `"cosmetic"`, 1)
+	// The head comparison must ignore surrounding whitespace, check the named
+	// line's existence even for insertions, and allow callers without head data.
+	withHead := Context{HeadLine: func(path string, line int) (string, bool) {
+		return "\treturn n  ", path == "main.go" && line == 2
+	}}
+	wrongText := strings.Replace(lineEdit, `"return n"`, `"return m"`, 1)
+	insertion := strings.Replace(lineEdit, `"return n"`, `null`, 1)
 	carry := func(number string) string {
 		return strings.Replace(result, `"carries":null`, `"carries":"`+number+`"`, 1)
 	}
@@ -41,8 +48,14 @@ func TestValidateReviewer(t *testing.T) {
 	}{
 		{name: "defect with no edit", result: result},
 		{name: "cosmetic with an edit", result: reviewResult(withEdit(cosmetic, lineEdit))},
-		{name: "cosmetic with null edit", result: reviewResult(cosmetic), paths: []string{"findings[0].edit"}},
-		{name: "cosmetic with empty edit", result: reviewResult(withEdit(cosmetic, "[]")), paths: []string{"findings[0].edit"}},
+		{name: "cosmetic with null edit", result: reviewResult(cosmetic), ctx: withHead, paths: []string{"findings[0].edit"}},
+		{name: "cosmetic with empty edit", result: reviewResult(withEdit(cosmetic, "[]")), ctx: withHead, paths: []string{"findings[0].edit"}},
+		{name: "cosmetic text matches trimmed head", result: reviewResult(withEdit(cosmetic, lineEdit)), ctx: withHead},
+		{name: "cosmetic text differs from head", result: reviewResult(withEdit(cosmetic, wrongText)), ctx: withHead, paths: []string{"findings[0].edit[0].text"}},
+		{name: "cosmetic text without head data", result: reviewResult(withEdit(cosmetic, wrongText))},
+		{name: "cosmetic line past end of file", result: reviewResult(withEdit(cosmetic, strings.Replace(lineEdit, `"line":2`, `"line":3`, 1))), ctx: withHead, paths: []string{"findings[0].edit[0].at"}},
+		{name: "cosmetic insertion after existing line", result: reviewResult(withEdit(cosmetic, insertion)), ctx: withHead},
+		{name: "cosmetic insertion past end of file", result: reviewResult(withEdit(cosmetic, strings.Replace(insertion, `"line":2`, `"line":3`, 1))), ctx: withHead, paths: []string{"findings[0].edit[0].at"}},
 		{name: "defect with an edit", result: reviewResult(withEdit(defectFinding, lineEdit)), paths: []string{"findings[0].edit"}},
 		{name: "first review with carries", result: carry("1"), paths: []string{"findings[0].carries"}},
 		{name: "carries earlier nonblocking finding by number", result: carry("1"), ctx: later},
