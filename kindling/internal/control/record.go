@@ -270,7 +270,9 @@ type Attempt struct {
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
-	PR        int        `json:"pr,omitempty"`        // raised/escalated: the open pull request the hold also labels
+	PR        int        `json:"pr,omitempty"`        // pull request the hold labels or the architecture attempt reviews
+
+	JudgedLines []string `json:"judged_lines,omitempty"` // trimmed added lines, in instance order
 }
 
 func (a *Attempt) UnmarshalJSON(data []byte) error {
@@ -675,10 +677,11 @@ func harnessFailure(outcome string) bool {
 }
 
 // trailingHarnessFailures counts consecutive harness failures since the last
-// reset. An operator stop leaves the streak in force.
-func (l Ledger) trailingHarnessFailures() int {
+// reset and reports whether all were architectural refusals. An operator stop
+// leaves the streak in force.
+func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
-	n := 0
+	onlyArchRefusals = true
 	for i := len(cur) - 1; i >= 0; i-- {
 		if cur[i].operatorStopped() {
 			continue
@@ -687,8 +690,44 @@ func (l Ledger) trailingHarnessFailures() int {
 			break
 		}
 		n++
+		onlyArchRefusals = onlyArchRefusals && cur[i].archRefused()
 	}
-	return n
+	return n, n > 0 && onlyArchRefusals
+}
+
+func (a Attempt) archRefused() bool {
+	return a.Refused && (a.Role == config.RoleScout || a.Role == config.RoleArchitecture)
+}
+
+// archRefusals counts refused architectural results for the kept change since
+// the last successful architectural step in this plan.
+func archRefusals(l Ledger, head string, scope time.Time) (n int, last *Attempt) {
+	for i := range l.Attempts {
+		a := &l.Attempts[i]
+		if !a.PlanStarted.Equal(scope) {
+			continue
+		}
+		switch {
+		case a.Role == config.RoleScout && a.Outcome == outcomeDone,
+			a.Role == config.RoleArchitecture && (a.Outcome == outcomeMore || a.archJudgment()):
+			n, last = 0, nil
+		case a.archRefused() && l.keptChange(head, a.Head):
+			n++
+			last = a
+		}
+	}
+	return n, last
+}
+
+func (l Ledger) incompleteArchitecture(head string, scope time.Time) *Attempt {
+	if n, last := archRefusals(l, head, scope); n >= maxHarnessFailures {
+		return last
+	}
+	return nil
+}
+
+func (a Attempt) archJudgment() bool {
+	return a.Role == config.RoleArchitecture && (a.Outcome == outcomeStructured || a.Outcome == outcomeRestructure)
 }
 
 // trailingPushFailures counts missed pushes in the current ledger since the
@@ -781,12 +820,6 @@ func (l Ledger) rejections(planStarted time.Time, author string) (count int, lat
 		return counted
 	})
 	return count, latest
-}
-
-func (l Ledger) restructures(planStarted time.Time) int {
-	return l.sincePlan(planStarted, func(a Attempt) bool {
-		return a.Role == config.RoleArchitecture && a.Outcome == outcomeRestructure
-	})
 }
 
 func reviews(role string) bool {

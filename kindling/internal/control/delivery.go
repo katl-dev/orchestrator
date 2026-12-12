@@ -1862,6 +1862,11 @@ func (s *Kindling) settlePush(n int, landed bool) error {
 // reviewJob reviews the pull request head and posts the verdict.
 func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
+	if last := o.ledger.incompleteArchitecture(head, o.planScope()); last != nil {
+		if err := s.recordArchitecture(ctx, n, o.pr.Number, *last); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
 
 	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
@@ -2397,7 +2402,7 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 
 func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
-	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope()}
+	rec := Attempt{Role: config.RoleArchitecture, Profile: profile, Head: head, Started: time.Now(), PlanStarted: o.planScope(), PR: o.pr.Number}
 	work, env, diff, err := s.readOnlyCheckout(ctx, n, head)
 	if err != nil {
 		return err
@@ -2458,12 +2463,13 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	}
 
 	var result archResult
+	var judgedLines []string
 	read := func(run agentRun) ([]string, error) {
 		result = archResult{}
 		if !readArchitectureResult(&rec, run, &result) {
 			return nil, nil
 		}
-		counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}}
+		counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
 		if result.Status == "judged" {
 			for _, in := range result.Instances {
 				counts.read(in.Added.Path)
@@ -2473,7 +2479,14 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 			}
 		}
 		check.lines = counts.counts
-		return validateInstances(check, result), counts.err
+		problems := validateInstances(check, result)
+		if result.Status == "judged" && len(problems) == 0 && counts.err == nil {
+			judgedLines = make([]string, len(result.Instances))
+			for i, in := range result.Instances {
+				judgedLines[i] = strings.TrimSpace(counts.contents[in.Added.Path][in.Added.Line-1])
+			}
+		}
+		return problems, counts.err
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return err
@@ -2482,21 +2495,16 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return s.appendAttempt(ctx, n, rec)
 	}
 
-	var missing []string
 	if result.Status == outcomeMore {
 		rec.Outcome, rec.Detail = outcomeMore, result.More
 	} else {
 		rec.Outcome, rec.Detail, rec.Instances = outcomeStructured, result.Summary, result.Instances
-		// Validation has already established that every named path exists.
-		missing = unmarkedFiles(result.Instances, marks, func(string) bool { return true })
-		if len(archFindings(result.Instances, missing, s.config().Architecture.Marker)) > 0 {
-			rec.Outcome = outcomeRestructure
-		}
+		rec.JudgedLines = judgedLines
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	return s.recordArchitecture(ctx, n, o.pr.Number, rec, missing)
+	return s.recordArchitecture(ctx, n, o.pr.Number, rec)
 }
 
 func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
@@ -2513,11 +2521,12 @@ func readArchitectureResult(rec *Attempt, run agentRun, result any) bool {
 
 // headLines memoizes reads during validation and retains the first git error.
 type headLines struct {
-	ws     *workspace
-	ctx    context.Context
-	rev    string
-	counts map[string]int
-	err    error
+	ws       *workspace
+	ctx      context.Context
+	rev      string
+	counts   map[string]int
+	contents map[string][]string // retained for judgments whose lines must survive a rebase
+	err      error
 }
 
 func (h *headLines) read(path string) {
@@ -2527,23 +2536,7 @@ func (h *headLines) read(path string) {
 	lines, _, err := h.ws.blobLines(h.ctx, h.rev, path)
 	h.err = err
 	h.counts[path] = len(lines)
-}
-
-func (s *Kindling) missingMarks(ctx context.Context, head string, instances []Instance) ([]string, error) {
-	if !slices.ContainsFunc(instances, needsRecord) {
-		return nil, nil
+	if h.contents != nil {
+		h.contents[path] = lines
 	}
-	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)
-	if err != nil {
-		return nil, err
-	}
-	missing := unmarkedFiles(instances, marks, func(path string) bool {
-		if err != nil {
-			return false
-		}
-		var present bool
-		_, present, err = s.ws.blobLines(ctx, head, path)
-		return present
-	})
-	return missing, err
 }

@@ -11,8 +11,8 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-// maxHarnessFailures stops an issue whose attempts keep failing to run at all,
-// such as a reviewer whose harness is signed out, which no other limit counts.
+// maxHarnessFailures bounds consecutive failures, including when a harness is
+// signed out or an architectural review keeps returning refused results.
 const maxHarnessFailures = 2
 
 const maxPushFailures = 2
@@ -78,8 +78,7 @@ type observed struct {
 	architectureStats     ArchitectureStats
 	addedSince            int
 	minAdded              int
-	unmarked              []string
-	architectureMarker    string
+	archFollowUps         []draft
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
 	own  []string
@@ -229,7 +228,6 @@ type fixInput struct {
 	requested  []github.Review // the reviews that asked, whose text the author reads
 	conflict   bool            // the worktree holds a replay of the PR onto the default branch
 	conflicted []string        // paths left after replaying a conflicting PR for its author
-	arch       *Review         // blocking architectural review of the head, or nil
 }
 
 // derive decides the next step for an issue from the observation. It is the
@@ -488,7 +486,11 @@ func step(o observed, limits config.Limits) action {
 			return escalation(causeStopped, reason, reason)
 		}
 	}
-	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
+	n, onlyArchRefusals := o.ledger.trailingHarnessFailures()
+	// Incomplete architecture can fall through to correctness review only
+	// when there is a pull request eligible for that review.
+	skipRefusals := onlyArchRefusals && o.pr != nil && !o.design()
+	if n >= maxHarnessFailures && !skipRefusals {
 		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
 		if o.ledger.last().Refused {
 			return escalation(causeRefused, reason, reason)
@@ -580,7 +582,7 @@ func step(o observed, limits config.Limits) action {
 		return action{kind: actRecheck, reason: fmt.Sprintf("head %s rebases reviewed %s", shortSHA(head), shortSHA(o.review.Head))}
 	}
 	if !o.design() {
-		if act := architectureStep(o, limits, head); act.kind != actNone {
+		if act := architectureStep(o, head); act.kind != actNone {
 			return act
 		}
 	}
@@ -822,12 +824,12 @@ func fixChecks(o observed, limits config.Limits, head string, jobs []github.Job,
 }
 
 // mergedDrafts returns the drafts filed when the pull request merged: a
-// design's, or the author's follow-ups and the last review of the merged head's.
+// design's, or the author and review follow-ups that apply to the merged head.
 func (o observed) mergedDrafts() []draft {
 	if o.design() {
 		return o.authorDrafts()
 	}
-	return joinDrafts(o.followUps, reviewFollowUps(o))
+	return joinDrafts(o.followUps, reviewFollowUps(o), o.archFollowUps)
 }
 
 type scoutInput struct {
@@ -855,7 +857,10 @@ func (o observed) archFollowsScout() bool {
 	return o.arch.Started.After(o.scout.Started)
 }
 
-func architectureStep(o observed, limits config.Limits, head string) action {
+func architectureStep(o observed, head string) action {
+	if o.ledger.incompleteArchitecture(head, o.planScope()) != nil {
+		return action{}
+	}
 	scout := func(trigger, line string) action {
 		return action{kind: actScout, reason: "scout " + shortSHA(head) + " for similar code", scout: &scoutInput{trigger: trigger, line: line}}
 	}
@@ -863,46 +868,17 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 	if o.addedSince >= max(o.minAdded, 1) {
 		return scout(scoutAdded, "")
 	}
-	judged := o.latestJudged
-	if judged == nil && o.arch != nil && o.arch.Outcome != outcomeMore {
-		judged = o.arch
-	}
-	restructure := judged != nil && judged.Outcome == outcomeRestructure
-	keptJudgment := restructure && o.ledger.keptChange(head, judged.Head)
-	// Restructuring can also mean that the author only owes a record.
-	revisitConsolidation := restructure && !keptJudgment && slices.ContainsFunc(judged.Instances, func(in Instance) bool {
-		return in.Decision == decisionConsolidate
-	})
-	if revisitConsolidation && (o.scout == nil || !o.ledger.keptChange(head, o.scout.Head)) {
-		return scout(scoutConsolidate, "")
-	}
 	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
 	if archFollowsScout && o.arch.Outcome == outcomeMore && (archOnHead || o.scoutNeedsReplacement || o.scoutReport != nil) && !o.scoutRan(head, scoutMore) {
 		return scout(scoutMore, o.arch.Detail)
 	}
 	if o.scout != nil && !archFollowsScout {
-		if o.scoutReport == nil && (o.scoutNeedsReplacement || revisitConsolidation) {
+		if o.scoutReport == nil && o.scoutNeedsReplacement {
 			return scout(scoutUnrecorded, "")
 		}
-		if o.scoutReport != nil && (revisitConsolidation || len(o.scoutReport.Candidates) > 0) {
-			if revisitConsolidation {
-				return action{kind: actArchReview, reason: "revisit the consolidation on " + shortSHA(head)}
-			}
+		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
 			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
 		}
-	}
-
-	var instances []Instance
-	if keptJudgment {
-		instances = judged.Instances
-	}
-	if keptJudgment || len(o.unmarked) > 0 {
-		if n := o.ledger.restructures(o.planScope()); n >= max(limits.ArchitectureRounds, 1) {
-			reason := fmt.Sprintf("the architectural reviews did not converge: %d asked for restructuring", n)
-			return escalation(causeBudget, reason, reason)
-		}
-		review := &Review{Head: head, Verdict: outcomeChanges, Findings: archFindings(instances, o.unmarked, o.architectureMarker)}
-		return implement(o, limits, &fixInput{head: head, arch: review}, "the architectural review asked for changes")
 	}
 	return action{}
 }

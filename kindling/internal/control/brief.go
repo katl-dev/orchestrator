@@ -159,10 +159,6 @@ func (s *Kindling) writeFix(ctx context.Context, b *strings.Builder, o observed,
 			fmt.Fprintf(b, "\n### %s: %s\n\n%s\n", job.Name, job.Conclusion, s.ciExcerpt(ctx, job.ID))
 		}
 	}
-	if fix.arch != nil {
-		b.WriteString("\n## Architectural review findings\n")
-		writeReview(b, fix.arch)
-	}
 	if fix.review != nil {
 		b.WriteString("\n## Review findings\n")
 		writeReview(b, fix.review)
@@ -491,7 +487,7 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 				b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\n")
 				b.WriteString("For a new instance, cite in `added` the line of changes.patch where the changed responsibility lives.\n")
 			}
-			b.WriteString("Omit earlier decisions that still stand, including earlier `leave` entries. Revisit a consolidation only to check whether it was carried out. If nothing added since warrants a new judgment and no consolidation needs repeating, return `status: judged` with `instances: []`.\n")
+			b.WriteString("Judge lines added since that head. Earlier decisions stand, and Kindling files applicable consolidate and issue decisions as follow-ups when the pull request merges. Omit earlier decisions that still stand, including earlier `leave` entries. If nothing added since warrants a new judgment, return `status: judged` with `instances: []`.\n")
 			b.WriteString("For a repeated consolidation, its existing locations below are the surviving lines in this head. Other locations from the earlier judgment are historical.\n")
 			writeInstances(&b, earlierInstances)
 		}

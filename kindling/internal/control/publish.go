@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
@@ -212,12 +213,49 @@ func (s *Kindling) recordScout(ctx context.Context, n, pr int, report scoutRepor
 	})
 }
 
-func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, a Attempt, missing []string) error {
+// addRecord deduplicates a repeated pass by the attempt's start-time marker.
+func (s *Kindling) recordArchitecture(ctx context.Context, n, pr int, attempts ...Attempt) error {
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		d.editPR(pr, func(p *pullRequestRecords) {
-			addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a, missing))
+			for _, a := range attempts {
+				addRecord(&p.Architectures, a.Started, pr, keyMarker(kindArchitecture, timeKey(a.Started)), renderArchitecture(a))
+			}
 		})
 	})
+}
+
+// The ledger can be committed before its PR display. Recover that display
+// before taking another step, including on heads with a correctness verdict.
+func (s *Kindling) recoverArchitectureRecords(ctx context.Context, o observed, doc issueDocument) error {
+	if o.pr == nil || o.design() || o.issue.State != "open" {
+		return nil
+	}
+	head, scope, pr := o.pr.Head.SHA, o.planScope(), o.pr.Number
+	recorded := map[string]bool{}
+	for _, p := range doc.PullRequests {
+		for _, r := range p.Architectures {
+			recorded[timeKey(r.Value)] = true
+		}
+	}
+	var missing []Attempt
+	for _, a := range o.ledger.Attempts {
+		if a.Role != config.RoleArchitecture || (!a.archJudgment() && a.Outcome != outcomeMore) ||
+			a.Started.IsZero() || recorded[timeKey(a.Started)] {
+			continue
+		}
+		if a.PR == pr || a.PR == 0 && a.PlanStarted.Equal(scope) && o.ledger.keptChange(head, a.Head) {
+			missing = append(missing, a)
+		}
+	}
+	if last := o.ledger.incompleteArchitecture(head, scope); last != nil && !slices.ContainsFunc(doc.PullRequests[pr].Architectures, func(r displayRecord[time.Time]) bool {
+		return r.Value.Equal(last.Started)
+	}) {
+		missing = append(missing, *last)
+	}
+	if len(missing) > 0 {
+		return s.recordArchitecture(ctx, o.issue.Number, pr, missing...)
+	}
+	return nil
 }
 
 func (s *Kindling) publishClosing(ctx context.Context, n int, body string, moved *Closing) error {

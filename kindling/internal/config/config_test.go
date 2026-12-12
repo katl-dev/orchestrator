@@ -46,8 +46,8 @@ func TestExampleLoads(t *testing.T) {
 	if len(c.Self.Sources) == 0 || len(c.Self.Rebuild) == 0 {
 		t.Errorf("example lacks rebuild settings: %+v", c.Self)
 	}
-	if c.Limits.ArchitectureRounds != 2 || c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
-		t.Errorf("architectural review defaults = %+v, rounds = %d", c.Architecture, c.Limits.ArchitectureRounds)
+	if c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
+		t.Errorf("architectural review defaults = %+v", c.Architecture)
 	}
 	if !slices.Equal(c.Architecture.Comments, []string{"//"}) {
 		t.Errorf("architecture.comments = %q, want the example prefix", c.Architecture.Comments)
@@ -81,6 +81,17 @@ func TestExampleLoads(t *testing.T) {
 	}
 	if len(c.Commands.Fix) != 1 || len(c.Commands.Fix[0]) != 3 || len(c.Issues.Exclude) != 1 {
 		t.Errorf("fix = %q, exclude = %q", c.Commands.Fix, c.Issues.Exclude)
+	}
+}
+
+// Silently ignoring the old gate leaves the operator with a misleading setting.
+func TestArchitectureRoundsRemoved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kindling.toml")
+	if err := os.WriteFile(path, []byte("[limits]\narchitecture_rounds = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, caps); err == nil || !strings.Contains(err.Error(), "delete limits.architecture_rounds") {
+		t.Fatalf("Load error = %v, want removal instructions", err)
 	}
 }
 

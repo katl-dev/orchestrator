@@ -175,12 +175,11 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 
 // fileMerged files the drafts of a merged pull request, then closes its issue,
 // also when there is nothing to file. A design's drafts come from the design
-// issue, which stays their source; any other issue's follow-ups, the author's and
-// the last review of the merged head's, are filed as one batch from the pull
-// request. Each step finds its own earlier effect: fileDrafts finds the
-// issues by key and the parents and links by reading GitHub, the closing comment
-// is found by its marker, and a closed issue with a closing account derives
-// no further step.
+// issue, which stays their source. On other issues, the author and review
+// follow-ups are filed as one batch from the pull request. Each step finds its
+// own earlier effect: fileDrafts finds the issues by key and the parents and
+// links by reading GitHub, the closing comment is found by its marker, and a
+// closed issue with a closing account derives no further step.
 func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Statement) error) error {
 	n := o.issue.Number
 	source, drafts := o.pr.Number, o.mergedDrafts()

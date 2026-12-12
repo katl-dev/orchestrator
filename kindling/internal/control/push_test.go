@@ -62,7 +62,7 @@ func TestRejectedRebasePush(t *testing.T) {
 			t.Errorf("settled detail = %q, missing %q", settled.Detail, want)
 		}
 	}
-	if n := second.Ledger.trailingHarnessFailures(); n != 0 {
+	if n, _ := second.Ledger.trailingHarnessFailures(); n != 0 {
 		t.Errorf("trailing harness failures = %d, want 0", n)
 	}
 	if slices.Contains(f.labels(), labelActionNeeded) || f.next().kind == actEscalate {

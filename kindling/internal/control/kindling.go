@@ -977,6 +977,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	if selected != nil && !s.selects(o.issue) {
 		return nil
 	}
+	if err := s.recoverArchitectureRecords(ctx, o, doc); err != nil {
+		return err
+	}
 	// Finish an interrupted handoff even when the source has already closed.
 	if o.unfinishedFiling() && o.ledger.raised() {
 		return s.finishHold(ctx, o.issue, o.pr)
@@ -1602,6 +1605,49 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		o.review = &o.reviews[len(o.reviews)-1]
 	}
 	if pr.Merged {
+		if o.issue.State == "open" && !o.design() {
+			head := pr.Head.SHA
+			synced := false
+			available := map[string]bool{}
+			o.archFollowUps, err = architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+				if _, checked := available[rev]; !checked {
+					found := s.ws.hasCommit(ctx, rev)
+					if !found && !synced {
+						if err := s.ws.sync(ctx); err != nil {
+							return nil, err
+						}
+						synced = true
+						if !s.ws.hasCommit(ctx, head) {
+							// The merged PR's branch can be gone after a squash.
+							// Its PR ref can also recover a legacy judged ancestor.
+							ref := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+							if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
+								return nil, err
+							}
+						}
+						found = s.ws.hasCommit(ctx, rev)
+					}
+					if !found && rev == head {
+						return nil, fmt.Errorf("merged head %s is missing after fetching PR #%d", rev, pr.Number)
+					}
+					if !found {
+						if err := ctx.Err(); err != nil {
+							return nil, err
+						}
+						s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+					}
+					available[rev] = found
+				}
+				if !available[rev] {
+					return nil, nil
+				}
+				lines, _, err := s.ws.blobLines(ctx, rev, path)
+				return lines, err
+			})
+			if err != nil {
+				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
+			}
+		}
 		return o, nil
 	}
 
@@ -1728,7 +1774,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {
 	head := o.pr.Head.SHA
 	cfg := s.config().Architecture
-	o.minAdded, o.architectureMarker = cfg.MinAdded, cfg.Marker
+	o.minAdded = cfg.MinAdded
 	scope := o.planScope()
 	pending := map[string]*Attempt{}
 	for i := range o.ledger.Attempts {
@@ -1813,8 +1859,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 			o.scoutReport = &report
 		}
 	}
-	o.unmarked, err = s.missingMarks(ctx, head, o.judged)
-	return err
+	return nil
 }
 
 // observeSubIssues reads a parent's sub-issues. Only when none is open does it
