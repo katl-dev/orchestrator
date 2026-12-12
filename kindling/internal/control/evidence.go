@@ -91,6 +91,8 @@ func (s *issueStore) recordMachine(machine machineRecord) (string, error) {
 	return digest, os.Link(f.Name(), path)
 }
 
+// Deliberate duplication: runner/machine.go observes the same host facts.
+// Share the observation when kindling can use the machine package for its evidence.
 func observeMachine(ctx context.Context, cache string) machineRecord {
 	host, _ := os.Hostname()
 	exe, _ := os.Executable()

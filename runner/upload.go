@@ -99,6 +99,9 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 	if err := r.uploadRoundFiles(ctx, id, request); err != nil {
 		return err
 	}
+	if err := r.uploadCommandResults(ctx, id, request); err != nil {
+		return err
+	}
 
 	r.mu.Lock()
 	latest, held := a.usageLatest, a.usageHeld
@@ -127,6 +130,10 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 
 // uploadRoundFiles sends the outbox's rounds in order and drops each the
 // control plane holds.
+//
+// Deliberate duplication: uploadCommandResults also sends ordered entries and
+// deletes the acknowledged prefix. Share the loop when another outbox needs
+// the same send and acknowledgement contract.
 func (r *Runner) uploadRoundFiles(ctx context.Context, id string, request *apiv1.UploadRequest) error {
 	rounds, err := r.pendingRoundFiles(id)
 	if err != nil {
@@ -142,6 +149,30 @@ func (r *Runner) uploadRoundFiles(ctx context.Context, id string, request *apiv1
 			return status.Error(codes.Internal, "upload did not acknowledge the round files")
 		}
 		if err := r.dropRoundFiles(id, response.GetRoundFilesEnd()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Deliberate duplication: uploadRoundFiles also sends ordered entries and
+// deletes the acknowledged prefix. Share the loop when another outbox needs
+// the same send and acknowledgement contract.
+func (r *Runner) uploadCommandResults(ctx context.Context, id string, request *apiv1.UploadRequest) error {
+	results, err := r.pendingCommandResults(id)
+	if err != nil {
+		return err
+	}
+	for _, result := range results {
+		request.Body = &apiv1.UploadRequest_CommandResult{CommandResult: result}
+		response, err := r.sendUpload(ctx, request)
+		if err != nil {
+			return err
+		}
+		if response.GetCommandResultsEnd() < result.GetNumber() {
+			return status.Error(codes.Internal, "upload did not acknowledge the command result")
+		}
+		if err := r.dropCommandResults(id, response.GetCommandResultsEnd()); err != nil {
 			return err
 		}
 	}

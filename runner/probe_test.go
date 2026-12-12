@@ -23,6 +23,10 @@ type probeTestClient struct {
 	sync func(*apiv1.SyncRequest) (*apiv1.SyncResponse, error)
 }
 
+func (c *probeTestClient) Ping(context.Context, *apiv1.PingRequest, ...grpc.CallOption) (*apiv1.PingResponse, error) {
+	return &apiv1.PingResponse{RunnerName: "a"}, nil
+}
+
 func (c *probeTestClient) Sync(_ context.Context, req *apiv1.SyncRequest, _ ...grpc.CallOption) (*apiv1.SyncResponse, error) {
 	return c.sync(req)
 }

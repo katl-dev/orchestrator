@@ -59,6 +59,14 @@ message SyncRequest {
   map<string, int64> credential_matches = 12;
   // Every work item runner.db records; see runner.md#work-items-the-runner-holds.
   repeated string work_items = 13;
+  // Records stay pending until the control plane acknowledges their digests.
+  repeated MachineRecord machine_records = 14;
+}
+
+message MachineRecord {
+  string digest = 1;
+  // Canonical JSON of the runner's machine facts.
+  bytes record = 2;
 }
 
 message RemovalFailure {
@@ -146,6 +154,7 @@ message SyncResponse {
   string rejected_config_commit = 12;
   // Recorded work items that are released; see runner.md#work-items-the-runner-holds.
   repeated string released = 13;
+  repeated string machine_records_acknowledged = 14;
 }
 
 // PushAck settles a push report. The runner stops resending it.
@@ -239,6 +248,7 @@ message UploadRequest {
     UsageSnapshot usage = 5;
     RoundFiles round_files = 6;
     AttemptResult result = 7;
+    CommandResult command_result = 8;
   }
 }
 
@@ -247,6 +257,15 @@ message UploadRequest {
 message RoundFiles {
   int64 round = 1;
   map<string, bytes> files = 2;
+}
+
+// CommandResult records one completed target command, numbered from 1 per attempt.
+message CommandResult {
+  int64 number = 1;
+  string name = 2;
+  string outcome = 3;
+  int32 exit_status = 4;
+  string machine_digest = 5;
 }
 
 message EventBatch {
@@ -284,6 +303,8 @@ message UploadResponse {
   int64 usage_sequence = 3;
   // The highest round whose files are held.
   int64 round_files_end = 4;
+  // The highest command result number held for the attempt.
+  int64 command_results_end = 5;
 }
 
 message ListDecisionsRequest {}

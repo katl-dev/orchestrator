@@ -70,6 +70,20 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			}
 		}
 		response.RoundFilesEnd, err = leases.RecordRoundFiles(ctx, caller.RunnerName, id, generation, body.RoundFiles.GetRound(), files)
+	case *apiv1.UploadRequest_CommandResult:
+		result := body.CommandResult
+		if result.GetName() == "" || result.GetMachineDigest() == "" {
+			return nil, status.Error(codes.InvalidArgument, "command result requires a name and machine digest")
+		}
+		switch result.GetOutcome() {
+		case apitransport.CommandPassed, apitransport.CommandFailed, apitransport.CommandTimedOut:
+		default:
+			return nil, status.Error(codes.InvalidArgument, "unknown command result outcome")
+		}
+		response.CommandResultsEnd, err = leases.RecordCommandResult(ctx, caller.RunnerName, id, generation, controlplane.CommandResult{
+			Number: result.GetNumber(), Name: result.GetName(), Outcome: result.GetOutcome(),
+			ExitStatus: result.GetExitStatus(), MachineDigest: result.GetMachineDigest(),
+		})
 	case *apiv1.UploadRequest_Result:
 		result := decodeResult(body.Result)
 		if result == nil {

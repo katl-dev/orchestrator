@@ -24,9 +24,12 @@ import (
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
+	"github.com/katl-dev/orchestrator/machine"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -86,6 +89,9 @@ func testRunner(t *testing.T, cfg Config) *Runner {
 		t.Fatal(err)
 	}
 	r.checkNix(t.Context())
+	// Tests that hand the runner a lease directly stand in for the first sync.
+	// A real sync observes its own record before reporting any leases.
+	r.machineDigest = machine.Digest((machine.Record{Runner: "fixture"}).Encode())
 	r.poll = 10 * time.Millisecond
 	t.Cleanup(func() { _ = r.db.Close() })
 	return r
@@ -711,6 +717,148 @@ func TestRunnerUploadsRecordedRoundFiles(t *testing.T) {
 	uploadOnce(t, b)
 	if again, err := sys.store.AttemptRoundFiles(t.Context(), id); err != nil || !reflect.DeepEqual(again, got) {
 		t.Fatalf("repeated upload changed round files: %v (error %v)", again, err)
+	}
+}
+
+type observedMachineSync struct {
+	apiv1.APIClient
+	records []*apiv1.MachineRecord
+	fail    bool
+}
+
+func (c *observedMachineSync) Sync(ctx context.Context, req *apiv1.SyncRequest, opts ...grpc.CallOption) (*apiv1.SyncResponse, error) {
+	c.records = req.GetMachineRecords()
+	if c.fail {
+		return nil, status.Error(codes.Unavailable, "sync did not reach the control plane")
+	}
+	return c.APIClient.Sync(ctx, req, opts...)
+}
+
+// Reject attributing a command to the snapshot current when it finishes and
+// settling an attempt while its command result is still in the outbox.
+func TestRunnerStoresCommandResultWithMachineRecord(t *testing.T) {
+	sys := startLeaseSystem(t)
+	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	head := testRepo(t).main
+	if err := sys.store.RecordTarget([]byte(`
+[commands]
+prepare = ["/bin/sh", "-c", "while test ! -e finish; do sleep 0.01; done; exit 7"]
+check = ["/bin/sh", "-c", "exit 0"]
+timeout = "30s"
+[environment]
+shell = "default"
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+priorities = ["p0"]
+area_prefix = "area/"
+`), head); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: head},
+		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, Rounds: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := testRunner(t, cfg)
+	facts := machine.Record{
+		NixVersion: "nix (Nix) 2.34", NixSystem: "x86_64-linux", Kernel: "6.12.1",
+		CPU: "example CPU", Cores: 8, KVM: "usable", CacheFilesystem: "0x9123683e",
+	}
+	r.observeMachine = func(context.Context) machine.Record { return facts }
+	syncOnce(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	units := r.units.(*processUnits)
+	waitUntil(t, "prepare to start", func() bool { return units.startCount(fetchPrefix+id) == 1 })
+
+	want := facts
+	want.Runner, want.Version = "a", cfg.Build
+	facts.Kernel = "6.12.2"
+	syncOnce(t, r)
+	if err := os.WriteFile(filepath.Join(r.layout.worktree("1"), "finish"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, r)
+	if result := onlyReport(t, r).GetResult(); result != nil {
+		t.Fatalf("attempt result was eligible before command results were uploaded: %v", result)
+	}
+	uploadOnce(t, r)
+	results, err := sys.store.CommandResults(t.Context(), id)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("stored commands = %+v (error %v), want one", results, err)
+	}
+	result := results[0]
+	if result.Number != 1 || result.Name != "prepare" || result.Outcome != "failed" || result.ExitStatus != 7 {
+		t.Fatalf("stored command = %+v, want prepare failed with exit status 7", result)
+	}
+	got, found, err := sys.store.MachineRecord(t.Context(), result.MachineDigest)
+	if err != nil || !found || got != want {
+		t.Fatalf("machine %q = %+v, found %t (error %v), want %+v", result.MachineDigest, got, found, err, want)
+	}
+}
+
+// Reject retiring a record when sync fails, uploading unchanged records each
+// time, and retaining only one snapshot per runner or across registrations.
+func TestRunnerSyncsChangedAndUnacknowledgedMachineRecords(t *testing.T) {
+	sys := startLeaseSystem(t)
+	client := &observedMachineSync{APIClient: sys.client}
+	cfg := Config{Client: client, Token: "a-token", Root: t.TempDir()}
+	kernel := "first"
+	newRunner := func() *Runner {
+		r, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.db.Close() })
+		r.observeMachine = func(context.Context) machine.Record { return machine.Record{Kernel: kernel} }
+		return r
+	}
+	r := newRunner()
+	syncOnce(t, r)
+	if len(client.records) != 1 {
+		t.Fatalf("registration sent %d records, want one", len(client.records))
+	}
+	first := client.records[0].GetDigest()
+
+	kernel, client.fail = "second", true
+	if err := r.sync(t.Context()); status.Code(err) != codes.Unavailable {
+		t.Fatalf("sync error = %v, want Unavailable", err)
+	}
+	if len(client.records) != 1 || client.records[0].GetDigest() == first {
+		t.Fatalf("changed observation sent %v, want one new digest", client.records)
+	}
+	second := client.records[0].GetDigest()
+
+	kernel, client.fail = "third", false
+	syncOnce(t, r)
+	digests := map[string]string{first: "first", second: "second"}
+	if len(client.records) != 2 {
+		t.Fatalf("sync after failure sent %v, want both pending records", client.records)
+	}
+	for _, record := range client.records {
+		if digest := record.GetDigest(); digest != second {
+			digests[digest] = "third"
+		}
+	}
+	if len(digests) != 3 {
+		t.Fatalf("digests = %v, want three distinct observations", digests)
+	}
+	for digest, want := range digests {
+		record, found, err := sys.store.MachineRecord(t.Context(), digest)
+		if err != nil || !found || record.Kernel != want {
+			t.Fatalf("machine %s kernel = %q, found %t (error %v), want %q", digest, record.Kernel, found, err, want)
+		}
+	}
+	syncOnce(t, r)
+	if len(client.records) != 0 {
+		t.Fatalf("unchanged observation sent %v, want no records", client.records)
+	}
+	syncOnce(t, newRunner())
+	if len(client.records) != 1 || digests[client.records[0].GetDigest()] != "third" {
+		t.Fatalf("registration after restart sent %v, want the current record", client.records)
 	}
 }
 

@@ -110,6 +110,10 @@ type uploadClient struct {
 	logs []byte
 }
 
+func (c *uploadClient) Ping(context.Context, *apiv1.PingRequest, ...grpc.CallOption) (*apiv1.PingResponse, error) {
+	return &apiv1.PingResponse{RunnerName: "a"}, nil
+}
+
 func (c *uploadClient) Upload(_ context.Context, req *apiv1.UploadRequest, _ ...grpc.CallOption) (*apiv1.UploadResponse, error) {
 	if c.unavailable {
 		return nil, status.Error(codes.Unavailable, "test upload unavailable")
@@ -124,6 +128,9 @@ func (c *uploadClient) Upload(_ context.Context, req *apiv1.UploadRequest, _ ...
 		}
 		c.logs = append(c.logs[:min(int64(len(c.logs)), log.GetOffset())], log.GetData()...)
 		return &apiv1.UploadResponse{LogEnd: log.GetOffset() + int64(len(log.GetData()))}, nil
+	}
+	if result := req.GetCommandResult(); result != nil {
+		return &apiv1.UploadResponse{CommandResultsEnd: result.GetNumber()}, nil
 	}
 	return &apiv1.UploadResponse{UsageSequence: req.GetUsage().GetSequence()}, nil
 }

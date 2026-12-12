@@ -428,7 +428,13 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 		r.layout.cleanup(scratch)
 		return unitState{}, unitSpec{}, err
 	}
+	r.mu.Lock()
+	digest := r.machineDigest
+	r.mu.Unlock()
 	state, err := r.runCommand(ctx, spec)
+	if err == nil {
+		err = r.recordCommandResult(lease.GetAttemptId(), op, digest, state)
+	}
 	var stop *commandStopError
 	if !errors.As(err, &stop) {
 		r.layout.cleanup(scratch)

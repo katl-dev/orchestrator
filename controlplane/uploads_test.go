@@ -196,6 +196,32 @@ func TestRecordRoundFilesStoresEachRoundOnce(t *testing.T) {
 	}
 }
 
+// Reject accepting a hole or changing a result when its upload repeats.
+func TestRecordCommandResultRequiresContiguousNumbers(t *testing.T) {
+	leases, lease := uploadLease(t)
+	record := func(result CommandResult) (int64, error) {
+		return leases.RecordCommandResult(t.Context(), "a", lease.ID, lease.Generation, result)
+	}
+	first := CommandResult{Number: 1, Name: "prepare", Outcome: "passed", MachineDigest: "first"}
+	second := CommandResult{Number: 2, Name: "check-1", Outcome: "failed", ExitStatus: 1, MachineDigest: "second"}
+	if _, err := record(second); !errors.Is(err, ErrUploadGap) {
+		t.Fatalf("record before predecessor returned %v, want ErrUploadGap", err)
+	}
+	for _, result := range []CommandResult{first, second} {
+		if end, err := record(result); err != nil || end != result.Number {
+			t.Fatalf("record %+v = (%d, %v), want end %d", result, end, err, result.Number)
+		}
+	}
+	repeat := first
+	repeat.MachineDigest = "other"
+	if end, err := record(repeat); err != nil || end != second.Number {
+		t.Fatalf("repeat first result = (%d, %v), want end %d", end, err, second.Number)
+	}
+	if got, err := leases.store.CommandResults(t.Context(), lease.ID); err != nil || !slices.Equal(got, []CommandResult{first, second}) {
+		t.Fatalf("stored commands = %+v (error %v), want %+v and %+v", got, err, first, second)
+	}
+}
+
 func TestRecordResultEndsTheAttemptOnce(t *testing.T) {
 	leases, lease := uploadLease(t)
 	ctx := t.Context()
