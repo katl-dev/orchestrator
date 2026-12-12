@@ -676,3 +676,40 @@ func TestRefreshLeavesTheChangeForResync(t *testing.T) {
 		t.Fatalf("requeues = %v; resync did not see the change the refresh read", requeues)
 	}
 }
+
+// Reject snapshots that lose the close reason or stop at the first page of
+// blockers, which can hide an unfinished dependency from admission.
+func TestIssueSnapshotKeepsCloseReasonAndAllBlockers(t *testing.T) {
+	blocker := func(n int) map[string]any {
+		return map[string]any{"number": n, "repository": map[string]string{"nameWithOwner": "o/r"}}
+	}
+	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		switch {
+		case strings.HasPrefix(req.Query, "query Issue("):
+			if !strings.Contains(req.Query, " stateReason ") {
+				t.Error("issue query omits stateReason")
+			}
+			repositoryReply(t, w, "issue", map[string]any{
+				"number": 1, "state": "CLOSED", "stateReason": "NOT_PLANNED",
+				"blockedBy": map[string]any{
+					"nodes": []any{blocker(2)}, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "next"},
+				},
+			})
+		case strings.HasPrefix(req.Query, "query Blockers("):
+			if req.Variables.Number != 1 || req.Variables.After == nil || *req.Variables.After != "next" {
+				t.Errorf("unexpected blockers request: %+v", req.Variables)
+			}
+			repositoryReply(t, w, "issue", map[string]any{"blockedBy": map[string]any{"nodes": []any{blocker(3)}}})
+		default:
+			t.Errorf("unexpected GraphQL query: %s", req.Query)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	issue, err := NewCache(fake.Client, nil).Issue(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []IssueRef{{Number: 2, Repository: "o/r"}, {Number: 3, Repository: "o/r"}}; issue.StateReason != "NOT_PLANNED" || !slices.Equal(issue.BlockedBy, want) {
+		t.Fatalf("issue state reason = %q, blockers = %v, want NOT_PLANNED and %v", issue.StateReason, issue.BlockedBy, want)
+	}
+}
