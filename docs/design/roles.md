@@ -212,6 +212,7 @@ A template change takes effect when an image of the control plane that holds it 
 | Groomer | `claude/sonnet/low`, `codex/sol/low` | — | Planner and Washup, `sonnet/low` |
 | Release planner | `claude/opus/medium`, `codex/sol/medium` | — | Planner's milestone scoping, `sonnet/low`, and the Coordinator's scope decisions, `opus/medium` |
 | Release-notes check | `claude/sonnet/medium`, `codex/sol/medium` | — | Release agent, `opus/medium` |
+| Washup | `claude/opus/medium`, `codex/sol/medium` | — | Washup, `sonnet/low` |
 
 "katl ran" is `dev/agents/policy.toml` and `scripts/codex-role` in `katl-dev/katl`, with `codex/<model>` standing for the `gpt-6.x-<model>` it launched; "on request" marks a Codex profile used only when a brief asked for it, and a dash means the team had no such role. The table names seven model aliases: `claude/haiku`, `claude/sonnet`, `claude/opus` and `claude/fable`, and `codex/luna`, `codex/sol` and `codex/astra`. katl's `codex/terra` is not carried over: its one use was rebasing, which the resolver does on a cheaper profile, at $0.01 for the conflict on [issue #26](https://github.com/katl-dev/orchestrator/issues/26).
 
@@ -358,9 +359,9 @@ It runs on a cheap profile because verifying a stated fact at a cited place is n
 
 **Proposed.** One role, specified in [releases.md](releases.md#the-washup).
 
-| Role | Profiles | Started by | Returns |
-| --- | --- | --- | --- |
-| Washup | `claude/opus/medium`, `codex/sol/medium` | Release, when a release ends, and every `washup.interval` in which none ends | A report, and at most five drafts of issues for causes that recur across items, each with at least two distinct issues or pull requests from the record as evidence and a priority below the top |
+| Role | Started by | Returns |
+| --- | --- | --- |
+| Washup | Release, when a release ends, and every `washup.interval` in which none ends | A report, and at most five drafts of issues for causes that recur across items, each with at least two distinct issues or pull requests from the record as evidence and a priority below the top ([template](../../roles/washup.md)) |
 
 katl ran its Washup on `sonnet/low` to gather evidence, and asked the design tier for the critique. Here code gathers the evidence, so the attempt does only the critique and starts where the Release planner does. The role judges no code change and has the web tools of an authoring role. Its brief is the record code builds from the store, never a transcript.
 

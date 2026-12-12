@@ -28,6 +28,12 @@ type Context struct {
 	// HeadLine returns the text without the newline at a one-based line of the
 	// reviewed head. It returns false when the file or line does not exist.
 	HeadLine func(path string, line int) (string, bool)
+	// Record lists the issue and pull request numbers in a washup's record.
+	Record []int
+	// Priorities lists the target's configured priorities, highest first.
+	Priorities []string
+	// DraftCap can lower the washup's draft limit. Zero uses the template limit.
+	DraftCap int
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -55,6 +61,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"journey-runner": journeyRunnerProblems,
+	"washup":         washupProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -429,4 +436,60 @@ func (c Context) callKind(text string) (string, bool) {
 	}
 	kind, ok := c.CallKinds[number]
 	return kind, ok
+}
+
+func washupProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	drafts, _ := doc["drafts"].([]any)
+	// Deliberate duplication: checkResultDrafts in kindling/internal/control/drafts.go
+	// also enforces a configured draft cap. Share the check when both paths use
+	// the same rules for counting drafts already in force against the cap.
+	if c.DraftCap > 0 && len(drafts) > c.DraftCap {
+		problems = append(problems, Problem{"drafts", fmt.Sprintf("expected at most %d drafts, got %d", c.DraftCap, len(drafts))})
+	}
+	// Deliberate duplication: TopPriority in issues/labels.go also treats the
+	// first configured priority as the highest. Share the lookup when Washup and
+	// issue filing use the same priority representation.
+	allowed := c.Priorities
+	if len(allowed) > 0 {
+		allowed = allowed[1:]
+	}
+	for i, item := range drafts {
+		draft, ok := item.(document)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("drafts[%d]", i)
+		evidence, _ := draft["evidence"].([]any)
+		seen := make(map[int]bool, len(evidence))
+		for j, value := range evidence {
+			number, ok := value.(json.Number)
+			if !ok {
+				continue
+			}
+			id, valid := citedNumber(string(number))
+			if valid {
+				seen[id] = true
+			}
+			if !valid || !slices.Contains(c.Record, id) {
+				problems = append(problems, Problem{fmt.Sprintf("%s.evidence[%d]", path, j), "must name an issue or pull request in the record"})
+			}
+		}
+		// The template already reports a list with fewer than two entries.
+		if len(evidence) >= 2 && len(seen) < 2 {
+			problems = append(problems, Problem{path + ".evidence", "must cite at least two distinct issues or pull requests"})
+		}
+		priority, present := draft["priority"]
+		switch value := priority.(type) {
+		case nil:
+			if present && len(allowed) > 0 {
+				problems = append(problems, Problem{path + ".priority", "must choose a configured priority below the top"})
+			}
+		case string:
+			if !slices.Contains(allowed, value) {
+				problems = append(problems, Problem{path + ".priority", "must be a configured priority below the top, or null if there is none"})
+			}
+		}
+	}
+	return problems
 }

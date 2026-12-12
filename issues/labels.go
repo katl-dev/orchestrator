@@ -61,6 +61,10 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 }
 
 // TopPriority returns the Priority value of the first configured priority.
+//
+// Deliberate duplication: washupProblems in roles/validate.go also treats the
+// first configured priority as the highest. Share the lookup when Washup and
+// issue filing use the same priority representation.
 func (l Labels) TopPriority() int {
 	return len(l.Priorities)
 }

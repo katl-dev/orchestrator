@@ -16,6 +16,9 @@ import (
 )
 
 func TestFakeHarness(t *testing.T) {
+	// Deliberate duplication: buildFakeHarness in agent/standalone/attempt_test.go
+	// and buildHarness in runner/e2e_test.go also build the fake executable.
+	// Share a test helper when the build needs common setup beyond one go build.
 	executable := filepath.Join(t.TempDir(), "fake-harness")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", executable, "./cmd/fake-harness")
 	if output, err := build.CombinedOutput(); err != nil {
