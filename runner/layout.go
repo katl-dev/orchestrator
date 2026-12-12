@@ -277,13 +277,20 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 		return false, err
 	}
 	// Prune even when dir is absent. A crash after removing it can leave its registration behind.
-	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "prune", "--expire", "now"); err != nil {
+	if err := d.pruneWorktrees(ctx); err != nil {
 		return false, err
 	}
 	if _, err := runGit(ctx, "--git-dir", mirror, "worktree", "add", "--detach", "--", dir, commit); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// pruneWorktrees forgets registrations whose checkouts are gone. Repeating it
+// leaves live worktrees alone. The caller holds d.mu.
+func (d *diskLayout) pruneWorktrees(ctx context.Context) error {
+	_, err := runGit(ctx, "--git-dir", d.mirror(), "worktree", "prune", "--expire", "now")
+	return err
 }
 
 // linkedToMirror reports whether dir is a worktree of the mirror: its git

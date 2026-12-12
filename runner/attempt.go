@@ -158,6 +158,7 @@ func (r *Runner) adopt(ctx context.Context) error {
 			return err
 		}
 	}
+	r.layout.removeAbandonedChecks(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	names, err := r.units.list(ctx, unitPrefix)

@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
@@ -102,6 +104,7 @@ cat check-data
 test -f passed`
 
 type deliveryTestOptions struct {
+	prepare     string
 	fix         string
 	refresh     string
 	advanceHead bool
@@ -137,7 +140,7 @@ prepare = ["/bin/sh", "-c", %q]
 context = ["/bin/sh", "-c", %q]
 refresh = ["/bin/sh", "-c", %q]
 fix = [["/bin/sh", "-c", %q]]
-focused = ["./dev/focused check", "--label", "two words"]
+focused = ["./node_modules/@scope/tool/bin/check", "--label", "two words", "", "quote \"$'\nline"]
 check = ["/bin/sh", "-c", %q]
 timeout = "10s"
 [environment]
@@ -151,7 +154,7 @@ area_prefix = "area/"
 [check]
 flakes = "flakes.txt"
 `,
-		`printf 'prepare\n' > ignored-order; mkdir -p ignored; mv ignored-order ignored/order`,
+		`printf 'prepare\n' > ignored-order; mkdir -p ignored; mv ignored-order ignored/order`+"\n"+settings.prepare,
 		`IFS= read -r request || :; test "$request" = '{"paths":[]}' || exit 2
 printf 'context\n' >> ignored/order
 printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"absent","reason":"test"},{"path":"ignored/order","reason":"test"}]}'`,
@@ -261,10 +264,11 @@ func TestDeliveryResumesAndPushesOneCommit(t *testing.T) {
 	first := workerScript(deliveryBody, failureReport(0, "unit-a"), false, "fix", 7)
 	second := workerScript(deliveryBody, passingCheck, true, "", 11)
 	const check = checkEditedFile + `
-test ! -e ignored/order || exit 2
+test ! -e ignored/worker-only || exit 2
 test -f passed || exit 1
 printf 'mutated by the check\n' > passed`
-	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("fix", second), 3, check, "", deliveryTestOptions{advanceHead: true})
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("fix", second), 3, check, "",
+		deliveryTestOptions{advanceHead: true, fix: ": > ignored/worker-only"})
 	f.round(t)
 	// The second turn ended, but its events never made it through upload.
 	// Replay must use both the persisted base and the original resume reference.
@@ -284,12 +288,12 @@ printf 'mutated by the check\n' > passed`
 	}
 	if len(f.harness.briefs) != 2 ||
 		!strings.Contains(f.harness.briefs[0], "flake.nix (dependency)") ||
-		!strings.Contains(f.harness.briefs[0], `"./dev/focused check"`) || !strings.Contains(f.harness.briefs[0], `"two words"`) ||
 		strings.Contains(f.harness.briefs[0], "absent") || strings.Contains(f.harness.briefs[0], "ignored/order") ||
 		!strings.Contains(f.harness.briefs[1], "unit-a") ||
 		!strings.Contains(f.harness.briefs[1], "/out/check-1.log") || strings.Contains(f.harness.briefs[1], "check stderr") {
 		t.Errorf("worker briefs = %q", f.harness.briefs)
 	}
+	assertFocusedArguments(t, f.harness.briefs[0])
 	if got := readDeliveryFile(t, f.p.r.layout.outDir("1", f.p.lease.GetAttemptId()), "check-1.log"); got != "check stderr\n" {
 		t.Errorf("full log = %q", got)
 	}
@@ -325,6 +329,26 @@ printf 'mutated by the check\n' > passed`
 	}
 }
 
+// Neutralising Markdown or joining the arguments into a flat shell string
+// loses executable names, empty arguments, and escaped characters.
+func assertFocusedArguments(t *testing.T, brief string) {
+	t.Helper()
+	var args []string
+	for line := range strings.SplitSeq(brief, "\n") {
+		if quoted, ok := strings.CutPrefix(line, "    "); ok {
+			arg, err := strconv.Unquote(quoted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, arg)
+		}
+	}
+	want := []string{"./node_modules/@scope/tool/bin/check", "--label", "two words", "", "quote \"$'\nline"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("focused arguments = %q, want %q", args, want)
+	}
+}
+
 // A fresh turn needs both the original brief and the reports it missed.
 func TestDeliveryFreshTurnsReceiveMechanicalHandover(t *testing.T) {
 	const fix = `failure=first
@@ -344,11 +368,12 @@ exit 1`
 		t.Fatalf("briefs = %q, want three fresh turns", f.harness.briefs)
 	}
 	brief := f.harness.briefs[2]
-	for _, want := range []string{deliveryBrief, "./dev/focused check", "Mechanical handover", "Round 1", "first", "Round 2", "second"} {
+	for _, want := range []string{deliveryBrief, "Mechanical handover", "Round 1", "first", "Round 2", "second"} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("last brief misses %q: %s", want, brief)
 		}
 	}
+	assertFocusedArguments(t, brief)
 	if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != "round_limit" {
 		t.Fatalf("result = %v, want it to reach the round limit", result)
 	}
@@ -571,6 +596,77 @@ func TestDeliveryDistinguishesMissingFlakesFromMissingCommit(t *testing.T) {
 	}
 }
 
+// Deleting through Git would ignore the remover's mount check. After a
+// refused release, the normal removal retry must prune the Git registration.
+func TestDeliveryCheckCleanupRetriesMountedCheckout(t *testing.T) {
+	p := newPushRepo(t, nil)
+	r := p.r
+	lease := testLease("mounted", p.start)
+	worktree, cleanup, err := r.checkWorktree(t.Context(), lease, p.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(worktree)
+	r.layout.mountinfo = func() (string, error) {
+		return "27 22 0:21 / " + worktree + " rw - tmpfs tmpfs rw\n", nil
+	}
+	cleanup()
+	if registered := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain"); !strings.Contains(registered, worktree) {
+		t.Fatalf("registration was removed while its checkout was mounted: %s", registered)
+	}
+	failures := r.request().GetRemovalFailures()
+	if len(failures) != 1 || failures[0].GetPath() != dir {
+		t.Fatalf("removal failures = %v, want the mounted checkout", failures)
+	}
+	r.layout.mountinfo = nil
+	makeRemovalDue(&r.layout, dir)
+	r.layout.drain(t.Context())
+	assertRemovalAbsent(t, dir)
+	if registered := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain"); strings.Contains(registered, worktree) {
+		t.Fatalf("released checkout remains registered: %s", registered)
+	}
+}
+
+// A crash leaves the check unit and checkout behind. Adoption may remove the
+// checkout only after the old unit has stopped.
+func TestDeliveryAdoptionReleasesAbandonedCheckout(t *testing.T) {
+	p := newPushRepo(t, nil)
+	r := p.r
+	lease := testLease("abandoned", p.start)
+	worktree, _, err := r.checkWorktree(t.Context(), lease, p.start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := checkPrefix + lease.GetAttemptId()
+	if err := r.units.start(t.Context(), unitSpec{
+		Name: name, Dir: worktree, Argv: []string{"/bin/sh", "-c", "exec sleep 60"},
+		Stdin: os.DevNull, Stdout: filepath.Join(t.TempDir(), "stdout"), Stderr: filepath.Join(t.TempDir(), "stderr"),
+		Runtime: time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := testRunner(t, r.cfg)
+	restarted.units = r.units
+	var checked bool
+	restarted.layout.mountinfo = func() (string, error) {
+		checked = true
+		if state, err := r.units.state(t.Context(), name); err != nil || state.Active {
+			return "", fmt.Errorf("check checkout inspected before stop: %+v, %v", state, err)
+		}
+		return "", nil
+	}
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !checked {
+		t.Fatal("checkout release bypassed the remover")
+	}
+	assertRemovalAbsent(t, filepath.Dir(worktree))
+	if registered := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain"); strings.Contains(registered, worktree) {
+		t.Fatalf("abandoned checkout remains registered: %s", registered)
+	}
+}
+
 func (f deliveryFixture) finishPush(t *testing.T) {
 	t.Helper()
 	if result := onlyReport(t, f.p.r).GetResult(); result != nil {
@@ -633,7 +729,13 @@ func TestDeliveryRerunsOnlyKnownFlakes(t *testing.T) {
 		{"known and real", []string{"flake", "real"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const check = `input=
+			// Both runs need the ignored dependencies supplied by the target.
+			// Fetch also rewrites a tracked file, which the check must see
+			// in the candidate's version left by fix.
+			const check = `test -f ignored/prepared && test -f ignored/refreshed || exit 2
+IFS= read -r source < source
+test "$source" = 'from fix' || exit 2
+input=
 IFS= read -r input || :
 if [ -z "$input" ]; then
   cat check-data
@@ -642,7 +744,11 @@ fi
 test "$input" = '{"only":["flake"]}' || exit 2
 printf '%s\n' '{"status":"pass","summary":"green","failures":[]}'`
 			script := workerScript(deliveryBody, failureReport(0, tc.names...), false, "", 7)
-			f := startDelivery(t, fake.New(bin, script), 1, check, "flake\n")
+			f := startDelivery(t, fake.New(bin, script), 1, check, "flake\n", deliveryTestOptions{
+				prepare: `: > ignored/prepared`,
+				refresh: `: > ignored/refreshed; printf '%s\n' 'from refresh' > source`,
+				fix:     `printf '%s\n' 'from fix' > source`,
+			})
 			f.round(t)
 			reports := f.p.r.layout.reportsDir("1", f.p.lease.GetAttemptId())
 			if got := readDeliveryFile(t, reports, "check-1-rerun.in"); got != "{\"only\":[\"flake\"]}" {

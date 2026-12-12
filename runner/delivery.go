@@ -258,14 +258,13 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 
 func (r *Runner) checkRound(ctx context.Context, lease *apiv1.Lease, p *prepared, round int64, message field.CommitMessage) checkOutcome {
 	outcome := checkOutcome{env: p.env}
-	reports := r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId())
 	couldNotRun := func(operation, detail, log string) checkOutcome {
 		outcome.failed = true
 		outcome.failure.operation = operation + ": " + detail
 		diagnostic := strings.TrimSpace(log)
 		// Exclude runner-generated temporary names from the identity of an
 		// error. Keep the actual tool diagnostic, including target paths.
-		for _, prefix := range []string{filepath.Join(r.layout.envTemp(), ".src-"), filepath.Join(reports, ".candidate-")} {
+		for _, prefix := range []string{filepath.Join(r.layout.envTemp(), ".src-"), filepath.Join(r.layout.envTemp(), checkWorktreePrefix)} {
 			name := regexp.MustCompile(regexp.QuoteMeta(prefix) + `[0-9]+`)
 			diagnostic = name.ReplaceAllLiteralString(diagnostic, prefix+"<temporary>")
 		}
@@ -389,11 +388,18 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 			Only []string `json:"only"`
 		}{Only: only})
 	}
-	state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Check, operation, lease.GetCheck(), input, env, worktree)
 	var stop *commandStopError
-	if !errors.As(err, &stop) {
-		defer cleanup()
+	defer func() {
+		if !errors.As(err, &stop) {
+			cleanup()
+		}
+	}()
+	var spec unitSpec
+	spec, err = r.fetchCheckDependencies(ctx, lease, operation, env, worktree, candidate)
+	if err != nil {
+		return target.CheckReport{}, spec, err
 	}
+	state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Check, operation, lease.GetCheck(), input, env, worktree)
 	if err != nil {
 		return target.CheckReport{}, spec, err
 	}
@@ -424,27 +430,73 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	return report, spec, err
 }
 
+// fetchCheckDependencies runs the target's declared setup in each fresh
+// checkout. Restore tracked files after Fetch and verify the resulting source
+// still matches the candidate. Ignored dependency outputs stay available.
+func (r *Runner) fetchCheckDependencies(ctx context.Context, lease *apiv1.Lease, operation string, env sandbox.Env, worktree, candidate string) (unitSpec, error) {
+	if len(lease.GetPrepare().GetArgs()) == 0 && len(lease.GetRefresh().GetArgs()) == 0 {
+		return unitSpec{}, nil
+	}
+	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+	inspect, cancel := context.WithTimeout(ctx, timeout)
+	gitArgs, err := r.worktreeGitArgs(inspect, worktree)
+	cancel()
+	if err != nil {
+		return unitSpec{}, err
+	}
+	for _, step := range []struct {
+		name    string
+		command *apiv1.Command
+	}{{"prepare", lease.GetPrepare()}, {"refresh", lease.GetRefresh()}} {
+		if len(step.command.GetArgs()) == 0 {
+			continue
+		}
+		state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Fetch, operation+"-"+step.name, step.command, nil, env, worktree)
+		if err != nil {
+			return spec, fmt.Errorf("%s check dependencies: %w", step.name, err)
+		}
+		if state.Failed || state.ExitStatus != 0 {
+			return spec, fmt.Errorf("%s check dependencies exited with status %d", step.name, state.ExitStatus)
+		}
+	}
+	restore, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// Restoring the same candidate again leaves its source unchanged.
+	if _, err := runGit(restore, append(slices.Clone(gitArgs), "restore", "--source="+candidate, "--worktree", "--", ".")...); err != nil {
+		return unitSpec{}, err
+	}
+	tree, err := r.worktreeTree(restore, gitArgs)
+	if err != nil {
+		return unitSpec{}, err
+	}
+	want, err := r.commitTree(restore, candidate)
+	if err != nil {
+		return unitSpec{}, err
+	}
+	if tree != want {
+		return unitSpec{}, errors.New("dependency setup left source files outside the candidate tree")
+	}
+	return unitSpec{}, nil
+}
+
 // checkWorktree gives each check (including a rerun) a fresh index and files
 // from the candidate. Writes by the check stay in its private checkout.
 func (r *Runner) checkWorktree(ctx context.Context, lease *apiv1.Lease, candidate string) (string, func(), error) {
-	dir, err := os.MkdirTemp(r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId()), ".candidate-")
+	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
+		return "", nil, err
+	}
+	dir, err := os.MkdirTemp(r.layout.envTemp(), checkWorktreePrefix)
 	if err != nil {
 		return "", nil, err
 	}
 	worktree := filepath.Join(dir, "src")
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
 	cleanup := func() {
-		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		defer cancel()
-		unlock, err := r.layout.lock(call)
-		if err == nil {
-			defer unlock()
-			_ = makeDirsWritable(worktree)
-			// A missing directory is already removed. If registration was
-			// interrupted, linkWorktree prunes the dead entry before its next add.
-			_, _ = runGit(call, "--git-dir", r.layout.mirror(), "worktree", "remove", "--force", "--", worktree)
+		if err := r.layout.remove(dir); err != nil {
+			slog.Warn("release check checkout", "path", dir, "error", err)
+			return
 		}
-		_ = removeScratch(dir)
+		r.layout.pruneReleasedWorktrees(context.WithoutCancel(ctx))
 	}
 	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

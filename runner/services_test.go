@@ -102,10 +102,13 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 		waitForAttempts(t, r)
 		_ = r.db.Close()
 	})
-	role := &roles.Template{Role: "implementer"}
+	role := &roles.Template{Role: "checker"}
 	dir, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "first"}, role)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := r.layout.servicesDir("first"); dir != want {
+		t.Fatalf("first service directory = %q, want %q", dir, want)
 	}
 	held := filepath.Join(dir, "held")
 	writeTestFile(t, held, "service state")
@@ -131,8 +134,11 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 	heartbeat := make(chan struct{})
 	r.running.Go(func() {
 		r.mu.Lock()
-		_, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "second"}, role)
+		dir, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "second"}, role)
 		r.mu.Unlock()
+		if want := r.layout.servicesDir("second"); err == nil && dir != want {
+			err = fmt.Errorf("second service directory = %q, want %q", dir, want)
+		}
 		started <- err
 		r.request()
 		close(heartbeat)

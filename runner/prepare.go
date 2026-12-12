@@ -300,9 +300,9 @@ func validateDeliveryLease(lease *apiv1.Lease) error {
 func (r *Runner) prepareDelivery(ctx context.Context, lease *apiv1.Lease, p *prepared) error {
 	if args := lease.GetFocused().GetArgs(); len(args) != 0 {
 		var brief strings.Builder
-		brief.WriteString("\n\n## Focused check\n\nRun this argument list in the worktree and append any test selectors needed:\n")
+		brief.WriteString("\n\n## Focused check\n\nRun this command in the worktree. Each line is one Go-quoted argument. Decode the quoted values and append any test selectors needed.\n")
 		for _, arg := range args {
-			fmt.Fprintf(&brief, "\n    %s", field.Neutralise(strconv.Quote(arg)))
+			fmt.Fprintf(&brief, "\n    %s", strconv.Quote(arg))
 		}
 		p.brief += brief.String() + "\n"
 	}
@@ -417,7 +417,7 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 		return unitState{}, unitSpec{}, err
 	}
 	scratch := r.layout.scratchDir(lease.GetWorkItem(), string(profile)+"-"+lease.GetAttemptId())
-	if err := removeScratch(scratch); err != nil {
+	if err := r.layout.remove(scratch); err != nil {
 		return unitState{}, unitSpec{}, err
 	}
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
@@ -425,13 +425,13 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 	}
 	spec, err := r.commandUnit(lease, profile, op, command.GetArgs(), input, env, worktree)
 	if err != nil {
-		_ = removeScratch(scratch)
+		r.layout.cleanup(scratch)
 		return unitState{}, unitSpec{}, err
 	}
 	state, err := r.runCommand(ctx, spec)
 	var stop *commandStopError
 	if !errors.As(err, &stop) {
-		_ = removeScratch(scratch)
+		r.layout.cleanup(scratch)
 	}
 	return state, spec, err
 }

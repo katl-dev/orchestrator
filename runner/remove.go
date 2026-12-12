@@ -22,10 +22,12 @@ import (
 )
 
 const (
-	removeTimeout = 10 * time.Minute
-	drainInterval = time.Minute
-	drainMaxWait  = 6 * time.Hour
-	maxLeftovers  = 5
+	removeTimeout        = 10 * time.Minute
+	drainInterval        = time.Minute
+	drainMaxWait         = 6 * time.Hour
+	maxLeftovers         = 5
+	checkWorktreePrefix  = ".candidate-"
+	worktreePruneTimeout = 10 * time.Second
 )
 
 type removalState struct {
@@ -303,11 +305,20 @@ func (d *diskLayout) drain(ctx context.Context) {
 			}
 		}
 	}
+	prune := false
 	for _, path := range slices.Sorted(maps.Keys(candidates)) {
 		if ctx.Err() != nil {
 			return
 		}
 		d.drainTree(ctx, path, candidates[path])
+		if filepath.Dir(path) == d.envTemp() && strings.HasPrefix(filepath.Base(path), checkWorktreePrefix) {
+			// An in-place removal retry may have released the checkout.
+			_, err := os.Lstat(path)
+			prune = prune || errors.Is(err, fs.ErrNotExist)
+		}
+	}
+	if prune {
+		d.pruneReleasedWorktrees(ctx)
 	}
 	d.measureTrash(ctx)
 }
@@ -450,6 +461,42 @@ func (d *diskLayout) removeAbandoned() {
 		}
 	}
 	d.cleanup(d.mirror() + ".partial")
+}
+
+// removeAbandonedChecks runs after the command sweep. These checkouts belong
+// to the old runner process and no unit can still be using them.
+func (d *diskLayout) removeAbandonedChecks(ctx context.Context) {
+	dir := d.envTemp()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("read runner check checkouts", "path", dir, "error", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), checkWorktreePrefix) {
+			d.cleanup(filepath.Join(dir, entry.Name()))
+		}
+	}
+	// Also covers a crash after the checkout was released but before its
+	// registration was pruned.
+	d.pruneReleasedWorktrees(ctx)
+}
+
+func (d *diskLayout) pruneReleasedWorktrees(ctx context.Context) {
+	call, cancel := context.WithTimeout(ctx, worktreePruneTimeout)
+	defer cancel()
+	unlock, err := d.lock(call)
+	if err == nil {
+		defer unlock()
+		if _, err = os.Stat(d.mirror()); errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if err == nil {
+			err = d.pruneWorktrees(call)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("prune released runner worktrees", "error", err)
+	}
 }
 
 func (d *diskLayout) cleanup(path string) {
