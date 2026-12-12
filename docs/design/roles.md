@@ -12,8 +12,8 @@ A worker is one attempt with a brief in and a structured result out. Role templa
 | Mechanical implementer | WorkItem, for planned renames, moves, wording, config | Same |
 | Planner | WorkItem, before the first implementer attempt on an issue not marked `no-plan`, on the first stop that would go to triage of an issue that has had no plan, or after an accepted triage replan ([delivery.md](delivery.md#which-issues-are-planned)) | Plan: files and approach, code to reuse, Done-when, the wrong implementation a test must reject, what is out of scope; steps marked planned or mechanical; the risk categories the change falls in ([control-plane.md](control-plane.md#risk-class)) |
 | Debugger | WorkItem, on gate failure; its next profile after two failed fixes or an attempt limit | Cause, fix pushed or hand-back |
-| Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Verdict of `approve`, `changes` or `design`, blocking findings, follow-ups ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
-| Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Verdict, blockers, follow-ups |
+| Reviewer | Review, for a head that passes the checks, after the architectural review ([delivery.md](delivery.md#architectural-review)) | Findings as facts with no severity, and an optional open decision. The review's checker verifies the facts, and code decides each finding's disposition and the verdict ([delivery.md](delivery.md#review-convergence); [template](../../roles/reviewer.md)) |
+| Risky-change reviewer | Review, for boot, disk, update, security or trust changes | Findings as facts, as the reviewer returns them |
 | Re-checker | Review, for a new head after approval | Approval still holds: yes or no |
 | Journey runner | WorkItem and Release | Pass, fail or unreached per expected outcome, each citing the calls that show it, and the surprises with what it read of a failed world ([journeys.md](journeys.md#failure-and-surprises)) |
 | Journey judge | After a failed journey, a required check that failed on a head, a removal from the merge queue for failed checks ([control-plane.md](control-plane.md#the-merge-controller)), or a failed build, qualification, cut, credential check or Release run, a release workflow's refusal included ([releases.md](releases.md#judging-a-failed-run)) | Real failure, flake or environment; for a refusal, also spent ([releases.md](releases.md#judging-a-failed-run)) |
@@ -141,7 +141,7 @@ One package owns templates, and everything else asks it, so a field's name, type
 2. Each value passes its type's constructor, within the template's `max`.
 3. Each entry is non-null exactly when its `when` holds, or else it is `optional`.
 4. Each declared file is read as [Results and files](#results-and-files) says.
-5. The role's own rules across fields, which no type states: for the reviewer, that `changes` and `design` carry a blocking finding, that each blocking finding has a `ground`, that a first review's findings are all `new`, and that each `carries` names a blocking finding of the earlier review; for the architecture reviewer, the rules of [delivery.md](delivery.md#what-it-answers). They are functions in the same package, keyed by role, so the runner and the control plane apply the same ones.
+5. The role's own rules across fields, which no type states: for the reviewer, that a cosmetic finding carries its edit, that a first review's findings carry nothing, and that each `carries` names a finding of the earlier review; for the checker, that it has one entry for each finding and confirms only sites the finder listed ([delivery.md](delivery.md#the-checker)); for the architecture reviewer, the rules of [delivery.md](delivery.md#what-it-answers). They are functions in the same package, keyed by role, so the runner and the control plane apply the same ones.
 
 A failure at any step gets the agent layer's one repair turn, with a message that names each failure by its path in the result, such as `findings[3].at: line 900 is past the end of the file`, and a second invalid result fails the attempt. A value is never truncated.
 
@@ -282,6 +282,7 @@ The checker's profile is read the same way for escaped defects, counted against 
 | Risky-change reviewer | The author of the head | The same, on the changes that are hardest to undo |
 | Architecture reviewer | The author of the head | Its `leave` lets a duplicate merge as a recorded, deliberate choice ([delivery.md](delivery.md#what-code-does-with-it)) |
 | Spike reviewer | The Investigator | Its approval files the follow-ups and releases the spike's dependants ([issues.md](issues.md#review)) |
+| Checker | The author of the head | Its verification decides each finding's disposition, and so whether the change merges ([delivery.md](delivery.md#the-checker)) |
 | Re-checker | The resolver or fixer that wrote the head | `holds` lets the head merge on an earlier review. When the rebase kept the change, the interdiff is empty and any profile can see it. When the fixer changed code, the re-checker is the only model that judges that code |
 
 No other role is covered. The scout judges nothing. The triager and a Decision choose what happens next, and their errors lead to another attempt or to the maintainer, within the triage budget. The journey judge's `flake` or `environment` leads to a rerun and an issue, never to a merge. Nothing reviews a design or a plan, so there is no reviewer for the rule to cover. A model rates text it wrote above text of equal quality by another model, and the more it recognises its own text, the more it does so ([Panickssery et al., 2024](https://arxiv.org/abs/2404.13076)). A judge from another family is the cheapest counter to that, and it is spent where an approval is the last check.
@@ -294,7 +295,7 @@ No other role is covered. The scout judges nothing. The triager and a Decision c
 
 **Configuration and dispatch.** At start-up, every referenced model must declare a family. A role may list profiles from one family. At dispatch, the controller uses the preference above and selects the first entry if the author's family cannot be resolved. The published review names the author's profile when the judgment comes from that profile's family or when the family comparison is unknown.
 
-The template fixes the family preference for `reviewer`, `risky-change-reviewer`, `architecture`, `spike-reviewer` and `rechecker`. Configuration chooses their profiles.
+The template fixes the family preference for `reviewer`, `risky-change-reviewer`, `checker`, `architecture`, `spike-reviewer` and `rechecker`. Configuration chooses their profiles.
 
 | Considered | Decision |
 | --- | --- |
@@ -312,7 +313,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 
 ### Designs, spikes and triage
 
-**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The architectural review adds two more below.
+**Proposed.** Five roles beyond the table above, specified in [issues.md](issues.md). The architectural review adds two more below, and the review's checker one.
 
 | Role | Profiles | Started by | Returns |
 | --- | --- | --- | --- |
@@ -338,6 +339,16 @@ Every role that can fail to finish returns `stopped` with a typed need in place 
 | Architecture reviewer | [Profiles](#profiles), the first whose family differs from the author's when one can run | Review, before the correctness review, when the scout reported a candidate | From the scout's report and the diff, up to ten instances of a similar or duplicate way of doing something, each with its risk of diverging, the cost of joining them now, and a decision of `leave`, `consolidate` or `issue` |
 
 The correctness reviewers stop weighing duplication and treat this result as settled.
+
+### The review's checker
+
+**Proposed.** One role, specified in [delivery.md](delivery.md#the-checker), that verifies the facts of a correctness review's findings.
+
+| Role | Profiles, in order | Prefers another family than | Started by | Returns |
+| --- | --- | --- | --- | --- |
+| Checker | `claude/sonnet/low`, `codex/sol/low` | The author of the head | Review, after each reviewer or risky-change reviewer result | For each finding: whether it holds, the verified origin, trigger and consequence, the confirmed sites elsewhere, and optionally a duplicate and a group key. No disposition and no new finding |
+
+It runs on a cheap profile because verifying a stated fact at a cited place is narrow reading, and the judgment that is left after it is code's. In the experiment of [delivery.md](delivery.md#the-disposition), `codex/sol/low` on Claude-written heads and `claude/sonnet/low` on Sol-written ones confirmed all 52 of a strong finder's findings and corrected a fact on 10. With every authoring role on Claude, the checker usually runs on the finder's family; independence is from the author, whose work it judges. It has no web tools and runs nothing, as the reviewers do.
 
 ### The washup
 
