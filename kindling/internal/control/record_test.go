@@ -284,6 +284,25 @@ func TestStoredSuccessReadsAsDone(t *testing.T) {
 	}
 }
 
+// Check rounds are not turns: a reload launches the agent again without a round,
+// and a role without a check loop has turns but no rounds.
+func TestLedgerCountsTurns(t *testing.T) {
+	body := renderLedger(Ledger{Attempts: []Attempt{
+		{Role: config.RoleImplementer, Profile: "one/a/low", Outcome: outcomeDone, Rounds: 2, Turns: make([]executionEvidence, 3)},
+		{Role: config.RoleScout, Profile: "one/b/low", Outcome: outcomeFailed, Turns: make([]executionEvidence, 2)},
+		{Role: config.RoleImplementer, Profile: "one/c/low", Outcome: outcomeDone, Rounds: 1},
+	}})
+	for _, row := range []string{
+		"| implementer | `one/a/low` | done |  | 3 |",
+		"| scout | `one/b/low` | failed |  | 2 |",
+		"| implementer | `one/c/low` | done |  |  |",
+	} {
+		if !strings.Contains(body, row) {
+			t.Errorf("ledger has no row %q:\n%s", row, body)
+		}
+	}
+}
+
 // Validating stored severities against the current template could refuse the
 // issue document or drop the finding from the rendered review.
 func TestStoredStructureFindingRenders(t *testing.T) {

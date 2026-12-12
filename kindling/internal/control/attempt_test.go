@@ -152,6 +152,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 	running := Attempt{
 		Role: config.RoleDesigner, Profile: interruptedProfile, Started: start,
 		Session: "lost", SessionUsage: []agent.Usage{{Model: "c", Input: 4}},
+		Turns: []executionEvidence{{Commit: "c1"}},
 		Usage: []modelUsage{{Tokens: agent.Usage{Model: "c", Input: 4}}}, Cost: 4,
 	}
 	f.seed(func(d *issueDocument) {
@@ -198,7 +199,7 @@ func TestStartupAbandonsOnlyAttemptsLeftByPreviousProcess(t *testing.T) {
 			t.Errorf("#%d lost identity or retained unknown spend or session: %+v", n, a)
 		}
 		bodies := f.commentsOn(n, markerPrefix(kindLedger))
-		if len(bodies) != 1 || !strings.Contains(bodies[0], "| abandoned |  | 0 | unknown | unknown |") {
+		if len(bodies) != 1 || !strings.Contains(bodies[0], "| abandoned |  | 1 | unknown | unknown |") {
 			t.Errorf("#%d ledger comments = %q", n, bodies)
 		}
 	}

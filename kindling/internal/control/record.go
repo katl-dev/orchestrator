@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1019,7 +1020,7 @@ func (l Ledger) sessionBaseline(session string) []agent.Usage {
 func renderLedger(l Ledger) string {
 	var b strings.Builder
 	b.WriteString("**Kindling ledger.** Recent attempts and recorded spend.\n\n")
-	b.WriteString("| Started | Role | Profile | Outcome | Need | Rounds | Tokens (input / cached input / cache write / output) | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Started | Role | Profile | Outcome | Need | Turns | Tokens (input / cached input / cache write / output) | Cost |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	footer := fmt.Sprintf("\nTotal recorded spend: $%.2f", l.totalSpend())
 	const omitted = "\n\nOlder rows omitted."
 	var rows []string
@@ -1037,6 +1038,11 @@ func renderLedger(l Ledger) string {
 		if a.Outcome == outcomeEscalated && a.Statement != nil && a.Statement.URL != "" {
 			need = "[statement](" + a.Statement.URL + ")"
 		}
+		// Kindling's own entries launch no agent, and older ledgers recorded no turns.
+		turns := ""
+		if len(a.Turns) > 0 {
+			turns = strconv.Itoa(len(a.Turns))
+		}
 		tokens := "No recorded rates"
 		if len(a.Usage) > 0 {
 			var total agent.Usage
@@ -1049,8 +1055,8 @@ func renderLedger(l Ledger) string {
 		if a.Outcome == outcomeAbandoned {
 			tokens, cost = "unknown", "unknown"
 		}
-		row := fmt.Sprintf("| %s | %s | `%s` | %s | %s | %d | %s | %s |\n",
-			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, a.Rounds, tokens, cost)
+		row := fmt.Sprintf("| %s | %s | `%s` | %s | %s | %s | %s | %s |\n",
+			a.Started.UTC().Format("2006-01-02 15:04"), role, a.Profile, neutralise(a.Outcome), need, turns, tokens, cost)
 		if size+len(row) > maxCommentBody {
 			break
 		}
