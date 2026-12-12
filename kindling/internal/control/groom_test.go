@@ -82,7 +82,7 @@ func TestGroomSkipsLinkToMatchedDependant(t *testing.T) {
 		investigation: &Attempt{Answer: "answered", Followups: []Followup{followup}, Dependants: []int{10}},
 	}
 
-	if err := f.s.groom(context.Background(), o); err != nil {
+	if err := f.s.groom(context.Background(), o, func(st Statement) error { return f.s.handOver(context.Background(), o, st) }); err != nil {
 		t.Fatal(err)
 	}
 	st := f.state()

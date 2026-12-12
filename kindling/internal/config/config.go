@@ -222,10 +222,12 @@ const (
 	RoleDesigner      = "designer"     // writes a design issue's change in place of the implementer
 	RoleInvestigator  = "investigator" // writes a spike's report and its follow-ups
 	RoleTriager       = "triager"      // decides what unblocks an issue that cannot proceed
+	RoleDiagnoser     = "diagnoser"    // finds why an issue is about to become Action needed
 )
 
-// roles lists every role; each must be configured.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture}
+// roles lists every role. Each must be configured except the diagnoser:
+// without it an issue becomes Action needed undiagnosed.
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser}
 
 type Duration struct{ time.Duration }
 
@@ -463,6 +465,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	for _, role := range roles {
 		r, ok := c.Roles[role]
+		if !ok && role == RoleDiagnoser {
+			continue
+		}
 		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
 			return fmt.Errorf("role %s needs instructions and at least one profile", role)
 		}
@@ -472,10 +477,10 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
-		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture) {
+		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser) {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
-		if name == RoleArchitecture && !spansFamilies(r.Profiles, c.Models) {
+		if (name == RoleArchitecture || name == RoleDiagnoser) && !spansFamilies(r.Profiles, c.Models) {
 			return fmt.Errorf("role %q: profiles must span two model families", name)
 		}
 		for _, s := range r.Profiles {

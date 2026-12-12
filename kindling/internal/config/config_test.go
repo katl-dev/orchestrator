@@ -261,6 +261,8 @@ func TestValidateSettings(t *testing.T) {
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
 		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
 		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},
+		{"diagnoser web", "[roles.diagnoser]", "[roles.diagnoser]\nweb = true", "roles.diagnoser.web: a role that judges a change has no web tools"},
+		{"one diagnoser family", "instructions = \"roles/diagnoser.md\"\nprofiles = [\"claude/opus/high\", \"codex/sol/high\"]", "instructions = \"roles/diagnoser.md\"\nprofiles = [\"claude/opus/high\"]", `role "diagnoser"`},
 		{"scout web", "[roles.scout]", "[roles.scout]\nweb = true", "roles.scout.web: a role that judges a change has no web tools"},
 		{"architecture web", "[roles.architecture]", "[roles.architecture]\nweb = true", "roles.architecture.web: a role that judges a change has no web tools"},
 		{"one architecture family", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\", \"codex/sol/medium\"]", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\"]", `role "architecture"`},
@@ -350,6 +352,11 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range roles {
+		// agent/roles.toml holds the roles of docs/design/roles.md, which has no
+		// diagnoser.
+		if role == RoleDiagnoser {
+			continue
+		}
 		var want []string
 		for _, p := range committed.Roles[role] {
 			want = append(want, p.String())

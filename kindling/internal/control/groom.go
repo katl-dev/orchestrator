@@ -30,7 +30,7 @@ func (s *Kindling) openDependants(ctx context.Context, n int) ([]github.Issue, e
 	}), nil
 }
 
-func (s *Kindling) groom(ctx context.Context, o observed) error {
+func (s *Kindling) groom(ctx context.Context, o observed, hold func(Statement) error) error {
 	inv, n := o.investigation, o.issue.Number
 	dependants, err := s.openDependants(ctx, n)
 	if err != nil {
@@ -53,7 +53,7 @@ func (s *Kindling) groom(ctx context.Context, o observed) error {
 	stood, err := s.fileDrafts(ctx, n, n, fmt.Sprintf("_Filed by kindling from the report of spike #%d._", n), drafts)
 	var r refusal
 	if errors.As(err, &r) {
-		return s.handOver(ctx, o, fixedStatement(causeSpike, r.Error()))
+		return hold(fixedStatement(causeSpike, r.Error()))
 	}
 	if err != nil {
 		return err

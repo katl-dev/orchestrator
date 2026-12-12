@@ -232,6 +232,14 @@ instructions = "roles/triager.md"
 # Decides what unblocks an issue kindling cannot proceed with.
 profiles = ["claude/opus/medium", "codex/sol/medium"]
 
+# Finds why an issue is about to become Action needed, and files the fix when
+# kindling is the cause. Leave this role out to be asked without a diagnosis.
+# The list must span two model families, so that one can run when the other's
+# harness is what failed.
+[roles.diagnoser]
+instructions = "roles/diagnoser.md"
+profiles = ["claude/opus/high", "codex/sol/high"]
+
 # Optional one-time setup for investigation experiments that write to GitHub.
 # Use an empty private repository and one token per account limited to it.
 # [scratch]

@@ -371,8 +371,8 @@ request to triage.
 | A `handover` suggests `retry` | Start fresh on the next profile while attempts remain, otherwise triage |
 | Attempt limit, reviews that did not converge, a `prerequisite` or `design` need, or a `handover` that suggests `design` or `split`, or a `met` result with unchecked evidence or an open pull request | Triage it (below) |
 | A `maintainer` need | Action needed with the attempt's statement |
-| Repeated harness failures or refused results, or triage cannot help | Action needed (below) |
-| Repeated rejected pushes | Action needed with the branch, head and push error |
+| Repeated harness failures or refused results, or triage cannot help | [Diagnose it](#diagnosis) where the diagnoser is configured, otherwise Action needed (below) |
+| Repeated rejected pushes | As the row above, with the branch, head and push error |
 
 ### Sub-issues
 
@@ -660,8 +660,8 @@ App, after which your approving review, not your merge, approves such a change.
 The `web` setting under each role enables the harness's web search and fetch.
 The example enables it for the implementer, designer, planner, resolver and
 fixer. Copy those role settings into an existing configuration to enable the
-web tools there. Configuration rejects it for the reviewer, rechecker and
-triager.
+web tools there. Configuration rejects it for the reviewer, rechecker,
+triager and diagnoser.
 
 ## Action needed
 
@@ -759,6 +759,27 @@ the root cause. While an issue filed this way is open a newer red commit files
 nothing, since fixing that issue is the work; a closed one stands for its own
 commit only, so the next red commit after it closes gets a new issue. A green,
 running or cancelled head files nothing.
+
+### Diagnosis
+
+Before an issue becomes Action needed, the diagnoser looks for the cause, and in
+particular whether kindling is at fault. It reads the default branch, the stop,
+the issue's history and the ends of its latest attempt streams, on a profile of
+the other model family from the attempt that stopped. It can have a task or a
+design issue filed that blocks this one, name open issues that already fix the
+cause, try again with guidance, or leave the issue to you with the cause in the
+statement. The label goes on only in that last case, so nothing has to remove it.
+
+An issue gets one diagnosis between your releases, so a second stop comes to
+you, as does a diagnosis that fails or that kindling cannot carry out. An issue
+at the end of a chain of triage or diagnosis filings gets none. Nor do an
+attempt's `maintainer` need, a needed rebuild, a sub-issue closed without being
+done, drafts with no recorded author and a closure under way. When the fix
+changes kindling, the issue becomes Action needed for the rebuild once it
+merges.
+
+`[roles.diagnoser]` turns this on. Add it only once the installed kindling
+knows the role, because an older one refuses an unknown role at startup.
 
 ### Filing
 

@@ -178,7 +178,7 @@ func (s *Kindling) checkResultDrafts(ctx context.Context, n int, role string, dr
 // issues by key and the parents and links by reading GitHub, the closing comment
 // is found by its marker, and a closed issue with a closing account derives
 // no further step.
-func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
+func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Statement) error) error {
 	n := o.issue.Number
 	source, drafts := o.pr.Number, o.mergedDrafts()
 	note, what := fmt.Sprintf("_Filed by kindling from #%d, the pull request for #%d._", source, n), "The pull request"
@@ -189,7 +189,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 	stood, err := s.fileDrafts(ctx, source, n, note, drafts)
 	var r refusal
 	if errors.As(err, &r) {
-		return s.handOver(ctx, o, fixedStatement(causeDrafts, r.Error()))
+		return hold(fixedStatement(causeDrafts, r.Error()))
 	} else if err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed) error {
 		for _, d := range o.unassignedDrafts {
 			fmt.Fprintf(&facts, "\n- %s (key %s)", d.Title, d.Key)
 		}
-		return s.handOver(ctx, o, fixedStatement(causeUnassignedDrafts, facts.String()))
+		return hold(fixedStatement(causeUnassignedDrafts, facts.String()))
 	}
 
 	var b strings.Builder

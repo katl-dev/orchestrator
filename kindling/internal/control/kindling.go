@@ -1032,6 +1032,14 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		requestedSlot = true
 		return s.start(ctx, o, act, kind, run)
 	}
+	hold := func(st Statement) error {
+		if !s.diagnosable(o, st.Cause) {
+			return s.handOver(ctx, o, st)
+		}
+		requestedSlot = true
+		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
+		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st) })
+	}
 	switch act.kind {
 	case actNone, actWait:
 		return nil
@@ -1042,7 +1050,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actRelease:
 		return s.release(ctx, o)
 	case actEscalate:
-		return s.handOver(ctx, o, *act.statement)
+		return hold(*act.statement)
 	case actUnblock:
 		return s.unblock(ctx, o)
 	case actAssessClosure:
@@ -1095,9 +1103,9 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 		return s.ensurePR(ctx, o, "", "")
 	case actGroom:
-		return s.groom(ctx, o)
+		return s.groom(ctx, o, hold)
 	case actFileDrafts:
-		return s.fileMerged(ctx, o)
+		return s.fileMerged(ctx, o, hold)
 	case actImplement:
 		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
 	case actScout:
@@ -1531,7 +1539,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	case !o.applyingPlan():
 		o.followUps = doc.followUpsInForce()
 	}
-	if pr == nil || !pr.Merged {
+	merged := pr != nil && pr.Merged
+	if !merged {
 		for _, b := range v.Blockers {
 			o.blockedBy = append(o.blockedBy, b.Number)
 		}
@@ -1547,6 +1556,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				}
 			}
 		}
+	}
+	if !merged || o.ledger.awaitsDiagnosedFix() {
 		// The dependency read can lag triage's links. Check the state of
 		// each recorded prerequisite that GitHub did not list as open.
 		if grant := o.ledger.lastGrant(); grant != nil {
