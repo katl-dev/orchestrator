@@ -61,7 +61,7 @@ func runIssue(args []string, stdout, stderr io.Writer) int {
 
 	flags := flag.NewFlagSet("seter issue decide", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	target := flags.String("target", ".seter/target.toml", "target configuration file")
+	target := flags.String("target", target.ConfigPath, "target configuration file")
 	corpus := flags.String("corpus", "", "issue snapshot JSON file")
 	draft := flags.String("draft", "", "draft JSON file")
 	decisions := flags.String("decisions", "", "decision result JSON file")

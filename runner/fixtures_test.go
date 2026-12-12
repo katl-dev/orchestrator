@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -104,6 +105,14 @@ type fakeNix struct {
 	sources [][]string
 	config  string
 	hang    bool
+	// brokenShell names a shell that fails to realise at any tree. repaired
+	// makes brokenFile harmless.
+	brokenShell string
+	repaired    bool
+	// entered and gate stop an evaluation until the test closes gate.
+	entered  chan struct{}
+	gate     chan struct{}
+	deadline time.Time
 
 	id      string
 	vars    map[string]string
@@ -204,6 +213,21 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
+	f.mu.Lock()
+	f.deadline, _ = ctx.Deadline()
+	gate, entered := f.gate, f.entered
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	profile := args[slices.Index(args, "--profile")+1]
 	installable, err := url.Parse(args[len(args)-1])
 	if err != nil {
@@ -221,7 +245,12 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 	f.mu.Lock()
 	f.sources = append(f.sources, files)
 	f.mu.Unlock()
-	if _, err := os.Stat(filepath.Join(installable.Path, brokenFile)); err == nil {
+	f.mu.Lock()
+	broken := !f.repaired
+	shellBroken := f.brokenShell != "" && strings.HasSuffix(installable.Fragment, "."+f.brokenShell)
+	f.mu.Unlock()
+	_, statErr := os.Stat(filepath.Join(installable.Path, brokenFile))
+	if (statErr == nil && broken) || shellBroken {
 		for i := 1; i <= 100; i++ {
 			_, _ = fmt.Fprintf(log, "nix log line %d\n", i)
 		}
@@ -252,7 +281,7 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 func testLease(id, commit string) *apiv1.Lease {
 	return &apiv1.Lease{
 		AttemptId: id, Generation: 1, WorkItem: "1", Role: "implementer", Profile: testProfile,
-		Slots: map[string]int32{"agent": 1}, StartHead: commit, CommandTimeoutMillis: 60_000,
+		Slots: map[string]int32{"agent": 1}, StartHead: commit, CommandTimeoutMillis: 60_000, ConfigCommit: commit,
 		Environment: &apiv1.Environment{Shell: "default", CacheVariable: "TEST_CACHE"},
 	}
 }

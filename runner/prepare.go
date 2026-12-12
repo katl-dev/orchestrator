@@ -35,6 +35,8 @@ type prepareOutcome struct {
 	err      error
 	// defaultBranch is set with an *envError whose commit the default branch holds.
 	defaultBranch bool
+	// tree is the tree of that commit.
+	tree string
 }
 
 // prepare starts the attempt's Prepare step, which holds one build slot. It
@@ -97,7 +99,16 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 	}
 	if outcome.defaultBranch {
 		// The target's shell is broken, not the work: no attempt ran, and the
-		// control plane counts this against no limit.
+		// control plane counts this against no limit. The hold reports it on
+		// every sync until a recheck realises the default branch's shell.
+		r.hold, r.target = &envHold{
+			envSettings: envSettings{
+				shell:   a.lease.GetEnvironment().GetShell(),
+				timeout: time.Duration(a.lease.GetCommandTimeoutMillis()) * time.Millisecond,
+				commit:  a.lease.GetConfigCommit(),
+			},
+			tree: outcome.tree, log: envErr.log,
+		}, nil
 		return r.endAttempt(a, &apiv1.AttemptResult{
 			Outcome: string(measures.OutcomeStopped), UsageSequence: 1, EnvironmentError: envErr.log,
 		})
@@ -150,7 +161,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 		if checkErr != nil {
 			return prepareOutcome{err: checkErr}
 		}
-		return prepareOutcome{err: err, defaultBranch: onDefault}
+		return prepareOutcome{err: err, defaultBranch: onDefault, tree: tree}
 	}
 	// Seeding has its own bound so the closure lookup keeps its full timeout.
 	seed, cancelSeed := context.WithTimeout(ctx, timeout)

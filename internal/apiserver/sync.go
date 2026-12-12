@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -33,7 +34,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 
 	report := controlplane.SyncReport{
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
-		FreeSlots: make(map[string]int, len(req.GetFreeSlots())),
+		FreeSlots: make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
 	}
 	for name, count := range req.GetFreeSlots() {
 		report.FreeSlots[name] = int(count)
@@ -125,6 +126,12 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 			AttemptId: ack.AttemptID, Number: ack.Number, Moved: ack.Moved,
 		})
 	}
+	if answer.Environment != nil {
+		response.Environment = encodeEnvironment(*answer.Environment)
+		response.CommandTimeoutMillis = answer.CommandTimeout.Milliseconds()
+		response.ConfigCommit = answer.ConfigCommit
+		response.RejectedConfigCommit = answer.RejectedConfigCommit
+	}
 	for _, lease := range answer.Granted {
 		response.Granted = append(response.Granted, encodeLease(lease))
 	}
@@ -165,16 +172,20 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
 		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
 		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,
-		Environment: &apiv1.Environment{
-			Shell: lease.Environment.Shell, Systems: lease.Environment.Systems,
-			CacheVariable: lease.Environment.CacheVariable, Paths: lease.Environment.Paths,
-		},
+		Environment:  encodeEnvironment(lease.Environment),
 		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
 		Gates:                gates,
 		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
 		JourneyUp:            encodeCommand(journeys.Up, true),
 		JourneyClean:         encodeCommand(journeys.Clean, true),
 		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),
+	}
+}
+
+func encodeEnvironment(environment target.Environment) *apiv1.Environment {
+	return &apiv1.Environment{
+		Shell: environment.Shell, Systems: environment.Systems,
+		CacheVariable: environment.CacheVariable, Paths: environment.Paths,
 	}
 }
 
@@ -203,7 +214,7 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	}
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
-		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body,
+		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
 	}
 }
 

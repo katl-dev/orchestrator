@@ -13,11 +13,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // adapterEnvHarness adds a variable of its own to the launch, as an adapter does.
@@ -609,5 +611,451 @@ func TestInvalidPrepareConfigurationEndsTheAttemptWithItsCause(t *testing.T) {
 	log, err := os.ReadFile(r.layout.reports("1", "attempt").log)
 	if err != nil || !strings.Contains(string(log), "command timeout") {
 		t.Fatalf("log = %q (error %v), want the configuration error", log, err)
+	}
+}
+
+// holdFixture is a runner whose default branch holds a shell the fake Nix
+// cannot realise, with one attempt already stopped by that failure. Rechecks
+// run at every opportunity.
+func holdFixture(t *testing.T) (*Runner, *fakeNix, repoFixture) {
+	t.Helper()
+	repo := newRepo(t, true)
+	cfg := runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t))
+	cfg.Remote = repo.remote
+	r := testRunner(t, cfg)
+	fake := newFakeNix(t)
+	r.nix = fake.run
+	r.checkNix(t.Context())
+	r.recheckEvery = 0
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", repo.main)}})
+	waitForAttempts(t, r)
+	return r, fake, repo
+}
+
+// fixBranch commits the removal of the broken file on branch and returns the commit.
+func fixBranch(t *testing.T, repo repoFixture, branch string) string {
+	t.Helper()
+	if branch != "main" {
+		fixtureGit(t, repo.source, "checkout", "-B", branch, "main")
+	}
+	fixtureGit(t, repo.source, "rm", brokenFile)
+	fixtureGit(t, repo.source, "commit", "-m", "repair the shell")
+	fixtureGit(t, repo.source, "push", "--force", repo.remote, "HEAD:refs/heads/"+branch)
+	head := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", "HEAD"))
+	if branch != "main" {
+		fixtureGit(t, repo.source, "checkout", "main")
+	}
+	return head
+}
+
+func TestDefaultBranchFailureIsReportedWithTheSystemLabel(t *testing.T) {
+	r, _, _ := holdFixture(t)
+	req := r.request()
+	if !strings.Contains(req.GetEnvironmentError(), "nix log line 100") {
+		t.Fatalf("environment error = %q, want Nix's log", req.GetEnvironmentError())
+	}
+	if !slices.Contains(req.GetLabels(), "system/x86_64-linux") || !slices.IsSorted(req.GetLabels()) {
+		t.Fatalf("labels = %v, want the sorted labels with system/x86_64-linux", req.GetLabels())
+	}
+}
+
+func TestEnvironmentErrorKeepsTheLogTailAsUTF8(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	// One byte over the limit cuts the first byte of "é" and leaves its second.
+	r.hold = &envHold{log: "é" + strings.Repeat("x", environmentErrorKeep-4) + "end"}
+	got := r.request().GetEnvironmentError()
+	if want := strings.Repeat("x", environmentErrorKeep-4) + "end"; got != want {
+		t.Fatalf("environment error has %d bytes (valid UTF-8 %v), want the log without the split rune", len(got), utf8.ValidString(got))
+	}
+}
+
+func TestRecheckAtAnUnchangedHeadCallsNoNix(t *testing.T) {
+	r, fake, _ := holdFixture(t)
+	before := fake.count("print-dev-env")
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if got := fake.count("print-dev-env"); got != before {
+		t.Fatalf("the recheck called print-dev-env %d times at the tree that failed", got-before)
+	}
+	if r.request().GetEnvironmentError() == "" {
+		t.Fatal("the hold cleared without a realisation")
+	}
+	if r.held["build"] != 0 || r.rechecking {
+		t.Fatalf("the recheck left build held %d, rechecking %v", r.held["build"], r.rechecking)
+	}
+}
+
+func TestRecheckClearsTheHoldWhenTheDefaultBranchRealises(t *testing.T) {
+	r, fake, repo := holdFixture(t)
+	fixBranch(t, repo, "main")
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if fake.count("print-dev-env") != 2 {
+		t.Fatalf("print-dev-env calls = %d, want the failure and the repaired head", fake.count("print-dev-env"))
+	}
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q after the default branch realised", got)
+	}
+}
+
+func TestRecheckReplacesTheHoldWhenAnotherCommitFails(t *testing.T) {
+	r, _, repo := holdFixture(t)
+	repo.commit(t, "main", map[string]string{"another": "x\n"})
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if r.request().GetEnvironmentError() == "" {
+		t.Fatal("the hold cleared though the new head's shell does not realise")
+	}
+	r.mu.Lock()
+	tree := r.hold.tree
+	r.mu.Unlock()
+	want := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", "main^{tree}"))
+	if tree != want {
+		t.Fatalf("hold tree = %s, want the new head's %s", tree, want)
+	}
+}
+
+func TestRecheckWaitsForItsInterval(t *testing.T) {
+	r, fake, repo := holdFixture(t)
+	fixBranch(t, repo, "main")
+	r.recheckEvery = time.Hour
+	r.nextRecheck = time.Now().Add(time.Hour)
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if fake.count("print-dev-env") != 1 || r.request().GetEnvironmentError() == "" {
+		t.Fatal("a recheck ran before its interval")
+	}
+}
+
+func TestWorkItemCommitRealisingDoesNotClearTheHold(t *testing.T) {
+	r, _, repo := holdFixture(t)
+	branch := fixBranch(t, repo, "attempt/2")
+	lease := testLease("second", branch)
+	lease.WorkItem = "2"
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+	if starts := r.units.(*processUnits).startCount(unitPrefix + "second"); starts != 1 {
+		t.Fatalf("the work item's attempt started %d times, want 1", starts)
+	}
+	if r.request().GetEnvironmentError() == "" {
+		t.Fatal("a work item's shell realising cleared the default branch's hold")
+	}
+}
+
+func TestRecheckUsesTheControlPlanesShell(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	fake := newFakeNix(t)
+	fake.brokenShell = "default"
+	r.nix = fake.run
+	r.checkNix(t.Context())
+	r.recheckEvery = 0
+	repo := testRepo(t)
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", repo.main)}})
+	waitForAttempts(t, r)
+	if r.request().GetEnvironmentError() == "" {
+		t.Fatal("the shell failing at the default branch set no hold")
+	}
+
+	// The repair changes only the shell's name, so the tree is the one that failed.
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Environment: &apiv1.Environment{Shell: "working"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+	})
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q after the repaired shell realised", got)
+	}
+	calls := fake.devEnvCalls()
+	if last := calls[len(calls)-1]; !strings.HasSuffix(last[len(last)-1], ".working") {
+		t.Fatalf("the recheck evaluated %q, want the shell the control plane named", last[len(last)-1])
+	}
+}
+
+func TestRecheckSucceedsFromAnEarlierRealisationOfTheTree(t *testing.T) {
+	r, fake, _ := holdFixture(t)
+	r.mu.Lock()
+	tree := r.hold.tree
+	r.mu.Unlock()
+	// Another Prepare of the same tree and shell realised it after the failure.
+	fake.mu.Lock()
+	fake.repaired = true
+	fake.mu.Unlock()
+	if _, err := r.realise(t.Context(), tree, "default", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	before := fake.count("print-dev-env")
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if got := fake.count("print-dev-env"); got != before {
+		t.Fatalf("the recheck called print-dev-env %d times for a realised tree", got-before)
+	}
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q though the tree realised", got)
+	}
+}
+
+// A recheck's answer is about the hold it started with. A newer hold, set by a
+// Prepare that finished while the recheck evaluated, stands.
+func TestRecheckResultDoesNotApplyToANewerHold(t *testing.T) {
+	for name, repair := range map[string]bool{"success": true, "failure": false} {
+		t.Run(name, func(t *testing.T) {
+			r, fake, repo := holdFixture(t)
+			if repair {
+				fixBranch(t, repo, "main")
+			} else {
+				repo.commit(t, "main", map[string]string{"another": "x\n"})
+			}
+			gate := make(chan struct{})
+			fake.mu.Lock()
+			fake.gate, fake.entered = gate, make(chan struct{}, 1)
+			fake.mu.Unlock()
+			r.startRecheck(t.Context())
+			waitFor(t, fake.entered)
+			newer := &envHold{envSettings: envSettings{shell: "default", timeout: time.Minute}, tree: "newer", log: "newer failure"}
+			r.mu.Lock()
+			r.hold = newer
+			r.mu.Unlock()
+			close(gate)
+			waitForAttempts(t, r)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.hold != newer {
+				t.Fatalf("hold = %+v, want the newer one untouched", r.hold)
+			}
+		})
+	}
+}
+
+// A successful probe of an older shell cannot clear the hold after sync
+// supplies a newer configuration. Repeated replies leave the probe valid.
+func TestRecheckResultRequiresCurrentSettings(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", changed), func(t *testing.T) {
+			r, fake, repo := holdFixture(t)
+			head := fixBranch(t, repo, "main")
+			settings := &apiv1.SyncResponse{
+				Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+			}
+			receiveOnce(t, r, settings)
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			fake.mu.Lock()
+			fake.gate, fake.entered = gate, entered
+			fake.mu.Unlock()
+			r.startRecheck(t.Context())
+			waitFor(t, entered)
+			if changed {
+				if err := os.MkdirAll(filepath.Join(repo.source, filepath.Dir(target.ConfigPath)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				head = repo.commit(t, "main", map[string]string{target.ConfigPath: "[environment]\nshell = \"new\"\n"})
+				settings = &apiv1.SyncResponse{
+					Environment: &apiv1.Environment{Shell: "new"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+				}
+			}
+			receiveOnce(t, r, settings)
+			close(gate)
+			waitForAttempts(t, r)
+			if got := r.request().GetEnvironmentError(); (got != "") != changed {
+				t.Fatalf("environment error = %q after the original shell realised, want hold = %v", got, changed)
+			}
+			if changed {
+				r.startRecheck(t.Context())
+				waitForAttempts(t, r)
+				calls := fake.devEnvCalls()
+				if last := calls[len(calls)-1]; !strings.HasSuffix(last[len(last)-1], ".new") {
+					t.Fatalf("the recheck evaluated %q, want the new shell", last[len(last)-1])
+				}
+				if got := r.request().GetEnvironmentError(); got != "" {
+					t.Fatalf("environment error = %q after the new shell realised", got)
+				}
+			}
+		})
+	}
+}
+
+func TestRecheckSharesOneDeadlineBetweenSyncAndEvaluation(t *testing.T) {
+	r, fake, repo := holdFixture(t)
+	fixBranch(t, repo, "main")
+	r.mu.Lock()
+	hold := r.hold
+	r.mu.Unlock()
+	deadline := time.Now().Add(time.Minute)
+	if outcome, err := r.recheckDefaultBranch(t.Context(), hold, envSettings{shell: "default", timeout: time.Minute, commit: hold.commit}, deadline); err != nil || !outcome.realised {
+		t.Fatalf("recheck = %+v, %v, want the repaired shell realised", outcome, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	// The evaluation derives its timeout from the time the probe has left, which
+	// differs from the probe's deadline by microseconds. A fresh timeout after
+	// the sync would exceed it by the sync's whole duration.
+	if over := fake.deadline.Sub(deadline); over > 5*time.Millisecond {
+		t.Fatalf("the evaluation's deadline is %s after the probe's", over)
+	}
+}
+
+func TestRecheckBacksOffWhileProbesFail(t *testing.T) {
+	r, _, repo := holdFixture(t)
+	r.recheckEvery = time.Second
+	r.layout.retryWait = func(context.Context, time.Duration) error { return nil }
+	gone := repo.remote + ".gone"
+	if err := os.Rename(repo.remote, gone); err != nil {
+		t.Fatal(err)
+	}
+	for failures := 1; failures <= 2; failures++ {
+		r.nextRecheck = time.Time{}
+		start := time.Now()
+		r.startRecheck(t.Context())
+		waitForAttempts(t, r)
+		r.mu.Lock()
+		got, wait := r.recheckFailures, r.nextRecheck.Sub(start)
+		r.mu.Unlock()
+		// The delay doubles per failure, and jitter keeps at least half of it.
+		if low := (time.Second << failures) / 2; got != failures || wait < low || wait > time.Second<<failures+time.Second {
+			t.Fatalf("after %d failed probes: failures %d, next probe in %s, want about %s", failures, got, wait, time.Second<<failures)
+		}
+	}
+	if err := os.Rename(gone, repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	r.nextRecheck = time.Time{}
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recheckFailures != 0 || r.recheckDelay() != time.Second {
+		t.Fatalf("after a probe that answered: failures %d, delay %s, want the normal interval", r.recheckFailures, r.recheckDelay())
+	}
+}
+
+func TestRecheckDelayIsCapped(t *testing.T) {
+	r := &Runner{recheckEvery: time.Minute, recheckFailures: 500}
+	for range 20 {
+		if delay := r.recheckDelay(); delay > recheckMaxBackoff || delay < recheckMaxBackoff/2 {
+			t.Fatalf("delay = %s, want within [%s, %s]", delay, recheckMaxBackoff/2, recheckMaxBackoff)
+		}
+	}
+}
+
+// A merge can make the shell the failed lease named usable and select another.
+// Settings read from an older configuration say nothing about the new head, so
+// recovery waits for the settings of the head's own configuration.
+func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	fake := newFakeNix(t)
+	fake.brokenShell = "old"
+	r.nix = fake.run
+	r.checkNix(t.Context())
+	r.recheckEvery = 0
+	repo := testRepo(t)
+	lease := testLease("attempt", repo.main)
+	lease.Environment.Shell = "old"
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+	if r.request().GetEnvironmentError() == "" {
+		t.Fatal("the shell failing at the default branch set no hold")
+	}
+	if err := os.MkdirAll(filepath.Join(repo.source, filepath.Dir(target.ConfigPath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head := repo.commit(t, "main", map[string]string{target.ConfigPath: "[environment]\nshell = \"new\"\n"})
+	calls := fake.count("print-dev-env")
+	probe := func() {
+		t.Helper()
+		r.nextRecheck = time.Time{}
+		r.startRecheck(t.Context())
+		waitForAttempts(t, r)
+	}
+
+	probe() // the lease's configuration is not the head's
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Environment: &apiv1.Environment{Shell: "working"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+	})
+	probe() // nor is the control plane's, yet
+	if fake.count("print-dev-env") != calls || r.request().GetEnvironmentError() == "" {
+		t.Fatalf("a probe applied settings of a configuration other than the head's: %d Nix calls", fake.count("print-dev-env")-calls)
+	}
+
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Environment: &apiv1.Environment{Shell: "new"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
+	})
+	probe()
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q after the head's shell realised", got)
+	}
+	devEnv := fake.devEnvCalls()
+	if last := devEnv[len(devEnv)-1]; !strings.HasSuffix(last[len(last)-1], ".new") {
+		t.Fatalf("the recheck evaluated %q, want the head's shell", last[len(last)-1])
+	}
+}
+
+// A repaired head with a rejected configuration uses the last valid settings
+// once the control plane has confirmed that particular rejection.
+func TestRecheckUsesLastValidSettingsAtRejectedHead(t *testing.T) {
+	r, fake, repo := holdFixture(t)
+	if err := os.MkdirAll(filepath.Join(repo.source, filepath.Dir(target.ConfigPath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo.source, brokenFile)); err != nil {
+		t.Fatal(err)
+	}
+	head := repo.commit(t, "main", map[string]string{target.ConfigPath: "unknown = true\n"})
+	settings := &apiv1.SyncResponse{
+		Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+	}
+	receiveOnce(t, r, settings)
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if fake.count("print-dev-env") != 1 || r.request().GetEnvironmentError() == "" {
+		t.Fatal("a probe used the last valid settings before the control plane had rejected the head's configuration")
+	}
+
+	settings.RejectedConfigCommit = head
+	receiveOnce(t, r, settings)
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if got := fake.count("print-dev-env"); got != 2 {
+		t.Fatalf("print-dev-env called %d times, want the initial failure and the repaired head", got)
+	}
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q after the repaired shell realised under the last valid configuration", got)
+	}
+}
+
+// A probe can fetch a commit that raises commands.timeout before the control
+// plane has recorded it and time out under the old limit. The longer limit is
+// grounds to evaluate the same tree again.
+func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	fake := newFakeNix(t)
+	fake.hang = true
+	r.nix = fake.run
+	r.checkNix(t.Context())
+	r.recheckEvery = 0
+	repo := testRepo(t)
+	lease := testLease("attempt", repo.main)
+	lease.CommandTimeoutMillis = 200
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitForAttempts(t, r)
+	if got := r.request().GetEnvironmentError(); !strings.Contains(got, "commands.timeout") {
+		t.Fatalf("environment error = %q, want the timeout", got)
+	}
+	fake.hang = false
+	calls := fake.count("print-dev-env")
+
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if fake.count("print-dev-env") != calls || r.request().GetEnvironmentError() == "" {
+		t.Fatal("a probe under the timeout that failed evaluated the tree again")
+	}
+
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Environment: &apiv1.Environment{Shell: "default"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
+	})
+	r.nextRecheck = time.Time{}
+	r.startRecheck(t.Context())
+	waitForAttempts(t, r)
+	if got := r.request().GetEnvironmentError(); got != "" {
+		t.Fatalf("environment error = %q after the longer timeout let the shell realise", got)
 	}
 }

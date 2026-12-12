@@ -67,9 +67,20 @@ type Runner struct {
 	runtimeLimit  time.Duration
 	nix           nixCommand
 
-	mu           sync.Mutex
-	nixReady     bool
-	nixSystem    string
+	mu        sync.Mutex
+	nixReady  bool
+	nixSystem string
+	// hold is the default-branch environment hold. recheckEvery spaces the
+	// rechecks that can clear it.
+	hold        *envHold
+	rechecking  bool
+	nextRecheck time.Time
+	// recheckFailures counts probes that failed to reach an answer in a row.
+	recheckFailures int
+	// target is what the control plane last sent a runner that reported an
+	// environment error. A new hold drops it, so a sync supplies it afresh.
+	target       *envSettings
+	recheckEvery time.Duration
 	realising    map[string]chan struct{}
 	attempts     map[string]*attempt
 	waiting      []*attempt
@@ -137,7 +148,7 @@ func New(cfg Config) (*Runner, error) {
 		cfg.UsageStep = 0.50
 	}
 	r := &Runner{
-		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second,
+		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
 		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
@@ -190,6 +201,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			backoff = syncInterval
 			// A failed upload leaves its cursor eligible for the next pass.
 			_ = r.upload(ctx)
+			r.startRecheck(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -223,6 +235,17 @@ func (r *Runner) sync(ctx context.Context) error {
 	return r.receive(ctx, response)
 }
 
+// labels returns the configured labels and the Nix system's, sorted and unique.
+// It runs with mu held.
+func (r *Runner) labels() []string {
+	labels := slices.Clone(r.cfg.Labels)
+	if r.nixSystem != "" {
+		labels = append(labels, "system/"+r.nixSystem)
+	}
+	slices.Sort(labels)
+	return slices.Compact(labels)
+}
+
 func (r *Runner) request() *apiv1.SyncRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -234,7 +257,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 			free[slot] = total - r.held[slot]
 		}
 	}
-	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.cfg.Labels}
+	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
 	for _, a := range r.waiting {
 		if a.phase != waiting {
 			continue
@@ -324,6 +347,16 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 	}
 	for _, pool := range response.GetReadPlanUsage() {
 		r.startProbe(ctx, pool)
+	}
+	if timeout, commit := time.Duration(response.GetCommandTimeoutMillis())*time.Millisecond, response.GetConfigCommit(); timeout > 0 && commit != "" && r.hold != nil {
+		settings := envSettings{
+			shell: response.GetEnvironment().GetShell(), timeout: timeout,
+			commit: commit, rejectedCommit: response.GetRejectedConfigCommit(),
+		}
+		// Repeated syncs with the same settings leave an in-flight probe valid.
+		if r.target == nil || *r.target != settings {
+			r.target = &settings
+		}
 	}
 
 	for _, lease := range response.GetGranted() {

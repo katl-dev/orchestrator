@@ -58,9 +58,32 @@ func reportPaths(dir string) reportFiles {
 	return reportFiles{filepath.Join(dir, "stdin"), filepath.Join(dir, "stream"), filepath.Join(dir, "log")}
 }
 
+// lock takes d.mu unless ctx ends first, so a caller with a deadline does not
+// outwait the holder of the lock. A lock acquired after ctx ended is released.
+func (d *diskLayout) lock(ctx context.Context) (unlock func(), err error) {
+	acquired := make(chan struct{})
+	go func() {
+		d.mu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return d.mu.Unlock, nil
+	case <-ctx.Done():
+		go func() {
+			<-acquired
+			d.mu.Unlock()
+		}()
+		return nil, ctx.Err()
+	}
+}
+
 func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	unlock, err := d.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	mirror := d.mirror()
 	if _, err := os.Stat(mirror); err == nil {
 		if err = d.retryFetch(ctx, func() error {
