@@ -45,8 +45,18 @@ func TestValidateCandidates(t *testing.T) {
 	}{
 		{"valid", func(c *Candidate) { c.Designs = []Location{{Path: "docs/design.md", Line: 2}} }, ""},
 		{"range beyond file", func(c *Candidate) { c.Sites[0].At.Lines = 4 }, "candidates[0].sites[0].at"},
-		{"site overlaps change", func(c *Candidate) { c.Sites[0].At.Lines = 3 }, "must not overlap"},
-		{"added range outside change", func(c *Candidate) { c.Added.Line = 4 }, "must lie entirely"},
+		{"site edited in part", func(c *Candidate) { c.Sites[0].At.Lines = 3 }, ""},
+		{"site wholly added", func(c *Candidate) { c.Sites[0].At.Line = 5 }, "candidates[0].sites[0].at"},
+		{"added range edited in part", func(c *Candidate) { c.Added = Range{Path: "b.go", Line: 2, Lines: 3} }, ""},
+		{"added range outside change", func(c *Candidate) { c.Added.Line = 4 }, "candidates[0].added"},
+		{"site is the added range", func(c *Candidate) {
+			c.Added = Range{Path: "a.go", Line: 4, Lines: 2}
+			c.Sites[0].At = c.Added
+		}, "candidates[0].sites[0].at"},
+		{"site beside the added range", func(c *Candidate) {
+			c.Added = Range{Path: "a.go", Line: 5, Lines: 1}
+			c.Sites[0].At = Range{Path: "a.go", Line: 3, Lines: 2}
+		}, ""},
 		{"design outside docs", func(c *Candidate) { c.Designs = []Location{{Path: "a.go", Line: 1}} }, "candidates[0].designs[0]"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

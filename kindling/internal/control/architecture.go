@@ -30,6 +30,10 @@ func validRange(r Range, lines int) bool {
 	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= 40 && r.Line <= lines-r.Lines+1
 }
 
+func (r Range) overlaps(other Range) bool {
+	return r.Path == other.Path && r.Line < other.Line+other.Lines && other.Line < r.Line+r.Lines
+}
+
 func validLocation(at Location, lines map[string]int) bool {
 	return filepath.IsLocal(at.Path) && at.Line >= 1 && at.Line <= lines[at.Path]
 }
@@ -43,20 +47,22 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 		return []string{"candidates: report at most fifteen"}
 	}
 	var problems []string
+	// A change that edits part of a function leaves a range covering the whole
+	// of it with both added and existing lines, so either side may cite it.
 	checkRange := func(field string, r Range, wantAdded bool) {
 		if !validRange(r, lines[r.Path]) {
 			problems = append(problems, field+": use a range of 1 to 40 lines inside the file")
 			return
 		}
 		for i := range r.Lines {
-			if added[r.Path][r.Line+i] != wantAdded {
-				if wantAdded {
-					problems = append(problems, field+": the range must lie entirely in added lines")
-				} else {
-					problems = append(problems, field+": the site must not overlap added lines")
-				}
+			if added[r.Path][r.Line+i] == wantAdded {
 				return
 			}
+		}
+		if wantAdded {
+			problems = append(problems, field+": the range must include an added line")
+		} else {
+			problems = append(problems, field+": the site must include a line the change did not add")
 		}
 	}
 	for i, c := range c {
@@ -79,6 +85,9 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 		for j, site := range c.Sites {
 			field := fmt.Sprintf("%s.sites[%d]", field, j)
 			checkRange(field+".at", site.At, false)
+			if site.At.overlaps(c.Added) {
+				problems = append(problems, field+".at: the site must not overlap the candidate's added range")
+			}
 			if !singleLine(site.Does) || !singleLine(site.Used) || !singleLine(site.Differs) {
 				problems = append(problems, field+": does, used and differs each need one line")
 			}

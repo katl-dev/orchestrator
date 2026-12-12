@@ -223,6 +223,7 @@ type Attempt struct {
 	Filed      []int               `json:"filed,omitempty"`
 	Resumed    bool                `json:"resumed,omitempty"`
 	Need       *Need               `json:"need,omitempty"`
+	Refused    bool                `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
 	Candidates int                 `json:"candidates,omitempty"`
 	Instances  []Instance          `json:"instances,omitempty"`
 	Trigger    string              `json:"trigger,omitempty"`
@@ -318,6 +319,7 @@ const (
 	causeStopped  = "stopped"
 	causeTriage   = "triage"
 	causeHarness  = "harness"
+	causeRefused  = "refused" // attempts ran and kindling refused their results
 	causeDelivery = "delivery"
 	causeBudget   = "budget"
 	causeRebuild  = "rebuild"
