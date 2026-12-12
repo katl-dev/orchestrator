@@ -28,26 +28,39 @@ const (
 )
 
 type fakeRepository struct {
-	state, cachedState string
-	prs                []github.PR
-	closes             int
-	closeError         error
-	branch             string
-	moves              int
+	state, cachedState  string
+	cacheMissing        bool
+	prs                 []github.PR
+	prReads, freshReads int
+	closes              int
+	closeError          error
+	branch              string
+	moves               int
 }
 
-func (g *fakeRepository) Issue(ctx context.Context, n int) (github.Issue, error) {
+func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState}, nil
 	}
-	return g.RefreshIssue(ctx, n)
-}
-
-func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
 	return github.Issue{Number: n, State: g.state}, nil
 }
 
+func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, error) {
+	if g.cacheMissing {
+		return github.Issue{}, github.ErrNotFound
+	}
+	return g.Issue(ctx, n)
+}
+
+func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
+	g.freshReads++
+	return github.Issue{Number: n, State: g.state}, nil
+}
+
+func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
+
 func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
+	g.prReads++
 	return g.prs, nil
 }
 
@@ -296,15 +309,22 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.repo.cachedState = "OPEN"
 	f.pass()
 	f.pass()
+	prReads, freshReads := f.repo.prReads, f.repo.freshReads
+	f.pass()
 	f.leases = f.newLeases()
+	f.repo.cacheMissing = true
 	f.pass()
 	f.phase(Done)
 	f.noGrant()
+	if f.repo.prReads != prReads || f.repo.freshReads != freshReads {
+		t.Fatalf("completed item made %d PR reads and %d fresh issue reads", f.repo.prReads-prReads, f.repo.freshReads-freshReads)
+	}
 	if f.repo.closes != 1 || f.repo.state != "CLOSED" {
 		t.Fatalf("issue state %q after %d closes", f.repo.state, f.repo.closes)
 	}
 
 	f.repo.state = "OPEN"
+	f.repo.cacheMissing = false
 	f.pass()
 	f.phase(Ready)
 	if restarted := f.grant(implementer, 3); restarted.StartHead != defaultHead || f.repo.closes != 1 {
@@ -381,6 +401,25 @@ func TestWorkItemRecoversLostCloseResponse(t *testing.T) {
 	recorded, err := f.store.StepRecorded(ctx, f.key, closeStep(42))
 	if err != nil || !recorded || f.repo.closes != 1 {
 		t.Fatalf("checkpoint recorded = %v after %d closes, error %v", recorded, f.repo.closes, err)
+	}
+}
+
+// A manual close with a PR still open must not hide a later merge. The
+// checkpoint lets an issue reopened after that merge stay open.
+func TestWorkItemObservesMergeAfterManualIssueClose(t *testing.T) {
+	f := setup(t)
+	f.repo.state = "CLOSED"
+	f.repo.prs = []github.PR{{Number: 42, State: "OPEN"}}
+	f.pass()
+	f.phase(Done)
+
+	f.repo.prs[0].State = "MERGED"
+	f.pass()
+	f.repo.state = "OPEN"
+	f.pass()
+	f.phase(Ready)
+	if f.repo.closes != 0 {
+		t.Fatalf("reopened issue was closed %d times", f.repo.closes)
 	}
 }
 

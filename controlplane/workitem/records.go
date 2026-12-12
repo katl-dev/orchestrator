@@ -22,9 +22,10 @@ type Review struct {
 }
 
 type itemRecord struct {
-	Issue    int    `json:"issue"`
-	Plans    []Plan `json:"plans,omitempty"`
-	NextRole string `json:"next_role,omitempty"`
+	Issue          int    `json:"issue"`
+	Plans          []Plan `json:"plans,omitempty"`
+	NextRole       string `json:"next_role,omitempty"`
+	ClosedObserved bool   `json:"closed_observed,omitempty"`
 }
 
 type reviewRecord struct {

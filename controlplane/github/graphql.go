@@ -76,12 +76,13 @@ const branchPRsQuery = `query BranchPRs($owner: String!, $repo: String!, $branch
 	repository(owner: $owner, name: $repo) {
 		pullRequests(first: 50, after: $after, headRefName: $branch, states: [OPEN, CLOSED, MERGED]) {
 			pageInfo { hasNextPage endCursor }
-			nodes { ` + prFields + ` }
+			nodes { isCrossRepository ` + prFields + ` }
 		}
 	}
 }`
 
-// BranchPullRequests reads pull requests in all states from the named head branch.
+// BranchPullRequests reads pull requests in all states from the repository's
+// named head branch.
 //
 // Deliberate duplication: PRForBranch in kindling/internal/github/github.go
 // also reads a branch's pull requests, then prefers an open one. Share the
@@ -100,7 +101,9 @@ func (c *Client) BranchPullRequests(ctx context.Context, branch string) ([]PR, e
 			return nil, err
 		}
 		for _, node := range data.PullRequests.Nodes {
-			prs = append(prs, node.snapshot())
+			if !node.IsCrossRepository {
+				prs = append(prs, node.snapshot())
+			}
 		}
 		after, err = nextPage(data.PullRequests.PageInfo, cursors)
 		if err != nil {
@@ -195,7 +198,7 @@ type graphPR struct {
 	HeadRefName, HeadRefOID, State string
 	Title, Body                    string
 	Author                         graphActor
-	Merged                         bool
+	Merged, IsCrossRepository      bool
 	MergedAt, UpdatedAt            time.Time
 	Labels                         connection[graphLabel]
 }

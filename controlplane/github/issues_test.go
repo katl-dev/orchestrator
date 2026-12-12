@@ -7,16 +7,19 @@ import (
 	"testing"
 )
 
-// Lookup of the latest PR needs closed and merged rows as well as open rows,
-// even when the first page has only open ones.
+// Lookup must read every page and exclude fork PRs, including a newer closed
+// fork PR with the same branch name.
 func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
-		if req.Variables.Branch != "seter/issue-7" || !strings.Contains(req.Query, "headRefName: $branch, states: [OPEN, CLOSED, MERGED]") {
+		if req.Variables.Branch != "seter/issue-7" ||
+			!strings.Contains(req.Query, "headRefName: $branch, states: [OPEN, CLOSED, MERGED]") ||
+			!strings.Contains(req.Query, "isCrossRepository") {
 			t.Errorf("branch lookup = %q, %s", req.Variables.Branch, req.Query)
 		}
 		if req.Variables.After == nil {
 			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{
-				"nodes":[{"number":41,"state":"OPEN","headRefOid":"one"}],
+				"nodes":[{"number":41,"state":"OPEN","headRefOid":"one","isCrossRepository":false},
+					{"number":44,"state":"OPEN","headRefOid":"fork-open","isCrossRepository":true}],
 				"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}
 			}}}}`))
 			return
@@ -25,7 +28,8 @@ func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 			t.Errorf("next cursor = %q", *req.Variables.After)
 		}
 		_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{
-			"nodes":[{"number":42,"state":"MERGED","headRefOid":"two","merged":true}],
+			"nodes":[{"number":42,"state":"MERGED","headRefOid":"two","merged":true,"isCrossRepository":false},
+				{"number":45,"state":"CLOSED","headRefOid":"fork-closed","isCrossRepository":true}],
 			"pageInfo":{"hasNextPage":false}
 		}}}}`))
 	})

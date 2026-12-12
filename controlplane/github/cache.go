@@ -107,6 +107,10 @@ func (c *Cache) invalidateIssues(numbers []int) {
 	}
 }
 
+// InvalidateIssue requests a new observation after a write or a fresh read
+// supersedes a cached issue. The next cache read refreshes it.
+func (c *Cache) InvalidateIssue(n int) { c.invalidateIssues([]int{n}) }
+
 func (c *Cache) invalidatePRs(numbers []int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -136,6 +140,22 @@ func invalidate[T any](c *Cache, entries map[int]cached[T], numbers []int) {
 
 func (c *Cache) Issue(ctx context.Context, n int) (Issue, error) {
 	return readCached(c, c.issues, n, func() (Issue, error) { return c.fetchIssue(ctx, n) })
+}
+
+// KnownIssue reads a snapshot already tracked by the cache or invalidated by
+// a webhook. Absence from the cache returns ErrNotFound without a GitHub read.
+// A resync can discover an open issue even if its closed snapshot was evicted.
+func (c *Cache) KnownIssue(ctx context.Context, n int) (Issue, error) {
+	c.mu.RLock()
+	entry := c.issues[n]
+	c.mu.RUnlock()
+	if entry.stale {
+		return c.Issue(ctx, n)
+	}
+	if !entry.present {
+		return Issue{}, ErrNotFound
+	}
+	return entry.value, nil
 }
 
 func (c *Cache) fetchIssue(ctx context.Context, n int) (Issue, error) {

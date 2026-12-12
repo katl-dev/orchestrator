@@ -21,7 +21,9 @@ const interval = time.Minute
 
 type issueSource interface {
 	Issue(context.Context, int) (github.Issue, error)
+	KnownIssue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
+	InvalidateIssue(int)
 }
 
 type repository interface {
@@ -100,6 +102,20 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		return Facts{}, err
 	}
 	f.Attempts = attempts
+
+	if item.ClosedObserved {
+		// After confirming closure, rely on the repository resync or an issue
+		// webhook to surface a reopen. A cold cache or an evicted closed issue
+		// needs no individual lookup. Attempts still need settlement.
+		issue, err := r.issues.KnownIssue(ctx, item.Issue)
+		if errors.Is(err, github.ErrNotFound) || err == nil && issue.State == "CLOSED" {
+			f.IssueClosed = true
+			return f, nil
+		}
+		if err != nil {
+			return Facts{}, err
+		}
+	}
 
 	prs, err := r.repo.BranchPullRequests(ctx, Branch(item.Issue))
 	if err != nil {
@@ -187,10 +203,28 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if role == "" {
 		r.leases.Withdraw(key.ID)
 	}
+	merged := phase == Done && f.PR != nil && f.PR.Merged
+	if merged && f.IssueClosed {
+		// Keep the close checkpoint durable before marking observation
+		// complete, so a restart can still distinguish a reopen.
+		if err := r.recordIssueClosed(ctx, key, f.PR.Number); err != nil {
+			return err
+		}
+	}
+	// A still-open PR can merge while the issue is closed. Keep observing it
+	// until the close checkpoint can record that merge.
+	closedObserved := f.IssueClosed && (f.PR == nil || f.PR.Closed || f.PR.Merged)
+	newlyClosed := closedObserved && !item.ClosedObserved
 	item.NextRole = role
+	item.ClosedObserved = closedObserved
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err
+	}
+	if newlyClosed || merged && f.IssueClosed {
+		// A fresh close observation can supersede a cached OPEN. Invalidate
+		// once so the next pass can use the cache without treating it as a reopen.
+		r.issues.InvalidateIssue(item.Issue)
 	}
 	_, err = r.store.Write(ctx, key, controlplane.Change{
 		ExpectedRevision: row.Revision, Phase: string(phase), Data: data, Cause: fmt.Sprintf("rule %d: %s", rule, phase),
@@ -205,12 +239,6 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}
 	if phase == Done || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		if err := r.store.ClearHeadWait(ctx, key); err != nil {
-			return err
-		}
-	}
-	merged := phase == Done && f.PR != nil && f.PR.Merged
-	if merged && f.IssueClosed {
-		if err := r.recordIssueClosed(ctx, key, f.PR.Number); err != nil {
 			return err
 		}
 	}
