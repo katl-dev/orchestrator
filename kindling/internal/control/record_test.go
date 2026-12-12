@@ -267,6 +267,32 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 	}
 }
 
+// Validating stored severities against the current template could refuse the
+// issue document or drop the finding from the rendered review.
+func TestStoredStructureFindingRenders(t *testing.T) {
+	doc, err := decodeDocument([]byte(`{
+		"ledger": {"attempts": [{"role": "scout", "outcome": "scouted", "trigger": "structure"}]},
+		"pull_requests": {"70": {"reviews": [{"value": {
+			"head": "h1",
+			"verdict": "approve",
+			"findings": [{"path": "a.go", "line": 3, "severity": "structure", "body": "A second name resolver."}]
+		}}]}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := doc.Ledger.last(); a == nil || a.Trigger != "structure" {
+		t.Fatalf("stored scout attempt = %+v, want structure trigger", a)
+	}
+	review := doc.PullRequests[70].latestReview()
+	if review == nil {
+		t.Fatal("issue document lost the stored review")
+	}
+	if got, want := renderReview(*review), "- **structure** `a.go:3`: A second name resolver."; !strings.Contains(got, want) {
+		t.Errorf("rendered review = %q, want it to contain %q", got, want)
+	}
+}
+
 func TestRenderReviewFamily(t *testing.T) {
 	const header = "**Kindling review** of h by `one/a/low`: **approve**\n\nThe change is sound.\n"
 	for _, tc := range []struct{ family, author, paragraph string }{

@@ -268,17 +268,14 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 }
 
 // A second report supplements the first after more, even when the wider search
-// finds nothing. After a judgment, a structure-triggered search can supply a
-// missed candidate on the same head without reopening the earlier decision.
+// finds nothing.
 func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		trigger string
-		found   bool
+		name  string
+		found bool
 	}{
-		{"more finds a second candidate", scoutMore, true},
-		{"more finds nothing", scoutMore, false},
-		{"structure finds a missed candidate", scoutStructure, true},
+		{"more finds a second candidate", true},
+		{"more finds nothing", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			first, second := duplicateCandidate(), duplicateCandidate()
@@ -293,10 +290,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			if tt.found {
 				search.Candidates = []Candidate{second}
 			}
-			var decisions []Instance
-			if tt.trigger == scoutMore {
-				decisions = append(decisions, firstDecision)
-			}
+			decisions := []Instance{firstDecision}
 			if tt.found {
 				decisions = append(decisions, secondDecision)
 			}
@@ -329,14 +323,6 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 
 			initial := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeScouted, Trigger: scoutAdded, Candidates: 1}
 			prior := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeMore, Detail: "Search for display name resolvers."}
-			if tt.trigger == scoutStructure {
-				left := duplicateInstance()
-				left.Decision, left.Revisit = decisionLeave, "The name contracts converge."
-				prior.Outcome, prior.Detail, prior.Instances = outcomeStructured, "Keep the repository name resolvers apart.", []Instance{left}
-				f.seedReview(Review{Head: head, Verdict: outcomeApprove, Findings: []Finding{{
-					Location: secondDecision.Added, Severity: severityStructure, Body: "A second display name resolver.",
-				}}})
-			}
 			f.record(initial, prior)
 			ctx := context.Background()
 			if err := f.s.recordScout(ctx, 7, 70, scoutReport{Head: head, Started: initial.Started, Searched: []string{"repo name"}, Candidates: []Candidate{first}}); err != nil {
@@ -348,8 +334,8 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				t.Fatal(err)
 			}
 			act := derive(o, f.s.config().Limits)
-			if act.kind != actScout || act.scout.trigger != tt.trigger {
-				t.Fatalf("next action = %+v, want scout triggered by %s", act, tt.trigger)
+			if act.kind != actScout || act.scout.trigger != scoutMore {
+				t.Fatalf("next action = %+v, want scout triggered by %s", act, scoutMore)
 			}
 			if err := f.s.scoutJob(ctx, o, act); err != nil {
 				t.Fatal(err)
@@ -370,23 +356,20 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				t.Fatalf("architectural review = %+v, want %d accepted consolidation decisions", latest, len(decisions))
 			}
 			brief := h.specs[1].Brief
-			if tt.trigger == scoutMore && !strings.Contains(brief, "Excerpt of a.go:3") {
+			if !strings.Contains(brief, "Excerpt of a.go:3") {
 				t.Error("reviewer's brief is missing the first scout's site")
 			}
 			if tt.found && !strings.Contains(brief, "Excerpt of c.go:3") {
 				t.Error("reviewer's brief is missing the second scout's site")
 			}
-			if tt.trigger == scoutStructure && strings.Contains(brief, "Excerpt of a.go:3") {
-				t.Error("reviewer's brief includes the settled candidate as new evidence")
-			}
 		})
 	}
 }
 
-// A replacement PR has its own denominator. Correctness findings on a PR
-// that was never scouted do not measure scout misses.
+// A replacement PR has its own denominator. Stored structure findings have no
+// effect on scout statistics, including on PRs with scout reports.
 func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
-	finding := displayRecord[Review]{Value: Review{Findings: []Finding{{Severity: severityStructure}}}}
+	finding := displayRecord[Review]{Value: Review{Findings: []Finding{{Severity: "structure"}}}}
 	nonempty := displayRecord[scoutReport]{Value: scoutReport{Candidates: []Candidate{duplicateCandidate()}}}
 	doc := issueDocument{
 		Ledger: Ledger{Attempts: []Attempt{{Role: config.RoleArchitecture, Outcome: outcomeMore, Started: planStarted}}},
@@ -399,7 +382,7 @@ func TestArchitectureStatsAcrossPullRequests(t *testing.T) {
 			72: {Reviews: []displayRecord[Review]{finding}},
 		},
 	}
-	want := ArchitectureStats{ScoutRuns: 3, EmptyScoutRuns: 1, ScoutedPRs: 2, More: 1, Structure: 2}
+	want := ArchitectureStats{ScoutRuns: 3, EmptyScoutRuns: 1, ScoutedPRs: 2, More: 1}
 	if got := architectureStats(doc); got != want {
 		t.Errorf("architecture stats = %+v, want %+v", got, want)
 	}

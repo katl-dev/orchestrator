@@ -211,7 +211,6 @@ const (
 	outcomeMore        = "more"
 	scoutAdded         = "added"
 	scoutMore          = "more"
-	scoutStructure     = "structure"
 	scoutUnrecorded    = "unrecorded"
 )
 
@@ -1132,7 +1131,9 @@ type scoutReport struct {
 
 type Finding struct {
 	Location
-	Severity string `json:"severity"` // blocking, nit, follow-up or structure
+	// Severity is blocking, nit or follow-up. Reviews stored before the
+	// templated reviewer can also contain structure.
+	Severity string `json:"severity"`
 	Body     string `json:"body"`
 	Ground   string `json:"ground,omitempty"`  // why a blocking finding blocks
 	Carries  int    `json:"carries,omitempty"` // the earlier review's blocking finding it repeats, by number
