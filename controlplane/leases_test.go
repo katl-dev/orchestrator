@@ -14,10 +14,21 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 )
 
+const leaseTestTarget = `[commands]
+check = ["test"]
+timeout = "1m"
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+priorities = ["p0"]
+area_prefix = "area/"
+`
+
 func testLeases(t *testing.T) (*Leases, *time.Duration) {
 	t.Helper()
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte(leaseTestTarget), "config"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -210,25 +221,66 @@ func TestLeaseRenewalIsPerAttempt(t *testing.T) {
 
 func TestPriorityGrace(t *testing.T) {
 	leases, offset := testLeases(t)
+	// Without a [work] table the design's defaults apply.
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "default-p0", Role: "author"}, P0: true})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "default-plan", Role: "author"}, Order: 1})
+	defaults := syncRunner(t, leases, "defaults", SyncReport{Labels: nil, FreeSlots: map[string]int{}})
+	for _, grant := range defaults.Granted {
+		want := 45 * time.Minute
+		if grant.WorkItem == "default-p0" {
+			want = 5 * time.Minute
+		}
+		if grant.TimeLeft != want {
+			t.Fatalf("default grace for %s = %s, want %s", grant.WorkItem, grant.TimeLeft, want)
+		}
+	}
+	if len(defaults.Granted) != 2 {
+		t.Fatalf("default grants = %+v, want two", defaults.Granted)
+	}
+
+	if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\ngrace = { top = \"2m\", other = \"7m\" }\n"), "work"); err != nil {
+		t.Fatal(err)
+	}
 	wantJob(t, leases, Job{Grant: Grant{WorkItem: "p0", Role: "author"}, P0: true})
 	p0 := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
 	wantJob(t, leases, Job{Grant: Grant{WorkItem: "plan", Role: "author"}})
 	plan := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
-	if p0.TimeLeft != 5*time.Minute || plan.TimeLeft != 30*time.Minute {
-		t.Fatalf("grant grace = (%s, %s), want (5m, 30m)", p0.TimeLeft, plan.TimeLeft)
+	if p0.TimeLeft != 2*time.Minute || plan.TimeLeft != 7*time.Minute {
+		t.Fatalf("grant grace = (%s, %s), want (2m, 7m)", p0.TimeLeft, plan.TimeLeft)
 	}
 
-	*offset = 5*time.Minute - time.Millisecond
+	*offset = 2*time.Minute - time.Millisecond
 	reconcileRunner(t, leases, "a")
 	checkAttempt(t, leases, p0.ID, measures.StateOpen)
 	checkAttempt(t, leases, plan.ID, measures.StateOpen)
 
-	*offset = 5 * time.Minute
-	if after := reconcileRunner(t, leases, "a"); after != 25*time.Minute {
-		t.Fatalf("next check = %s, want 25m", after)
+	*offset = 2 * time.Minute
+	if after := reconcileRunner(t, leases, "a"); after != 5*time.Minute {
+		t.Fatalf("next check = %s, want 5m", after)
 	}
 	checkAttempt(t, leases, p0.ID, measures.StateExpired)
 	checkAttempt(t, leases, plan.ID, measures.StateOpen)
+
+	*offset = 7*time.Minute - time.Millisecond
+	reconcileRunner(t, leases, "a")
+	checkAttempt(t, leases, plan.ID, measures.StateOpen)
+	*offset = 7 * time.Minute
+	reconcileRunner(t, leases, "a")
+	checkAttempt(t, leases, plan.ID, measures.StateExpired)
+}
+
+func TestInvalidWorkTableKeepsLastGrace(t *testing.T) {
+	leases, _ := testLeases(t)
+	if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\ngrace = { top = \"2m\", other = \"7m\" }\n"), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	if err := leases.store.RecordTarget([]byte(leaseTestTarget+"[work]\ngrace = { top = \"x\" }\n"), "invalid"); err == nil {
+		t.Fatal("recorded a configuration with an unparsable grace")
+	}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, P0: true})
+	if grant := oneGrant(t, syncRunner(t, leases, "a", SyncReport{})); grant.TimeLeft != 2*time.Minute {
+		t.Fatalf("grace = %s, want 2m from the last valid configuration", grant.TimeLeft)
+	}
 }
 
 func TestLeaseGraceRestartsWithController(t *testing.T) {

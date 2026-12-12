@@ -28,6 +28,7 @@ type Config struct {
 	Labels      Labels              `toml:"labels"`
 	Intake      issues.Config       `toml:"intake"`
 	Scope       Scope               `toml:"scope"`
+	Work        Work                `toml:"work"`
 	Queue       struct{}            `toml:"queue"`
 	// Release is nil when the file has no [release] table, which leaves the
 	// release cycle off.
@@ -98,11 +99,11 @@ func (g Gate) Check(base string) (string, bool) {
 }
 
 type Journeys struct {
-	Build    []string `toml:"build"`
-	Up       []string `toml:"up"`
-	Clean    []string `toml:"clean"`
-	Requires []string `toml:"requires"`
-	Timeout  duration `toml:"timeout"`
+	Build    []string         `toml:"build"`
+	Up       []string         `toml:"up"`
+	Clean    []string         `toml:"clean"`
+	Requires []string         `toml:"requires"`
+	Timeout  positiveDuration `toml:"timeout"`
 	// PassedLabel is the label added to a pull request whose journey passed.
 	// Empty means unset; an explicit empty value is refused in Parse.
 	PassedLabel string `toml:"passed_label"`
@@ -138,6 +139,44 @@ type Scope struct {
 	Milestone string `toml:"milestone"`
 }
 
+// Work bounds how much work is in flight and what one item may spend.
+type Work struct {
+	Concurrent   int        `toml:"concurrent"`
+	ReviewRounds int        `toml:"review_rounds"`
+	ReadyLabel   string     `toml:"ready_label"`
+	SpendCap     SpendCap   `toml:"spend_cap"`
+	Grace        ByPriority `toml:"grace"`
+	SessionWait  ByPriority `toml:"session_wait"`
+}
+
+// SpendCap is the dollars an item may spend since its last release from a
+// hold, by risk class.
+type SpendCap struct {
+	Ordinary float64 `toml:"ordinary"`
+	Risky    float64 `toml:"risky"`
+}
+
+// ByPriority holds a duration for the top priority and one for other work.
+type ByPriority struct {
+	Top   duration `toml:"top"`
+	Other duration `toml:"other"`
+}
+
+// defaultWork holds the design's starting values (target-repository.md, The
+// file). Parse starts from them so that only the keys present are overwritten,
+// which keeps an explicit zero distinct from an absent key.
+func defaultWork() Work {
+	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
+	return Work{
+		Concurrent:   5,
+		ReviewRounds: 3,
+		ReadyLabel:   "ready",
+		SpendCap:     SpendCap{Ordinary: 20, Risky: 40},
+		Grace:        ByPriority{Top: minutes(5), Other: minutes(45)},
+		SessionWait:  ByPriority{Top: minutes(0), Other: minutes(15)},
+	}
+}
+
 type duration struct{ time.Duration }
 
 // UnmarshalTOML reads a Go duration string, and also a whole number of days
@@ -145,7 +184,7 @@ type duration struct{ time.Duration }
 func (d *duration) UnmarshalTOML(value any) error {
 	raw, ok := value.(string)
 	if !ok {
-		return fmt.Errorf("duration must be a string")
+		return fmt.Errorf("duration must be a string such as \"5m\"")
 	}
 	var (
 		parsed time.Duration
@@ -161,18 +200,34 @@ func (d *duration) UnmarshalTOML(value any) error {
 	} else if parsed, err = time.ParseDuration(raw); err != nil {
 		return err
 	}
-	if parsed <= 0 {
-		return fmt.Errorf("duration must be positive")
+	if parsed < 0 {
+		return fmt.Errorf("duration must not be negative")
 	}
 	d.Duration = parsed
+	return nil
+}
+
+// positiveDuration requires each decoded value to be positive, even when the
+// field is optional and its zero value represents omission.
+type positiveDuration struct{ duration }
+
+func (d *positiveDuration) UnmarshalTOML(value any) error {
+	var parsed duration
+	if err := parsed.UnmarshalTOML(value); err != nil {
+		return err
+	}
+	if parsed.Duration == 0 {
+		return fmt.Errorf("duration must be positive")
+	}
+	d.duration = parsed
 	return nil
 }
 
 // Parse decodes and validates the entire target file.
 func Parse(data []byte) (Config, error) {
 	// The decoder leaves a key the file omits as it finds it, so decoding into
-	// the starting limits gives an absent limit its starting value.
-	cfg := Config{Release: defaultRelease()}
+	// the starting values gives an absent key its starting value.
+	cfg := Config{Release: defaultRelease(), Work: defaultWork()}
 	metadata, err := toml.Decode(string(data), &cfg)
 	if err != nil {
 		return Config{}, err
@@ -199,6 +254,9 @@ func Parse(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("journeys.passed_label must be a non-empty label")
 	}
 	if err := validateHostMarkers(metadata); err != nil {
+		return Config{}, err
+	}
+	if err := validateWorkSpelling(metadata.Keys()); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.validate(metadata); err != nil {
@@ -228,6 +286,29 @@ func definesPassedLabel(metadata toml.MetaData) bool {
 		}
 	}
 	return false
+}
+
+// workKeys is every key the [work] table accepts, spelled as in the file.
+var workKeys = map[string]bool{
+	"work": true, "work.concurrent": true, "work.review_rounds": true, "work.ready_label": true,
+	"work.spend_cap": true, "work.spend_cap.ordinary": true, "work.spend_cap.risky": true,
+	"work.grace": true, "work.grace.top": true, "work.grace.other": true,
+	"work.session_wait": true, "work.session_wait.top": true, "work.session_wait.other": true,
+}
+
+// validateWorkSpelling rejects a work key whose case differs from the schema's.
+// The decoder matches field names case-insensitively, so two spellings of one
+// key would write the same field in an unspecified order.
+func validateWorkSpelling(keys []toml.Key) error {
+	for _, key := range keys {
+		if len(key) == 0 || !strings.EqualFold(key[0], "work") {
+			continue
+		}
+		if !workKeys[key.String()] {
+			return fmt.Errorf("unknown target configuration key %s", key)
+		}
+	}
+	return nil
 }
 
 func (cfg Config) validate(metadata toml.MetaData) error {
@@ -280,7 +361,10 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 			return err
 		}
 	}
-	return cfg.validateLabels()
+	if err := cfg.validateLabels(); err != nil {
+		return err
+	}
+	return cfg.Work.validate()
 }
 
 // validateLabels gives each label of the target at most one meaning.
@@ -324,6 +408,34 @@ func (cfg Config) validateLabels() error {
 				return fmt.Errorf("%s label %q begins with labels.area_prefix %q", list.key, label, l.AreaPrefix)
 			}
 		}
+	}
+	return nil
+}
+
+// validate checks the [work] table: counts are not negative, the ready label
+// is named, spend caps are finite and non-negative, and grace is positive.
+func (w Work) validate() error {
+	if w.Concurrent < 0 {
+		return fmt.Errorf("work.concurrent must not be negative")
+	}
+	if w.ReviewRounds < 0 {
+		return fmt.Errorf("work.review_rounds must not be negative")
+	}
+	if w.ReadyLabel == "" {
+		return fmt.Errorf("work.ready_label must not be empty")
+	}
+	if !validDollars(w.SpendCap.Ordinary) {
+		return fmt.Errorf("work.spend_cap.ordinary must be a finite, non-negative amount")
+	}
+	if !validDollars(w.SpendCap.Risky) {
+		return fmt.Errorf("work.spend_cap.risky must be a finite, non-negative amount")
+	}
+	// A zero grace would expire a lease the moment it is granted.
+	if w.Grace.Top.Duration == 0 {
+		return fmt.Errorf("work.grace.top must be positive")
+	}
+	if w.Grace.Other.Duration == 0 {
+		return fmt.Errorf("work.grace.other must be positive")
 	}
 	return nil
 }
@@ -415,6 +527,10 @@ func keyDefined(metadata toml.MetaData, gate string, field ...string) bool {
 		}
 	}
 	return false
+}
+
+func validDollars(v float64) bool {
+	return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v)
 }
 
 func validateCommand(key string, args []string) error {

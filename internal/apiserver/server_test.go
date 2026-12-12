@@ -253,7 +253,7 @@ area_prefix = "area/"
 	}
 	want := &apiv1.Lease{
 		AttemptId: got[0].GetAttemptId(), Generation: 1, WorkItem: "1", Role: "author",
-		TimeLeftMillis: (30 * time.Minute).Milliseconds(), StartHead: "work-head",
+		TimeLeftMillis: (45 * time.Minute).Milliseconds(), StartHead: "work-head",
 		Prepare:              &apiv1.Command{Args: []string{"prepare", "argument with spaces"}},
 		Refresh:              &apiv1.Command{Args: []string{"refresh"}},
 		Fix:                  []*apiv1.Command{{Args: []string{"format", "."}}, {Args: []string{"generate"}}},
