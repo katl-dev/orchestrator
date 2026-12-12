@@ -432,10 +432,10 @@ the default branch is in /launch/diff.patch.
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
 	b.WriteString("\nFor an earlier blocking finding the head has not resolved, set `origin` to `unresolved` and `carries` to that finding's number below. A `new` blocking finding must lie on a line the head added since the earlier review, or kindling records it as a nit.\n")
-	if !o.spike() {
-		b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
-	}
 	writeReview(&b, o.review)
+	if !o.spike() {
+		writeFollowUps(&b, "Follow-ups of the earlier review", followUpDrafts(o.review.Findings), earlierFollowUpsNote)
+	}
 	rounds := o.reviews
 	if o.risk.risky() {
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r Review) bool { return !r.Risky })

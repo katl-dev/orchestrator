@@ -262,13 +262,18 @@ func TestFreshP0TakesFreedSlotBeforeLowerClaim(t *testing.T) {
 		return s.running[1] == nil
 	})
 	o := observed{issue: github.Issue{Number: n}}
+	reconciled := make(chan struct{})
 	if err := s.start(ctx, o, action{kind: actImplement}, "implement", func(context.Context) error {
 		ran <- 3
+		// The fixture does not reconcile the issue again after the job ends.
+		// Keep the job running until the queue clears the current reconciliation.
+		<-reconciled
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s.queue.done(n)
+	close(reconciled)
 	for _, want := range []int{3, 2} {
 		select {
 		case got := <-ran:

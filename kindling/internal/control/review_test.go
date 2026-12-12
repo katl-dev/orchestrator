@@ -131,9 +131,9 @@ func blockingAt(path string, line int, ground string, carries int) Finding {
 
 // reviewFixture prepares a pull request on branch kindling/issue-7 whose head
 // is returned, with the scripted reviewer configured. With earlier set, the head
-// changes only line 5 of a.go, and the pull request holds a review of the
-// commit before it with a nit and then a blocking finding at a.go:2.
-func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfile string) (*fixture, string) {
+// changes only line 5 of a.go. The pull request holds a review of the previous
+// commit with the supplied findings, defaulting to a nit and a blocker at a.go:2.
+func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfile string, findings ...Finding) (*fixture, string) {
 	t.Helper()
 	f := newFixture(t)
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "m", Family: "x", Price: agent.Price{Input: 1e6}}}
@@ -164,12 +164,12 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 		st.Message = "Change it\n\nKindling-Refs: #7\n"
 	})
 	if earlier {
+		if len(findings) == 0 {
+			findings = []Finding{nitAt("a.go", 1), blockingAt("a.go", 2, groundRule, 0)}
+		}
 		f.seedReview(Review{
 			Head: reviewed, Verdict: outcomeChanges, Profile: earlierProfile,
-			Findings: []Finding{
-				{Location: Location{Path: "a.go", Line: 1}, Severity: severityNit, Body: "nit"},
-				blockingAt("a.go", 2, groundRule, 0),
-			},
+			Findings: findings,
 		})
 	}
 	return f, head
@@ -553,6 +553,52 @@ func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
 	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != outcomeChanges ||
 		len(reviews[1].Findings) != 1 || reviews[1].Findings[0].Carries != 2 {
 		t.Fatalf("want the new review to carry finding 2, got %+v", reviews)
+	}
+}
+
+// Omitting the follow-up from the findings list renumbers the blocker. Showing
+// only its title prevents copying the draft, and classifying it afresh loses
+// its stored KindlingChange.
+func TestLaterRoundCanReturnEarlierFollowUpUnchanged(t *testing.T) {
+	d := leaseDraft()
+	d.KindlingChange = true
+	followUp := Finding{Severity: severityFollowUp, Body: d.Title, Draft: &d}
+	h := &scriptedReviewer{results: []string{
+		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3), followUp),
+	}}
+	f, head := reviewFixture(t, h, true, "two/c/low",
+		nitAt("a.go", 1), followUp, blockingAt("a.go", 2, groundRule, 0))
+	f.s.config().Limits.ReviewFollowUps = 1
+	f.s.config().Limits.FiledDrafts = 1
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 1 {
+		t.Fatalf("%d reviewer runs, want 1", len(h.specs))
+	}
+	brief := h.specs[0].Brief
+	if !strings.Contains(brief, "[2] follow-up: "+d.Title) || !strings.Contains(brief, "[3] blocking") {
+		t.Errorf("brief did not number the follow-up second and the blocker third:\n%s", brief)
+	}
+	rendered, err := json.MarshalIndent(renderFollowUps([]draft{d}), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "## Follow-ups of the earlier review\n\n```json\n" + string(rendered) + "\n```"; !strings.Contains(brief, want) {
+		t.Errorf("brief did not show the earlier follow-up in the template's shape:\n%s", brief)
+	}
+
+	reviews := f.postedReviews()
+	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != outcomeChanges {
+		t.Fatalf("posted reviews = %+v, want the earlier review and changes requested on %s", reviews, head)
+	}
+	findings := reviews[1].Findings
+	if len(findings) != 2 || findings[0].Severity != severityBlocking || findings[0].Carries != 3 {
+		t.Fatalf("posted findings = %+v, want a blocker carrying finding 3 and a follow-up", findings)
+	}
+	if got := findings[1]; got.Severity != severityFollowUp || got.Draft == nil || !got.Draft.KindlingChange {
+		t.Errorf("posted follow-up = %s, want a draft with KindlingChange set", mustJSON(got))
 	}
 }
 
