@@ -29,6 +29,10 @@ func Check(t *testing.T, harness agent.Harness, resume *agent.Session, stream []
 }
 
 func check(decode func(io.Reader, func(agent.Event) error) error, capabilities agent.Capabilities, resume *agent.Session, stream []byte, want []agent.Event) error {
+	if capabilities.CommandWait < 0 {
+		return fmt.Errorf("CommandWait must be non-negative, got %s", capabilities.CommandWait)
+	}
+
 	first, err := collect(decode, stream)
 	if err != nil {
 		return fmt.Errorf("decode recorded stream: %w", err)

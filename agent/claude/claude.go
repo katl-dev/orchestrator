@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 )
@@ -33,6 +34,11 @@ func (*Harness) Capabilities() agent.Capabilities {
 		NativeStructuredResult: true,
 		SubagentControl:        true,
 		PlanUsage:              true,
+
+		// Deliberate duplication: agent/agent.go sets defaultCommandWait to two
+		// minutes as fallback policy. This value comes from Claude Code's Bash
+		// default. Share a value if the same configuration controls both waits.
+		CommandWait: 2 * time.Minute,
 	}
 }
 

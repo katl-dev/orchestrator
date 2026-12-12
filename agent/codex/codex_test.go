@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/codex"
@@ -15,6 +16,13 @@ import (
 const recordedThread = "01a23cc5-a297-79f2-9993-e9211bc07e1d"
 
 const runResume agent.Session = `{"thread_id":"` + recordedThread + `","usage":{"input_tokens":19185,"output_tokens":28,"cached_input_tokens":0,"cache_write_input_tokens":0}}`
+
+func TestCommandWait(t *testing.T) {
+	harness := codex.New("/tools/codex", "/state/codex")
+	if got, want := harness.Capabilities().CommandWait, 10*time.Second; got != want {
+		t.Errorf("CommandWait = %s, want %s", got, want)
+	}
+}
 
 // These Codex CLI 0.172.0 recordings come from a fresh and a resumed run of
 // the same thread. The second attempt must exclude both the first attempt's
