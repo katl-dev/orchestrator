@@ -13,6 +13,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -622,5 +623,77 @@ func TestStalledPushTokenMintStillReturnsTheLeaseDecisions(t *testing.T) {
 	}
 	if len(reply.GetGranted()) != 1 || reply.GetPushToken() != nil {
 		t.Fatalf("reply = %v, want the grant and no token", reply)
+	}
+}
+
+func TestSyncCarriesEnvironmentErrorToRunnerAndAttempt(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "a", Role: "author"}}); err != nil {
+		t.Fatal(err)
+	}
+	labels := []string{"system/x86_64-linux"}
+	granted := sync(&apiv1.SyncRequest{Labels: labels}).GetGranted()
+	if len(granted) != 1 {
+		t.Fatalf("granted %d leases, want 1", len(granted))
+	}
+	sync(&apiv1.SyncRequest{Labels: labels, EnvironmentError: "shell broken", Attempts: []*apiv1.AttemptReport{{
+		AttemptId: granted[0].GetAttemptId(), Generation: granted[0].GetGeneration(),
+		Result: &apiv1.AttemptResult{Outcome: "stopped", UsageSequence: 1, EnvironmentError: "shell broken"},
+	}}})
+	record, err := store.Attempt(t.Context(), granted[0].GetAttemptId())
+	if err != nil || record.State != measures.StateEnded || record.EnvironmentError != "shell broken" {
+		t.Fatalf("attempt = %+v, error = %v, want it ended carrying the environment error", record, err)
+	}
+
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "b", Role: "author"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordTarget([]byte("unknown = true\n"), "rejected"); err == nil {
+		t.Fatal("invalid target configuration was accepted")
+	}
+	held := sync(&apiv1.SyncRequest{Labels: labels, EnvironmentError: "shell broken"})
+	if len(held.GetGranted()) != 0 {
+		t.Fatalf("granted %v to a system whose shell is held", held.GetGranted())
+	}
+	if held.GetEnvironment() == nil || held.GetCommandTimeoutMillis() <= 0 || held.GetConfigCommit() != "config" || held.GetRejectedConfigCommit() != "rejected" {
+		t.Fatalf("held runner's answer = %v, want recovery settings from config and rejection of rejected", held)
+	}
+}
+
+// A lease whose reply fills the message budget must still be granted to a
+// runner with no environment error: the settings that help a held runner
+// recover are not added to the reply of every runner.
+func TestSyncGrantsALeaseThatFillsTheReply(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "probe", Role: "author"}}); err != nil {
+		t.Fatal(err)
+	}
+	reply := sync(&apiv1.SyncRequest{})
+	if len(reply.GetGranted()) != 1 || reply.GetEnvironment() != nil || reply.GetCommandTimeoutMillis() != 0 || reply.GetConfigCommit() != "" {
+		t.Fatalf("reply = %v, want one lease and no recovery settings", reply)
+	}
+	// Grow the brief until the reply is within a few bytes of the limit, which
+	// is less than the settings would add.
+	lease := proto.Clone(reply.GetGranted()[0]).(*apiv1.Lease)
+	size := func(n int) int {
+		lease.Brief = strings.Repeat("x", n)
+		return proto.Size(&apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	}
+	n := apitransport.MaxMessageSize
+	for size(n) > apitransport.MaxMessageSize-4 {
+		n--
+	}
+	// The probe attempt is still open, so the large lease goes to another item.
+	// Its identity is one byte shorter than the probe's, hence the brief.
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "large", Role: "author"}, Brief: strings.Repeat("x", n-1)}); err != nil {
+		t.Fatal(err)
+	}
+	reply = sync(&apiv1.SyncRequest{})
+	if len(reply.GetGranted()) != 1 || proto.Size(reply) < apitransport.MaxMessageSize-16 {
+		t.Fatalf("granted %d leases in a reply of %d bytes, want one that nearly fills the limit", len(reply.GetGranted()), proto.Size(reply))
 	}
 }

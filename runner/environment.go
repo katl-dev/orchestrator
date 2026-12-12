@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,8 +19,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const (
@@ -526,4 +529,203 @@ func (l *logTail) String() string {
 		lines = lines[len(lines)-logTailLines:]
 	}
 	return strings.TrimRight(string(bytes.Join(lines, nil)), "\n")
+}
+
+// envHold is the default-branch environment hold: the target's own shell did
+// not realise on this runner, so work of its system would fail the same way.
+// It is runtime state, kept in memory. A restart drops it and the next failure
+// at a default-branch commit sets it again.
+type envHold struct {
+	envSettings
+	// tree is the tree of the default-branch commit that failed.
+	tree string
+	log  string
+}
+
+// envSettings are the target configuration's settings that realising the shell
+// depends on, the commit they come from, and any rejected configuration at
+// which they still apply.
+type envSettings struct {
+	shell          string
+	timeout        time.Duration
+	commit         string
+	rejectedCommit string
+}
+
+// environmentErrorKeep bounds the log a sync reports.
+const environmentErrorKeep = 16 << 10
+
+// environmentError returns what the sync reports of the hold: the end of the
+// log, as valid UTF-8. It runs with mu held.
+func (r *Runner) environmentError() string {
+	if r.hold == nil {
+		return ""
+	}
+	log := r.hold.log
+	if len(log) > environmentErrorKeep {
+		log = log[len(log)-environmentErrorKeep:]
+		for len(log) > 0 && !utf8.RuneStart(log[0]) {
+			log = log[1:]
+		}
+	}
+	if log == "" {
+		// An empty report would read as a healthy shell.
+		log = "the default branch's shell did not realise"
+	}
+	return strings.ToValidUTF8(log, "\uFFFD")
+}
+
+// startRecheck begins realising the shell of trusted/main's HEAD when the hold
+// is set, and returns. The recheck holds one build slot, as Prepare does, and
+// runs once the interval since the last probe has passed. Only a successful
+// realisation of the current default branch clears the hold, so a work item's
+// commit never does.
+func (r *Runner) startRecheck(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hold == nil || r.rechecking || ctx.Err() != nil || !r.nixReady || r.units == nil ||
+		time.Now().Before(r.nextRecheck) || !r.fits(map[string]int32{"build": 1}) {
+		return
+	}
+	r.rechecking = true
+	r.held["build"]++
+	started := r.hold
+	settings := r.target
+	// The control plane's settings are the target's current ones: a repair may
+	// have changed the shell the failed lease named, and the hold keeps that
+	// lease from being replaced. Until a sync brings them, the lease's stand.
+	want := started.envSettings
+	if settings != nil {
+		want = *settings
+	}
+	deadline := time.Now().Add(want.timeout)
+	r.running.Go(func() {
+		outcome, err := r.recheckDefaultBranch(ctx, started, want, deadline)
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.held["build"]--
+		r.rechecking = false
+		if err != nil {
+			slog.Warn("recheck of the default branch's shell failed", "error", err)
+			r.recheckFailures++
+		} else {
+			r.recheckFailures = 0
+		}
+		r.nextRecheck = time.Now().Add(r.recheckDelay())
+		// A Prepare or sync can change what the runner needs to verify while
+		// the probe runs. Apply its result only to the same hold and settings.
+		if r.hold == started && r.target == settings {
+			switch {
+			case outcome.realised:
+				r.hold, r.target = nil, nil
+			case outcome.failure != nil:
+				r.hold = outcome.failure
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := r.startWaiting(ctx); err != nil {
+			select {
+			case r.failures <- fmt.Errorf("recheck default branch: %w", err):
+			default:
+			}
+		}
+	})
+}
+
+// recheckMaxBackoff caps the delay between rechecks that failed to probe.
+const recheckMaxBackoff = 15 * time.Minute
+
+// recheckDelay is the time to the next probe: recheckEvery after a probe that
+// reached its answer, and after failed probes (a fetch that did not complete,
+// say) capped exponential backoff with jitter, so an outage of the remote is not
+// polled at a fixed rate by every reporting runner. It runs with mu held.
+func (r *Runner) recheckDelay() time.Duration {
+	delay := r.recheckEvery
+	if r.recheckFailures > 0 {
+		delay = min(r.recheckEvery<<min(r.recheckFailures, 10), recheckMaxBackoff)
+		if half := delay / 2; half > 0 {
+			delay = half + rand.N(half)
+		}
+	}
+	return delay
+}
+
+// recheckOutcome is what a probe found of the default branch's shell.
+type recheckOutcome struct {
+	// realised is set when the current default-branch shell realises.
+	realised bool
+	// failure is the hold that replaces the probed one, when the shell does not
+	// realise at the current head.
+	failure *envHold
+}
+
+// recheckDefaultBranch syncs trusted/main and realises the shell of its HEAD
+// with the settings want, once they apply to that head. A changed configuration
+// needs a sync that confirms its settings or reports that it was rejected.
+// A tree that already failed with the same shell and timeout calls no Nix: the
+// evaluation cache answers when another realisation has succeeded since, and
+// otherwise the failure stands. The deadline, one commands.timeout from the
+// probe's start, bounds the sync and the evaluation together. An error leaves
+// the hold for a later probe.
+func (r *Runner) recheckDefaultBranch(ctx context.Context, hold *envHold, want envSettings, deadline time.Time) (recheckOutcome, error) {
+	setup, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {
+		return recheckOutcome{}, err
+	}
+	head, err := runGit(setup, "-C", r.layout.trustedMain(), "rev-parse", "HEAD")
+	if err != nil {
+		return recheckOutcome{}, err
+	}
+	applies, err := r.settingsApply(setup, want, head)
+	if err != nil || !applies {
+		return recheckOutcome{}, err
+	}
+	tree, err := r.commitTree(setup, head)
+	if err != nil {
+		return recheckOutcome{}, err
+	}
+	if tree == hold.tree && want.shell == hold.shell && want.timeout == hold.timeout {
+		_, cached, err := r.cachedEnvironment(setup, tree, want.shell)
+		return recheckOutcome{realised: cached}, err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return recheckOutcome{}, fmt.Errorf("syncing trusted/main used the command timeout of %s", want.timeout)
+	}
+	_, err = r.realise(ctx, tree, want.shell, remaining)
+	var envErr *envError
+	switch {
+	case err == nil:
+		return recheckOutcome{realised: true}, nil
+	case errors.As(err, &envErr):
+		return recheckOutcome{failure: &envHold{envSettings: want, tree: tree, log: envErr.log}}, nil
+	}
+	return recheckOutcome{}, err
+}
+
+// settingsApply reports whether head has the active configuration or its
+// configuration was rejected, leaving the active settings in force.
+func (r *Runner) settingsApply(ctx context.Context, want envSettings, head string) (bool, error) {
+	if want.commit == "" {
+		return false, nil
+	}
+	if want.commit == head || want.rejectedCommit == head {
+		return true, nil
+	}
+	_, err := runGit(ctx, "--git-dir", r.layout.mirror(), "diff", "--quiet", "--exit-code", want.commit, head, "--", target.ConfigPath)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	}
+	// An unknown commit exits 128 and is not an answer about the head.
+	return false, nil
 }

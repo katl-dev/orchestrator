@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,9 @@ type runnerRecord struct {
 	FreeSlots   map[string]int `json:"free_slots"`
 	BuildQueued bool           `json:"build_queued"`
 	LastSync    time.Time      `json:"last_sync"`
+	// EnvironmentError is the runner's report that its default-branch shell
+	// does not realise. While it is set, no runner of the same system is leased work.
+	EnvironmentError string `json:"environment_error,omitempty"`
 }
 
 func (l *Leases) register(ctx context.Context, record runnerRecord) error {
@@ -106,4 +111,46 @@ func (l *Leases) ReconcileRunner(ctx context.Context, key Key) (time.Duration, e
 		}
 	}
 	return after, nil
+}
+
+// systemLabelPrefix starts the label by which a runner advertises its Nix system.
+const systemLabelPrefix = "system/"
+
+// environmentHeld reports whether a healthy runner reports that its
+// default-branch shell does not realise, for a system among labels. The hold
+// is derived from the runners' records, so a runner that is lost or reports no
+// error lifts it, and no runner needs a message to clear it.
+func (l *Leases) environmentHeld(ctx context.Context, labels []string) (bool, error) {
+	var systems []string
+	for _, label := range labels {
+		if strings.HasPrefix(label, systemLabelPrefix) {
+			systems = append(systems, label)
+		}
+	}
+	if len(systems) == 0 {
+		return false, nil
+	}
+	keys, err := l.store.List(ctx, Runner)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		resource, err := l.store.Get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if resource.Phase != runnerHealthy {
+			continue
+		}
+		var record runnerRecord
+		if err := json.Unmarshal(resource.Data, &record); err != nil {
+			return false, fmt.Errorf("decode runner %q: %w", key.ID, err)
+		}
+		if record.EnvironmentError != "" && slices.ContainsFunc(record.Labels, func(label string) bool {
+			return slices.Contains(systems, label)
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

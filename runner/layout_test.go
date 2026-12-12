@@ -446,3 +446,26 @@ func TestCloneRetryDoesNotStartAfterTheContextEnds(t *testing.T) {
 		t.Fatalf("the staging directory was touched after the context ended: %v", statErr)
 	}
 }
+
+func TestEnsureMirrorStopsWaitingForTheLockAtTheDeadline(t *testing.T) {
+	d := &diskLayout{root: t.TempDir()}
+	d.mu.Lock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := d.ensureMirror(ctx, "unused"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ensureMirror with the lock held = %v, want the deadline", err)
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Fatalf("ensureMirror waited %s for the lock", waited)
+	}
+	// The abandoned wait must not keep the lock once its holder lets go.
+	d.mu.Unlock()
+	again, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	unlock, err := d.lock(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}

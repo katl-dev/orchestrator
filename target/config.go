@@ -15,6 +15,9 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
+// ConfigPath is the target configuration's path in the repository.
+const ConfigPath = ".seter/target.toml"
+
 // Config is the validated contents of .seter/target.toml.
 type Config struct {
 	Environment Environment         `toml:"environment"`

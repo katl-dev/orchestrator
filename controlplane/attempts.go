@@ -53,6 +53,9 @@ type AttemptRecord struct {
 	Loads               map[agent.LoadKind]map[string]agent.Tokens `json:"loads"`
 	LoadsObserved       bool                                       `json:"loads_observed"`
 	Result              json.RawMessage                            `json:"result,omitempty"`
+	// EnvironmentError is the log of a default-branch shell that did not
+	// realise. Such an attempt never ran and counts against no limit.
+	EnvironmentError string `json:"environment_error,omitempty"`
 }
 
 // AttemptResult is the final report from a runner.
@@ -68,6 +71,7 @@ type AttemptResult struct {
 	Loads               map[agent.LoadKind]map[string]agent.Tokens
 	LoadsObserved       bool
 	Body                json.RawMessage
+	EnvironmentError    string
 }
 
 // PushKind distinguishes a passing round from a salvage copy.
@@ -386,6 +390,7 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 	record.Loads = result.Loads
 	record.LoadsObserved = result.LoadsObserved
 	record.Result = result.Body
+	record.EnvironmentError = result.EnvironmentError
 	// Expiry already sets the end time when a lease ends before its result arrives.
 	if record.Ended.IsZero() {
 		record.Ended = time.Now().UTC()

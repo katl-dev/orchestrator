@@ -48,6 +48,9 @@ message SyncRequest {
   // True while the runner holds a push it cannot make without a token, which
   // asks the control plane for one.
   bool push_wanted = 8;
+  // The tail of Nix's log while this runner's default-branch shell does not
+  // realise, and empty otherwise.
+  string environment_error = 9;
 }
 
 // PushReport names a commit the runner pushed to an attempt ref.
@@ -116,6 +119,17 @@ message SyncResponse {
   repeated PushAck pushes_acknowledged = 7;
   // Present only when the sync reported push_wanted.
   PushToken push_token = 8;
+  // The control plane's current environment and command timeout, and the
+  // commit of the target configuration they come from. A runner that reports
+  // an environment error is sent them, because the hold keeps a lease from
+  // carrying them. They are unset otherwise, and while no target
+  // configuration is recorded.
+  Environment environment = 9;
+  int64 command_timeout_millis = 10;
+  string config_commit = 11;
+  // If the latest validation rejected the target configuration, this is its
+  // commit. The settings above still apply at that commit.
+  string rejected_config_commit = 12;
 }
 
 // PushAck settles a push report. The runner stops resending it.

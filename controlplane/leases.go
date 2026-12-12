@@ -50,6 +50,8 @@ type SyncReport struct {
 	Attempts    []AttemptReport
 	Pushes      []PushReport
 	Readings    []PlanUsageReading
+	// EnvironmentError is set while the runner's default-branch shell does not realise.
+	EnvironmentError string
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
 	AdmitGrant func(SyncAnswer, LeaseGrant) bool
@@ -92,6 +94,15 @@ type SyncAnswer struct {
 	PushAcks       []PushAck
 	UsageSequences map[string]int64
 	ReadPlanUsage  []string
+	// Environment, CommandTimeout and ConfigCommit are the target
+	// configuration's current settings and commit. They are set only for a
+	// runner that reports an environment error, and while one is recorded.
+	Environment    *target.Environment
+	CommandTimeout time.Duration
+	ConfigCommit   string
+	// RejectedConfigCommit identifies a head validated by the control plane
+	// whose invalid configuration left ConfigCommit in force.
+	RejectedConfigCommit string
 }
 
 // LeaseGrant carries the stored attempt identity and its dispatch data.
@@ -208,6 +219,7 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	if err := l.register(ctx, runnerRecord{
 		Name: runner, Build: report.Build, Labels: report.Labels,
 		FreeSlots: report.FreeSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
+		EnvironmentError: report.EnvironmentError,
 	}); err != nil {
 		return SyncAnswer{}, err
 	}
@@ -218,6 +230,12 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	for _, push := range report.Pushes {
 		if err := l.reportPush(ctx, runner, push, now, &answer); err != nil {
 			return SyncAnswer{}, err
+		}
+	}
+	if report.EnvironmentError != "" {
+		if cfg, commit, rejected := l.store.targetSnapshot(); commit != "" {
+			answer.Environment, answer.CommandTimeout = &cfg.Environment, cfg.Commands.Timeout.Duration
+			answer.ConfigCommit, answer.RejectedConfigCommit = commit, rejected
 		}
 	}
 	for _, attempt := range report.Attempts {
@@ -382,6 +400,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	cfg, commit, configured := l.store.Target()
 	if !configured {
 		return nil
+	}
+	// A default-branch shell that does not realise fails every attempt of its
+	// system the same way, so no work goes to that system until it realises.
+	if held, err := l.environmentHeld(ctx, report.Labels); err != nil || held {
+		return err
 	}
 	free := maps.Clone(report.FreeSlots)
 	labels := make(map[string]bool, len(report.Labels))

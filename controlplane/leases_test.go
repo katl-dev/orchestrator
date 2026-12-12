@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -425,5 +426,106 @@ func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
 	if !ok || commit != "c1" || !cfg.ReleaseCycle() || cfg.Release.Soak.Duration != 12*time.Hour ||
 		cfg.Release.Cut.Workflow != ".github/workflows/cut.yml" {
 		t.Fatalf("Target = %+v at %q, want the release configuration of c1", cfg.Release, commit)
+	}
+}
+
+func TestEnvironmentErrorHoldsLeasesOfItsSystem(t *testing.T) {
+	leases, offset := testLeases(t)
+	x86, arm := []string{"system/x86_64-linux"}, []string{"system/aarch64-linux"}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+
+	reply := syncRunner(t, leases, "a", SyncReport{Labels: x86, EnvironmentError: "the shell did not realise"})
+	if len(reply.Granted) != 0 {
+		t.Fatalf("the runner that reported the error was granted %+v", reply.Granted)
+	}
+	resource, err := leases.store.Get(t.Context(), Key{Kind: Runner, ID: "a"})
+	var record runnerRecord
+	if err != nil || json.Unmarshal(resource.Data, &record) != nil || record.EnvironmentError != "the shell did not realise" {
+		t.Fatalf("runner record = %+v, error %v, want the environment error", record, err)
+	}
+	if reply := syncRunner(t, leases, "b", SyncReport{Labels: x86}); len(reply.Granted) != 0 {
+		t.Fatalf("another runner of the held system was granted %+v", reply.Granted)
+	}
+	if reply := syncRunner(t, leases, "d", SyncReport{}); len(reply.Granted) != 1 {
+		t.Fatalf("a runner with no system label was granted %+v, want the work", reply.Granted)
+	}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "2", Role: "author"}})
+	if got := oneGrant(t, syncRunner(t, leases, "c", SyncReport{Labels: arm})); got.WorkItem != "2" {
+		t.Fatalf("another system's runner was granted %q, want work item 2", got.WorkItem)
+	}
+
+	// The hold ends when the reporter reports no error.
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "3", Role: "author"}})
+	if got := oneGrant(t, syncRunner(t, leases, "a", SyncReport{Labels: x86})); got.WorkItem != "3" {
+		t.Fatalf("after the error cleared its reporter was granted %q, want work item 3", got.WorkItem)
+	}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "4", Role: "author"}})
+	if got := oneGrant(t, syncRunner(t, leases, "b", SyncReport{Labels: x86})); got.WorkItem != "4" {
+		t.Fatalf("after the error cleared another runner was granted %q, want work item 4", got.WorkItem)
+	}
+
+	// A runner that is lost no longer holds anything.
+	syncRunner(t, leases, "a", SyncReport{Labels: x86, EnvironmentError: "again"})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "5", Role: "author"}})
+	if reply := syncRunner(t, leases, "b", SyncReport{Labels: x86}); len(reply.Granted) != 0 {
+		t.Fatalf("granted %+v while the error stood", reply.Granted)
+	}
+	*offset = time.Minute
+	reconcileRunner(t, leases, "a")
+	if got := oneGrant(t, syncRunner(t, leases, "b", SyncReport{Labels: x86})); got.WorkItem != "5" {
+		t.Fatalf("with the reporter lost a runner was granted %q, want work item 5", got.WorkItem)
+	}
+}
+
+func TestEnvironmentErrorDoesNotStopRenewalOrResults(t *testing.T) {
+	leases, _ := testLeases(t)
+	x86 := []string{"system/x86_64-linux"}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{Labels: x86}))
+	answer := syncRunner(t, leases, "a", SyncReport{
+		Labels: x86, EnvironmentError: "broken",
+		Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation}},
+	})
+	if len(answer.Renewed) != 1 || len(answer.Stop) != 0 {
+		t.Fatalf("answer = %+v, want the lease renewed", answer)
+	}
+	syncRunner(t, leases, "a", SyncReport{
+		Labels: x86, EnvironmentError: "broken",
+		Attempts: []AttemptReport{{ID: lease.ID, Generation: lease.Generation, Result: &AttemptResult{
+			Outcome: measures.OutcomeStopped, EnvironmentError: "broken",
+		}}},
+	})
+	if got := checkAttempt(t, leases, lease.ID, measures.StateEnded); got.EnvironmentError != "broken" {
+		t.Fatalf("attempt environment error = %q, want it recorded", got.EnvironmentError)
+	}
+}
+
+func TestSyncAnswerCarriesTheCurrentEnvironmentAndTimeout(t *testing.T) {
+	leases, _ := testLeases(t)
+	if err := leases.store.RecordTarget([]byte("unknown = true\n"), "rejected"); err == nil {
+		t.Fatal("invalid target configuration was accepted")
+	}
+	// A held system still learns the target's current settings.
+	report := SyncReport{Labels: []string{"system/x86_64-linux"}, EnvironmentError: "broken"}
+	answer := syncRunner(t, leases, "a", report)
+	if answer.Environment == nil || answer.CommandTimeout != time.Minute || answer.ConfigCommit != "config" || answer.RejectedConfigCommit != "rejected" {
+		t.Fatalf("answer = %+v, want the last valid settings and the rejected commit", answer)
+	}
+	// Every other reply stays as small as it was.
+	if answer := syncRunner(t, leases, "b", SyncReport{Labels: report.Labels}); answer.Environment != nil || answer.CommandTimeout != 0 || answer.ConfigCommit != "" || answer.RejectedConfigCommit != "" {
+		t.Fatalf("a runner with no environment error was sent settings: %+v", answer)
+	}
+	valid, err := os.ReadFile("../target/testdata/example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leases.store.RecordTarget(valid, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if answer := syncRunner(t, leases, "a", report); answer.ConfigCommit != "accepted" || answer.RejectedConfigCommit != "" {
+		t.Fatalf("answer = %+v, want the accepted settings with no rejection", answer)
+	}
+	if empty := NewLeases(openStore(t, filepath.Join(t.TempDir(), "store.db")), LeaseConfig{}); syncRunner(t, empty, "a", report).Environment != nil {
+		t.Fatal("an answer carried an environment before any target was recorded")
 	}
 }
