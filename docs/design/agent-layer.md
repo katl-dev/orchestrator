@@ -108,6 +108,7 @@ A harness declares what it supports, and the runner applies one defined fallback
 | Streaming usage | The spend cap stops a running attempt | The cap is checked between rounds, with the runtime limit as the bound inside a round |
 | Read-only access | The harness refuses writes | The sandbox mounts the worktree read-only, which it does in either case |
 | Subagent control | Harness-internal subagents are disabled or pinned to the profile | Usage by another model is flagged from the events |
+| Command wait (`CommandWait`) | The longest one shell command call of the harness may block before the harness stops it, which the request command's `wait` stays within ([runner.md](runner.md#the-request-command)) | Two minutes; the agent calls `wait` again until its request ends |
 
 The [harness notes](#harness-notes) record the capabilities verified for each adapter.
 

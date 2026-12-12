@@ -31,7 +31,7 @@ The path is fixed, not a setting. There is one target repository, so a setting w
 
 **Read from the default branch.** The control plane reads the file at the default branch's head during resync, validates it, and records the commit it was read at. A lease carries the resolved operations and that commit, so the runner never reads the file itself and never reads it from the work item's commit. A change to the file takes effect when it merges, as a role's instructions do. The file is read again from GitHub after a restore, like every input on GitHub ([control-plane.md](control-plane.md#resources-and-data-model)).
 
-**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, release configuration without `scope.milestone` ([releases.md](releases.md#the-milestones)), a glob that does not parse, a negative count, an unparsable duration or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states.
+**Validated whole.** An unknown key, a command that is not a non-empty list of strings, an empty `scope.milestone`, release configuration without `scope.milestone` ([releases.md](releases.md#the-milestones)), a glob that does not parse, a negative count, an unparsable duration or a reference to an undefined gate is an error. So is a gate that has both or neither of `command` and `checks`, or that mixes the keys of the two forms ([Gates](#gates)), and `request` is a key of a runner gate only, whose `select` must be a regular expression that compiles and whose `max` must be positive ([Requests](#requests)). A path class that a role template names and `[paths]` does not define is an error too, since the templates are built into the control plane's image and the file must cover them ([roles.md](roles.md#the-format)). A file that does not validate leaves the last valid configuration in force, and the control plane reports the error in its status; it does not stop. With no valid configuration ever read, it leases no work. An operation that is optional and absent has the fallback its row states.
 
 **Schema.** Every key, with katl's likely values as the example:
 
@@ -64,6 +64,7 @@ paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]  # runs whe
 requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
 host = true                         # runs as a host unit, not in the Check sandbox; absent means false
 timeout = "90m"
+request = { select = "^Test[A-Za-z0-9_]+$", max = 20 }  # optional: an attempt may request it, with up to max selectors matching select
 
 [gates.vmtest-lts]                  # the same suite on the other kernel flavour
 command = ["scripts/orchestrator/gate", "vmtest", "--flavour", "lts"]
@@ -169,9 +170,9 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
 | `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
-| Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)) | Head commit | Check, with `environment.paths`; a host unit when `host` is true | The changed paths | Check report | Required whenever its `paths` match |
+| Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)); and, for a gate with `request`, when an attempt requests it ([Requests](#requests)) | Head commit, or for a request the worktree as it stands | Check, with `environment.paths`; a host unit when `host` is true | The changed paths, the evidence folder, and a request's selectors | Check report, and the command's own record in the evidence folder | Required whenever its `paths` match |
 | CI gate | Not run: the control plane waits for the named check on every head whose change its `paths` match | The target's CI, on the head | None in the orchestrator | None | Check report built from the check ([Gates](#gates)) | Required whenever its `paths` match |
-| `journeys.build` | A journey step, or a development world's `world open` | Head commit, or for a development world the worktree as it stands | Check, with `environment.paths`; a host unit when `build_host` is true | The world's identifier | Artifacts | No journeys and no development worlds |
+| `journeys.build` | A journey step, a development world's `world open`, or an attempt's `request build` | Head commit, or for a development world and a request the worktree as it stands | Check, with `environment.paths`; a host unit when `build_host` is true | The world's identifier | Artifacts | No journeys and no development worlds |
 | `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, purpose, artifacts, setup, and a development world's source | Positions and docs | No journeys and no development worlds |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
 
@@ -224,7 +225,7 @@ A gate is a named check that is slower or narrower than `check`: VM tests, image
 
 **Requirement.** Each gate result is evidence that the head passed something the target runs. No machine runs a suite a second time when its first run already provides that evidence. katl runs its full VM regression plan in its merge queue and runs the affected VM suites on a pull request that carries the `vmtest` label. Its authors run locally only the targeted VM tests of a change that touches boot, installation, updates or disk layout, where the local loop is faster than CI. Running on a runner what CI already runs spends hours of `build` and `vm` slot time and adds no new evidence.
 
-**Runner gates.** The runner runs each required runner gate on the head after the head's checks pass and before review. It reports the check report to the control plane, which posts it as the gate's check run and as evidence. `requires` names the runner labels a gate needs, so the scheduler leases the gate only to a runner that has them. The devices of `environment.paths` are exposed to the Check profile only for a gate or journey build that requires them. A gate gets `{"changed": ["path", "..."]}` as input so it can narrow itself further, as katl's targeted VM gate would run only the VM tests the change adds or modifies, on both kernel flavours.
+**Runner gates.** The runner runs each required runner gate on the head after the head's checks pass and before review. It reports the check report to the control plane, which posts it as the gate's check run and as evidence. `requires` names the runner labels a gate needs, so the scheduler leases the gate only to a runner that has them. The devices of `environment.paths` are exposed to the Check profile only for a gate or journey build that requires them. A gate gets `{"changed": ["path", "..."], "evidence": "/absolute/folder"}` as input so it can narrow itself further, as katl's targeted VM gate would run only the VM tests the change adds or modifies, on both kernel flavours. `evidence` is an empty folder of the run's own, in the work item's `reports/` and writable by the command in its profile or host unit, where the command leaves the compact record of what it ran, such as katl's `test-summary.txt`, `run.json`, `go-test.log` and scenario results for each run ID, and not its disks or images. The runner keeps it with the report. A requested run adds `"select": ["..."]` ([Requests](#requests)).
 
 **A runner gate pass carries forward.** A later head of the same pull request does not rerun a runner gate that passed on an earlier head when all of these hold:
 
@@ -266,6 +267,18 @@ The App never removes the label. katl keeps running the VM suites on later pushe
 | Apply the label whenever the paths first match, on a head already pushed | Rejected. katl cancels and restarts the head's running CI. Applying the label before the branch moves costs nothing. |
 | Rerun a runner gate on every head | Rejected. A fix round outside the gate's paths would spend the gate's full timeout again to show what the earlier pass showed. |
 | A CI gate that the control plane waits for, an optional label applied as a head is published, and runner gates whose pass carries forward | Chosen. |
+
+### Requests
+
+An attempt that writes a change may ask the runner, inside its turn, to run `journeys.build` or a runner gate on its worktree as it stands, and read the report and the gate's own evidence ([runner.md](runner.md#the-request-command)). The file says which gates an attempt may request and how it may narrow them; `journeys.build` may be requested wherever journeys are configured, since a development world already builds it.
+
+- **`request`** on a runner gate makes it requestable. Absent, no attempt may request it. A CI gate cannot have it, because the orchestrator does not run a CI gate.
+- **`request.select`** is the pattern every selector must match, in Go's regular-expression syntax. The runner matches it as written, so a pattern that must cover the whole selector anchors itself with `^` and `$`. Absent, the gate takes no selectors and runs as at the gate, narrowed by `changed` alone.
+- **`request.max`** bounds the selectors of one request; absent means 20.
+
+The requested run is the gate's own command, with its `host`, `requires`, `timeout` and environment, so a gate has one definition whoever starts it. Its input is the gate's, with `changed` taken from the worktree against the merge base, and `select` with the selectors when the agent gave any. The command decides what a selector means. katl's `vm-targeted` takes test names, and its wrapper runs `scripts/vmtest-run --flavour standard,lts` on the package that holds them with `-run` anchored to those names and `-count=1`, keeps the runs, and copies each run's record into the evidence folder before it cleans the run up. That is what katl asks an author of such a change to run and read. A command that ignores `select` runs as at the gate, which is correct and slower, as for `only` in a rerun ([The check report](#the-check-report)).
+
+The report is a check report like any gate's and is rendered the same way. It is never evidence: the runner posts no check run from it and the gate still runs on the head.
 
 ### Journeys
 
