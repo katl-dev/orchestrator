@@ -32,6 +32,7 @@ type config struct {
 	metricsAddr     string
 	webhookAddr     string
 	githubClient    *github.Client
+	pushTokens      *github.RunnerTokens
 	webhookSecret   string
 	storePath       string
 	repository      string
@@ -129,6 +130,18 @@ func readConfig(args []string) (config, error) {
 		return config{}, err
 	}
 	cfg.trustedAccounts = trusted
+
+	runnerAppID, runnerAppKey := os.Getenv("SETER_GITHUB_RUNNER_APP_ID"), os.Getenv("SETER_GITHUB_RUNNER_APP_PRIVATE_KEY")
+	if runnerAppID != "" || runnerAppKey != "" {
+		if runnerAppID == "" || runnerAppKey == "" {
+			return config{}, errors.New("set SETER_GITHUB_RUNNER_APP_ID and SETER_GITHUB_RUNNER_APP_PRIVATE_KEY together")
+		}
+		tokens, err := github.NewRunnerTokens("", cfg.repository, runnerAppID, []byte(runnerAppKey))
+		if err != nil {
+			return config{}, err
+		}
+		cfg.pushTokens = tokens
+	}
 
 	cfg.maintainerToken = os.Getenv("SETER_MAINTAINER_TOKEN")
 	cfg.runnerTokens = make(map[string]string)
@@ -254,7 +267,11 @@ func waitForStore(ctx context.Context, cfg config, ready *readiness, log *slog.L
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
 	var leases atomic.Pointer[controlplane.Leases]
-	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.current, leases.Load)
+	var options []apiserver.Option
+	if cfg.pushTokens != nil {
+		options = append(options, apiserver.WithPushTokens(cfg.pushTokens.Token))
+	}
+	api, err := apiserver.NewServer(cfg.maintainerToken, cfg.runnerTokens, ready.current, leases.Load, options...)
 	if err != nil {
 		return err
 	}
@@ -342,6 +359,19 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			controller.Run(checkCtx)
 			controllerDone <- nil
 		}()
+		if cfg.githubClient != nil {
+			workItems, err := controlplane.NewWorkItemController(store, cfg.githubClient)
+			if err != nil {
+				log.Error("start WorkItem controller", "error", err)
+			} else {
+				workItemsDone := make(chan struct{})
+				go func() {
+					defer close(workItemsDone)
+					workItems.Run(checkCtx)
+				}()
+				defer func() { <-workItemsDone }()
+			}
+		}
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
 		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)
 		if err != nil {

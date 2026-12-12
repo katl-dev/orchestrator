@@ -34,6 +34,7 @@ type fakeQuery struct {
 		Owner, Repo   string
 		After, Before *string
 		States        []string
+		Input         json.RawMessage
 		Number        int
 	}
 }
@@ -42,6 +43,9 @@ type fakeAPI struct {
 	*Client
 	now                         time.Time
 	calls, installations, mints int
+	permissions                 map[string]string // From the latest mint.
+	privateKey                  []byte
+	ref                         func(http.ResponseWriter, *http.Request)
 }
 
 func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fakeQuery)) *fakeAPI {
@@ -74,11 +78,20 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 				t.Errorf("token mint method = %q", r.Method)
 			}
 			verifyJWT(t, r, &key.PublicKey, fake.now)
-			var payload struct{ Repositories []string }
+			var payload struct {
+				Repositories []string
+				Permissions  map[string]string
+			}
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !slices.Equal(payload.Repositories, []string{"r"}) {
 				t.Errorf("mint repositories = %v, decode error = %v", payload.Repositories, err)
 			}
+			fake.permissions = payload.Permissions
 			reply(t, w, map[string]any{"token": fmt.Sprintf("token-%d", fake.mints), "expires_at": fake.now.Add(time.Hour)})
+		case "/repos/o/r/git/ref/heads/wi/1":
+			if want := fmt.Sprintf("Bearer token-%d", fake.mints); r.Header.Get("Authorization") != want {
+				t.Errorf("ref Authorization = %q, want %q", r.Header.Get("Authorization"), want)
+			}
+			fake.ref(w, r)
 		case "/graphql":
 			fake.calls++
 			if want := fmt.Sprintf("Bearer token-%d", fake.mints); r.Header.Get("Authorization") != want {
@@ -100,7 +113,8 @@ func fakeGitHub(t *testing.T, pkcs8 bool, graphql func(http.ResponseWriter, fake
 		}
 	}))
 	t.Cleanup(server.Close)
-	fake.Client, err = NewClient(server.URL, "o/r", "42", pem.EncodeToMemory(encoded))
+	fake.privateKey = pem.EncodeToMemory(encoded)
+	fake.Client, err = NewClient(server.URL, "o/r", "42", fake.privateKey)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,9 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 
@@ -42,12 +44,20 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 			Result: decodeResult(attempt.GetResult()),
 		})
 	}
+	for _, push := range req.GetPushes() {
+		if decoded, ok := decodePush(push); ok {
+			report.Pushes = append(report.Pushes, decoded)
+		}
+	}
 	for _, raw := range req.GetPlanUsage() {
 		if reading, ok := decodePlanUsage(raw); ok {
 			report.Readings = append(report.Readings, reading)
 		}
 	}
 	remaining := apitransport.MaxMessageSize
+	if req.GetPushWanted() {
+		remaining -= pushTokenReserve
+	}
 	firstGrant := true
 	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant controlplane.LeaseGrant) bool {
 		if firstGrant {
@@ -69,7 +79,14 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 		return nil, status.Errorf(codes.Internal, "sync runner: %v", err)
 	}
 
-	return encodeAnswer(answer), nil
+	response := encodeAnswer(answer)
+	if req.GetPushWanted() && s.pushTokens == nil {
+		slog.Warn("runner asked for a push token but no runner App is configured", "runner", caller.RunnerName)
+	}
+	if req.GetPushWanted() && s.pushTokens != nil {
+		response.PushToken = s.mintPushToken(ctx, caller.RunnerName)
+	}
+	return response, nil
 }
 
 func decodePlanUsage(raw *apiv1.PlanUsageReading) (controlplane.PlanUsageReading, bool) {
@@ -103,6 +120,11 @@ func decodePlanUsage(raw *apiv1.PlanUsageReading) (controlplane.PlanUsageReading
 
 func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences, ReadPlanUsage: answer.ReadPlanUsage}
+	for _, ack := range answer.PushAcks {
+		response.PushesAcknowledged = append(response.PushesAcknowledged, &apiv1.PushAck{
+			AttemptId: ack.AttemptID, Number: ack.Number, Moved: ack.Moved,
+		})
+	}
 	for _, lease := range answer.Granted {
 		response.Granted = append(response.Granted, encodeLease(lease))
 	}
@@ -183,4 +205,51 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
 		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body,
 	}
+}
+
+// decodePush drops a report that cannot name a push. The runner resends it,
+// so a corrected report is not delayed behind it.
+func decodePush(raw *apiv1.PushReport) (controlplane.PushReport, bool) {
+	kind := controlplane.PushKind(raw.GetKind())
+	if raw.GetAttemptId() == "" || raw.GetNumber() < 1 || raw.GetCommit() == "" ||
+		(kind != controlplane.PushPassing && kind != controlplane.PushSalvage) {
+		return controlplane.PushReport{}, false
+	}
+	return controlplane.PushReport{
+		Generation: raw.GetGeneration(),
+		Push: controlplane.Push{
+			AttemptID: raw.GetAttemptId(), Number: raw.GetNumber(), Commit: raw.GetCommit(),
+			Replaces: raw.GetReplaces(), Kind: kind,
+		},
+	}, true
+}
+
+const (
+	// pushTokenTimeout caps a mint. The runner's whole call has its own
+	// deadline, and the lease decisions already committed in this reply are
+	// lost if it passes first, so a mint is also held to half of what is left.
+	pushTokenTimeout = 10 * time.Second
+	// pushTokenReserve is room in the reply for a token, which is added after
+	// the grants are sized.
+	pushTokenReserve = 4 << 10
+)
+
+// mintPushToken runs outside the lease lock. A failure leaves the runner with
+// no token, and it asks again with its next sync.
+func (s service) mintPushToken(ctx context.Context, runner string) *apiv1.PushToken {
+	budget := pushTokenTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	if budget <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	token, expires, err := s.pushTokens(ctx)
+	if err != nil {
+		slog.Warn("mint runner push token", "runner", runner, "error", err)
+		return nil
+	}
+	return &apiv1.PushToken{Token: token, TimeLeftMillis: time.Until(expires).Milliseconds()}
 }

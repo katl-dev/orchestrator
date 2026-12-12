@@ -645,7 +645,7 @@ func TestAppAccountLookupCredentials(t *testing.T) {
 func TestRunnerPushHeadIsAdmittedWithoutTheAppAccount(t *testing.T) {
 	e := setup(t)
 	e.appFails = true
-	grant, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "7", Role: "implementer", WritesBranch: true})
+	grant, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "7", Role: "implementer", WritesBranch: true, Branch: "wi-7"})
 	if err != nil {
 		t.Fatal(err)
 	}

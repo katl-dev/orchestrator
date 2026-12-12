@@ -32,6 +32,10 @@ import (
 
 const testProfile = "test/m/default"
 
+// testPushToken is the secret the control plane hands out in tests. No file
+// or process the runner starts for an attempt may hold it.
+const testPushToken = "sentinel-runner-token-77ac"
+
 func buildHarness(t *testing.T) *fake.Harness {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "fake-harness")
@@ -82,6 +86,7 @@ type gatedHarness struct {
 	agent.Harness
 	started chan struct{}
 	release chan struct{}
+	once    sync.Once
 }
 
 func gateDecode(t *testing.T, harness agent.Harness) (*gatedHarness, func()) {
@@ -93,7 +98,7 @@ func gateDecode(t *testing.T, harness agent.Harness) (*gatedHarness, func()) {
 }
 
 func (h *gatedHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
-	close(h.started)
+	h.once.Do(func() { close(h.started) })
 	<-h.release
 	return h.Harness.Decode(resume, stream, emit)
 }
@@ -150,6 +155,7 @@ type leaseTestSystem struct {
 	start  time.Time
 	offset atomic.Int64
 	client apiv1.APIClient
+	mints  atomic.Int32
 }
 
 func startLeaseSystem(t *testing.T) *leaseTestSystem {
@@ -173,7 +179,11 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 	})
 
 	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token", "b": "b-token"},
-		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return sys.leases })
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return sys.leases },
+		apiserver.WithPushTokens(func(context.Context) (string, time.Time, error) {
+			sys.mints.Add(1)
+			return testPushToken, time.Now().Add(time.Hour), nil
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +194,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 func (sys *leaseTestSystem) want(t *testing.T, key controlplane.Key) {
 	t.Helper()
 	err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: key.ID, Role: "implementer", Profile: testProfile, WritesBranch: true, StartHead: testRepo(t).main},
+		Grant: controlplane.Grant{WorkItem: key.ID, Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-" + key.ID, StartHead: testRepo(t).main},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
 	})
 	if err != nil {

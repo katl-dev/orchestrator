@@ -43,6 +43,7 @@ type Config struct {
 	// CacheRoot holds the shared caches by environment identity. Empty means
 	// there are none and work items start with empty caches.
 	CacheRoot string
+	// Remote is the target repository's URL, to which attempt refs are pushed.
 	Remote    string
 	Limits    UnitLimits
 	UsageStep float64
@@ -53,14 +54,18 @@ type Config struct {
 
 // Runner supervises leased attempts and persists their state across restarts.
 type Runner struct {
-	cfg          Config
-	layout       diskLayout
-	db           *sql.DB
-	units        units
-	poll         time.Duration
-	failures     chan error
-	runtimeLimit time.Duration
-	nix          nixCommand
+	cfg      Config
+	layout   diskLayout
+	db       *sql.DB
+	units    units
+	poll     time.Duration
+	failures chan error
+	pushWake chan struct{}
+	// pushProtocols are the git transports a push may use. Production pushes
+	// to GitHub over HTTPS only.
+	pushProtocols []string
+	runtimeLimit  time.Duration
+	nix           nixCommand
 
 	mu           sync.Mutex
 	nixReady     bool
@@ -71,9 +76,17 @@ type Runner struct {
 	arrivals     uint64
 	held         map[string]int
 	running      sync.WaitGroup
+	pushing      sync.WaitGroup // The pusher, which ends only with Run.
 	resultOffset int
 	probing      map[string]bool
 	readings     []*apiv1.PlanUsageReading
+
+	// The runner token lives here only: never on disk, in git's configuration
+	// or in a sandbox.
+	pushToken        string
+	pushTokenExpires time.Time
+	pushTokenStale   bool            // The held token was refused; the next sync asks for another.
+	pushDeferred     map[string]bool // Attempts waiting for the next sync after a refusal.
 }
 
 type attempt struct {
@@ -127,6 +140,7 @@ func New(cfg Config) (*Runner, error) {
 		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second,
 		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
+		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 	}
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}
@@ -149,6 +163,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer func() {
 		cancel()
 		r.running.Wait()
+		r.pushing.Wait()
 		_ = r.db.Close()
 	}()
 	if r.units != nil {
@@ -157,6 +172,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		r.checkNix(ctx)
 	}
+	r.pushing.Go(func() { r.pushLoop(ctx) })
 	if err := r.adopt(ctx); err != nil {
 		return err
 	}
@@ -238,6 +254,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 			AttemptId: id, Generation: a.lease.GetGeneration(),
 		})
 	}
+	r.addPushes(req)
 	remaining := apitransport.MaxMessageSize - proto.Size(req)
 	for _, reading := range r.readings {
 		remaining -= proto.Size(&apiv1.SyncRequest{PlanUsage: []*apiv1.PlanUsageReading{reading}})
@@ -283,23 +300,28 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 	}
 }
 
-// resultReady reports whether the attempt's result may leave the runner: its
-// events, log and round files have been acknowledged first, because a result
-// can settle the attempt and the acknowledgement then deletes whatever is
-// unsent. It runs with mu held.
+// resultReady runs with mu held. Settlement can delete unsent reports and
+// fence branch moves, so the events, log, round files and passing pushes must
+// be acknowledged before the result leaves the runner.
 func (r *Runner) resultReady(a *attempt) bool {
 	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
 		return false
 	}
-	var unsent int
-	err := r.db.QueryRow("SELECT count(*) FROM round_files WHERE attempt_id = ?", a.lease.GetAttemptId()).Scan(&unsent)
-	return err == nil && unsent == 0
+	id := a.lease.GetAttemptId()
+	var pending bool
+	err := r.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM round_files WHERE attempt_id = ?)
+		OR EXISTS (SELECT 1 FROM pushes WHERE attempt_id = ? AND kind = ? AND state IN (?, ?))`,
+		id, id, pushPassing, pushIntent, pushPushed).Scan(&pending)
+	return err == nil && !pending
 }
 
 func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if err := r.receivePushes(response); err != nil {
+		return err
+	}
 	for _, pool := range response.GetReadPlanUsage() {
 		r.startProbe(ctx, pool)
 	}

@@ -30,7 +30,8 @@ import (
 	"time"
 )
 
-// Client reads a single repository with its App installation credentials.
+// Client reads a single repository and moves its branches with its App
+// installation credentials.
 // Deliberate duplication: kindling/internal/github/github.go also has a Client.
 // Kindling refreshes earlier, retries a 401 and supplies tokens to workspace
 // git. Revisit sharing the App machinery if a third client needs it.
@@ -41,18 +42,32 @@ type Client struct {
 
 	accountMu sync.Mutex
 	accountID int64 // The App's bot account, kept once a read succeeds.
+
+	idMu   sync.Mutex
+	nodeID string // The repository's GraphQL node ID, read once.
 }
 
 const requestTimeout = 30 * time.Second
 
 func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, error) {
-	owner, repo, _ := strings.Cut(repository, "/")
+	owner, repo, auth, err := newAppTransport(baseURL, repository, appID, privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		baseURL: auth.baseURL, owner: owner, repo: repo, auth: auth,
+		http: &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
+	}, nil
+}
+
+func newAppTransport(baseURL, repository, appID string, privateKey []byte) (owner, repo string, auth *appTransport, err error) {
+	owner, repo, _ = strings.Cut(repository, "/")
 	if owner == "" || repo == "" || strings.Contains(repo, "/") {
-		return nil, errors.New("expected GitHub repository in owner/name form")
+		return "", "", nil, errors.New("expected GitHub repository in owner/name form")
 	}
 	id, err := strconv.ParseInt(appID, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, errors.New("GitHub App ID must be a positive integer")
+		return "", "", nil, errors.New("GitHub App ID must be a positive integer")
 	}
 	if baseURL == "" {
 		baseURL = "https://api.github.com"
@@ -60,16 +75,12 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 	baseURL = strings.TrimRight(baseURL, "/")
 	key, err := parsePrivateKey(privateKey)
 	if err != nil {
-		return nil, err
+		return "", "", nil, err
 	}
-	auth := &appTransport{
+	return owner, repo, &appTransport{
 		baseURL: baseURL, repo: repo, repositoryPath: url.PathEscape(owner) + "/" + url.PathEscape(repo),
-		appID: appID, key: key, now: time.Now, refresh: make(chan struct{}, 1),
+		appID: appID, key: key, now: time.Now, refresh: make(chan struct{}, 1), margin: 5 * time.Minute,
 		raw: &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect},
-	}
-	return &Client{
-		baseURL: baseURL, owner: owner, repo: repo, auth: auth,
-		http: &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
 	}, nil
 }
 
@@ -100,6 +111,12 @@ type appTransport struct {
 	key                                  *rsa.PrivateKey
 	raw                                  *http.Client
 	now                                  func() time.Time
+
+	// permissions narrows each minted token below the installation's grant.
+	// An empty map keeps the installation's permissions.
+	permissions map[string]string
+	// margin is how long before expiry a cached token is replaced.
+	margin time.Duration
 
 	refresh      chan struct{} // Serializes installation discovery and token minting.
 	installation int64
@@ -132,36 +149,42 @@ func (a *appTransport) jwt() (string, error) {
 	return unsigned + "." + encode(signature), nil
 }
 
-func (a *appTransport) installationToken(ctx context.Context) (string, error) {
+// installationToken returns a cached token while it has more than margin
+// left, and its expiry.
+func (a *appTransport) installationToken(ctx context.Context) (string, time.Time, error) {
 	select {
 	case a.refresh <- struct{}{}:
 		defer func() { <-a.refresh }()
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", time.Time{}, ctx.Err()
 	}
 	if err := a.limited(); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	if a.token != "" && a.now().Before(a.expires.Add(-5*time.Minute)) {
-		return a.token, nil
+	if a.token != "" && a.now().Before(a.expires.Add(-a.margin)) {
+		return a.token, a.expires, nil
 	}
 	jwt, err := a.jwt()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if a.installation == 0 {
 		var found struct{ ID int64 }
 		if err := a.appRequest(ctx, http.MethodGet, "/repos/"+a.repositoryPath+"/installation", jwt, nil, &found); err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
 		if found.ID <= 0 {
-			return "", errors.New("GitHub returned no App installation ID")
+			return "", time.Time{}, errors.New("GitHub returned no App installation ID")
 		}
 		a.installation = found.ID
 	}
-	payload, err := json.Marshal(map[string][]string{"repositories": {a.repo}})
+	body := map[string]any{"repositories": []string{a.repo}}
+	if len(a.permissions) != 0 {
+		body["permissions"] = a.permissions
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	var mint struct {
 		Token   string
@@ -171,13 +194,13 @@ func (a *appTransport) installationToken(ctx context.Context) (string, error) {
 	// A lost response can leave an unused token, which expires on its own.
 	// Successful mints are detected by the cached token and its expiry.
 	if err := a.appRequest(ctx, http.MethodPost, path, jwt, payload, &mint); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if mint.Token == "" || !a.now().Before(mint.Expires) {
-		return "", errors.New("GitHub returned an unusable installation token")
+		return "", time.Time{}, errors.New("GitHub returned an unusable installation token")
 	}
 	a.token, a.expires = mint.Token, mint.Expires
-	return a.token, nil
+	return a.token, a.expires, nil
 }
 
 func (a *appTransport) appRequest(ctx context.Context, method, path, jwt string, payload []byte, result any) error {
@@ -202,7 +225,7 @@ func (a *appTransport) appRequest(ctx context.Context, method, path, jwt string,
 }
 
 func (a *appTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	token, err := a.installationToken(req.Context())
+	token, _, err := a.installationToken(req.Context())
 	if err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()

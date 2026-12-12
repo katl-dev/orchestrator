@@ -73,7 +73,7 @@ func (c *Controller) Run(ctx context.Context) {
 }
 
 func (c *Controller) resync(ctx context.Context) {
-	keys, err := c.store.keys(ctx, c.kind)
+	keys, err := c.store.resyncKeys(ctx, c.kind)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("resync resources", "kind", c.kind, "error", err)

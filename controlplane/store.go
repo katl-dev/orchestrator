@@ -772,3 +772,36 @@ func (s *Store) EventsAfter(ctx context.Context, kind Kind, id string, after int
 	}
 	return events, rows.Err()
 }
+
+// resyncKeys lists the keys a controller should reconcile after a restart or
+// on its periodic pass. A WorkItem with a push awaiting its branch move
+// counts even before the store holds a WorkItem resource for it.
+func (s *Store) resyncKeys(ctx context.Context, kind Kind) ([]Key, error) {
+	keys, err := s.keys(ctx, kind)
+	if err != nil || kind != WorkItem {
+		return keys, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT json_extract(a.data, '$.work_item')
+		FROM attempt_pushes p JOIN attempts a ON a.id = p.attempt_id
+		WHERE p.outcome = ?
+	`, PushPending)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := make(map[Key]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	for rows.Next() {
+		key := Key{Kind: kind}
+		if err := rows.Scan(&key.ID); err != nil {
+			return nil, err
+		}
+		if !seen[key] {
+			keys = append(keys, key)
+		}
+	}
+	return keys, rows.Err()
+}

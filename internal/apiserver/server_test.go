@@ -524,3 +524,103 @@ func roundFiles(files map[string][]byte) *apiv1.UploadRequest {
 func resultBody(result *apiv1.AttemptResult) *apiv1.UploadRequest {
 	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{Result: result}}
 }
+
+func TestSyncHandsAPushTokenOnlyToARunnerThatAsksForOne(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "author", WritesBranch: true, Branch: "wi-1", StartHead: "start"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mints int
+	var failMint bool
+	mint := func(context.Context) (string, time.Time, error) {
+		mints++
+		if failMint {
+			return "", time.Time{}, errors.New("GitHub unavailable")
+		}
+		return "push-token", time.Now().Add(time.Hour), nil
+	}
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token"},
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return leases },
+		apiserver.WithPushTokens(mint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	sync := func(request *apiv1.SyncRequest) *apiv1.SyncResponse {
+		t.Helper()
+		ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer a-token")
+		reply, err := client.Sync(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+
+	lease := sync(&apiv1.SyncRequest{}).GetGranted()[0]
+	report := &apiv1.PushReport{
+		AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 1, Commit: "one",
+		Replaces: "start", Kind: "passing",
+	}
+	// A pending report alone earns no token.
+	if reply := sync(&apiv1.SyncRequest{Pushes: []*apiv1.PushReport{report}}); reply.GetPushToken() != nil || mints != 0 {
+		t.Fatalf("token %v after %d mints for a sync that did not ask", reply.GetPushToken(), mints)
+	}
+	reply := sync(&apiv1.SyncRequest{PushWanted: true, Pushes: []*apiv1.PushReport{report}})
+	token := reply.GetPushToken()
+	if token.GetToken() != "push-token" || token.GetTimeLeftMillis() < (59*time.Minute).Milliseconds() ||
+		token.GetTimeLeftMillis() > time.Hour.Milliseconds() {
+		t.Fatalf("token = %v, want push-token with about an hour left", token)
+	}
+	if len(reply.GetPushesAcknowledged()) != 0 {
+		t.Fatalf("acknowledged a push whose branch move is pending: %v", reply.GetPushesAcknowledged())
+	}
+
+	// A malformed report is dropped, and a failed mint leaves the sync intact.
+	failMint = true
+	bad := &apiv1.PushReport{AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 0, Commit: "x", Kind: "passing"}
+	reply = sync(&apiv1.SyncRequest{PushWanted: true, Pushes: []*apiv1.PushReport{bad}})
+	if reply.GetPushToken() != nil || len(reply.GetPushesAcknowledged()) != 0 {
+		t.Fatalf("reply = %v, want neither a token nor an acknowledgement", reply)
+	}
+}
+
+func TestSyncWithoutPushTokensHandsNone(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	reply := syncWithLeases(t, leases)(&apiv1.SyncRequest{PushWanted: true})
+	if reply.GetPushToken() != nil {
+		t.Fatalf("token = %v from a server with no runner App", reply.GetPushToken())
+	}
+}
+
+func TestStalledPushTokenMintStillReturnsTheLeaseDecisions(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "1", Role: "author"}}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := apiserver.NewServer("maintainer-token", map[string]string{"a": "a-token"},
+		func() (*controlplane.Store, error) { return nil, nil }, func() *controlplane.Leases { return leases },
+		apiserver.WithPushTokens(func(ctx context.Context) (string, time.Time, error) {
+			<-ctx.Done() // GitHub stalls.
+			return "", time.Time{}, ctx.Err()
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, server)
+	// The runner's call has a deadline of its own, as the runner sets one.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer a-token")
+	reply, err := client.Sync(ctx, &apiv1.SyncRequest{PushWanted: true})
+	if err != nil {
+		t.Fatalf("a stalled mint failed the whole sync: %v", err)
+	}
+	if len(reply.GetGranted()) != 1 || reply.GetPushToken() != nil {
+		t.Fatalf("reply = %v, want the grant and no token", reply)
+	}
+}

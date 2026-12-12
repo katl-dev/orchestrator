@@ -42,6 +42,26 @@ message SyncRequest {
   bool build_queued = 4;
   repeated AttemptReport attempts = 5;
   repeated PlanUsageReading plan_usage = 6;
+  // Pushes the runner made to attempt refs and the control plane has not
+  // acknowledged. The runner resends each until it is acknowledged.
+  repeated PushReport pushes = 7;
+  // True while the runner holds a push it cannot make without a token, which
+  // asks the control plane for one.
+  bool push_wanted = 8;
+}
+
+// PushReport names a commit the runner pushed to an attempt ref.
+message PushReport {
+  string attempt_id = 1;
+  int64 generation = 2;
+  // Numbered from 1 per attempt.
+  int64 number = 3;
+  string commit = 4;
+  // The head the commit replaces: the lease's start head, or the commit the
+  // branch was last moved to. All zeros when the branch must not exist yet.
+  string replaces = 5;
+  // "passing" for a round that passed its checks, "salvage" otherwise.
+  string kind = 6;
 }
 
 message PlanUsageReading {
@@ -93,6 +113,24 @@ message SyncResponse {
   repeated string acknowledged = 4;
   map<string, int64> usage_sequence = 5;
   repeated string read_plan_usage = 6;
+  repeated PushAck pushes_acknowledged = 7;
+  // Present only when the sync reported push_wanted.
+  PushToken push_token = 8;
+}
+
+// PushAck settles a push report. The runner stops resending it.
+message PushAck {
+  string attempt_id = 1;
+  int64 number = 2;
+  // True when the work item's branch now holds the commit.
+  bool moved = 3;
+}
+
+// PushToken is a short-lived credential for pushing to attempt refs. A runner
+// keeps it in memory only.
+message PushToken {
+  string token = 1;
+  int64 time_left_millis = 2;
 }
 
 message Lease {

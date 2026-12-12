@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	ErrNotHolder = errors.New("runner does not hold the attempt generation")
-	ErrUploadGap = errors.New("upload is not contiguous")
+	ErrNotHolder         = errors.New("runner does not hold the attempt generation")
+	ErrUploadGap         = errors.New("upload is not contiguous")
+	ErrResultPushPending = errors.New("the attempt has a passing push waiting for its outcome")
 )
 
 // AttemptEvent is a numbered event from an attempt's decoded stream.

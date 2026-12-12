@@ -330,6 +330,8 @@ func (b *Budget) Run(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			slog.Error("reconcile budget", "error", err)
 			backoff = min(pollInterval, max(time.Second, 2*backoff))
+			// Deliberate duplication: controlplane/branches.go pushBackoff and
+			// runner/runner.go also jitter a capped exponential backoff.
 			after = backoff - time.Duration(rand.Int64N(int64(backoff/5)))
 		} else {
 			backoff = 0

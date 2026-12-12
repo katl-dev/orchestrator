@@ -341,7 +341,7 @@ func TestReadOutlivingDeadlineStillRecordsWait(t *testing.T) {
 func TestRunnerPushAdmitsWithoutReadingGitHub(t *testing.T) {
 	e := setup(t)
 	grant := func() string {
-		record, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "1", Role: "implementer", WritesBranch: true})
+		record, err := e.store.GrantAttempt(t.Context(), controlplane.Grant{WorkItem: "1", Role: "implementer", WritesBranch: true, Branch: "wi-1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +356,7 @@ func TestRunnerPushAdmitsWithoutReadingGitHub(t *testing.T) {
 	}
 	first := grant()
 	push(first, 1, "A", controlplane.PushPending)
-	if err := e.store.RecordPushOutcome(t.Context(), first, 1, true); err != nil {
+	if err := e.store.RecordPushOutcome(t.Context(), first, 1, controlplane.PushMoved); err != nil {
 		t.Fatal(err)
 	}
 	if !e.admit(t, "A", trust()) || e.count() != 0 {
@@ -366,7 +366,7 @@ func TestRunnerPushAdmitsWithoutReadingGitHub(t *testing.T) {
 	// A failed compare moved no branch, but the runner pushed the commit under
 	// its lease, so the commit is attributed once it becomes the head.
 	push(first, 2, "C", controlplane.PushPending)
-	if err := e.store.RecordPushOutcome(t.Context(), first, 2, false); err != nil {
+	if err := e.store.RecordPushOutcome(t.Context(), first, 2, controlplane.PushCompareFailed); err != nil {
 		t.Fatal(err)
 	}
 	if !e.admit(t, "C", trust()) || e.count() != 0 {
