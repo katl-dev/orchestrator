@@ -106,7 +106,7 @@ func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.W
 		}
 	}
 
-	outcome, err := issues.NewIntake(cfg.Intake.Config, corpus).Decide(draft, result.Decisions)
+	outcome, err := issues.NewIntake(cfg.Intake, corpus).Decide(draft, result.Decisions)
 	if err != nil {
 		return err
 	}

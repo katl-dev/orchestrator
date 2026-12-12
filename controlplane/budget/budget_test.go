@@ -26,7 +26,7 @@ func testStore(t *testing.T) *controlplane.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
 		t.Fatal(err)
 	}
 	return store

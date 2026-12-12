@@ -17,7 +17,7 @@ import (
 func testLeases(t *testing.T) (*Leases, *time.Duration) {
 	t.Helper()
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -32,7 +32,7 @@ func TestLeaseRequiresValidTarget(t *testing.T) {
 	if reply := syncRunner(t, leases, "a", SyncReport{}); len(reply.Granted) != 0 {
 		t.Fatalf("granted work without a target: %+v", reply.Granted)
 	}
-	valid := []byte("[commands]\ncheck = [\"check-a\"]\nfix = [[\"fix-a\"]]\ntimeout = \"1m\"\n")
+	valid := []byte("[commands]\ncheck = [\"check-a\"]\nfix = [[\"fix-a\"]]\ntimeout = \"1m\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n")
 	if err := store.RecordTarget(valid, "c1"); err != nil {
 		t.Fatal(err)
 	}
@@ -357,8 +357,9 @@ func TestReportWithoutResultIsAcknowledgedOnlyOnceSettled(t *testing.T) {
 
 func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
-	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n[release]\nscheme = \"calendar\"\n" +
-		"branch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
+	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+		"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n" +
+		"[release]\nscheme = \"calendar\"\nbranch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
 		"[release.cut]\nworkflow = \".github/workflows/cut.yml\"\nref = \"main\"\ninputs = { version = \"{version}\" }\n" +
 		"[release.publish]\nworkflow = \".github/workflows/release.yml\"\nretry_input = \"retry\"\ndecide_job = \"Decide\"\n"
 	if err := store.RecordTarget([]byte(base), "c1"); err != nil {

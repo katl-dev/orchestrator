@@ -25,7 +25,8 @@ type Config struct {
 	Agents      Agents              `toml:"agents"`
 	Risk        Risk                `toml:"risk"`
 	Paths       map[string][]string `toml:"paths"`
-	Intake      Intake              `toml:"intake"`
+	Labels      Labels              `toml:"labels"`
+	Intake      issues.Config       `toml:"intake"`
 	Scope       Scope               `toml:"scope"`
 	Queue       struct{}            `toml:"queue"`
 	// Release is nil when the file has no [release] table, which leaves the
@@ -114,10 +115,16 @@ type Risk struct {
 	Label string   `toml:"label"`
 }
 
-type Intake struct {
-	issues.Config
-	AreaPrefix     string `toml:"area_prefix"`
-	PriorityPrefix string `toml:"priority_prefix"`
+// Labels names the target's labels for each meaning (issues.md, Labels).
+type Labels struct {
+	Task       []string `toml:"task"`
+	Design     []string `toml:"design"`
+	Spike      []string `toml:"spike"`
+	Epic       []string `toml:"epic"`
+	Bug        []string `toml:"bug"`
+	Priorities []string `toml:"priorities"`
+	AreaPrefix string   `toml:"area_prefix"`
+	Exclude    []string `toml:"exclude"`
 }
 
 // Scope names the work seter does within the target.
@@ -262,7 +269,54 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 		}
 	}
 	if cfg.Release != nil {
-		return cfg.Release.validate()
+		if err := cfg.Release.validate(); err != nil {
+			return err
+		}
+	}
+	return cfg.validateLabels()
+}
+
+// validateLabels gives each label of the target at most one meaning.
+func (cfg Config) validateLabels() error {
+	l := cfg.Labels
+	lists := []struct {
+		key      string
+		labels   []string
+		required bool
+	}{
+		{"labels.task", l.Task, false},
+		{"labels.design", l.Design, true},
+		{"labels.spike", l.Spike, true},
+		{"labels.epic", l.Epic, false},
+		{"labels.bug", l.Bug, true},
+		{"labels.priorities", l.Priorities, true},
+		{"labels.exclude", l.Exclude, false},
+	}
+	for _, list := range lists {
+		if list.required && len(list.labels) == 0 {
+			return fmt.Errorf("%s must list at least one label", list.key)
+		}
+	}
+	if l.AreaPrefix == "" {
+		return fmt.Errorf("labels.area_prefix must not be empty")
+	}
+	// GitHub label names are case-insensitive, so two spellings are one label.
+	seen := map[string]string{}
+	prefix := strings.ToLower(l.AreaPrefix)
+	for _, list := range lists {
+		for _, label := range list.labels {
+			if label == "" {
+				return fmt.Errorf("%s must not list an empty label", list.key)
+			}
+			folded := strings.ToLower(label)
+			if first, ok := seen[folded]; ok {
+				return fmt.Errorf("label %q is in both %s and %s", label, first, list.key)
+			}
+			seen[folded] = list.key
+			if strings.HasPrefix(folded, prefix) {
+				return fmt.Errorf("%s label %q begins with labels.area_prefix %q", list.key, label, l.AreaPrefix)
+			}
+		}
 	}
 	return nil
 }
@@ -414,8 +468,13 @@ func (cfg Config) Clone() Config {
 	for name, globs := range cfg.Paths {
 		cfg.Paths[name] = slices.Clone(globs)
 	}
-	cfg.Intake.Kinds = slices.Clone(cfg.Intake.Kinds)
-	cfg.Intake.BugKinds = slices.Clone(cfg.Intake.BugKinds)
+	cfg.Labels.Task = slices.Clone(cfg.Labels.Task)
+	cfg.Labels.Design = slices.Clone(cfg.Labels.Design)
+	cfg.Labels.Spike = slices.Clone(cfg.Labels.Spike)
+	cfg.Labels.Epic = slices.Clone(cfg.Labels.Epic)
+	cfg.Labels.Bug = slices.Clone(cfg.Labels.Bug)
+	cfg.Labels.Priorities = slices.Clone(cfg.Labels.Priorities)
+	cfg.Labels.Exclude = slices.Clone(cfg.Labels.Exclude)
 	cfg.Release = cfg.Release.clone()
 	return cfg
 }

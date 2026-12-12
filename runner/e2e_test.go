@@ -164,7 +164,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[environment]\nshell = \"default\"\n"), "config"); err != nil {
+	if err := store.RecordTarget([]byte("[commands]\ncheck = [\"test\"]\ntimeout = \"1m\"\n[environment]\nshell = \"default\"\n[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config"); err != nil {
 		t.Fatal(err)
 	}
 	sys.store = store

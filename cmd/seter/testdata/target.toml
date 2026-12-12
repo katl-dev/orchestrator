@@ -2,8 +2,13 @@
 check = ["scripts/check"]
 timeout = "30m"
 
-[intake]
-kinds = ["bug", "flaky-test", "enhancement", "documentation", "dev-experience", "question", "test-design"]
-bug_kinds = ["bug", "flaky-test"]
-required_section = "Acceptance criteria"
+[labels]
+task = ["enhancement", "documentation", "dev-experience", "test-design"]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug", "flaky-test"]
+priorities = ["priority: p0", "priority: p1", "priority: p2"]
 area_prefix = "area: "
+
+[intake]
+required_section = "Acceptance criteria"

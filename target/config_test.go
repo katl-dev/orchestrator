@@ -30,12 +30,94 @@ func TestParseSchemaExample(t *testing.T) {
 	if cfg.Journeys.PassedLabel != "journey: passed" {
 		t.Errorf("passed_label = %q, want the example's label", cfg.Journeys.PassedLabel)
 	}
+	wantLabels := Labels{
+		Task:       []string{"kind/task"},
+		Design:     []string{"kind/design"},
+		Spike:      []string{"kind/spike"},
+		Epic:       []string{"kind/epic"},
+		Bug:        []string{"bug"},
+		Priorities: []string{"priority/p0", "priority/p1", "priority/p2"},
+		AreaPrefix: "area/",
+		Exclude:    []string{},
+	}
+	if !reflect.DeepEqual(cfg.Labels, wantLabels) {
+		t.Errorf("labels = %+v, want %+v", cfg.Labels, wantLabels)
+	}
 	intake := cfg.Intake
-	if !slices.Equal(intake.Kinds, []string{"kind/bug", "kind/task", "kind/design", "kind/spike"}) ||
-		!slices.Equal(intake.BugKinds, []string{"kind/bug"}) || intake.RequiredSection != "Acceptance criteria" ||
-		intake.AreaPrefix != "area/" || intake.PriorityPrefix != "priority/" ||
-		intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
+	if intake.RequiredSection != "Acceptance criteria" || intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
 		t.Errorf("intake = %+v, want the example's values", intake)
+	}
+}
+
+const validBase = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+
+func labelsTable(lines ...string) string {
+	return validBase + "[labels]\n" + strings.Join(lines, "\n") + "\n"
+}
+
+var validLabels = []string{
+	"design = [\"kind/design\"]",
+	"spike = [\"kind/spike\"]",
+	"bug = [\"bug\"]",
+	"priorities = [\"p0\", \"p1\"]",
+	"area_prefix = \"area/\"",
+}
+
+// withLabels returns the valid label lines with the line for key replaced, or
+// removed when line is empty, and extra lines added.
+func withLabels(key, line string, extra ...string) string {
+	var lines []string
+	for _, l := range validLabels {
+		if strings.HasPrefix(l, key+" ") {
+			if line != "" {
+				lines = append(lines, line)
+			}
+			continue
+		}
+		lines = append(lines, l)
+	}
+	return labelsTable(append(lines, extra...)...)
+}
+
+func TestParseLabelsOptionalLists(t *testing.T) {
+	cfg, err := Parse([]byte(labelsTable(validLabels...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Labels.Task) != 0 || len(cfg.Labels.Epic) != 0 || len(cfg.Labels.Exclude) != 0 {
+		t.Errorf("labels = %+v, want empty task, epic and exclude lists", cfg.Labels)
+	}
+}
+
+func TestParseRejectsInvalidLabels(t *testing.T) {
+	for _, tt := range []struct {
+		name, input, want string
+	}{
+		{"no labels table", validBase, "labels.design"},
+		{"empty design", withLabels("design", "design = []"), "labels.design"},
+		{"absent spike", withLabels("spike", ""), "labels.spike"},
+		{"empty bug", withLabels("bug", "bug = []"), "labels.bug"},
+		{"absent priorities", withLabels("priorities", ""), "labels.priorities"},
+		{"empty area prefix", withLabels("area_prefix", "area_prefix = \"\""), "labels.area_prefix"},
+		{"absent area prefix", withLabels("area_prefix", ""), "labels.area_prefix"},
+		{"label in two lists", withLabels("bug", "bug = [\"bug\"]", "task = [\"bug\"]"), "labels.bug"},
+		{"label twice in one list", withLabels("priorities", "priorities = [\"p0\", \"p0\"]"), "labels.priorities"},
+		{"excluded kind label", withLabels("bug", "bug = [\"bug\"]", "exclude = [\"kind/spike\"]"), "labels.exclude"},
+		{"label in two lists by case", withLabels("bug", "bug = [\"bug\"]", "task = [\"Bug\"]"), "labels.bug"},
+		{"label with the area prefix by case", withLabels("bug", "bug = [\"bug\", \"AREA/ci\"]"), "labels.bug"},
+		{"label with the area prefix", withLabels("bug", "bug = [\"bug\", \"area/ci\"]"), "labels.bug"},
+		{"empty label", withLabels("bug", "bug = [\"bug\", \"\"]"), "labels.bug"},
+		{"intake kinds", labelsTable(validLabels...) + "[intake]\nkinds = [\"task\"]\n", "intake.kinds"},
+		{"intake bug kinds", labelsTable(validLabels...) + "[intake]\nbug_kinds = [\"bug\"]\n", "intake.bug_kinds"},
+		{"intake area prefix", labelsTable(validLabels...) + "[intake]\narea_prefix = \"area/\"\n", "intake.area_prefix"},
+		{"intake priority prefix", labelsTable(validLabels...) + "[intake]\npriority_prefix = \"p\"\n", "intake.priority_prefix"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.input))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Parse error = %v, want an error for %s", err, tt.want)
+			}
+		})
 	}
 }
 
@@ -83,7 +165,7 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 }
 
 func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +175,7 @@ func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
 }
 
 func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[journeys]\n"
+	base := labelsTable(validLabels...) + "[journeys]\n"
 	cfg, err := Parse([]byte(base))
 	if err != nil || cfg.Journeys.PassedLabel != "" {
 		t.Fatalf("absent label: cfg = %q, err = %v", cfg.Journeys.PassedLabel, err)
@@ -104,10 +186,7 @@ func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
 	}
 }
 
-const katlGates = `[commands]
-check = ["scripts/check"]
-timeout = "30m"
-
+var katlGates = labelsTable(validLabels...) + `
 [gates.vm-targeted]
 command = ["scripts/orchestrator/gate", "vm-targeted"]
 paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]
@@ -217,9 +296,7 @@ func TestCloneDoesNotShareGateChecks(t *testing.T) {
 }
 
 func TestGateCheckPrefersFirstOverlappingEntry(t *testing.T) {
-	cfg, err := Parse([]byte(`[commands]
-check = ["scripts/check"]
-timeout = "30m"
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + `
 [gates.ci]
 checks = [
   { base = "release/*", name = "first" },
@@ -237,7 +314,7 @@ timeout = "1h"
 }
 
 func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +324,7 @@ func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
 }
 
 func TestParseAcceptsCapitalisedGatesTable(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +409,7 @@ decide_job = "Decide"
 `
 
 func TestParseReleaseDefaultsAndOff(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	cfg, err := Parse([]byte(base))
 	if err != nil {
 		t.Fatal(err)
@@ -392,7 +469,7 @@ func TestParseRejectsInvalidRelease(t *testing.T) {
 }
 
 func TestParseRejectsInvalidAfterFinal(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	for _, tt := range []struct{ name, entry string }{
 		{"neither form", ""},
 		{"write without content", `write = "a.txt"`},
@@ -434,7 +511,7 @@ func TestTemplateFill(t *testing.T) {
 }
 
 func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	for _, tt := range []struct{ name, old, new string }{
 		{"scheme", `scheme = "calendar"`, "scheme = \"semver\"\nScheme = \"calendar\""},
 		{"cut workflow", `workflow = ".github/workflows/cut.yml"`, "workflow = \"scripts/cut.yml\"\nWorkflow = \".github/workflows/cut.yml\""},
@@ -461,7 +538,7 @@ func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
 }
 
 func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	limits := "cadence = \"3d\"\nsize = 11\nsoak = \"5h\"\napproval_window = \"7h\"\nreplans = 12\n" +
 		"admit_priority = 13\nfound_admitted = 14\nfound_filed = 15\npost_cut_admitted = 16\n"
 	cfg, err := Parse([]byte(base + strings.Replace(validReleaseTable, "[release.cut]", limits+"[release.cut]", 1)))
@@ -477,7 +554,7 @@ func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
 }
 
 func TestParseReleaseKeyCollisionsFollowTheDecoder(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	const credential = "\n[[release.credential]]\nworkflow = \".github/workflows/a.yml\"\n"
 	reject := []struct{ name, old, new string }{
 		// U+017F folds to s under strings.EqualFold, which the decoder uses.

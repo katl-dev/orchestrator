@@ -50,11 +50,20 @@ label = "risk"
 [paths]
 documentation = ["docs/**", "AGENTS.md", "**/*.md"]   # a path class a template's `paths` may name
 
+# What the target's labels mean (issues.md, Labels). This example shows this
+# repository's labels; a target lists its own, so none is relabelled. A filed
+# issue gets the first label of a list.
+[labels]
+task = ["kind/task"]                # absent means empty; an issue with no kind label is a task
+design = ["kind/design"]            # at least one
+spike = ["kind/spike"]              # at least one
+epic = ["kind/epic"]                # absent means empty; the issue type Epic decides either way
+bug = ["bug"]                       # a defect in merged code; at least one; not a kind
+priorities = ["priority/p0", "priority/p1", "priority/p2"]   # highest first; the first is the top priority; an issue with none ranks after all
+area_prefix = "area/"               # every label with this prefix is an area
+exclude = []                        # labels that leave an issue unselected; absent means none
+
 [intake]
-kinds = ["kind/bug", "kind/task", "kind/design", "kind/spike"]
-bug_kinds = ["kind/bug"]
-area_prefix = "area/"
-priority_prefix = "priority/"
 required_section = "Acceptance criteria"
 match_floor = 0.20                  # the lowest score intake reports
 strong_floor = 0.40                 # a score at or above it is a strong match
