@@ -33,6 +33,14 @@ const roundFilesTable = `CREATE TABLE IF NOT EXISTS round_files (
 	PRIMARY KEY (attempt_id, round, name)
 )`
 
+// workItemsTable records each work item the runner holds a directory for, so the
+// disk reconcile pass can tell a released item from an open one. It is a table of
+// its own because an existing runner.db is not migrated.
+const workItemsTable = `CREATE TABLE IF NOT EXISTS work_items (
+	work_item TEXT PRIMARY KEY NOT NULL,
+	released INTEGER NOT NULL
+)`
+
 func openState(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -63,6 +71,9 @@ func openState(path string) (*sql.DB, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(environmentsSchema)
+	}
+	if err == nil {
+		_, err = db.Exec(workItemsTable)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -111,8 +122,17 @@ func (r *Runner) loadAttempts() error {
 	return rows.Err()
 }
 
+// execer is the statement surface shared by *sql.DB and *sql.Tx.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // saveAttempt runs under mu. The lease ID identifies the row across every transition and retry.
 func (r *Runner) saveAttempt(a *attempt) error {
+	return saveAttemptTo(r.db, a)
+}
+
+func saveAttemptTo(ex execer, a *attempt) error {
 	lease, err := proto.Marshal(a.lease)
 	if err != nil {
 		return err
@@ -125,7 +145,7 @@ func (r *Runner) saveAttempt(a *attempt) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(`
+	_, err = ex.Exec(`
 		INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, stop_requested=excluded.stop_requested,
 			result=excluded.result, events_total=excluded.events_total, events_acked=excluded.events_acked,
@@ -248,3 +268,53 @@ const environmentsSchema = `CREATE TABLE IF NOT EXISTS environments (
 	vars BLOB NOT NULL,
 	closure BLOB NOT NULL
 )`
+
+// recordWorkItem writes the row of a work item a lease names. A repeat finds the
+// row and only clears its released mark, so the lease that reopens an item
+// outranks the mark.
+func recordWorkItem(ex execer, item string) error {
+	_, err := ex.Exec(`INSERT INTO work_items VALUES (?, 0) ON CONFLICT(work_item) DO UPDATE SET released = 0`, item)
+	if err != nil {
+		return fmt.Errorf("record work item %s: %w", item, err)
+	}
+	return nil
+}
+
+// markWorkItemReleased sets the mark on a recorded row. It never inserts, so an
+// item the runner does not hold is ignored, and repeating it changes nothing.
+func markWorkItemReleased(ex execer, item string) error {
+	_, err := ex.Exec("UPDATE work_items SET released = 1 WHERE work_item = ?", item)
+	if err != nil {
+		return fmt.Errorf("release work item %s: %w", item, err)
+	}
+	return nil
+}
+
+// heldWorkItems lists every recorded work item, sorted. It runs under mu.
+func (r *Runner) heldWorkItems() ([]string, error) {
+	rows, err := r.db.Query("SELECT work_item FROM work_items ORDER BY work_item")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var items []string
+	for rows.Next() {
+		var item string
+		if err := rows.Scan(&item); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// forgetWorkItem removes the row of a released item once the disk reconcile pass
+// has removed its directory and cache. It deletes only a row that is still
+// released, so a lease that arrived after the pass read the mark keeps its row.
+// Repeating it deletes nothing more.
+func (r *Runner) forgetWorkItem(item string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.db.Exec("DELETE FROM work_items WHERE work_item = ? AND released = 1", item)
+	return err
+}

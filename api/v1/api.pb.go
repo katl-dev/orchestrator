@@ -104,13 +104,15 @@ func (x *PingResponse) GetRunnerName() string {
 }
 
 type SyncRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Build         string                 `protobuf:"bytes,1,opt,name=build,proto3" json:"build,omitempty"`
-	Labels        []string               `protobuf:"bytes,2,rep,name=labels,proto3" json:"labels,omitempty"`
-	FreeSlots     map[string]int32       `protobuf:"bytes,3,rep,name=free_slots,json=freeSlots,proto3" json:"free_slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	BuildQueued   bool                   `protobuf:"varint,4,opt,name=build_queued,json=buildQueued,proto3" json:"build_queued,omitempty"`
-	Attempts      []*AttemptReport       `protobuf:"bytes,5,rep,name=attempts,proto3" json:"attempts,omitempty"`
-	PlanUsage     []*PlanUsageReading    `protobuf:"bytes,6,rep,name=plan_usage,json=planUsage,proto3" json:"plan_usage,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Build       string                 `protobuf:"bytes,1,opt,name=build,proto3" json:"build,omitempty"`
+	Labels      []string               `protobuf:"bytes,2,rep,name=labels,proto3" json:"labels,omitempty"`
+	FreeSlots   map[string]int32       `protobuf:"bytes,3,rep,name=free_slots,json=freeSlots,proto3" json:"free_slots,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	BuildQueued bool                   `protobuf:"varint,4,opt,name=build_queued,json=buildQueued,proto3" json:"build_queued,omitempty"`
+	Attempts    []*AttemptReport       `protobuf:"bytes,5,rep,name=attempts,proto3" json:"attempts,omitempty"`
+	PlanUsage   []*PlanUsageReading    `protobuf:"bytes,6,rep,name=plan_usage,json=planUsage,proto3" json:"plan_usage,omitempty"`
+	// Every work item runner.db records; see runner.md#work-items-the-runner-holds.
+	WorkItems     []string `protobuf:"bytes,7,rep,name=work_items,json=workItems,proto3" json:"work_items,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -183,6 +185,13 @@ func (x *SyncRequest) GetAttempts() []*AttemptReport {
 func (x *SyncRequest) GetPlanUsage() []*PlanUsageReading {
 	if x != nil {
 		return x.PlanUsage
+	}
+	return nil
+}
+
+func (x *SyncRequest) GetWorkItems() []string {
+	if x != nil {
+		return x.WorkItems
 	}
 	return nil
 }
@@ -570,6 +579,8 @@ type SyncResponse struct {
 	Acknowledged  []string               `protobuf:"bytes,4,rep,name=acknowledged,proto3" json:"acknowledged,omitempty"`
 	UsageSequence map[string]int64       `protobuf:"bytes,5,rep,name=usage_sequence,json=usageSequence,proto3" json:"usage_sequence,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	ReadPlanUsage []string               `protobuf:"bytes,6,rep,name=read_plan_usage,json=readPlanUsage,proto3" json:"read_plan_usage,omitempty"`
+	// Recorded work items that are released; see runner.md#work-items-the-runner-holds.
+	Released      []string `protobuf:"bytes,7,rep,name=released,proto3" json:"released,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -642,6 +653,13 @@ func (x *SyncResponse) GetUsageSequence() map[string]int64 {
 func (x *SyncResponse) GetReadPlanUsage() []string {
 	if x != nil {
 		return x.ReadPlanUsage
+	}
+	return nil
+}
+
+func (x *SyncResponse) GetReleased() []string {
+	if x != nil {
+		return x.Released
 	}
 	return nil
 }
@@ -2714,7 +2732,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\vPingRequest\"/\n" +
 	"\fPingResponse\x12\x1f\n" +
 	"\vrunner_name\x18\x01 \x01(\tR\n" +
-	"runnerName\"\xe6\x02\n" +
+	"runnerName\"\x85\x03\n" +
 	"\vSyncRequest\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x16\n" +
 	"\x06labels\x18\x02 \x03(\tR\x06labels\x12J\n" +
@@ -2723,7 +2741,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\fbuild_queued\x18\x04 \x01(\bR\vbuildQueued\x12:\n" +
 	"\battempts\x18\x05 \x03(\v2\x1e.orchestrator.v1.AttemptReportR\battempts\x12@\n" +
 	"\n" +
-	"plan_usage\x18\x06 \x03(\v2!.orchestrator.v1.PlanUsageReadingR\tplanUsage\x1a<\n" +
+	"plan_usage\x18\x06 \x03(\v2!.orchestrator.v1.PlanUsageReadingR\tplanUsage\x12\x1d\n" +
+	"\n" +
+	"work_items\x18\a \x03(\tR\tworkItems\x1a<\n" +
 	"\x0eFreeSlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\x9c\x01\n" +
@@ -2765,14 +2785,15 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"cache_read\x18\x03 \x01(\x03R\tcacheRead\x12*\n" +
 	"\x11cache_write_short\x18\x04 \x01(\x03R\x0fcacheWriteShort\x12(\n" +
 	"\x10cache_write_long\x18\x05 \x01(\x03R\x0ecacheWriteLong\x120\n" +
-	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xef\x02\n" +
+	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\x8b\x03\n" +
 	"\fSyncResponse\x120\n" +
 	"\agranted\x18\x01 \x03(\v2\x16.orchestrator.v1.LeaseR\agranted\x122\n" +
 	"\arenewed\x18\x02 \x03(\v2\x18.orchestrator.v1.RenewalR\arenewed\x12\x12\n" +
 	"\x04stop\x18\x03 \x03(\tR\x04stop\x12\"\n" +
 	"\facknowledged\x18\x04 \x03(\tR\facknowledged\x12W\n" +
 	"\x0eusage_sequence\x18\x05 \x03(\v20.orchestrator.v1.SyncResponse.UsageSequenceEntryR\rusageSequence\x12&\n" +
-	"\x0fread_plan_usage\x18\x06 \x03(\tR\rreadPlanUsage\x1a@\n" +
+	"\x0fread_plan_usage\x18\x06 \x03(\tR\rreadPlanUsage\x12\x1a\n" +
+	"\breleased\x18\a \x03(\tR\breleased\x1a@\n" +
 	"\x12UsageSequenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x82\a\n" +

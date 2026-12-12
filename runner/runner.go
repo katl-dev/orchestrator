@@ -235,6 +235,10 @@ func (r *Runner) request() *apiv1.SyncRequest {
 			AttemptId: id, Generation: a.lease.GetGeneration(),
 		})
 	}
+	// A failed read sends no list; the next sync repeats it.
+	if items, err := r.heldWorkItems(); err == nil {
+		req.WorkItems = items
+	}
 	remaining := apitransport.MaxMessageSize - proto.Size(req)
 	for _, reading := range r.readings {
 		remaining -= proto.Size(&apiv1.SyncRequest{PlanUsage: []*apiv1.PlanUsageReading{reading}})
@@ -301,16 +305,13 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		r.startProbe(ctx, pool)
 	}
 
-	for _, lease := range response.GetGranted() {
-		id := lease.GetAttemptId()
-		if _, exists := r.attempts[id]; !exists {
-			a := &attempt{lease: lease, phase: waiting, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond}
-			if err := r.saveAttempt(a); err != nil {
-				return err
-			}
-			r.attempts[id] = a
-			r.enqueue(a)
-		}
+	granted, err := r.takeInLeases(response)
+	if err != nil {
+		return err
+	}
+	for _, a := range granted {
+		r.attempts[a.lease.GetAttemptId()] = a
+		r.enqueue(a)
 	}
 	for _, renewal := range response.GetRenewed() {
 		if a := r.attempts[renewal.GetAttemptId()]; a != nil {
@@ -344,6 +345,51 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		delete(r.attempts, id)
 	}
 	return r.startWaiting(ctx)
+}
+
+// takeInLeases records the answer's releases and new leases in one transaction
+// and returns the new attempts; memory changes only after it commits, and before
+// startWaiting creates any work directory. Releases run first, so a lease for
+// the same item in the answer clears the mark. A repeat finds the attempt held
+// and the work item's row present, so it writes nothing new. It runs with mu held.
+func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) {
+	var granted []*attempt
+	seen := make(map[string]bool)
+	for _, lease := range response.GetGranted() {
+		id := lease.GetAttemptId()
+		if r.attempts[id] == nil && !seen[id] {
+			seen[id] = true
+			granted = append(granted, &attempt{lease: lease, phase: waiting, timeLeft: time.Duration(lease.GetTimeLeftMillis()) * time.Millisecond})
+		}
+	}
+	if len(granted) == 0 && len(response.GetReleased()) == 0 {
+		return nil, nil
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, item := range response.GetReleased() {
+		if err := markWorkItemReleased(tx, item); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range granted {
+		if err := saveAttemptTo(tx, a); err != nil {
+			return nil, err
+		}
+		// An item that fails pathComponent never gets a directory.
+		if item := a.lease.GetWorkItem(); pathComponent(item) {
+			if err := recordWorkItem(tx, item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return granted, nil
 }
 
 func (r *Runner) stop(ctx context.Context, id string) error {
