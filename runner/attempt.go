@@ -174,7 +174,10 @@ func (r *Runner) adopt(ctx context.Context) error {
 			}
 		}
 		if services == "" {
-			r.removeServices(a.lease.GetAttemptId())
+			release := r.removeServices(a.lease.GetAttemptId())
+			if a.phase == waiting {
+				a.serviceRelease = release
+			}
 		}
 		replay := a.phase == ended && a.eventsAcked < a.eventsTotal
 		if a.phase != started && !replay {
@@ -293,7 +296,12 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	if ctx.Err() != nil {
 		return nil
 	}
-	r.removeServices(id)
+	// Wait for the release before publishing the result. The remover reports
+	// cleanup failures separately from the attempt's outcome.
+	if release := r.removeServices(id); release != nil {
+		for range release {
+		}
+	}
 	// The unit has exited and released its scratch. Record the result even
 	// when the remover has to retry the release.
 	r.layout.cleanup(r.layout.scratchDir(a.lease.GetWorkItem(), id))

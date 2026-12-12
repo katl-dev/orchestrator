@@ -130,6 +130,9 @@ type attempt struct {
 	// arrival orders waiting attempts that share a place in the work order. It
 	// is kept in memory: after a restart the attempts queue in id order.
 	arrival uint64
+	// An adopted waiting attempt must release its old service directory
+	// before a new listener can use that path.
+	serviceRelease <-chan error
 
 	// Preparation is kept in memory. After a restart, a waiting attempt
 	// prepares again using the evaluation cache.
@@ -487,6 +490,21 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 	for _, a := range r.waiting {
 		if a.phase != waiting {
 			continue
+		}
+		if a.serviceRelease != nil {
+			select {
+			case err := <-a.serviceRelease:
+				a.serviceRelease = nil
+				if err != nil {
+					if err := r.finishPrepare(a, prepareOutcome{err: fmt.Errorf("release stale attempt services: %w", err)}); err != nil {
+						return err
+					}
+					continue
+				}
+			default:
+				queued = append(queued, a)
+				continue
+			}
 		}
 		if r.units == nil {
 			if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {

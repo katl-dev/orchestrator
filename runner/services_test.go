@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -56,7 +57,9 @@ func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.removeServices(id)
+	if err := waitFor(t, r.removeServices(id)); err != nil {
+		t.Fatal(err)
+	}
 	assertRemovalAbsent(t, dir)
 	fault := errors.New("service unlink failed")
 	r.layout.unlink = func(path string) error {
@@ -79,6 +82,71 @@ func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
 	if failures := r.request().GetRemovalFailures(); len(failures) != 0 {
 		t.Fatalf("service removal failure persisted after retry: %v", failures)
 	}
+}
+
+// A slow in-place walk must allow another attempt to start services under
+// the runner mutex and leave that mutex available to a heartbeat.
+func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
+	r, err := New(Config{
+		Root: servicesRoot(t), Services: map[string]Service{"echo": echoService(make(chan Caller, 1))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	proceed := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		waitForAttempts(t, r)
+		_ = r.db.Close()
+	})
+	role := &roles.Template{Role: "implementer"}
+	dir, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "first"}, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(dir, "held")
+	writeTestFile(t, held, "service state")
+	writeTestFile(t, filepath.Join(r.layout.root, "trash"), "force the in-place fallback")
+	walking := make(chan struct{})
+	r.layout.unlink = func(path string) error {
+		if path == held {
+			close(walking)
+			<-proceed
+		}
+		return os.Remove(path)
+	}
+	releasing := make(chan (<-chan error), 1)
+	r.running.Go(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		releasing <- r.removeServices("first")
+	})
+	waitFor(t, walking)
+	assertRemovalAbsent(t, filepath.Join(dir, filepath.Base(sandboxlayout.ServicesSocket)))
+
+	started := make(chan error, 1)
+	heartbeat := make(chan struct{})
+	r.running.Go(func() {
+		r.mu.Lock()
+		_, err := r.startServices(ctx, &apiv1.Lease{AttemptId: "second"}, role)
+		r.mu.Unlock()
+		started <- err
+		r.request()
+		close(heartbeat)
+	})
+	if err := waitFor(t, started); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, heartbeat)
+
+	unblock()
+	if err := waitFor(t, waitFor(t, releasing)); err != nil {
+		t.Fatal(err)
+	}
+	assertRemovalAbsent(t, dir)
 }
 
 func implementerService(role *roles.Template) bool { return role.Role == "implementer" }
