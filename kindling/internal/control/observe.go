@@ -1,0 +1,589 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// observe reads everything derive needs from GitHub and one local issue snapshot.
+func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if err != nil {
+		return observed{}, err
+	}
+	doc, err := s.store.load(n)
+	if err != nil {
+		return observed{}, err
+	}
+	return s.observeIssue(ctx, v, doc)
+}
+
+func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
+	o := observed{
+		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
+		queueConfigured: s.config().Merge.Queue, defaultBranch: s.defaultBranch,
+	}
+	if o.issue.HasLabel(s.config().Issues.SpikeLabel) {
+		o.author = config.RoleInvestigator
+	} else if o.issue.HasLabel(s.config().Issues.DesignLabel) {
+		o.author = config.RoleDesigner
+	}
+	var err error
+	o.ledger = doc.Ledger
+	o.architectureStats = architectureStats(doc)
+	var planned *Attempt
+	o.replan, planned = o.ledger.replan()
+	switch {
+	case o.replan == nil:
+		o.plan = doc.latestPlan()
+	case planned != nil:
+		o.plan = doc.latestPlan(planned.Started)
+	}
+	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
+	if o.spawned {
+		// An unreadable marker leaves the generation at zero.
+		if mark, err := s.originOf(o.issue); err == nil && mark != nil {
+			o.generation = mark.generation()
+		}
+	}
+	pr := v.PR
+	if o.issue.State == "closed" && pr != nil && pr.Merged && !o.spike() {
+		o.closingRecorded = doc.Closing != nil || doc.PullRequests[pr.Number].LegacyClosingRecorded
+		if !o.closingRecorded {
+			n := o.issue.Number
+			legacy, err := s.legacyClosing(ctx, n, s.trusts)
+			if err != nil {
+				return o, err
+			}
+			if legacy != nil {
+				// Save the filing confirmation by PR. The comment stays
+				// outside the published-ID index so the maintainer's
+				// moved-work inputs retain their existing semantics.
+				if _, err := s.store.update(n, func(d *issueDocument) bool {
+					if d.Closing != nil || d.PullRequests[pr.Number].LegacyClosingRecorded {
+						return false
+					}
+					d.editPR(pr.Number, func(p *pullRequestRecords) { p.LegacyClosingRecorded = true })
+					return true
+				}); err != nil {
+					return o, err
+				}
+				o.closingRecorded = true
+			}
+		}
+	}
+	if o.spike() && pr != nil && pr.Merged {
+		o.investigation = doc.Ledger.mergedInvestigation(pr.Head.SHA)
+		if o.investigation == nil {
+			pr = nil
+		}
+	}
+	if pr != nil && (pr.State == "open" || pr.Merged) {
+		o.pr = pr
+	}
+	switch {
+	case o.spike(): // The investigation record owns spike follow-ups.
+	case pr != nil && pr.Merged:
+		o.drafts, o.followUps, o.unassignedDrafts = doc.mergedAuthorDrafts(pr.Head.SHA, o.authorRole())
+	case o.design():
+		o.drafts = doc.draftsInForce()
+	case !o.applyingPlan():
+		o.followUps = doc.followUpsInForce()
+	}
+	merged := pr != nil && pr.Merged
+	if !merged {
+		for _, b := range v.Blockers {
+			o.blockedBy = append(o.blockedBy, b.Number)
+		}
+		// An open ancestor's blockers hold the issue as its own do.
+		ancestors, err := s.lineage(ctx, o.issue.Parent, nil)
+		if err != nil {
+			return o, err
+		}
+		for _, a := range ancestors {
+			for _, b := range a.blockers {
+				if !slices.Contains(o.blockedBy, b.Number) {
+					o.blockedBy = append(o.blockedBy, b.Number)
+				}
+			}
+		}
+	}
+	if !merged || o.ledger.awaitsDiagnosedFix() {
+		// The dependency read can lag triage's links. Check the state of
+		// each recorded prerequisite that GitHub did not list as open.
+		if grant := o.ledger.lastGrant(); grant != nil {
+			for _, n := range grant.recordedBlockers() {
+				if slices.Contains(o.blockedBy, n) || slices.Contains(grant.ReleasedBlockers, n) {
+					continue
+				}
+				b, err := s.gh.Issue(ctx, n)
+				if err != nil {
+					return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
+				}
+				if b.State == "open" {
+					o.blockedBy = append(o.blockedBy, n)
+				}
+			}
+		}
+		if o.issue.State == "open" && !o.held() {
+			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
+				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
+			}
+		}
+	}
+	if isParent(o.issue) {
+		if err := s.observeSubIssues(ctx, &o); err != nil {
+			return o, err
+		}
+	}
+	if pr == nil {
+		return o, nil
+	}
+	records := doc.PullRequests[pr.Number]
+	o.latestReview = records.latestReview()
+	if o.pr == nil {
+		return o, nil
+	}
+	for _, review := range records.Reviews {
+		if pr.Merged || !o.applyingPlan() && review.Value.PlanStarted.Equal(o.planScope()) {
+			o.reviews = append(o.reviews, review.Value)
+		}
+	}
+	if len(o.reviews) > 0 {
+		o.review = &o.reviews[len(o.reviews)-1]
+	}
+	if pr.Merged {
+		if o.issue.State == "open" && !o.design() {
+			head := pr.Head.SHA
+			synced := false
+			available := map[string]bool{}
+			o.archFollowUps, err = architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+				if _, checked := available[rev]; !checked {
+					found := s.ws.hasCommit(ctx, rev)
+					if !found && !synced {
+						if err := s.ws.sync(ctx); err != nil {
+							return nil, err
+						}
+						synced = true
+						if !s.ws.hasCommit(ctx, head) {
+							// The merged PR's branch can be gone after a squash.
+							// Its PR ref can also recover a legacy judged ancestor.
+							ref := fmt.Sprintf("refs/pull/%d/head", pr.Number)
+							if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
+								return nil, err
+							}
+						}
+						found = s.ws.hasCommit(ctx, rev)
+					}
+					if !found && rev == head {
+						return nil, fmt.Errorf("merged head %s is missing after fetching PR #%d", rev, pr.Number)
+					}
+					if !found {
+						if err := ctx.Err(); err != nil {
+							return nil, err
+						}
+						s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+					}
+					available[rev] = found
+				}
+				if !available[rev] {
+					return nil, nil
+				}
+				lines, _, err := s.ws.blobLines(ctx, rev, path)
+				return lines, err
+			})
+			if err != nil {
+				return o, fmt.Errorf("observe architectural follow-ups: %w", err)
+			}
+		}
+		return o, nil
+	}
+
+	o.conflict = pr.Conflicts()
+	if pr.State == "open" {
+		if o.behind, err = s.gh.Behind(ctx, s.defaultBranch, pr.Head.SHA); err != nil {
+			return o, err
+		}
+		// Fetched first: against a stale default branch, a change that undoes
+		// newer work would not show. An error here stops the merge.
+		if err := s.ws.sync(ctx); err != nil {
+			return o, err
+		}
+		base := "origin/" + s.defaultBranch
+		// Without paths, git diff would list every changed file.
+		if len(s.config().Self.Paths) > 0 {
+			if o.own, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
+				return o, err
+			}
+		}
+		if len(o.own) > 0 {
+			if err := s.observeApproval(ctx, &o, base); err != nil {
+				return o, err
+			}
+		}
+		if !o.design() {
+			if len(s.config().Risk.Paths) > 0 {
+				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
+					return o, err
+				}
+			}
+			if label := s.config().Risk.Label; label != "" {
+				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
+			}
+			if o.planInForce() {
+				for _, mark := range o.plan.Risk {
+					o.risk.categories = append(o.risk.categories, mark.Category)
+				}
+			}
+			if o.risk.risky() {
+				o.review = nil
+				for i := len(o.reviews) - 1; i >= 0; i-- {
+					if o.reviews[i].Risky {
+						o.review = &o.reviews[i]
+						break
+					}
+				}
+			}
+		}
+	}
+	if !o.design() {
+		if err := s.observeArchitecture(ctx, &o, records); err != nil {
+			return o, err
+		}
+	}
+	s.observeReady(&o, records.MergeRequests, v.PRComments)
+	runs, err := s.gh.Jobs(ctx, pr.Head.SHA)
+	if err != nil {
+		return o, err
+	}
+	o.ci, o.ciFailed = summariseCI(runs)
+	if pr.State == "open" && o.ci == ciSuccess && !o.conflict && (o.queueConfigured || !o.behind) {
+		mq, err := s.gh.MergeQueue(ctx, s.defaultBranch, pr.Number)
+		if err != nil {
+			return o, err
+		}
+		o.mergeQueue = mq
+		if o.queueConfigured && !mq.Queued && mq.EntryTested(pr.Head.SHA) {
+			jobs, err := s.gh.MergeGroupJobs(ctx, s.defaultBranch, pr.Number, mq.Added)
+			if err != nil {
+				return o, err
+			}
+			if state, failed := summariseCI(jobs); state == ciFailure {
+				o.groupFailed = failed
+			}
+		}
+	}
+	return o, nil
+}
+
+func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
+	grant := o.ledger.lastGrant()
+	self := s.config().Self
+	if len(self.Sources) == 0 || grant == nil {
+		return nil, nil
+	}
+	blockers := slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
+		return slices.Contains(o.blockedBy, n)
+	})
+	if len(blockers) == 0 {
+		return nil, nil
+	}
+	built, err := s.syncBuild(ctx)
+	if err != nil || built == "" {
+		return nil, err
+	}
+	for _, blocker := range blockers {
+		v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+		if err != nil {
+			return nil, err
+		}
+		if v.Issue.State != "closed" || v.PR == nil || !v.PR.Merged || v.PR.MergeCommitSHA == "" {
+			continue
+		}
+		merged := v.PR.MergeCommitSHA
+		touches, err := s.ws.touches(ctx, merged, self.Sources)
+		if err != nil {
+			return nil, err
+		}
+		if !touches {
+			continue
+		}
+		contains, err := s.ws.contains(ctx, s.ws.mirror(), built, merged)
+		if err != nil {
+			return nil, err
+		}
+		if !contains {
+			return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records pullRequestRecords) error {
+	head := o.pr.Head.SHA
+	cfg := s.config().Architecture
+	o.minAdded = cfg.MinAdded
+	scope := o.planScope()
+	pending := map[string]*Attempt{}
+	for i := range o.ledger.Attempts {
+		a := &o.ledger.Attempts[i]
+		switch {
+		case a.Role == config.RoleScout && a.Outcome == outcomeDone:
+			// A wider search supplements the earlier reports, even on a
+			// later head. A replacement starts the search over.
+			if a.Trigger == scoutUnrecorded || o.scout != nil && a.Head != o.scout.Head && a.Trigger != scoutMore {
+				clear(pending)
+			}
+			o.scout = a
+			if a.PlanStarted.Equal(scope) {
+				pending[timeKey(a.Started)] = a
+			}
+		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
+			switch a.Outcome {
+			case outcomeMore:
+				o.arch = a
+			case outcomeStructured, outcomeRestructure:
+				o.arch, o.latestJudged = a, a
+				o.judged = append(o.judged, a.Instances...)
+				if o.ledger.keptChange(head, a.Head) {
+					o.judgedOnHead = append(o.judgedOnHead, a.Instances...)
+				}
+				// A judgment settles the search. A request for more keeps it open.
+				clear(pending)
+			}
+		}
+	}
+	base := "origin/" + s.defaultBranch
+	kept := false
+	if o.scout != nil {
+		kept = o.ledger.keptChange(head, o.scout.Head)
+		if !kept {
+			ancestor, err := s.ws.ancestor(ctx, s.ws.mirror(), o.scout.Head, head)
+			if err != nil {
+				return err
+			}
+			if ancestor {
+				base = o.scout.Head
+			}
+		}
+	}
+	var err error
+	if !kept {
+		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
+		if err != nil {
+			return err
+		}
+	}
+	if len(pending) > 0 && o.addedSince < max(cfg.MinAdded, 1) {
+		report := scoutReport{Head: head, Started: o.scout.Started}
+		needsReplacement := false
+		for _, record := range records.Scouts {
+			r := &record.Value
+			key := timeKey(r.Started)
+			if a := pending[key]; a == nil || r.Head != a.Head {
+				continue
+			}
+			delete(pending, key)
+			if r.Head != head {
+				r, err = s.carryScoutReport(ctx, r, head)
+				if err != nil {
+					return err
+				}
+				if r == nil {
+					needsReplacement = true
+					continue
+				}
+			}
+			report.Searched = append(report.Searched, r.Searched...)
+			report.Candidates = append(report.Candidates, r.Candidates...)
+		}
+		// A successful empty search can be recovered from its ledger entry.
+		// A missing or outdated report with candidates needs a replacement.
+		for _, a := range pending {
+			needsReplacement = needsReplacement || a.Candidates > 0
+		}
+		o.scoutNeedsReplacement = needsReplacement
+		if !needsReplacement {
+			o.scoutReport = &report
+		}
+	}
+	return nil
+}
+
+// observeSubIssues reads a parent's sub-issues. Only when none is open does it
+// read which closed as not planned have a record of moved requirements,
+// since only then does the parent decide, and which open issues those moved
+// their requirements to.
+func (s *Kindling) observeSubIssues(ctx context.Context, o *observed) error {
+	var err error
+	if o.subIssues, err = s.gh.SubIssues(ctx, o.issue.Number); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(o.subIssues, func(sub github.Issue) bool { return sub.State == "open" }) {
+		return nil
+	}
+	o.accounted, o.movedOpen = map[int]bool{}, map[int]int{}
+	for _, sub := range o.subIssues {
+		if sub.StateReason != "not_planned" {
+			continue
+		}
+		doc, err := s.store.load(sub.Number)
+		if err != nil {
+			return err
+		}
+		closing := doc.MovedRequirements
+		if closing == nil {
+			// Only trusted logins' closing input can account for moved work.
+			closing, err = s.legacyClosing(ctx, sub.Number, func(login string) bool { return slices.Contains(s.trusted, login) })
+			if err != nil {
+				return err
+			}
+		}
+		if closing == nil {
+			continue
+		}
+		o.accounted[sub.Number] = true
+		for _, n := range closing.Moved {
+			moved, err := s.gh.Issue(ctx, n)
+			if err != nil {
+				return err
+			}
+			if moved.State == "open" {
+				o.movedOpen[n] = sub.Number
+			}
+		}
+	}
+	return nil
+}
+
+// legacyClosing reads closing markers from authors trusted by the caller.
+func (s *Kindling) legacyClosing(ctx context.Context, n int, trusted func(login string) bool) (*Closing, error) {
+	comments, err := s.gh.Comments(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	comments = slices.DeleteFunc(comments, func(c github.Comment) bool {
+		_, published := s.store.published.Load(c.ID)
+		return published
+	})
+	return findMarker[Closing](comments, trusted, kindClosing)
+}
+
+// observeApproval reads the trusted logins' reviews of a pull request that
+// changes kindling's own paths. Nothing it reads is stored: each pass asks
+// GitHub again, so a review that is dismissed or followed by a request for
+// changes withdraws the approval at once. A request for changes submitted after
+// the author attempt began is one the author has not answered, whatever a
+// rebase or a resolver has since done to the diff: only a later author attempt
+// answers it. It still withholds the approval until the maintainer reviews again.
+func (s *Kindling) observeApproval(ctx context.Context, o *observed, base string) error {
+	head := o.pr.Head.SHA
+	var err error
+	if o.change, err = s.ws.changeID(ctx, base, head); err != nil {
+		return err
+	}
+	reviews, err := s.gh.Reviews(ctx, o.pr.Number)
+	if err != nil {
+		return err
+	}
+	v := reviewVerdicts(reviews, s.trusted, s.self)
+	o.requested = v.requests
+	author := o.ledger.authorStarted(head, o.authorRole())
+	for _, r := range v.requests {
+		if r.SubmittedAt.After(author) {
+			o.asked = true
+		}
+	}
+	if len(v.requests) > 0 {
+		return nil
+	}
+	for _, r := range v.approvals {
+		if s.sameChange(ctx, base, r.CommitID, head, o.change) {
+			o.maintainerApproved = true
+			break
+		}
+	}
+	return nil
+}
+
+// sameChange says whether commit is the head or makes the head's change. A
+// commit the mirror lacks, or one whose diff cannot be read, is not the same:
+// the approval it carries then does not hold and the maintainer is asked again.
+func (s *Kindling) sameChange(ctx context.Context, base, commit, head, change string) bool {
+	if commit == "" {
+		return false
+	}
+	if commit == head {
+		return true
+	}
+	other, err := s.ws.changeID(ctx, base, commit)
+	if err != nil {
+		s.log.Warn("compare a review's commit with the head", "commit", commit, "err", err)
+		return false
+	}
+	return other == change
+}
+
+// observeReady reads whether the maintainer was asked to approve the head's
+// change, and whether they have commented on the PR since. Only a request for
+// this change counts as asking, so a changed diff is asked about again. A
+// comment answers any request for the same author attempt and plan, whatever
+// change it named, so a reply to an earlier request still reaches the author.
+func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], prComments []github.Comment) {
+	author := o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole())
+	for _, r := range requests {
+		if !r.Value.Author.Equal(author) || !r.Value.PlanStarted.Equal(o.planScope()) {
+			continue
+		}
+		if r.Value.Change == o.change {
+			o.ready = true
+		}
+		if slices.ContainsFunc(prComments, func(later github.Comment) bool {
+			return s.admitted(later) && later.CreatedAt.After(r.Display.CreatedAt) && later.CreatedAt.After(author)
+		}) {
+			o.asked = true
+		}
+	}
+}
+
+func (s *Kindling) openBlockers(ctx context.Context, n int) ([]github.Issue, error) {
+	blockers, err := s.gh.BlockedBy(ctx, n)
+	return slices.DeleteFunc(blockers, func(b github.Issue) bool { return b.State != "open" }), err
+}
+
+// summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
+// job counts as neither passing nor failing.
+func summariseCI(runs []github.Job) (ciState, []github.Job) {
+	if len(runs) == 0 {
+		return ciNone, nil
+	}
+	var failed []github.Job
+	pending := false
+	for _, r := range runs {
+		switch {
+		case r.Status != "completed":
+			pending = true
+		case r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "action_required":
+			failed = append(failed, r)
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return ciFailure, failed
+	case pending:
+		return ciPending, nil
+	}
+	return ciSuccess, nil
+}
+
+func prNumber(pr *github.PR) int {
+	if pr == nil {
+		return 0
+	}
+	return pr.Number
+}

@@ -1,0 +1,209 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"slices"
+)
+
+// A holder has no child to cancel during setup, checks and GitHub writes.
+type slotHolder struct {
+	held     bool
+	cancel   context.CancelCauseFunc
+	yielding bool
+}
+
+type claim struct {
+	n       int
+	ctx     context.Context
+	granted chan struct{} // closed under mu when the slot is the job's
+}
+
+// withSlot gives an admitted job a slot around its agent work, including
+// during a drain. A hard stop ends the wait.
+func (s *Kindling) withSlot(ctx context.Context, n int, fn func() error) error {
+	c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
+	s.mu.Lock()
+	s.claims = append(s.claims, c)
+	s.grantLocked()
+	s.mu.Unlock()
+
+	if err := s.waitClaim(c); err != nil {
+		return err
+	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.releaseLocked(n)
+	}()
+	return fn()
+}
+
+func (s *Kindling) waitClaim(c *claim) error {
+	select {
+	case <-c.granted:
+	case <-c.ctx.Done():
+	}
+	if err := c.ctx.Err(); err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		select {
+		case <-c.granted:
+			s.releaseLocked(c.n)
+		default:
+			s.claims = slices.DeleteFunc(s.claims, func(o *claim) bool { return o == c })
+			s.grantLocked()
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Kindling) holdLocked(n int) {
+	h := s.holders[n]
+	if h == nil {
+		h = &slotHolder{}
+		s.holders[n] = h
+	}
+	h.held = true
+	s.held++
+}
+
+func (s *Kindling) releaseLocked(n int) {
+	if h := s.holders[n]; h != nil {
+		delete(s.holders, n)
+		s.freeSlotLocked(h)
+	}
+}
+
+// A paused holder stays attached to its job so the next turn claims a slot.
+func (s *Kindling) freeSlotLocked(h *slotHolder) {
+	if !h.held {
+		return
+	}
+	h.held, h.yielding, h.cancel = false, false, nil
+	s.held--
+	if !s.draining {
+		for w := range s.waiting {
+			s.queue.add(w)
+		}
+	}
+	s.grantLocked()
+}
+
+// beginTurn yields or reclaims a slot before the next child. Release and
+// claim are ordered under mu so a continuation competes for the slot even
+// when its release immediately triggers arbitration.
+func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCauseFunc) error {
+	s.mu.Lock()
+	for h := s.holders[n]; h != nil; h = s.holders[n] {
+		if h.held && !h.yielding {
+			h.cancel = cancel
+			break
+		}
+		c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
+		s.claims = append(s.claims, c)
+		if h.held {
+			s.freeSlotLocked(h)
+		} else {
+			s.grantLocked()
+		}
+		s.mu.Unlock()
+		if err := s.waitClaim(c); err != nil {
+			return err
+		}
+		s.mu.Lock()
+	}
+	s.mu.Unlock()
+	return ctx.Err()
+}
+
+func (s *Kindling) endTurn(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.holders[n]; h != nil {
+		h.cancel = nil
+		if h.yielding {
+			s.freeSlotLocked(h)
+		}
+	}
+}
+
+func (s *Kindling) claimPrecedesLocked(n int) bool {
+	rank := s.rank(n)
+	return slices.ContainsFunc(s.claims, func(c *claim) bool {
+		return c.ctx.Err() == nil && (rank.priority != p0 || s.before(c.n, n))
+	})
+}
+
+// grantLocked arbitrates admitted claims and fresh work. A queued p0 gets
+// time to reconcile before a worse claim can take its slot. Only a p0 that
+// has actually requested a slot can interrupt a holder. The queue's rank
+// comparisons acquire rankMu, so the lock order is mu, queue, rankMu.
+func (s *Kindling) grantLocked() {
+	for s.held < s.config().Slots {
+		best := -1
+		for i, c := range s.claims {
+			if c.ctx.Err() == nil && (best == -1 || s.before(c.n, s.claims[best].n)) {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		c := s.claims[best]
+		if !s.draining && s.queue.any(func(n int) bool {
+			return s.running[n] == nil && (s.selected == nil || s.selected[n]) &&
+				s.rank(n).priority == p0 && s.before(n, c.n)
+		}, true) {
+			break
+		}
+		s.claims = slices.Delete(s.claims, best, best+1)
+		s.holdLocked(c.n)
+		close(c.granted)
+	}
+
+	needed := s.held - s.config().Slots
+	if !s.draining {
+		for n := range s.waiting {
+			if s.rank(n).priority == p0 {
+				needed++
+			}
+		}
+	}
+	for _, c := range s.claims {
+		if c.ctx.Err() == nil && s.rank(c.n).priority == p0 {
+			needed++
+		}
+	}
+	for _, h := range s.holders {
+		if h.yielding {
+			needed--
+		}
+	}
+	for ; needed > 0; needed-- {
+		var victim *slotHolder
+		var worst rankKey
+		for n, h := range s.holders {
+			rank := s.rank(n)
+			if !h.held || h.yielding || rank.priority == p0 {
+				continue
+			}
+			if victim == nil || (h.cancel != nil && victim.cancel == nil) ||
+				((h.cancel == nil) == (victim.cancel == nil) && worst.before(rank)) {
+				victim, worst = h, rank
+			}
+		}
+		if victim == nil {
+			break
+		}
+		victim.yielding = true
+		if victim.cancel != nil {
+			// Only the harness process group stops. The owning job releases
+			// its slot at a safe boundary after the child has been reaped.
+			victim.cancel(errSlotInterrupted)
+		}
+	}
+}
+
+var errSlotInterrupted = errors.New("slot needed by " + labelP0)
