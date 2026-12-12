@@ -140,6 +140,8 @@ type decisionRecord struct {
 	Posts       map[string]github.KeyedCreate `json:"posts,omitempty"`
 }
 
+const deadlineAnswerCause = "deadline"
+
 var ruleName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 func (r decisionRecord) deadline() time.Time { return r.AskedAt.Add(r.Question.Deadline) }
@@ -200,7 +202,7 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, af
 
 	deadline := record.deadline()
 	if awaitingAnswer(row.Phase) && !now.Before(deadline) {
-		return pending, nextPass, d.takeDefault(ctx, key, row, &record, "deadline")
+		return pending, nextPass, d.takeDefault(ctx, key, row, &record, deadlineAnswerCause)
 	}
 
 	switch row.Phase {

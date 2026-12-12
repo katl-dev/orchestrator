@@ -33,7 +33,7 @@ func renderAnswer(record decisionRecord) string {
 	switch record.AnswerCause {
 	case "maintainer":
 		return "The maintainer answered " + choice + "."
-	case "deadline":
+	case deadlineAnswerCause:
 		return "There was no usable answer by the deadline. The default is " + choice + "."
 	case "unusable":
 		return "The answer was unusable. The default is " + choice + "."

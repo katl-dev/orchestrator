@@ -227,6 +227,10 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	return after, errors.Join(failures...)
 }
 
+// Deliberate duplication: spendSection.collect in controlplane/washup/sections.go
+// totals charges in a reporting window. Budget totals all attempts and compares
+// spend since the last hold release with the cap. Share the sum if budget adds
+// an attempt inclusion rule or a third per-item total needs it.
 func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]itemSpend, error) {
 	keys, err := b.store.List(ctx, controlplane.Budget)
 	if err != nil {

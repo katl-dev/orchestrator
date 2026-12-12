@@ -118,7 +118,7 @@ func (s *decisionSection) collect(in inputs) {
 		v := q.view
 		row := decisionRow{
 			evidence: q.evidence, kind: v.Kind, rule: v.Rule, answer: v.Answer, choice: v.Choice,
-			defaultedAtDeadline: v.Phase == string(decisions.Defaulted) && v.AnswerCause == "deadline",
+			defaultedAtDeadline: v.DefaultedAtDeadline(),
 		}
 		switch {
 		case v.AnsweredBy == "maintainer" || (v.Escalated() && v.Choice != ""):
@@ -158,6 +158,10 @@ type spendSection struct {
 	uncharged map[item]float64
 }
 
+// Deliberate duplication: budget.itemSpends in controlplane/budget/budget.go
+// totals charged shares across all attempts for cap enforcement. Washup totals
+// shares within the window and also groups spend by role. Share the sum if
+// budget adds an attempt inclusion rule or a third per-item total needs it.
 func (s *spendSection) collect(in inputs) {
 	s.byRole = make(map[string]float64)
 	s.byItem = make(map[int]*itemSpend)

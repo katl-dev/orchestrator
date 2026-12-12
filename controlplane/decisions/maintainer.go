@@ -35,6 +35,11 @@ func (v DecisionView) Answerable(now time.Time) bool {
 
 func (v DecisionView) Escalated() bool { return v.Phase == string(Escalated) }
 
+// DefaultedAtDeadline reports whether the Decision settled on its deadline default.
+func (v DecisionView) DefaultedAtDeadline() bool {
+	return v.Phase == string(Defaulted) && v.AnswerCause == deadlineAnswerCause
+}
+
 type ApprovalView struct {
 	ID, Phase              string
 	Action                 Action
@@ -55,6 +60,9 @@ func decisionView(id, phase string, record decisionRecord) DecisionView {
 	}
 }
 
+// Deliberate duplication: ListHolds scans the same keys for holds, which have
+// their own loader and ordering needs. Share the scan if a third Decision
+// subtype needs a lister or the key prefix scheme changes.
 func ListDecisions(ctx context.Context, store *controlplane.Store) ([]DecisionView, error) {
 	keys, err := store.List(ctx, controlplane.Decision)
 	if err != nil {
@@ -85,6 +93,10 @@ type HoldView struct {
 }
 
 // ListHolds reads the current holds without consulting GitHub.
+//
+// Deliberate duplication: ListDecisions scans the same keys for public
+// Decisions and sorts them by deadline. Share the scan if a third Decision
+// subtype needs a lister or the key prefix scheme changes.
 func ListHolds(ctx context.Context, store *controlplane.Store) ([]HoldView, error) {
 	keys, err := store.List(ctx, controlplane.Decision)
 	if err != nil {
