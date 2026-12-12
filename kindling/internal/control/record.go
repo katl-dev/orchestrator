@@ -743,13 +743,19 @@ func (l Ledger) sincePlan(planStarted time.Time, match func(Attempt) bool) int {
 	return count
 }
 
-func (l Ledger) rejections(planStarted time.Time) (count int, latest string) {
+func (l Ledger) rejections(planStarted time.Time, author string) (count int, latest string) {
+	answered := true // The first rejection uses a round of its own.
 	count = l.sincePlan(planStarted, func(a Attempt) bool {
+		if authored(a, author) && a.Outcome == outcomeDone && a.Head != "" {
+			answered = true
+		}
 		if !reviews(a.Role) || a.Plan || (a.Outcome != outcomeChanges && a.Outcome != outcomeDesign) {
 			return false
 		}
+		counted := answered
+		answered = false
 		latest = a.Outcome
-		return true
+		return counted
 	})
 	return count, latest
 }

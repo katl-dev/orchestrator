@@ -530,14 +530,15 @@ func step(o observed, limits config.Limits) action {
 
 	head := o.pr.Head.SHA
 	reviewed := o.review != nil && o.review.Head == head
+	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
 	switch {
-	case o.conflict:
-		// Neither CI nor a review of this head says anything about the change
-		// once it no longer applies to the base.
+	case o.conflict && !rejected:
+		// The author answers a rejection on the reviewed head before a
+		// resolver can rewrite it.
 		return rebase(o, limits, fmt.Sprintf("PR #%d conflicts with its base", o.pr.Number))
-	case o.ci == ciFailure && o.behind:
-		// The old base may have caused the failure. Rebase first so CI can
-		// test the change on the current default branch.
+	case o.ci == ciFailure && o.behind && !rejected:
+		// The old base may have caused the failure. A rejected head goes
+		// to the author with both the failed jobs and the review first.
 		return rebase(o, limits, fmt.Sprintf("CI failed on %s, which is behind the default branch", shortSHA(head)))
 	case o.ci == ciFailure:
 		return ciFix(o, limits, head, o.ciFailed, false, "CI failed on "+shortSHA(head))
@@ -562,7 +563,7 @@ func step(o observed, limits config.Limits) action {
 	switch {
 	case !o.design() && !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
-	case !o.design() && o.review.Verdict != outcomeApprove:
+	case rejected:
 		return fixReview(o, limits, head)
 	case o.ci != ciSuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
@@ -662,12 +663,12 @@ func plan(o observed, limits config.Limits) action {
 	return action{kind: actPlan, reason: "no plan for the issue"}
 }
 
-// fixReview decides how a head the review rejected is fixed. The implementer
-// fixes it until reviews have asked for changes limits.ReviewRounds times or the
-// reviewer asks for a design; then the reviews did not converge and the issue
-// stops for triage, since another implementer attempt would repeat them.
+// fixReview sends the findings to the author on the reviewed head. Triage takes
+// over when the rejection count reaches the round limit or the latest rejection
+// asks for a design. After the first rejection, a round counts only after the
+// author has delivered a head or answered the findings on an unchanged head.
 func fixReview(o observed, limits config.Limits, head string) action {
-	count, latest := o.ledger.rejections(o.planScope())
+	count, latest := o.ledger.rejections(o.planScope(), o.authorRole())
 	switch {
 	case latest == outcomeDesign:
 		reason := "the reviews did not converge: the latest asks for a design"
