@@ -1,0 +1,486 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+func (s *Kindling) resyncLoop(ctx context.Context) {
+	t := time.NewTicker(s.config().PollInterval.Duration)
+	defer t.Stop()
+	for {
+		// Before the resync, so that the issue it files is queued by it.
+		if err := s.watchDefaultBranch(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("watch the default branch", "err", err)
+		}
+		s.resync(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		t.Reset(s.config().PollInterval.Duration)
+	}
+}
+
+// resync queues every selected issue. The queue deduplicates, so a resync
+// during a burst of job completions adds no work.
+func (s *Kindling) resync(ctx context.Context) {
+	// Keep poll, triage and manual refreshes in graph-read order so eviction
+	// cannot use an older graph after a newer one has been published.
+	s.resyncMu.Lock()
+	defer s.resyncMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+
+	issues, blockersOf, err := s.gh.OpenIssueGraph(ctx, nil)
+	if err != nil && ctx.Err() != nil {
+		return // interrupted by the drain or the hard stop
+	}
+	if err != nil {
+		s.log.Error("list issues", "err", err)
+		return
+	}
+	if err := s.checkBuild(ctx); err != nil {
+		s.log.Warn("check running build", "err", err)
+	}
+	prs, err := s.gh.OpenPRs(ctx)
+	if err != nil {
+		s.log.Error("list pull requests", "err", err)
+		return
+	}
+	openPR := map[int]*github.PR{}
+	closedPRs, err := s.gh.RecentClosedPRs(ctx)
+	if err != nil {
+		s.log.Error("list recent closed pull requests", "err", err)
+	}
+	for _, p := range prs {
+		if n, ok := branchIssue(p.Head.Ref); ok {
+			openPR[n] = &p
+		}
+	}
+	withPR := make(map[int]bool, len(openPR))
+	for n := range openPR {
+		withPR[n] = true
+	}
+	if err := s.keepEpics(ctx, withPR); err != nil {
+		s.log.Error("keep epics", "err", err)
+	}
+
+	lineages := map[int]ancestor{}
+	for _, i := range issues {
+		lineages[i.Number] = ancestor{i, blockersOf[i.Number]}
+	}
+	blockedBy := map[int][]int{}
+	ancestorsOf := map[int][]ancestor{}
+	inherited := map[int]bool{}
+	unreadableLineage := map[int]bool{}
+	for _, i := range issues {
+		n := i.Number
+		ancestors, err := s.lineage(ctx, i.Parent, lineages)
+		if err != nil {
+			s.log.Error("read parents", "issue", n, "err", err)
+			unreadableLineage[n] = true
+		}
+		ancestorsOf[n] = ancestors
+		blockers := slices.Clone(blockersOf[n])
+		for _, a := range ancestors {
+			for _, b := range a.blockers {
+				if !slices.ContainsFunc(blockers, func(o github.Issue) bool { return o.ID == b.ID }) {
+					blockers = append(blockers, b)
+					inherited[n] = true
+				}
+			}
+		}
+		blockersOf[n] = blockers
+		for _, b := range blockers {
+			// An external blocker can share a number with a local issue.
+			if local, ok := lineages[b.Number]; ok && local.issue.ID == b.ID && local.issue.State == "open" {
+				blockedBy[n] = append(blockedBy[n], b.Number)
+			}
+		}
+	}
+
+	epicOf := map[int]int{}
+	for n, ancestors := range ancestorsOf {
+		for _, a := range ancestors {
+			if isEpic(a.issue) && s.selects(a.issue) {
+				epicOf[n] = a.issue.Number
+				break
+			}
+		}
+	}
+
+	selected := map[int]bool{}
+	var chosen []github.Issue
+	pick := func(i github.Issue) {
+		if !selected[i.Number] && !unreadableLineage[i.Number] && s.selects(i) {
+			selected[i.Number] = true
+			chosen = append(chosen, i)
+		}
+	}
+	for _, i := range issues {
+		if s.selectsIndependently(i) {
+			pick(i)
+		}
+	}
+	// Designs, spikes and parents that block selected work join the selection. Open
+	// ancestors join so they can report their sub-issues and close.
+	for k := 0; k < len(chosen); k++ {
+		i := chosen[k]
+		for _, n := range blockedBy[i.Number] {
+			b := lineages[n].issue
+			if b.HasLabel(s.config().Issues.DesignLabel) || b.HasLabel(s.config().Issues.SpikeLabel) || isParent(b) {
+				pick(b)
+			}
+		}
+		for _, a := range ancestorsOf[i.Number] {
+			pick(a.issue)
+		}
+	}
+
+	localByNumber := make(map[int]github.Issue, len(issues))
+	for _, i := range issues {
+		localByNumber[i.Number] = lineages[i.Number].issue
+	}
+	// Recovery revisits merged pull requests whose issues may have closed
+	// early. The store detects completion from a published closing account
+	// or a legacy account already verified for the PR.
+	var recovery []int
+	for _, pr := range closedPRs {
+		n, ok := branchIssue(pr.Head.Ref)
+		if !pr.Merged || !ok {
+			continue
+		}
+		if _, open := localByNumber[n]; open {
+			continue
+		}
+		doc, err := s.store.load(n)
+		if err != nil {
+			s.log.Error("read issue state", "issue", n, "err", err)
+			continue
+		}
+		if doc.Closing != nil {
+			if !doc.Closing.Pending {
+				continue
+			}
+		} else if doc.PullRequests[pr.Number].LegacyClosingRecorded {
+			continue
+		}
+		recovery = append(recovery, n)
+	}
+	s.mu.Lock()
+	running := make(map[int]bool, len(s.running))
+	for n := range s.running {
+		running[n] = true
+	}
+	s.mu.Unlock()
+	report := s.stallsOf(chosen, localByNumber, blockersOf, selected, openPR, running)
+
+	ready := map[int]bool{}
+	subIssuesOf := map[int][]github.Issue{} // read once per resync
+	for _, i := range chosen {
+		n := i.Number
+		if idleUntilUnblocked(i, withPR[n], inherited[n]) {
+			doc, err := s.store.load(n)
+			if err != nil {
+				s.log.Error("read issue state", "issue", n, "err", err)
+			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+				blockers := blockersOf[n]
+				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
+				continue
+			}
+		}
+		ready[n] = true
+	}
+	// Ranked before anything is queued, so the queue never orders by stale keys.
+	keys := rankKeys(issues, selected, withPR, withSubIssueEdges(blockedBy, issues, func(n int) bool {
+		p, ok := lineages[n]
+		return ok && p.issue.State == "open" && isParent(p.issue)
+	}))
+	if ctx.Err() != nil {
+		return
+	}
+	// awaitFirstSync must run before any issue is queued, so the first
+	// sync is never reported done while a queued issue is unawaited.
+	var readyIssues []github.Issue
+	for _, i := range chosen {
+		if ready[i.Number] {
+			readyIssues = append(readyIssues, i)
+		}
+	}
+	s.awaitFirstSync(readyIssues)
+	s.mu.Lock()
+	s.setRanksLocked(keys)
+	s.selected = selected
+	s.epicOf = epicOf
+	if len(unreadableLineage) == 0 {
+		s.recordStalls(report)
+	}
+	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
+	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
+		i := lineages[n].issue
+		return !ready[n] || held(i, openPR[n]) ||
+			((i.HasLabel(s.config().Issues.DesignLabel) || i.HasLabel(s.config().Issues.SpikeLabel)) && len(blockersOf[n]) > 0)
+	})
+	sweep := time.Since(s.swept) >= sweepInterval
+	if sweep {
+		s.swept = time.Now()
+	}
+	s.listed = map[int]string{}
+	for n := range ready {
+		i := lineages[n].issue
+		s.listed[n] = fingerprint(i, blockersOf[n])
+		if sweep || withPR[n] || s.capped[n] || isParent(i) || s.seen[n] != s.listed[n] {
+			s.queue.add(n)
+		}
+	}
+	for _, n := range recovery {
+		selected[n] = true
+		s.queue.add(n)
+	}
+	s.grantLocked()
+	s.mu.Unlock()
+
+	s.finishUnselected(selected)
+	// The main loop checks for idleness only after reconciling.
+	if len(ready) == 0 && s.queue.len() == 0 {
+		s.logIfIdle()
+	}
+}
+
+// sweepInterval bounds how long a ready issue goes unreconciled when nothing
+// the resync reads of it changed. Its next step can still change without that:
+// a wait that ends with time, or a change GitHub records elsewhere.
+const sweepInterval = 15 * time.Minute
+
+// fingerprint is what the resync reads of an issue that its next step can
+// depend on: GitHub's update time, which moves on any change to the issue,
+// a comment included, and its open blockers, whose closing does not move it.
+func fingerprint(i github.Issue, blockers []github.Issue) string {
+	ids := make([]int64, 0, len(blockers))
+	for _, b := range blockers {
+		ids = append(ids, b.ID)
+	}
+	slices.Sort(ids)
+	return fmt.Sprint(i.UpdatedAt.UnixNano(), ids)
+}
+
+// reconcileListed reconciles issue n and, when that succeeds, records the
+// fingerprint the resync had listed before it began, so a later resync can
+// skip n until something changes. A pull request, sub-issues, a job and the
+// sweep reconcile it regardless. A failed reconcile records nothing, so the
+// next resync retries it.
+func (s *Kindling) reconcileListed(ctx context.Context, n int) error {
+	s.mu.Lock()
+	fp, listed := s.listed[n]
+	s.mu.Unlock()
+	if err := s.reconcile(ctx, n); err != nil {
+		return err
+	}
+	if listed {
+		s.mu.Lock()
+		s.seen[n] = fp
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// awaitFirstSync records the issues the first resync is about to queue, so that
+// status can say when kindling has looked at each of them once. It must run
+// before they are queued, or one could be reconciled before it is awaited.
+func (s *Kindling) awaitFirstSync(ready []github.Issue) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.awaiting != nil {
+		return
+	}
+	s.awaiting = map[int]bool{}
+	for _, i := range ready {
+		s.awaiting[i.Number] = true
+	}
+	s.synced = len(s.awaiting) == 0
+}
+
+// reconciled notes that issue n has been reconciled once since start.
+func (s *Kindling) reconciled(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.synced || s.awaiting == nil {
+		return
+	}
+	delete(s.awaiting, n)
+	s.synced = len(s.awaiting) == 0
+}
+
+// idleUntilUnblocked reports whether an issue cannot move until a blocker
+// closes, which the issue list already says, so reconciling it would read
+// GitHub only to wait again. An issue with a pull request is always
+// reconciled so it can take steps that do not need agent admission.
+// A held issue is reconciled too, so that its hold is recorded.
+// inherited says an open epic above the issue has a blocker that holds it,
+// which its own count does not show. A parent (an epic with a sub-issue) is
+// always reconciled, because its status and its closing are derived from its
+// sub-issues and not from its blockers; any other issue with sub-issues idles
+// on its blockers like one without. A split
+// marker schedules recovery until the ledger records completion or refusal.
+func idleUntilUnblocked(i github.Issue, hasPR, inherited bool) bool {
+	blocked := i.Dependencies.BlockedBy > 0 || inherited
+	return blocked && !strings.Contains(i.Body, markerPrefix(kindSplit)) && !strings.Contains(i.Body, markerPrefix(kindClosingPending)) && !isParent(i) && !hasPR && !i.HasLabel(labelActionNeeded)
+}
+
+// ancestor is an issue read by the lineage walk, with its open blockers.
+type ancestor struct {
+	issue    github.Issue
+	blockers []github.Issue
+}
+
+// lineage returns the open epics above an issue whose parent is n, nearest
+// first, with their open blockers; n is 0 for an issue with no parent. The walk
+// follows parent links through every issue, open or closed, epic or not, but
+// only an open epic is returned, so only its blockers hold the issue. memo
+// holds the issues already read, by number, and gains those this walk reads; a
+// nil memo starts empty. The walk stops at an issue it has seen.
+func (s *Kindling) lineage(ctx context.Context, n int, memo map[int]ancestor) ([]ancestor, error) {
+	if memo == nil {
+		memo = map[int]ancestor{}
+	}
+	var found []ancestor
+	for seen := map[int]bool{}; n != 0 && !seen[n]; {
+		seen[n] = true
+		a, ok := memo[n]
+		if !ok {
+			i, blockers, err := s.gh.IssueGraph(ctx, n)
+			if err != nil {
+				return nil, err
+			}
+			a = ancestor{i, blockers}
+			memo[n] = a
+		}
+		if a.issue.State == "open" && isEpic(a.issue) {
+			found = append(found, a)
+		}
+		n = a.issue.Parent
+	}
+	return found, nil
+}
+
+// withSubIssueEdges adds to blockedBy, for each issue whose parent is one (as
+// parent reports), that the parent waits on it. What waits on a parent then
+// counts as waiting on its open sub-issues, so they rank by it. An issue that
+// is not a parent does not wait on its sub-issues. blockedBy is not modified.
+func withSubIssueEdges(blockedBy map[int][]int, issues []github.Issue, parent func(n int) bool) map[int][]int {
+	edges := maps.Clone(blockedBy)
+	for _, i := range issues {
+		if i.Parent != 0 && parent(i.Parent) {
+			edges[i.Parent] = append(slices.Clone(edges[i.Parent]), i.Number)
+		}
+	}
+	return edges
+}
+
+// unworkedSubIssues maps each parent among blockers to its open sub-issues that
+// kindling will never work, which is what keeps the parent from closing. cache
+// holds the sub-issues already read, by parent.
+func (s *Kindling) unworkedSubIssues(ctx context.Context, blockers []github.Issue, cache map[int][]github.Issue, selected map[int]bool) map[int][]github.Issue {
+	unworked := map[int][]github.Issue{}
+	for _, b := range blockers {
+		if !isParent(b) {
+			continue
+		}
+		subs, ok := cache[b.Number]
+		if !ok {
+			var err error
+			if subs, err = s.gh.SubIssues(ctx, b.Number); err != nil {
+				s.log.Error("list sub-issues", "issue", b.Number, "err", err)
+				continue
+			}
+			cache[b.Number] = subs
+		}
+		unworked[b.Number] = slices.DeleteFunc(slices.Clone(subs), func(sub github.Issue) bool {
+			return sub.State != "open" || isParent(sub) || selected[sub.Number]
+		})
+	}
+	return unworked
+}
+
+// blockedReason says what an issue waits on: its blockers, and for a blocker
+// that is a parent, the open sub-issues that kindling will never work.
+func blockedReason(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) string {
+	if len(blockers) == 0 {
+		return fmt.Sprintf("blocked by %d open issues", i.Dependencies.BlockedBy)
+	}
+	names := make([]string, len(blockers))
+	for k, b := range blockers {
+		names[k] = fmt.Sprintf("#%d (%s)", b.Number, b.Title)
+		if reason := reasons[b.ID]; reason != "" {
+			names[k] += ", not worked: " + reason
+		}
+		if subs := unworked[b.Number]; len(subs) > 0 {
+			held := make([]string, len(subs))
+			for j, sub := range subs {
+				held[j] = fmt.Sprintf("#%d (%s)", sub.Number, sub.Title)
+			}
+			names[k] += ", which waits on " + strings.Join(held, ", ") + ", not worked by kindling"
+		}
+	}
+	return "blocked by " + strings.Join(names, ", ")
+}
+
+// finishUnselected marks every issue kindling no longer works on as finished,
+// such as one its merge closed, which is never reconciled again, so that the
+// idle log stops reporting its last step. Its status stays, so its spend still
+// counts. An issue with a job in flight keeps its step until the job ends.
+func (s *Kindling) finishUnselected(selected map[int]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n, st := range s.status {
+		if !selected[n] && s.running[n] == nil && (st.Action != actNone.String() || st.Reason == reasonActionNeeded) {
+			st.Action, st.Reason, st.Updated = actNone.String(), "no longer open and selected", time.Now()
+			st.Started, st.PR = false, 0
+			s.status[n] = st
+		}
+	}
+}
+
+func (s *Kindling) setBlocked(i github.Issue, blockers []github.Issue, unworked map[int][]github.Issue, reasons map[int64]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[i.Number] != nil {
+		return
+	}
+	reason := blockedReason(i, blockers, unworked, reasons)
+	if prev := s.status[i.Number]; prev.Reason != reason {
+		s.log.Debug("blocked", "issue", i.Number, "reason", reason)
+	}
+	s.status[i.Number] = IssueState{
+		Number: i.Number, Title: i.Title, Action: actWait.String(),
+		Started: s.status[i.Number].Started, PR: s.status[i.Number].PR,
+		Reason: reason,
+		Spend:  s.status[i.Number].Spend, Updated: time.Now(),
+	}
+}
+
+// selectsIndependently applies the configured labels to ordinary work.
+func (s *Kindling) selectsIndependently(i github.Issue) bool {
+	if i.HasLabel(s.config().Issues.SpikeLabel) {
+		return false
+	}
+	if i.HasLabel(s.config().Issues.DesignLabel) {
+		return explicitPriority(i) != unprioritised
+	}
+	return !slices.ContainsFunc(s.config().Issues.Labels, func(l string) bool { return !i.HasLabel(l) })
+}
+
+// selects applies admission to both ordinary work and selection exceptions.
+func (s *Kindling) selects(i github.Issue) bool {
+	_, out := s.inadmissible(i)
+	return !out
+}

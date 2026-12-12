@@ -1,0 +1,487 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
+)
+
+// agentRun is one harness process, already classified.
+type agentRun struct {
+	outcome      string // "" when it ended with a valid result, else failed or timeout
+	detail       string
+	session      string // reported by the harness
+	resume       string // session requested for this run, if any
+	result       json.RawMessage
+	sessionUsage []agent.Usage // cumulative for the session
+	usage        []modelUsage  // priced deltas for this run
+	cost         float64       // of this run alone
+	other        []string      // models used besides the profile's
+	turns        []executionEvidence
+}
+
+// addRun accumulates the runs billed to one ledger line. Its baseline follows
+// the latest session, while its usage and cost include every run on the line.
+func (a *Attempt) addRun(run agentRun) {
+	a.Turns = append(a.Turns, run.turns...)
+	a.Session, a.SessionUsage = run.session, run.sessionUsage
+	if a.Session == "" {
+		a.Session = run.resume
+	}
+	a.Cost += run.cost
+	for _, model := range run.other {
+		if !slices.Contains(a.OtherModels, model) {
+			a.OtherModels = append(a.OtherModels, model)
+		}
+	}
+	for _, u := range run.usage {
+		i := slices.IndexFunc(a.Usage, func(entry modelUsage) bool { return entry.Tokens.Model == u.Tokens.Model })
+		if i < 0 {
+			a.Usage = append(a.Usage, u)
+			continue
+		}
+		// The configuration is fixed across all runs of this attempt.
+		addTokens(&a.Usage[i].Tokens, u.Tokens)
+	}
+}
+
+// agentTurn carries the full brief for a fresh session when text relies on
+// context from a resumed session.
+type agentTurn struct {
+	text, resume, freshBrief string
+	timeout                  time.Duration
+}
+
+// runAgent retries a launch interrupted for a slot in the same logical round.
+// The retry keeps the recorded spend and starts a fresh session. A killed
+// stream may report usage, but its session is unsafe to resume.
+func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
+	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
+) (agentRun, error) {
+	fresh := turn.freshBrief
+	if fresh == "" {
+		fresh = turn.text
+	}
+	for {
+		if err := s.beginTurn(ctx, n, nil); err != nil {
+			return agentRun{}, err
+		}
+		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
+		if !errors.Is(err, errSlotInterrupted) {
+			return run, err
+		}
+		turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
+		turn.resume, baseline = "", nil
+	}
+}
+
+type investigatorAccess struct {
+	mounts      []agent.Mount
+	closure     []string
+	executables map[string]string
+}
+
+func (s *Kindling) investigatorAccess(primary string) (investigatorAccess, error) {
+	cfg := s.config()
+	tmp, err := os.MkdirTemp("", "kindling-investigator-")
+	if err != nil {
+		return investigatorAccess{}, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	access := investigatorAccess{executables: make(map[string]string)}
+	for _, name := range cfg.UsedHarnesses() {
+		if name == primary {
+			continue
+		}
+		launch, err := s.harnesses[name].Prepare(agent.Spec{Profile: agent.Profile{Harness: name}, LaunchHostDir: tmp})
+		if err != nil {
+			return investigatorAccess{}, fmt.Errorf("discover sandbox access for %s: %w", name, err)
+		}
+		access.closure = append(access.closure, launch.Needs.Closure...)
+		if launch.Executable != "" {
+			access.executables[name] = launch.Executable
+		}
+		for _, mount := range launch.Needs.Mounts {
+			mount.Write = false
+			access.mounts = append(access.mounts, mount)
+		}
+	}
+	for name, token := range cfg.Scratch.Tokens {
+		access.mounts = append(access.mounts, agent.Mount{Host: token, Sandbox: path.Join("/scratch", name+".token")})
+	}
+	slices.SortStableFunc(access.mounts, func(a, b agent.Mount) int { return strings.Compare(a.Sandbox, b.Sandbox) })
+	return access, nil
+}
+
+// runAgentTurn waits for the harness child. The baseline holds cumulative
+// usage before this launch so a resumed turn pays only for its own tokens.
+func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
+	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
+) (agentRun, error) {
+	role, profile := rec.Role, rec.Profile
+	cfg := s.config()
+	p, model := cfg.Profile(profile)
+	brief, resume := turn.text, turn.resume
+	h := s.harnesses[p.Harness]
+	dir := s.ws.issueDir(n)
+	reports := filepath.Join(dir, "reports")
+	launches := filepath.Join(dir, "launch")
+	if err := os.MkdirAll(launches, 0o755); err != nil {
+		return agentRun{}, err
+	}
+	launch, err := os.MkdirTemp(launches, role+"-"+timeKey(time.Now())+"-")
+	if err != nil {
+		return agentRun{}, err
+	}
+	id := filepath.Base(launch)
+	if err := os.MkdirAll(reports, 0o755); err != nil {
+		return agentRun{}, err
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(launch, name), []byte(content), 0o644); err != nil {
+			return agentRun{}, err
+		}
+	}
+
+	schema := map[string]json.RawMessage{
+		config.RoleScout:        scoutSchema,
+		config.RoleArchitecture: architectureSchema,
+		config.RolePlanner:      plannerSchema,
+		config.RoleResolver:     resolverSchema,
+		config.RoleFixer:        draftingSchema,
+		config.RoleRechecker:    recheckerSchema,
+		config.RoleDesigner:     draftingSchema,
+		config.RoleInvestigator: investigatorSchema,
+		config.RoleTriager:      triagerSchema,
+		config.RoleDiagnoser:    diagnoserSchema,
+	}[role]
+	if template := cfg.Templates[role]; template != nil {
+		schema = template.Schema()
+	}
+	writable := writes(role)
+
+	if len(readOnlySchema) > 0 {
+		schema, writable = readOnlySchema[0], false
+	}
+	l, err := h.Prepare(agent.Spec{
+		Profile: p, ModelID: model.ID,
+		Instructions: cfg.Instructions[role], Brief: brief,
+		ResultSchema: schema, Resume: resume, LaunchHostDir: launch,
+		Web: cfg.Roles[role].Web,
+		MCP: &agent.MCPServer{Name: "tracker", URL: s.tracker.URL(), Token: s.tracker.Token()},
+	})
+	if err != nil {
+		return agentRun{}, err
+	}
+	box, cache, err := s.box(n, env, work, writable, l.Needs.Network)
+	if err != nil {
+		return agentRun{}, err
+	}
+	box.Harness = l.Needs.Closure
+	box.Launch = launch
+	box.Mounts = append(box.Mounts, l.Needs.Mounts...)
+	if role == config.RoleInvestigator {
+		access, err := s.investigatorAccess(p.Harness)
+		if err != nil {
+			return agentRun{}, err
+		}
+		box.Harness = append(slices.Clone(box.Harness), access.closure...)
+		for _, mount := range access.mounts {
+			if !slices.ContainsFunc(box.Mounts, func(existing agent.Mount) bool { return existing.Sandbox == mount.Sandbox }) {
+				box.Mounts = append(box.Mounts, mount)
+			}
+		}
+	}
+	if readsReferences(role) {
+		references := s.config().References
+		for _, name := range slices.Sorted(maps.Keys(references)) {
+			box.Mounts = append(box.Mounts, agent.Mount{
+				Host: references[name], Sandbox: path.Join(agent.ReferencesDir, name),
+			})
+		}
+	}
+	box.ExtraEnv = append(box.ExtraEnv, l.Env...)
+
+	evidencePath := filepath.Join(reports, id+".environment.json")
+	evidenceCtx, stopEvidence := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	evidence, err := s.recordExecution(evidenceCtx, env, work, cache, evidencePath, l.Executable, l.Version)
+	stopEvidence()
+	if err != nil {
+		return agentRun{}, err
+	}
+
+	streamPath := filepath.Join(reports, id+".jsonl")
+	stream, err := os.Create(streamPath)
+	if err != nil {
+		return agentRun{}, err
+	}
+	defer func() { _ = stream.Close() }()
+	// An interrupt can only cancel the harness child. The evidence commands
+	// have finished before the slot can be taken from this launch.
+	child, interrupt := context.WithCancelCause(ctx)
+	defer interrupt(nil)
+	if err := s.beginTurn(ctx, n, interrupt); err != nil {
+		return agentRun{}, err
+	}
+	timeout := turn.timeout
+	if timeout == 0 {
+		timeout = cfg.Limits.AttemptTimeout.Duration
+	}
+	runCtx, cancel := context.WithTimeout(child, timeout)
+	defer cancel()
+	cmd, args, err := box.Command(runCtx, l.Argv)
+	if err != nil {
+		s.endTurn(n)
+		if errors.Is(context.Cause(child), errSlotInterrupted) {
+			return agentRun{}, errSlotInterrupted
+		}
+		return agentRun{}, err
+	}
+	defer func() { _ = args.Close() }()
+
+	var stderr bytes.Buffer
+	cmd.Stdin = bytes.NewReader(l.Stdin)
+	cmd.Stdout = stream
+	cmd.Stderr = &stderr
+	if err := ctx.Err(); err != nil {
+		s.endTurn(n)
+		return agentRun{}, err
+	}
+	rec.EnvID = env.ID
+	// A replacement can reach disk before reporting a sync error. The job
+	// owns this identity even if that write returns an error.
+	s.noteAttempt(n, rec)
+	checkpoint := *rec
+	// Keep the pending launch's evidence on disk across a crash. The next
+	// checkpoint replaces it with the evidence and usage from observed runs.
+	checkpoint.Turns = append(slices.Clone(rec.Turns), evidence)
+	if err := s.store.saveRunning(n, checkpoint); err != nil {
+		s.endTurn(n)
+		s.noteAttempt(n, nil)
+		s.log.Error("record attempt start", "issue", n, "role", role, "err", err)
+		return agentRun{}, err
+	}
+	s.log.Info("attempt started", "issue", n, "role", role, "profile", profile, "resume", resume, "stream", streamPath)
+	runErr := cmd.Run()
+	s.endTurn(n)
+	cause := context.Cause(runCtx)
+	cancel()
+	s.noteAttempt(n, nil)
+	_ = os.WriteFile(filepath.Join(reports, id+".stderr"), stderr.Bytes(), 0o644)
+
+	run := agentRun{resume: resume}
+	if cmd.Process != nil {
+		run.turns = []executionEvidence{evidence}
+	}
+	reported := map[string]agent.Usage{}
+	var ended, failed bool
+	var message string
+	if _, err := stream.Seek(0, 0); err != nil {
+		return run, err
+	}
+	decodeErr := h.Decode(stream, func(e agent.Event) error {
+		switch e.Kind {
+		case agent.EventSession:
+			run.session = e.Session
+		case agent.EventUsage:
+			if e.Usage.Model == "" {
+				e.Usage.Model = model.ID
+			}
+			reported[e.Usage.Model] = e.Usage
+		case agent.EventResult:
+			run.result = e.Result
+		case agent.EventEnd:
+			ended, failed, message = true, e.Failed, e.Message
+		}
+		return nil
+	})
+	cumulative := map[string]agent.Usage{}
+	if resume != "" && (run.session == "" || run.session == resume) {
+		for _, u := range baseline {
+			cumulative[u.Model] = u
+		}
+	}
+	run.usage, run.cost, run.other = s.price(reported, cumulative, model.ID)
+	// A resumed report can omit models last seen in an earlier turn.
+	maps.Copy(cumulative, reported)
+	for _, model := range slices.Sorted(maps.Keys(cumulative)) {
+		run.sessionUsage = append(run.sessionUsage, cumulative[model])
+	}
+
+	rec.addRun(run)
+	if err := s.store.saveRunning(n, *rec); err != nil {
+		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", err)
+		return run, err
+	}
+	completed := ended && !failed && json.Valid(run.result)
+	switch {
+	case ctx.Err() != nil:
+		return run, ctx.Err()
+	case errors.Is(cause, errSlotInterrupted):
+		if !completed {
+			return run, errSlotInterrupted
+		}
+	case errors.Is(cause, context.DeadlineExceeded):
+		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()
+	case decodeErr != nil:
+		return run, decodeErr
+	case !completed:
+		run.outcome = outcomeFailed
+		run.detail = message
+		if run.detail == "" {
+			run.detail = fmt.Sprintf("no result (exit: %v): %s", runErr, lastLines(stderr.String(), 5))
+		}
+	}
+	s.log.Info("attempt ended", "issue", n, "role", role, "profile", profile, "outcome", run.outcome, "cost", fmt.Sprintf("%.4f", run.cost))
+	return run, nil
+}
+
+// price prices usage beyond baseline. A model other than the profile's is a
+// policy violation, recorded and priced at its own rate when configured.
+func (s *Kindling) price(usage, baseline map[string]agent.Usage, profileModel string) ([]modelUsage, float64, []string) {
+	var entries []modelUsage
+	var cost float64
+	var other []string
+	for _, model := range slices.Sorted(maps.Keys(usage)) {
+		entry := modelUsage{Tokens: usage[model].Sub(baseline[model])}
+		if model != profileModel {
+			other = append(other, model)
+		}
+		price, ok := s.config().Price(model)
+		if !ok {
+			price, _ = s.config().Price(profileModel)
+			entry.FallbackModel = profileModel
+			s.log.Warn("no price for model; priced as the profile's", "model", model, "profile_model", profileModel)
+		}
+		entry.Price = price
+		cost += price.Cost(entry.Tokens)
+		entries = append(entries, entry)
+	}
+	return entries, cost, other
+}
+
+// box mounts the cache belonging to the issue and the realised shell output.
+func (s *Kindling) box(n int, env sandbox.Env, work string, write, network bool) (sandbox.Box, string, error) {
+	cache := filepath.Join(s.config().StateDir, "cache", fmt.Sprintf("issue-%d", n), filepath.Base(env.ID))
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return sandbox.Box{}, "", err
+	}
+	b := sandbox.Box{
+		Env: env, CA: s.CA, Work: work, WorkWrite: write, Network: network,
+		Mounts: []agent.Mount{{Host: cache, Sandbox: "/cache", Write: true}},
+	}
+	if name := s.config().Environment.CacheVariable; name != "" {
+		b.ExtraEnv = []string{name + "=/cache"}
+	}
+	return b, cache, nil
+}
+
+// runCommand runs one of the target repository's commands in its environment
+// and returns whether it passed and a capped report of its output.
+func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []string, env sandbox.Env, work string, network bool) (bool, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.config().Limits.AttemptTimeout.Duration)
+	defer cancel()
+	box, cache, err := s.box(n, env, work, true, network)
+	if err != nil {
+		return false, "", err
+	}
+	cmd, args, err := box.Command(ctx, argv)
+	if err != nil {
+		return false, "", err
+	}
+	defer func() { _ = args.Close() }()
+	reports := filepath.Join(s.ws.issueDir(n), "reports")
+	if err := os.MkdirAll(reports, 0o755); err != nil {
+		return false, "", err
+	}
+	id := name + "-" + timeKey(time.Now())
+	if _, err := s.recordExecution(ctx, env, work, cache, filepath.Join(reports, id+".environment.json"), "", ""); err != nil {
+		return false, "", err
+	}
+
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Run()
+	logPath := filepath.Join(reports, id+".log")
+	if err := os.WriteFile(logPath, out.Bytes(), 0o644); err != nil {
+		return false, "", err
+	}
+	if _, ok := gitExit(runErr); runErr != nil && !ok {
+		return false, "", fmt.Errorf("%s: %w", name, runErr)
+	}
+	if runErr == nil {
+		return true, "", nil
+	}
+	return false, fmt.Sprintf("`%s` failed (%v). Last lines of its output:\n\n```\n%s\n```", strings.Join(argv, " "), runErr, lastLines(out.String(), 40)), nil
+}
+
+// repairResult gives a refused result one correction turn and reads it again.
+func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief, what string,
+	run agentRun, files map[string]string, problems []string, read func(agentRun) ([]string, error),
+) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	refused := "result refused"
+	if what == "result" {
+		refused = "need refused"
+	}
+	if run.session == "" || !s.canResume(rec.Profile) {
+		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+		rec.Refused = true
+		return nil
+	}
+	fix := repairBrief(problems, what)
+	turn := agentTurn{
+		text: fix, resume: run.session,
+		freshBrief: brief + "\n\n## Result to repair\n\n" + string(run.result) + "\n\n" + fix,
+	}
+	// The resumed report includes the first run's usage, which is already
+	// recorded on rec and serves as the baseline for this turn.
+	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		return errors.Join(err, s.appendAttempt(ctx, n, *rec))
+	}
+	problems, err = read(repair)
+	if err == nil && len(problems) > 0 {
+		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
+		rec.Refused = true
+	}
+	return err
+}
+
+// runWithRepair gives a result refused by read one repair turn in the same session.
+func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error)) error {
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+	if err != nil {
+		return err
+	}
+	problems, err := read(run)
+	if err != nil {
+		return err
+	}
+	return s.repairResult(ctx, n, rec, env, work, brief, "review", run, files, problems, read)
+}
+
+func (s *Kindling) canResume(profile string) bool {
+	p, _ := s.config().Profile(profile)
+	return s.harnesses[p.Harness].Capabilities().Resume
+}

@@ -1,0 +1,459 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	shared "github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+// reconcile takes at most one step for an issue. It never waits on a job: a
+// job runs in its own goroutine and requeues the issue when it ends.
+func (s *Kindling) reconcile(ctx context.Context, n int) error {
+	requestedSlot := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !requestedSlot {
+			delete(s.waiting, n)
+		}
+		s.queue.done(n)
+		s.grantLocked()
+	}()
+
+	s.mu.Lock()
+	selected := s.selected
+	if s.running[n] != nil || (selected != nil && !selected[n]) {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	v, err := s.gh.Observe(ctx, n, branchName(n))
+	if err != nil {
+		return err
+	}
+	doc, err := s.store.load(n)
+	if err != nil {
+		return err
+	}
+	if doc.Push != nil {
+		head := doc.Ledger.Attempts[doc.Push.Attempt].Head
+		landed := v.BranchHead == head || v.PR != nil && v.PR.Head.SHA == head
+		if err := s.settlePush(n, landed); err != nil {
+			return err
+		}
+		doc, err = s.store.load(n)
+		if err != nil {
+			return err
+		}
+	}
+	if v.Issue.State == "open" && doc.Ledger.raised() {
+		return s.finishHold(ctx, v.Issue, v.PR)
+	}
+	if err := s.publishPending(ctx, n); err != nil {
+		return err
+	}
+	doc, err = s.store.load(n)
+	if err != nil {
+		return err
+	}
+	o, err := s.observeIssue(ctx, v, doc)
+	if err != nil {
+		return err
+	}
+	if selected != nil && !s.selects(o.issue) {
+		return nil
+	}
+	if err := s.recoverArchitectureRecords(ctx, o, doc); err != nil {
+		return err
+	}
+	// Finish an interrupted handoff even when the source has already closed.
+	if o.unfinishedFiling() && o.ledger.raised() {
+		return s.finishHold(ctx, o.issue, o.pr)
+	}
+	// A split marker only schedules a pass. The ledger decides whether
+	// to finish that split or merely retry cleanup after its terminal write.
+	if last := o.ledger.last(); o.issue.State == "open" && last != nil &&
+		(last.Outcome == outcomeReplanned || last.Outcome == outcomeRefused || last.Outcome == outcomeEscalated || last.Outcome == outcomeReleased) &&
+		strings.Contains(o.issue.Body, markerPrefix(kindSplit)) {
+		if err := s.clearSplitMarker(ctx, n, o.issue.Body); err != nil {
+			return err
+		}
+	}
+	if o.pr != nil || len(o.ledger.Attempts) > 0 {
+		s.markStarted(n)
+	}
+	pendingTriage := o.ledger.last()
+	if decision, _ := o.pendingClosure(); decision == nil &&
+		(pendingTriage == nil || pendingTriage.Triage == nil || !pendingTriage.Triage.replans()) {
+		if err := s.showMaintainerMerge(ctx, o); err != nil {
+			return err
+		}
+	}
+	s.noteLane(&o)
+	act := derive(o, s.config().Limits)
+	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
+		switch act.kind {
+		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck:
+			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+	}
+	capWait, atLimit := atCap(o, s.config().Limits)
+	s.mu.Lock()
+	if atLimit && o.pr == nil && act == capWait {
+		if s.capped == nil {
+			s.capped = map[int]bool{}
+		}
+		s.capped[n] = true
+	} else {
+		delete(s.capped, n)
+	}
+	s.mu.Unlock()
+	if s.setStatus(o, act, nil) {
+		// Waiting and nothing to do are observations; every other step is work.
+		level := slog.LevelInfo
+		if act.kind == actNone || act.kind == actWait {
+			level = slog.LevelDebug
+		}
+		s.log.Log(ctx, level, "next step", "issue", n, "action", act.kind.String(), "reason", act.reason)
+	}
+
+	start := func(kind string, run func(context.Context) error) error {
+		requestedSlot = true
+		return s.start(ctx, o, act, kind, run)
+	}
+	hold := func(st Statement) error {
+		if !s.diagnosable(o, st.Cause) {
+			return s.handOver(ctx, o, st)
+		}
+		requestedSlot = true
+		diagnose := action{kind: actDiagnose, reason: "find the cause: " + act.reason}
+		return s.start(ctx, o, diagnose, "diagnosis", func(ctx context.Context) error { return s.diagnoseJob(ctx, o, st) })
+	}
+	switch act.kind {
+	case actNone, actWait:
+		return nil
+	case actAskMerge:
+		return s.askMerge(ctx, o)
+	case actRecordHold:
+		return s.recordHold(ctx, n)
+	case actRelease:
+		return s.release(ctx, o)
+	case actEscalate:
+		return hold(*act.statement)
+	case actUnblock:
+		return s.unblock(ctx, o)
+	case actAssessClosure:
+		return s.start(ctx, o, act, "closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
+	case actApplyClosure:
+		return s.applyClosure(ctx, o)
+	case actTriage:
+		return start("triage", func(ctx context.Context) error { return s.triageJob(ctx, o, act) })
+	case actMerge:
+		// Inline rather than a job, because the queue reconciles one issue at
+		// a time: the next issue's observation sees the default branch this
+		// merge produced, so two PRs are never merged on the same check.
+		if o.pr.Draft {
+			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+				return err
+			}
+		}
+		msg, err := s.gh.CommitMessage(ctx, o.pr.Head.SHA)
+		if err != nil {
+			return err
+		}
+		title, body := squashMessage(msg, n, o.pr.Number)
+		if err := s.gh.Merge(ctx, o.pr.Number, o.pr.Head.SHA, title, body); err != nil {
+			return err
+		}
+		s.log.Info("merged", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
+		s.requeueAfterMerge(n)
+		return nil
+	case actQueue:
+		if o.pr.Draft {
+			if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+				return err
+			}
+		}
+		// Enqueue inline like a merge so GitHub receives PRs in reconcile order.
+		// This pass read isInMergeQueue as false. After a lost response the
+		// next pass reads it as true, and GitHub refuses a duplicate entry.
+		if err := s.gh.Enqueue(ctx, o.pr.Number, o.pr.Head.SHA); err != nil {
+			return err
+		}
+		s.log.Info("queued", "issue", n, "pr", o.pr.Number, "head", shortSHA(o.pr.Head.SHA))
+		return nil
+	case actCloseParent:
+		return s.closeParent(ctx, o)
+	case actCloseMet:
+		return s.closeMet(ctx, o)
+	case actOpenPR:
+		if a := o.pendingKeptUpdate(); a != nil {
+			return s.ensurePR(ctx, o, *a.KeptPRSummary, a.Head)
+		}
+		return s.ensurePR(ctx, o, "", "")
+	case actGroom:
+		return s.groom(ctx, o, hold)
+	case actFileDrafts:
+		return s.fileMerged(ctx, o, hold)
+	case actImplement:
+		return start("implement", func(ctx context.Context) error { return s.implementJob(ctx, o, act) })
+	case actScout:
+		return start("scout", func(ctx context.Context) error { return s.scoutJob(ctx, o, act) })
+	case actArchReview:
+		profile, err := s.independentProfile(o, config.RoleArchitecture, o.ledger.lastProfile(config.RoleArchitecture))
+		if err != nil {
+			return err
+		}
+		return start("architecture", func(ctx context.Context) error { return s.archReviewJob(ctx, o, profile) })
+	case actReview:
+		role := o.reviewRole()
+		risky := role == config.RoleRiskyReviewer
+		previous := ""
+		if o.latestReview != nil && o.latestReview.Risky == risky {
+			previous = o.latestReview.Profile
+		}
+		profile, err := s.independentProfile(o, role, previous)
+		if err != nil {
+			return err
+		}
+		kind := "review"
+		if risky {
+			kind = "risky-review"
+		}
+		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile) })
+	case actFix:
+		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
+	case actRebase:
+		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
+	case actRecheck:
+		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
+		if err != nil {
+			return err
+		}
+		return start("recheck", func(ctx context.Context) error { return s.recheck(ctx, o, profile) })
+	case actPlan:
+		return start("plan", func(ctx context.Context) error { return s.planJob(ctx, o) })
+	}
+	return fmt.Errorf("unhandled action %v", act.kind)
+}
+
+// independentProfile picks the profile of a role that judges the pull request's
+// head, preferring a family other than that of whoever wrote it.
+func (s *Kindling) independentProfile(o observed, role, previous string) (string, error) {
+	return shared.SelectIndependent(s.config().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
+}
+
+func (s *Kindling) familyRelation(o observed, profile string) (relation, author string) {
+	writer := o.ledger.writer(o.pr.Head.SHA)
+	switch shared.RelateFamilies(writer, profile, s.family) {
+	case shared.SameFamily:
+		return "same", *writer
+	case shared.AuthorUnknown:
+		return "unknown", *writer
+	default:
+		return "", ""
+	}
+}
+
+// start runs a job once it can take a slot. Until then the controller
+// requeues the issue when a slot frees and observes it again before admission.
+func (s *Kindling) start(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+	return s.launch(ctx, o, act, kind, true, run)
+}
+
+// startFree runs a job that holds no slot; it takes one only around the agent
+// attempts it makes, through withSlot.
+func (s *Kindling) startFree(ctx context.Context, o observed, act action, kind string, run func(context.Context) error) error {
+	return s.launch(ctx, o, act, kind, false, run)
+}
+
+func (s *Kindling) launch(ctx context.Context, o observed, act action, kind string, slot bool, run func(context.Context) error) error {
+	n := o.issue.Number
+
+	// The slot is tried under mu, which a finishing job also holds while it frees
+	// its slot and takes the waiting issues, so an issue cannot record itself as
+	// waiting after the wake-up that would have requeued it.
+	s.mu.Lock()
+	if s.draining || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
+		s.mu.Unlock()
+		return nil
+	}
+	if slot {
+		if s.held >= s.config().Slots || s.claimPrecedesLocked(n) {
+			already := s.waiting[n]
+			s.waiting[n] = true
+			s.grantLocked()
+			s.mu.Unlock()
+			if !already {
+				s.log.Debug("no free slot", "issue", n, "job", kind)
+			}
+			return nil
+		}
+		if s.queue.any(func(other int) bool { return other != n && s.before(other, n) }, false) {
+			s.queue.add(n)
+			s.mu.Unlock()
+			return nil
+		}
+		delete(s.waiting, n)
+		s.holdLocked(n)
+	}
+	j := &job{Kind: kind, Started: time.Now()}
+	s.running[n] = j
+	// A job changes what the issue's next step depends on. It requeues the
+	// issue when it succeeds; when it fails, the next resync must retry it.
+	delete(s.seen, n)
+	s.mu.Unlock()
+	s.setStatus(o, act, j)
+
+	s.jobs.Add(1)
+	go func() {
+		defer s.jobs.Done()
+		err := run(ctx)
+		// Reconcile skips this issue until all local attempt writes finish.
+		// A job can settle only the checkpoints it wrote. If a previous job
+		// could not write its settlement, startup will recover its record.
+		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil) {
+			outcome, detail := outcomeStopped, "operator stopped kindling"
+			if ctx.Err() == nil {
+				outcome, detail = outcomeFailed, err.Error()
+			}
+			if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
+				s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
+				err = errors.Join(err, settleErr)
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.running, n)
+		if slot {
+			s.releaseLocked(n)
+		}
+		// A draining kindling takes no further step, so nothing is requeued;
+		// the next run reads the issue's state from GitHub and the store.
+		if s.draining {
+			return
+		}
+		if err == nil {
+			s.queue.add(n)
+		}
+	}()
+	return nil
+}
+
+// closeParent closes a parent whose sub-issues are all done, after a comment
+// listing them. A repeat finds the comment by its marker and rewrites it only
+// if its text changed, and closing a closed issue changes nothing, so a pass
+// after a crash between the two writes only closes the issue. A closed issue
+// derives no further step.
+func (s *Kindling) closeParent(ctx context.Context, o observed) error {
+	var b strings.Builder
+	b.WriteString("Every sub-issue is done, so kindling closes this issue:\n\n")
+	for _, sub := range o.subIssues {
+		fmt.Fprintf(&b, "- #%d %s\n", sub.Number, neutralise(oneLine(sub.Title, 200)))
+	}
+	n := o.issue.Number
+	if err := s.publishClosing(ctx, n, b.String(), nil); err != nil {
+		return err
+	}
+	s.log.Info("closing parent", "issue", n, "sub_issues", len(o.subIssues))
+	return s.gh.CloseIssue(ctx, n)
+}
+
+// showMaintainerMerge makes the PR's label agree with its changed paths. Both
+// writes are already-set safe. A held issue is left alone.
+func (s *Kindling) showMaintainerMerge(ctx context.Context, o observed) error {
+	if o.issue.State != "open" || o.held() || o.pr == nil || o.pr.State != "open" {
+		return nil
+	}
+	labelled := o.pr.HasLabel(labelMaintainerMerge)
+	switch {
+	case len(o.own) > 0 && !labelled:
+		return s.gh.AddLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	case len(o.own) == 0 && labelled:
+		return s.gh.RemoveLabel(ctx, o.pr.Number, labelMaintainerMerge)
+	}
+	return nil
+}
+
+// askMerge takes the PR out of draft and asks the maintainer to approve it,
+// with a new comment so that they are notified. derive calls for it only while
+// the store holds no request for the head's change, which detects a repeat. The
+// comment names no head, so it stays true across rebases that keep the change.
+func (s *Kindling) askMerge(ctx context.Context, o observed) error {
+	if o.pr.Draft {
+		if err := s.gh.MarkReady(ctx, o.pr.Number); err != nil {
+			return err
+		}
+	}
+	request := ready{Author: o.ledger.authorStarted(o.pr.Head.SHA, o.authorRole()), PlanStarted: o.planScope(), Change: o.change}
+	// A design change is merged unreviewed, so there is no reviewer to name.
+	approval := "not reviewed, as a design change"
+	if !o.design() && o.review != nil {
+		approval = "approved by `" + o.review.Profile + "`"
+	}
+	paths := make([]string, len(o.own))
+	for i, p := range o.own {
+		paths[i] = "`" + neutralise(p) + "`"
+	}
+	merge := fmt.Sprintf("Kindling closes #%d after the merge, once the issues the change drafts are filed.", o.issue.Number)
+	body := fmt.Sprintf(`**This pull request changes kindling and is ready for your approval.** It is %s and green. It changes these paths of kindling's own: %s.
+
+Kindling runs outside the sandbox, so a change to it needs your approval before it merges. Approve it with an approving review on this pull request, and kindling then merges it. Kindling keeps this pull request rebased, checked and reviewed meanwhile. A rebase that keeps the change keeps your approval and posts nothing here; a head whose change differs needs your approval again, which is asked for in a new comment.
+
+To merge it yourself instead, squash-merge it:
+
+    gh pr merge %d --repo %s --squash
+
+%s For the change to take effect, stop kindling, rebuild it from the merged default branch as `+"`kindling/README.md`"+` says under "Running it", and start it again. To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: either is taken as a change request and sent to the author.`, approval, strings.Join(paths, ", "), o.pr.Number, s.config().Repo, merge)
+	s.log.Info("ready for the maintainer to approve", "issue", o.issue.Number, "pr", o.pr.Number)
+	return s.recordDisplay(ctx, o.issue.Number, func(d *issueDocument) {
+		d.editPR(o.pr.Number, func(p *pullRequestRecords) {
+			addRecord(&p.MergeRequests, request, o.pr.Number, keyMarker(kindReady, request.key()), body)
+		})
+	})
+}
+
+// appendAttempt adds one line to the issue's ledger. The ledger is read again
+// first, so it never overwrites an entry written since the job observed it.
+func (s *Kindling) appendAttempt(ctx context.Context, n int, a Attempt) error {
+	added, err := s.store.completeAttempt(n, a)
+	if err != nil {
+		return err
+	}
+	if !added {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.publishPending(ctx, n)
+}
+
+// editLedger applies an edit to the latest issue document before displaying it.
+func (s *Kindling) editLedger(ctx context.Context, n int, edit func(*Ledger)) error {
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		edit(&d.Ledger)
+		d.showLedger(n)
+	})
+}
+
+// stateBlocked updates the singleton triage display at its recorded address.
+func (s *Kindling) stateBlocked(ctx context.Context, n int, text string) error {
+	marker, err := encodeMarker(kindBlocked, struct{}{})
+	if err != nil {
+		return err
+	}
+	return s.recordDisplay(ctx, n, func(d *issueDocument) {
+		setDisplay(&d.Blocked, n, marker, text)
+	})
+}
