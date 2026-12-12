@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 )
@@ -124,6 +125,17 @@ func TestCheckRejectsInvalidEvents(t *testing.T) {
 		{
 			name:     "unstated writes reclassified as long",
 			reported: []agent.Event{unstatedWrite, longWrite, end},
+		},
+		{
+			name:         "negative command wait",
+			reported:     []agent.Event{end},
+			problem:      "CommandWait",
+			capabilities: agent.Capabilities{CommandWait: -time.Second},
+		},
+		{
+			name:         "positive command wait",
+			reported:     []agent.Event{end},
+			capabilities: agent.Capabilities{CommandWait: 10 * time.Second},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

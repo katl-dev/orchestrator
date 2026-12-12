@@ -75,6 +75,21 @@ type Capabilities struct {
 	ReadOnlyAccess         bool
 	SubagentControl        bool
 	PlanUsage              bool
+
+	// CommandWait is the longest one shell command call may block before the
+	// harness stops it when no timeout is supplied. Zero means undeclared.
+	CommandWait time.Duration
+}
+
+const defaultCommandWait = 2 * time.Minute
+
+// RequestWait returns the declared command wait, falling back to the default
+// when the duration is zero or negative.
+func (c Capabilities) RequestWait() time.Duration {
+	if c.CommandWait > 0 {
+		return c.CommandWait
+	}
+	return defaultCommandWait
 }
 
 // UsageProbe is implemented by harnesses that declare plan usage support.

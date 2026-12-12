@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 )
@@ -33,6 +34,7 @@ func (*Harness) Capabilities() agent.Capabilities {
 		NativeStructuredResult: true,
 		SubagentControl:        true,
 		PlanUsage:              true,
+		CommandWait:            2 * time.Minute,
 	}
 }
 

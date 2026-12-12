@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/claude"
@@ -15,6 +16,13 @@ import (
 )
 
 const executable = "/harness/bin/claude"
+
+func TestCommandWait(t *testing.T) {
+	harness := claude.New(executable, "/state/claude")
+	if got, want := harness.Capabilities().CommandWait, 2*time.Minute; got != want {
+		t.Errorf("CommandWait = %s, want %s", got, want)
+	}
+}
 
 func TestRecordedStreams(t *testing.T) {
 	// The run and resume fixtures retain the fields relevant to decoding
