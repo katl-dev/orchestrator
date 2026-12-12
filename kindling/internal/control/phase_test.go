@@ -1103,6 +1103,18 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 			o.arch = &restructure
 			o.ledger.Attempts = []Attempt{restructure}
 		}, actImplement, ""},
+		{"consolidation answer adds no code", func(o *observed) {
+			o.pr.Head.SHA = "fix"
+			o.scout, o.latestJudged = &scout, &restructure
+			o.ledger.Attempts = []Attempt{scout, restructure}
+		}, actScout, scoutConsolidate},
+		{"consolidation answer scouted with no candidates", func(o *observed) {
+			o.pr.Head.SHA = "fix"
+			rescout := Attempt{Role: config.RoleScout, Head: "fix", Outcome: outcomeDone, Trigger: scoutConsolidate}
+			o.scout, o.arch, o.latestJudged = &rescout, &restructure, &restructure
+			o.scoutReport = &scoutReport{Head: "fix"}
+			o.ledger.Attempts = []Attempt{scout, restructure, rescout}
+		}, actArchReview, ""},
 		{"missing mark blocks correctness review", func(o *observed) {
 			o.arch = &Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeStructured}
 			o.unmarked = []string{"a.go"}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
@@ -556,56 +558,121 @@ func (w *workspace) discard(ctx context.Context, dir string) error {
 	return err
 }
 
-// hunkRE matches a hunk header's line numbers, which shift whenever the base
-// does. It captures the new side's first line and, when given, its count.
-var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+// hunkRE captures the start and optional count of each side of a hunk.
+var hunkRE = regexp.MustCompile(`(?m)^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+
+// patchLines visits lines with their hunk state. Within a hunk, even a line
+// beginning with "+++ " is an addition rather than a file header.
+func patchLines(diff string) iter.Seq2[string, bool] {
+	return func(yield func(string, bool) bool) {
+		inHunk := false
+		for line := range strings.SplitSeq(diff, "\n") {
+			switch {
+			case strings.HasPrefix(line, "diff --git "):
+				inHunk = false
+			case strings.HasPrefix(line, "@@ "):
+				inHunk = true
+			}
+			if !yield(line, inHunk) {
+				return
+			}
+		}
+	}
+}
+
+type patchHunk struct {
+	old, new Range
+}
+
+func patchHunks(diff string) iter.Seq[patchHunk] {
+	return func(yield func(patchHunk) bool) {
+		var oldPath, newPath string
+		for line, inHunk := range patchLines(diff) {
+			switch {
+			case strings.HasPrefix(line, "diff --git "):
+				oldPath, newPath = "", ""
+			case !inHunk && strings.HasPrefix(line, "--- "):
+				oldPath = patchPath(line[4:], "a/")
+			case !inHunk && strings.HasPrefix(line, "+++ "):
+				newPath = patchPath(line[4:], "b/")
+			case strings.HasPrefix(line, "@@ "):
+				if m := hunkRE.FindStringSubmatch(line); m != nil {
+					if !yield(patchHunk{old: hunkRange(oldPath, m[1], m[2]), new: hunkRange(newPath, m[3], m[4])}) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// Deliberate duplication: review/nits.go parses the same diff file headers.
+// Share header parsing when kindling imports the nit parser in #573.
+func patchPath(header, prefix string) string {
+	if strings.HasPrefix(header, "\"") {
+		header, _ = strconv.Unquote(header)
+	} else {
+		// Git terminates unquoted names containing spaces with a tab.
+		header = strings.TrimSuffix(header, "\t")
+	}
+	if path, ok := strings.CutPrefix(header, prefix); ok {
+		return path
+	}
+	return ""
+}
+
+func hunkRange(path, line, length string) Range {
+	start, _ := strconv.Atoi(line)
+	count := 1
+	if length != "" {
+		count, _ = strconv.Atoi(length)
+	}
+	return Range{Path: path, Line: start, Lines: count}
+}
 
 // addedLines reads the new-side lines a -U0 diff adds. Context and deleted
 // lines are not added, an omitted count is 1, and a count of 0, a pure
 // deletion, adds none.
 //
-// Deliberate duplication: review/nits.go parses the same diff file headers.
-// Share header parsing when kindling imports the nit parser in #573.
+// Deliberate duplication: countAdded (called by workspace.added) also reads
+// added lines from a patch. addedLines keeps every location for validation.
+// Parse locations and text together if a caller needs both results from the
+// same patch.
 func addedLines(diff string) map[string]map[int]bool {
 	added := map[string]map[int]bool{}
-	path, inHunk := "", false
-	for _, line := range strings.Split(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			path, inHunk = "", false
-		case strings.HasPrefix(line, "@@ "):
-			inHunk = true
-			m := hunkRE.FindStringSubmatch(line)
-			if m == nil || path == "" {
-				continue
-			}
-			start, _ := strconv.Atoi(m[1])
-			count := 1
-			if m[2] != "" {
-				count, _ = strconv.Atoi(m[2])
-			}
-			if added[path] == nil {
-				added[path] = map[int]bool{}
-			}
-			for i := range count {
-				added[path][start+i] = true
-			}
-		case !inHunk && strings.HasPrefix(line, "+++ "):
-			// Inside a hunk the same text is an added line, not a file header.
-			header := strings.TrimPrefix(line, "+++ ")
-			if strings.HasPrefix(header, "\"") {
-				header, _ = strconv.Unquote(header)
-			} else {
-				// Git terminates unquoted names containing spaces with a tab.
-				header = strings.TrimSuffix(header, "\t")
-			}
-			path = ""
-			if name, ok := strings.CutPrefix(header, "b/"); ok {
-				path = name
-			}
+	for h := range patchHunks(diff) {
+		r := h.new
+		if r.Path == "" {
+			continue
+		}
+		if added[r.Path] == nil {
+			added[r.Path] = map[int]bool{}
+		}
+		for i := range r.Lines {
+			added[r.Path][r.Line+i] = true
 		}
 	}
 	return added
+}
+
+// Deliberate duplication: addedLines (called by workspace.changeAdded) also
+// reads added lines from a patch. countAdded uses the text to filter lines
+// for the scout threshold. Parse locations and text together if a caller needs
+// both results from the same patch.
+func countAdded(diff string, comments []string) int {
+	total := 0
+	for line, inHunk := range patchLines(diff) {
+		if !inHunk || !strings.HasPrefix(line, "+") {
+			continue
+		}
+		code := strings.TrimLeftFunc(line[1:], unicode.IsSpace)
+		if code != "" && !slices.ContainsFunc(comments, func(prefix string) bool {
+			return strings.HasPrefix(code, prefix)
+		}) {
+			total++
+		}
+	}
+	return total
 }
 
 // interdiff compares the change reviewed made against base with the change head
@@ -682,11 +749,11 @@ func exitedWith(err error, code int) bool {
 	return ok && got == code
 }
 
-func (w *workspace) added(ctx context.Context, base, head string, code, tests []string) (int, error) {
+func (w *workspace) added(ctx context.Context, base, head string, code, tests, comments []string) (int, error) {
 	if len(code) == 0 {
 		return 0, nil
 	}
-	args := []string{"diff", "--numstat", "-z", base + "..." + head, "--"}
+	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base + "..." + head, "--"}
 	for _, path := range code {
 		args = append(args, ":(glob)"+path)
 	}
@@ -698,28 +765,7 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests []
 		return 0, err
 	}
 
-	total := 0
-	for out != "" {
-		var row string
-		row, out, _ = strings.Cut(out, "\x00")
-		fields := strings.SplitN(row, "\t", 3)
-		if len(fields) != 3 {
-			return 0, fmt.Errorf("invalid numstat row %q", row)
-		}
-		if fields[2] == "" {
-			// A renamed path is encoded as two additional NUL-delimited fields.
-			_, out, _ = strings.Cut(out, "\x00")
-			_, out, _ = strings.Cut(out, "\x00")
-		}
-		if fields[0] != "-" {
-			n, err := strconv.Atoi(fields[0])
-			if err != nil {
-				return 0, err
-			}
-			total += n
-		}
-	}
-	return total, nil
+	return countAdded(out, comments), nil
 }
 
 func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[string]map[int]bool, error) {
@@ -728,6 +774,62 @@ func (w *workspace) changeAdded(ctx context.Context, dir, base string) (map[stri
 		return nil, err
 	}
 	return addedLines(diff), nil
+}
+
+// lineChanges maps unchanged lines between two commits of the same path.
+// Treat moves as a deletion and an addition so an old path cannot accidentally
+// authorize a citation. Only cited paths are needed for mapping.
+type lineChanges map[string][]patchHunk
+
+func (w *workspace) lineChanges(ctx context.Context, from, head string, paths []string) (lineChanges, error) {
+	shifts := lineChanges{}
+	if from == head || len(paths) == 0 {
+		return shifts, nil
+	}
+	args := []string{"--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"}
+	diff, err := w.gitRaw(ctx, w.mirror(), nil, append(args, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	for h := range patchHunks(diff) {
+		if h.old.Path != "" {
+			shifts[h.old.Path] = append(shifts[h.old.Path], h)
+		}
+	}
+	return shifts, nil
+}
+
+func (shifts lineChanges) currentRange(r Range) (Range, bool) {
+	start, end := r.Line, r.Line+r.Lines
+	for _, h := range shifts[r.Path] {
+		at, after := h.old.Line, h.old.Line+h.old.Lines
+		if h.old.Lines == 0 {
+			// A zero-length hunk starts after the line named by Git.
+			at, after = at+1, after+1
+		}
+		switch {
+		case after <= start:
+			r.Line += h.new.Lines - h.old.Lines
+		case at >= end:
+			return r, r.Lines <= maxScoutRangeLines
+		case h.old.Lines == 0:
+			r.Lines += h.new.Lines
+		default:
+			return Range{}, false
+		}
+	}
+	return r, r.Lines <= maxScoutRangeLines
+}
+
+func (shifts lineChanges) currentLocations(old []Location) []Location {
+	var current []Location
+	for _, at := range old {
+		r, ok := shifts.currentRange(Range{Path: at.Path, Line: at.Line, Lines: 1})
+		if ok {
+			current = append(current, Location{Path: r.Path, Line: r.Line})
+		}
+	}
+	return current
 }
 
 func (w *workspace) blobLines(ctx context.Context, rev, path string) ([]string, bool, error) {

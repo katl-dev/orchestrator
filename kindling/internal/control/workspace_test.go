@@ -479,24 +479,54 @@ func TestRestoreKeptWork(t *testing.T) {
 	}
 }
 
-// The trigger counts new code lines, so documentation, tests and binary
-// content cannot make a head eligible for the scout.
+// The trigger counts code with trailing comments, but skips whole comment
+// lines, whitespace, documentation, tests and binary content.
 func TestArchitectureAddedCode(t *testing.T) {
 	r := newGitRepo(t)
 	ctx := context.Background()
 	base := r.run(r.origin, "rev-parse", "main")
-	docs := r.commit("feature", map[string]string{"docs/x.md": "notes\n", "a_test.go": "package example\n"}, "docs and tests")
-	code := r.commit("feature", map[string]string{"a.go": "package example\n\nfunc name() string { return \"repo\" }\n", "packed.go": "\x00\x01"}, "code")
+	nonCode := r.commit("feature", map[string]string{
+		"docs/x.md": "notes\n", "a_test.go": "package example\n", "packed.go": "\x00\x01",
+	}, "docs, tests and binary data")
+	const commentLines = "\n \t\n// x\n\t// Deliberate duplication: see b.go.\n"
+	commentHead := r.commit("feature", map[string]string{"a.go": commentLines}, "comments and blanks")
+	codeHead := r.commit("feature", map[string]string{"a.go": commentLines + "x := 1 // y\n"}, "code")
 	r.fetch()
 
 	for _, tt := range []struct {
-		head string
+		name     string
+		head     string
+		comments []string
+		want     int
+	}{
+		{"excluded paths and binary", nonCode, []string{"//"}, 0},
+		{"comments and blanks", commentHead, []string{"//"}, 0},
+		{"inline comment", codeHead, []string{"//"}, 1},
+		{"no prefixes configured", commentHead, nil, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := r.ws.added(ctx, base, tt.head, []string{"**/*.go"}, []string{"**/*_test.go"}, tt.comments)
+			if err != nil || got != tt.want {
+				t.Errorf("added = %d, %v, want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCountAdded(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		diff string
 		want int
-	}{{docs, 0}, {code, 3}} {
-		got, err := r.ws.added(ctx, base, tt.head, []string{"**/*.go"}, []string{"**/*_test.go"})
-		if err != nil || got != tt.want {
-			t.Errorf("added at %s = %d, %v, want %d", tt.head, got, err, tt.want)
-		}
+	}{
+		{"header-like addition", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,0 +2 @@\n+++ x\n", 1},
+		{"next file header", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +0,0 @@\n-x\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+// x\n", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := countAdded(tt.diff, []string{"//"}); got != tt.want {
+				t.Errorf("countAdded = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 

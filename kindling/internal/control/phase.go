@@ -68,17 +68,18 @@ type observed struct {
 	generation      int          // triage filings in the chain that produced this issue
 	needsBuild      *rebuildNeed
 
-	scout              *Attempt
-	scoutReport        *scoutReport // pending reports combined for the current head
-	arch               *Attempt
-	latestJudged       *Attempt
-	judged             []Instance
-	judgedOnHead       []Instance
-	architectureStats  ArchitectureStats
-	addedSince         int
-	minAdded           int
-	unmarked           []string
-	architectureMarker string
+	scout                 *Attempt
+	scoutReport           *scoutReport // pending reports with locations in the current head
+	scoutNeedsReplacement bool         // a pending report is missing or its ranges changed
+	arch                  *Attempt
+	latestJudged          *Attempt
+	judged                []Instance
+	judgedOnHead          []Instance
+	architectureStats     ArchitectureStats
+	addedSince            int
+	minAdded              int
+	unmarked              []string
+	architectureMarker    string
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
 	own  []string
@@ -862,29 +863,40 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 	if o.addedSince >= max(o.minAdded, 1) {
 		return scout(scoutAdded, "")
 	}
-	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
-	if archOnHead && archFollowsScout && o.arch.Outcome == outcomeMore && !o.scoutRan(head, scoutMore) {
-		return scout(scoutMore, o.arch.Detail)
-	}
-	if o.scout != nil && o.scout.Head == head && !archFollowsScout {
-		if o.scout.Candidates > 0 && o.scoutReport == nil {
-			return scout(scoutUnrecorded, "")
-		}
-		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
-			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
-		}
-	}
-
 	judged := o.latestJudged
 	if judged == nil && o.arch != nil && o.arch.Outcome != outcomeMore {
 		judged = o.arch
 	}
+	restructure := judged != nil && judged.Outcome == outcomeRestructure
+	keptJudgment := restructure && o.ledger.keptChange(head, judged.Head)
+	// Restructuring can also mean that the author only owes a record.
+	revisitConsolidation := restructure && !keptJudgment && slices.ContainsFunc(judged.Instances, func(in Instance) bool {
+		return in.Decision == decisionConsolidate
+	})
+	if revisitConsolidation && (o.scout == nil || !o.ledger.keptChange(head, o.scout.Head)) {
+		return scout(scoutConsolidate, "")
+	}
+	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
+	if archFollowsScout && o.arch.Outcome == outcomeMore && (archOnHead || o.scoutNeedsReplacement || o.scoutReport != nil) && !o.scoutRan(head, scoutMore) {
+		return scout(scoutMore, o.arch.Detail)
+	}
+	if o.scout != nil && !archFollowsScout {
+		if o.scoutReport == nil && (o.scoutNeedsReplacement || revisitConsolidation) {
+			return scout(scoutUnrecorded, "")
+		}
+		if o.scoutReport != nil && (revisitConsolidation || len(o.scoutReport.Candidates) > 0) {
+			if revisitConsolidation {
+				return action{kind: actArchReview, reason: "revisit the consolidation on " + shortSHA(head)}
+			}
+			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
+		}
+	}
+
 	var instances []Instance
-	restructure := judged != nil && judged.Outcome == outcomeRestructure && o.ledger.keptChange(head, judged.Head)
-	if restructure {
+	if keptJudgment {
 		instances = judged.Instances
 	}
-	if restructure || len(o.unmarked) > 0 {
+	if keptJudgment || len(o.unmarked) > 0 {
 		if n := o.ledger.restructures(o.planScope()); n >= max(limits.ArchitectureRounds, 1) {
 			reason := fmt.Sprintf("the architectural reviews did not converge: %d asked for restructuring", n)
 			return escalation(causeBudget, reason, reason)

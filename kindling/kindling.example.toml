@@ -46,6 +46,8 @@ exclude = ["kindling/skip"]
 # Scout changes that add code, excluding tests.
 code = ["**/*.go"]
 tests = ["**/*_test.go"]
+# Lines starting with these prefixes after indentation do not count as code.
+comments = ["//"]
 # Paths the scout may cite as designs.
 docs = ["docs/**", "**/*.md"]
 # Minimum lines of code added since the last scout run.

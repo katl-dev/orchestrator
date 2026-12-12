@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -24,10 +25,11 @@ const (
 	decisionLeave       = "leave"
 	decisionConsolidate = "consolidate"
 	decisionIssue       = "issue"
+	maxScoutRangeLines  = 40
 )
 
 func validRange(r Range, lines int) bool {
-	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= 40 && r.Line <= lines-r.Lines+1
+	return filepath.IsLocal(r.Path) && r.Line >= 1 && r.Lines >= 1 && r.Lines <= maxScoutRangeLines && r.Line <= lines-r.Lines+1
 }
 
 func (r Range) overlaps(other Range) bool {
@@ -104,6 +106,54 @@ func validateCandidates(lines map[string]int, added map[string]map[int]bool, doc
 	return problems
 }
 
+// A report can be reused on a later head while the cited code survives.
+// Callers and design citations are supplementary, so omit any that moved
+// beyond what the patch can trace.
+func (s *Kindling) carryScoutReport(ctx context.Context, report *scoutReport, head string) (*scoutReport, error) {
+	paths := map[string]bool{}
+	for _, c := range report.Candidates {
+		paths[c.Added.Path] = true
+		for _, site := range c.Sites {
+			paths[site.At.Path] = true
+			for _, at := range site.Callers {
+				paths[at.Path] = true
+			}
+		}
+		for _, at := range c.Designs {
+			paths[at.Path] = true
+		}
+	}
+	if len(paths) > 0 && !s.ws.hasCommit(ctx, report.Head) {
+		return nil, nil
+	}
+	shifts, err := s.ws.lineChanges(ctx, report.Head, head, slices.Sorted(maps.Keys(paths)))
+	if err != nil {
+		return nil, err
+	}
+	carried := *report
+	carried.Head = head
+	carried.Candidates = slices.Clone(report.Candidates)
+	for i, c := range carried.Candidates {
+		var ok bool
+		c.Added, ok = shifts.currentRange(c.Added)
+		if !ok {
+			return nil, nil
+		}
+		c.Sites = slices.Clone(c.Sites)
+		for j, site := range c.Sites {
+			site.At, ok = shifts.currentRange(site.At)
+			if !ok {
+				return nil, nil
+			}
+			site.Callers = shifts.currentLocations(site.Callers)
+			c.Sites[j] = site
+		}
+		c.Designs = shifts.currentLocations(c.Designs)
+		carried.Candidates[i] = c
+	}
+	return &carried, nil
+}
+
 type instanceCheck struct {
 	lines        map[string]int
 	added        map[string]map[int]bool
@@ -135,6 +185,9 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	var problems []string
 	for i, in := range res.Instances {
 		field := fmt.Sprintf("instances[%d]", i)
+		repeatsConsolidation := func(old Instance) bool {
+			return in.Decision == decisionConsolidate && old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
+		}
 		if !validLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
 			problems = append(problems, field+".added: cite an added line in the head")
 		}
@@ -142,10 +195,14 @@ func validateInstances(v instanceCheck, res archResult) []string {
 			problems = append(problems, field+".existing: cite one to five existing locations")
 		}
 		for j, at := range in.Existing {
-			if !validLocation(at, v.lines) || !slices.ContainsFunc(v.sites, func(r Range) bool {
+			reported := slices.ContainsFunc(v.sites, func(r Range) bool {
 				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
-			}) {
-				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site", field, j))
+			})
+			earlier := slices.ContainsFunc(v.earlier, func(old Instance) bool {
+				return repeatsConsolidation(old) && slices.Contains(old.Existing, at)
+			})
+			if !validLocation(at, v.lines) || !reported && !earlier {
+				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site or use the current location listed for the consolidation you are repeating", field, j))
 			}
 		}
 		if !singleLine(in.What) || strings.TrimSpace(in.Divergence) == "" || strings.TrimSpace(in.Cost) == "" {
@@ -177,12 +234,8 @@ func validateInstances(v instanceCheck, res archResult) []string {
 		}) {
 			problems = append(problems, field+".added: this location already has an architectural decision on this head")
 		}
-		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] {
-			if in.Decision != decisionConsolidate || !slices.ContainsFunc(v.earlier, func(old Instance) bool {
-				return old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
-			}) {
-				problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
-			}
+		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] && !slices.ContainsFunc(v.earlier, repeatsConsolidation) {
+			problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
 		}
 	}
 	return problems

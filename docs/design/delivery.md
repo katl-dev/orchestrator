@@ -261,7 +261,7 @@ Two bounded attempts on a pull request's head, by two new roles. A **scout** on 
 
 **They run before the correctness review**, on the first head that passes the checks, so that the correctness reviewer reads the shape the change will keep and a consolidation does not invalidate a review already paid for.
 
-**Trigger.** Code decides from the diff against the merge base, with no model: the scout runs when the change adds at least a configured number of lines (one by default) in paths configured as code and not as tests. A change to documentation or tests alone, a design, a spike's report, and a rebase that kept the change do not pay for it. On a later head it runs again only when the same count, taken over the diff since the head it last searched for, fires.
+**Trigger.** Code decides from the diff against the merge base, with no model: the scout runs when the change adds at least a configured number of lines (one by default) in paths configured as code and not as tests. On a later head the trigger counts additions since the last scouted head when it is an ancestor. Against either base, the count excludes blank lines and lines starting with a configured comment prefix after leading whitespace. A change to documentation or tests alone, a design, a spike's report, and a rebase that kept the change do not fire the trigger.
 
 **The floor stays at one line.** katl's duplicates were small: a default path and two partition names copied a third time (katl#1287), and an endpoint built in three places (katl#492). A higher floor would skip exactly those. The scout also runs on the cheapest profile, and most small changes end at its report. The measures decide whether to raise the floor. They report the scout's spend as a share of all spend, and its runs and instances grouped by the lines of code the change added (1 to 9, 10 to 49, 50 or more). The floor is raised to the lower bound of the next group up when both of these hold over the last 50 scouted pull requests in a group:
 
@@ -292,17 +292,17 @@ A group that finds nothing costs nothing worth saving while its spend is smaller
 
 The scout names ranges and code reads them. Code validates that every path exists in the head and every range lies in its file, that each Added range includes a line the change added, that each site includes a line it did not add and does not overlap its candidate's Added range, and that a design's location is under the documentation paths; an invalid report gets the one repair turn. Code then builds the reviewer's material itself: the excerpt of each range, cut from the head, and for each site any recorded duplication within or beside its range. An excerpt is therefore always what the file holds, and the scout spends no output on copying code. A range may mix added and existing lines, because a change that edits part of a function leaves the whole function neither new nor untouched, and the scout must still be able to report it.
 
-**When the reviewer is skipped.** A valid report with no candidates ends the architectural review for that head: the search terms are recorded and the head goes to the correctness review. Most small changes end here, at the cost of one cheap attempt.
+**When the reviewer is skipped.** A valid report with no candidates ends the architectural review for that head unless a consolidation still needs judgment. Search terms are recorded either way. Most small changes go straight from the empty report to correctness review, at the cost of one cheap attempt. When the head changes before a report is judged, the pending candidates carry forward with locations translated to the new head if the cited ranges survive. If a range was replaced or removed, the scout refreshes the report before correctness review can start.
 
 ### The architecture reviewer
 
 **Profile.** The first in its list ([roles.md](roles.md#profiles)) whose family differs from the author's, when one can run, chosen and kept as the correctness reviewer is ([roles.md](roles.md#independence)): an author's own family tends to find its own choice reasonable. Its error in either direction is cheap to correct: a missed duplicate is met again at the next instance, and a wrong consolidation request goes to triage when it does not converge.
 
-**Brief.** The issue; the plan when there is one; the diff; the scout's report with the excerpts and records code attached; and its own earlier result on this pull request, if any. The reviewer judges from these, opens a cited place when an excerpt is insufficient, and directly opens a definition or file it can name from the diff, excerpts or plan. It does not search the repository for other sites. Code backs the instruction where it can: an instance is valid only when each of its Existing locations lies within a site the scout reported, so nothing is gained by looking elsewhere. When the brief offers a wider search, the reviewer uses a Choice of `more` and a Line naming what to look for to ask the scout to search for sites missing from the report. Code runs the scout once more on its next profile with that line in its brief.
+**Brief.** The brief includes the issue, any plan, the diff, the scout's report with excerpts and records attached by code, and any earlier architectural result on this pull request. The reviewer judges from these, opens a cited place when an excerpt is insufficient, and directly opens a definition or file it can name from the diff, excerpts or plan. It does not search the repository for other sites. Each Existing location must lie within a site the scout reported or, for a repeated consolidation, be a surviving line cited in that consolidation and translated to the current head. When the brief offers a wider search, the reviewer uses a Choice of `more` and a Line naming what to look for to ask the scout to search for sites missing from the report. Code runs the scout once more on its next profile with that line in its brief.
 
 ### What it answers
 
-The reviewer's result is a list of **instances**, at most ten, drawn from the scout's candidates; a candidate it finds to be no instance needs no entry. Each instance answers the maintainer's three questions as typed fields ([What a result may cause](#what-a-result-may-cause)):
+The reviewer's result is a list of **instances**, at most ten, drawn from the scout's candidates and any earlier consolidation that still needs to be carried out. A candidate it finds to be no instance needs no entry. Each instance answers the maintainer's three questions as typed fields ([What a result may cause](#what-a-result-may-cause)):
 
 | Field | Type | Says |
 | --- | --- | --- |
@@ -323,14 +323,14 @@ The reviewer's result is a list of **instances**, at most ten, drawn from the sc
 - `consolidate`: the change is altered in this pull request to call or extend what exists. It is the expected answer when the risk is present, when what exists already fits and calling it is cheaper than the copy, or when the record shows this is the third instance of the same thing.
 - `issue`: joining is right and reaches beyond this task, so it is filed and the pull request proceeds as it is.
 
-Code holds the result to its own reasoning: `consolidate` and `issue` are invalid with Risk `none`, `leave` is invalid with Risk `present` unless the Reason says why two answers are correct, every Location must exist in the head, and each Existing location must lie within a site the scout reported. An invalid result gets the agent layer's one repair turn.
+Code holds the result to its own reasoning: `consolidate` and `issue` are invalid with Risk `none`, `leave` is invalid with Risk `present` unless the Reason says why two answers are correct, and every Location must exist in the head and follow the citation rule above. An invalid result gets the agent layer's one repair turn.
 
 ### What code does with it
 
 | Decision | Code then |
 | --- | --- |
 | `leave` | With Relation `duplicate`, requires the record (below) to be in the change; if the author already wrote it, nothing more happens. With Relation `similar`, requires nothing: the instance stays in the review's published result |
-| `consolidate` | Sends the instances to the author as blocking findings, as a review asking for changes does. The new head is checked, and reviewed again under the trigger |
+| `consolidate` | Sends the instances to the author as blocking findings, as a review asking for changes does. The author's new head is checked, then scouted and reviewed again whether or not the trigger fires |
 | `issue` | Files a task through intake ([issues.md](issues.md#filing-an-issue)) from the instance, with the three answers in its body and a "Done when" that names every caller, and a priority from its Risk (below), and requires the record in the change with the issue's number, whatever the Relation. The origin marker is keyed by the pull request's issue, the review and the instance's position, and is searched for before filing. The pull request is not blocked by it |
 
 When no instance asks for a change and every record is present, the head goes to the correctness review.

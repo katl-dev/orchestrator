@@ -471,7 +471,7 @@ func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput,
 	return b.String(), nil
 }
 
-func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed, haveChanges bool) (string, error) {
+func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed, haveChanges bool, earlierInstances []Instance) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -492,7 +492,8 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 				b.WriteString("For a new instance, cite in `added` the line of changes.patch where the changed responsibility lives.\n")
 			}
 			b.WriteString("Omit earlier decisions that still stand, including earlier `leave` entries. Revisit a consolidation only to check whether it was carried out. If nothing added since warrants a new judgment and no consolidation needs repeating, return `status: judged` with `instances: []`.\n")
-			writeInstances(&b, earlier.Instances)
+			b.WriteString("For a repeated consolidation, its existing locations below are the surviving lines in this head. Other locations from the earlier judgment are historical.\n")
+			writeInstances(&b, earlierInstances)
 		}
 	}
 	if moreAllowed {

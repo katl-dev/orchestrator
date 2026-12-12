@@ -343,7 +343,9 @@ On each pass, kindling works out the issue's next step from GitHub, takes at
 most one step and moves on. Waiting on CI or on you costs nothing.
 
 `[architecture]` configures code, test and documentation paths, the minimum
-added code lines for a scout run, and the duplication marker.
+added code lines for a scout run, and the duplication marker. Blank lines and
+lines starting with one of `comments` after leading whitespace are excluded
+from the count. Leave `comments` empty to exclude only blank lines.
 `limits.architecture_rounds` sets how many restructuring decisions send a pull
 request to triage.
 

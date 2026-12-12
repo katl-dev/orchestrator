@@ -20,6 +20,8 @@ Return `status: judged`, a `summary`, an empty `more` string, and up to ten
 
 - `what`, the responsibility in one line, `added`, a location in the added
   lines, and `existing`, one to five locations inside the scout's site ranges.
+  When repeating an earlier consolidation, you can also cite the existing
+  locations shown for it in this head in the earlier judgment section.
   Locations use repository-relative `path` and one-based `line`.
 - `relation`, either `duplicate` for the same contract or `similar` for
   overlapping contracts. Give `risk` as `present` if they already disagree,
