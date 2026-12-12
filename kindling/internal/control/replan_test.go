@@ -158,6 +158,157 @@ func TestPlannerReportsUnmergedDependencyToTriage(t *testing.T) {
 	}
 }
 
+func plannerSplitNeed() Need {
+	return Need{
+		Kind:    needSplit,
+		Summary: "Extract the lease parser",
+		What:    formBody("Read lease files.", "malformed leases are rejected."),
+		State:   "Use the parser in the queue and expire leases.",
+		Why:     "The parser can be tested and merged before the queue calls it.",
+		Tools:   []string{},
+	}
+}
+
+// The planner's request must reach triage before filing or implementation.
+// The source waits for the filed part and a fresh plan before delivery.
+func TestPlannerSplitWaitsForPartAndFreshPlan(t *testing.T) {
+	need := plannerSplitNeed()
+	f, h := replanFixture(t, []string{
+		marshal(t, plannerResult{Status: outcomeStopped, Need: need}),
+		triageResult(t, triageSplit, ""),
+		planResult(t),
+	})
+
+	f.replanStep(actPlan)
+	f.replanStep(actTriage)
+	if len(h.specs) != 2 || len(f.created()) != 0 {
+		t.Fatalf("calls %d, filed %d, want planner and triager before filing", len(h.specs), len(f.created()))
+	}
+	briefHas(t, h.specs[1].Brief, []string{need.Summary, need.What, need.Why, "**Remains.** " + need.State}, nil)
+	f.replanStep(actUnblock)
+
+	filed := f.created()
+	st := f.state()
+	if len(filed) != 1 || filed[0].Title != need.Summary || !slices.Equal(st.Edges[7], []int{filed[0].Number}) {
+		t.Fatalf("filed %+v, blockers %v, want the first part blocking the source", filed, st.Edges[7])
+	}
+	if !strings.Contains(st.Issue.Body, "the queue expires leases.") {
+		t.Fatalf("the source was not rewritten for the remainder: %q", st.Issue.Body)
+	}
+	f.replanStep(actWait)
+	if len(h.specs) != 2 {
+		t.Fatalf("a role ran while the part was open, got %d calls", len(h.specs))
+	}
+
+	f.edit(func(st *ghState) { st.update(filed[0].Number, func(i *github.Issue) { i.State = "closed" }) })
+	f.replanStep(actPlan)
+	briefHas(t, h.specs[2].Brief, []string{"the queue expires leases.", scopeChange}, nil)
+	if next := f.next(); next.kind != actImplement {
+		t.Fatalf("next = %s (%s), want implementation after planning the remainder", next.kind, next.reason)
+	}
+	d := f.document()
+	if plan := d.latestPlan(); plan == nil || plan.Text != newPlanText || d.Ledger.last().Outcome != outcomeDone {
+		t.Fatalf("the fresh plan was not recorded: %+v, ledger %q", plan, f.outcomes())
+	}
+}
+
+// A declined split should put triage's guidance in the next planner's brief.
+func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
+	const guidance = "Plan the parser and its caller together because they share a private format."
+	f, h := replanFixture(t, []string{
+		marshal(t, plannerResult{Status: outcomeStopped, Need: plannerSplitNeed()}),
+		marshal(t, Triage{Action: triageRetry, Reason: "The first part cannot land alone.", Guidance: guidance, Defect: defectNone}),
+		planResult(t),
+	})
+
+	f.replanStep(actPlan)
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+	briefHas(t, h.specs[2].Brief, []string{guidance}, nil)
+	if next := f.next(); next.kind != actImplement || len(f.created()) != 0 {
+		t.Fatalf("next = %s (%s), filed %d, want implementation of the whole issue", next.kind, next.reason, len(f.created()))
+	}
+}
+
+func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
+	need := plannerSplitNeed()
+	need.What = ""
+	result := marshal(t, plannerResult{Status: outcomeStopped, Need: need})
+	f, h := replanFixture(t, []string{result, result})
+
+	f.replanStep(actPlan)
+	if len(h.specs) != 2 {
+		t.Fatalf("got %d calls, want a planner and a repair turn", len(h.specs))
+	}
+	briefHas(t, h.specs[1].Brief, []string{"what must contain 1 to 4000 characters"}, nil)
+	last := f.document().Ledger.last()
+	if last == nil || last.Outcome != outcomeFailed || !last.Refused || last.Need != nil {
+		t.Fatalf("invalid split recorded as %+v, want a refused result", last)
+	}
+}
+
+func TestPlannerLengthDoesNotTriggerSplit(t *testing.T) {
+	plan := strings.Repeat("Extend the queue.\n", 500)
+	f, _ := replanFixture(t, []string{marshal(t, plannerResult{Status: "plan", Plan: plan})})
+
+	f.replanStep(actPlan)
+	d := f.document()
+	got := d.latestPlan()
+	if d.Ledger.last().Outcome != outcomeDone || got == nil || got.Text != plan {
+		t.Fatalf("the long plan was not recorded, ledger %q", f.outcomes())
+	}
+	if next := f.next(); next.kind != actImplement {
+		t.Fatalf("next = %s (%s), want implementation of the long plan", next.kind, next.reason)
+	}
+}
+
+// A planner split must still go through final triage when either bound is
+// spent, and the maintainer decision must become Action needed.
+func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"allowance", "spent its ordinary triage allowance"},
+		{"generation", "ends a chain of issues that triage filed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := replanFixture(t, []string{
+				marshal(t, plannerResult{Status: outcomeStopped, Need: plannerSplitNeed()}),
+				marshal(t, Triage{
+					Action: triageMaintainer, Reason: "The issue needs a scope decision.",
+					Summary: "Decide what can land first", Why: "Kindling cannot apply another split.",
+					Do: "Record the decision in the issue body.", Category: "requirement",
+				}),
+			})
+			if tc.name == "allowance" {
+				var attempts []Attempt
+				for range f.s.config().Limits.Triages {
+					attempts = append(attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeDone},
+						Attempt{Role: roleKindling, Outcome: outcomeDeferred})
+				}
+				f.record(attempts...)
+			} else {
+				f.markOrigin(origin{For: 9, Key: "lease-format", Generation: maxTriageGeneration})
+			}
+
+			f.replanStep(actPlan)
+			if next := f.next(); next.kind != actTriage || !next.final {
+				t.Fatalf("next = %+v, want final triage", next)
+			}
+			f.replanStep(actTriage)
+			briefHas(t, h.specs[1].Brief, []string{tc.reason, "Only `maintainer` may be returned"}, nil)
+			f.replanStep(actEscalate)
+			d := f.document()
+			if !f.state().Issue.HasLabel(labelActionNeeded) || len(f.created()) != 0 ||
+				d.Ledger.spentAttempts(config.RoleImplementer) != 0 {
+				t.Fatalf("ledger %q, labels %q, filed %d, want Action needed before filing or implementation",
+					f.outcomes(), f.labels(), len(f.created()))
+			}
+		})
+	}
+}
+
 // An earlier replan must stay deferred even when GitHub accepts the links
 // but omits them from the next observation. Closing only one is insufficient.
 func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {

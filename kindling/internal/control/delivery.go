@@ -50,7 +50,7 @@ const needSchema = `{
 	"additionalProperties": false,
 	"required": ["kind", "summary", "what", "why", "issue", "tools", "state", "suggest", "category", "do"],
 	"properties": {
-		"kind": {"type": "string", "enum": ["", "` + needEnvironment + `", "` + needHandover + `", "` + needPrerequisite + `", "` + needDesign + `", "` + needMaintainer + `"]},
+		"kind": {"type": "string", "enum": ["", "` + needEnvironment + `", "` + needHandover + `", "` + needPrerequisite + `", "` + needDesign + `", "` + needSplit + `", "` + needMaintainer + `"]},
 		"summary": {"type": "string"},
 		"what": {"type": "string"},
 		"why": {"type": "string"},
@@ -326,6 +326,9 @@ func validateNeed(role string, n Need) []string {
 		role != config.RoleImplementer && role != config.RoleDesigner && role != config.RoleFixer {
 		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
 	}
+	if n.Kind == needSplit && role != config.RolePlanner {
+		problems = append(problems, fmt.Sprintf("the %s cannot request %s", role, n.Kind))
+	}
 	switch n.Kind {
 	case needEnvironment:
 		if len(n.Tools) == 0 {
@@ -344,6 +347,10 @@ func validateNeed(role string, n Need) []string {
 		case "retry", "design", "split":
 		default:
 			problems = append(problems, "handover must suggest retry, design or split")
+		}
+	case needSplit:
+		if strings.TrimSpace(n.State) == "" {
+			problems = append(problems, "split needs what remains in state")
 		}
 	case needMaintainer:
 		if !slices.Contains(statementCategories, n.Category) {

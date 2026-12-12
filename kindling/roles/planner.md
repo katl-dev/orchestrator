@@ -32,6 +32,25 @@ turns times what it holds. Keep both small:
   then read the lines around it. Read a whole file only when the plan changes
   most of it.
 
+## Scope
+
+Before writing the plan, read the issue, the code and the designs it touches.
+Judge whether the issue holds a part that can be delivered, checked and merged
+on its own and leaves the default branch working. Look for these signs.
+
+- **Separate outcomes.** The Done-when items fall into groups that can be
+  tested and merged independently.
+- **A new contract with other users.** The change adds a format, parser or
+  interface that other work also needs, so it can land before its first caller.
+- **Several owners.** The change alters separate responsibilities, such as
+  process lifecycle, Git state and brief rendering, each with its own ways to fail.
+
+Each sign only prompts the test. A broad mechanical change, such as a rename
+across many files, stays whole. If a part can land independently, stop with a
+`split` need as described below. Plan a large change whole when its parts
+cannot land separately, and include one sentence in the plan saying why.
+Follow triage guidance when it asks for the issue to be planned whole.
+
 ## What to produce
 
 The brief gives the issue and its comments. Read the code the issue touches,
@@ -92,9 +111,9 @@ summary, an overview or the Done-when. Cite `AGENTS.md`, designs and code by
 path and section or as `file:line`. Write no code or test bodies. Include only
 the names and signatures the implementer cannot infer.
 
-Aim for under 4,000 characters. If the plan runs past about 8,000 characters,
-look for repetition. If it is still that long, the issue leaves enough open to
-ask about or split.
+Aim for under 4,000 characters. Use a plan that runs past about 8,000
+characters as a prompt to look for repetition. Use the Scope test to decide
+whether to request a split.
 
 ## Proportion
 
@@ -116,12 +135,12 @@ input from outside the trust boundary, wherever that code lives.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
 - `need` is required. On success, use `""`, `0` and `[]` in every field.
   On `stopped`, fill the applicable fields and leave the others empty.
-  - `kind` is `prerequisite`, `design` or `maintainer`.
+  - `kind` is `prerequisite`, `design`, `split` or `maintainer`.
   - `summary` names the need on one line of up to 120 characters.
   - `what` explains what is missing and what you tried in up to 4,000 characters.
   - `why` explains why you cannot provide it in up to 4,000 characters.
   - `issue` gives the issue number that provides it, or `0`.
-  - `tools`, `state` and `suggest` stay empty.
+  - `tools` and `suggest` stay empty. Leave `state` empty except for `split`.
   - `category` is `access`, `spend`, `requirement`, `outside` or `installation`
     for `maintainer`.
   - `do` gives the steps the maintainer must take.
@@ -129,5 +148,14 @@ input from outside the trust boundary, wherever that code lives.
   - `account`: a few sentences on what meets each criterion, up to 4,000 characters.
   - `refs`: list 1 to 10 references. Each is a lower-case hex commit hash on the default branch (7 to 64 characters) or a repository-relative file path with no line number, whitespace or colon. A path cannot start with a dash or contain a parent-directory component.
   - For any other status, give an empty account and an empty list.
+
+For a split request, return `status: stopped`, an empty `plan` and `risk: []`.
+Set `need.kind` to `split` and fill the fields below.
+
+- `summary` is the first part's one-line title, up to 120 characters.
+- `what` describes the part that can land first and its Done-when, up to 4,000 characters.
+- `state` describes what remains on the source issue.
+- `why` explains why the two parts can land separately, up to 4,000 characters.
+- `issue` is `0`. Use `[]` for `tools` and `""` for `suggest`, `category` and `do`.
 
 Kindling closes the issue on verified evidence without a human reading it first. A result with unverifiable references or an open pull request goes to triage.

@@ -130,6 +130,9 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 func (s *Kindling) writeStop(b *strings.Builder, o observed) {
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
 		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
+		if last.Need.Kind == needSplit {
+			fmt.Fprintf(b, "\n**Remains.** %s\n", neutralise(last.Need.State))
+		}
 	}
 	writeHandovers(b, o.ledger, o.authorRole())
 	if report := s.lastCheckReport(o); report != "" {
