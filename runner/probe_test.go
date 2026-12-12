@@ -57,7 +57,7 @@ func TestRunnerProbeReadingSurvivesFailedSync(t *testing.T) {
 	if err := r.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if free := r.request().GetFreeSlots()["agent"]; free != 1 {
+	if free := requestOnce(t, r).GetFreeSlots()["agent"]; free != 1 {
 		t.Fatalf("probe left %d free agent slots, want 1", free)
 	}
 	waitForAttempts(t, r)
@@ -93,7 +93,7 @@ func TestRunnerProbeReadingSurvivesFailedSync(t *testing.T) {
 	if err := r.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.request().GetPlanUsage(); len(got) != 0 {
+	if got := requestOnce(t, r).GetPlanUsage(); len(got) != 0 {
 		t.Fatalf("resent acknowledged readings: %v", got)
 	}
 	u := r.units.(*processUnits)

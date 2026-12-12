@@ -126,8 +126,10 @@ type SyncRequest struct {
 	DiskBytes map[string]int64 `protobuf:"bytes,11,rep,name=disk_bytes,json=diskBytes,proto3" json:"disk_bytes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	// Model sign-in matches by boundary (push or result), since runner startup.
 	CredentialMatches map[string]int64 `protobuf:"bytes,12,rep,name=credential_matches,json=credentialMatches,proto3" json:"credential_matches,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Every work item runner.db records; see runner.md#work-items-the-runner-holds.
+	WorkItems     []string `protobuf:"bytes,13,rep,name=work_items,json=workItems,proto3" json:"work_items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SyncRequest) Reset() {
@@ -240,6 +242,13 @@ func (x *SyncRequest) GetDiskBytes() map[string]int64 {
 func (x *SyncRequest) GetCredentialMatches() map[string]int64 {
 	if x != nil {
 		return x.CredentialMatches
+	}
+	return nil
+}
+
+func (x *SyncRequest) GetWorkItems() []string {
+	if x != nil {
+		return x.WorkItems
 	}
 	return nil
 }
@@ -790,8 +799,10 @@ type SyncResponse struct {
 	// If the latest validation rejected the target configuration, this is its
 	// commit. The settings above still apply at that commit.
 	RejectedConfigCommit string `protobuf:"bytes,12,opt,name=rejected_config_commit,json=rejectedConfigCommit,proto3" json:"rejected_config_commit,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Recorded work items that are released; see runner.md#work-items-the-runner-holds.
+	Released      []string `protobuf:"bytes,13,rep,name=released,proto3" json:"released,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SyncResponse) Reset() {
@@ -906,6 +917,13 @@ func (x *SyncResponse) GetRejectedConfigCommit() string {
 		return x.RejectedConfigCommit
 	}
 	return ""
+}
+
+func (x *SyncResponse) GetReleased() []string {
+	if x != nil {
+		return x.Released
+	}
+	return nil
 }
 
 // PushAck settles a push report. The runner stops resending it.
@@ -3263,7 +3281,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\vPingRequest\"/\n" +
 	"\fPingResponse\x12\x1f\n" +
 	"\vrunner_name\x18\x01 \x01(\tR\n" +
-	"runnerName\"\xe9\x06\n" +
+	"runnerName\"\x88\a\n" +
 	"\vSyncRequest\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x16\n" +
 	"\x06labels\x18\x02 \x03(\tR\x06labels\x12J\n" +
@@ -3281,7 +3299,9 @@ const file_api_v1_api_proto_rawDesc = "" +
 	" \x03(\v2\x1f.orchestrator.v1.RemovalFailureR\x0fremovalFailures\x12J\n" +
 	"\n" +
 	"disk_bytes\x18\v \x03(\v2+.orchestrator.v1.SyncRequest.DiskBytesEntryR\tdiskBytes\x12b\n" +
-	"\x12credential_matches\x18\f \x03(\v23.orchestrator.v1.SyncRequest.CredentialMatchesEntryR\x11credentialMatches\x1a<\n" +
+	"\x12credential_matches\x18\f \x03(\v23.orchestrator.v1.SyncRequest.CredentialMatchesEntryR\x11credentialMatches\x12\x1d\n" +
+	"\n" +
+	"work_items\x18\r \x03(\tR\tworkItems\x1a<\n" +
 	"\x0eFreeSlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a<\n" +
@@ -3344,7 +3364,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"cache_read\x18\x03 \x01(\x03R\tcacheRead\x12*\n" +
 	"\x11cache_write_short\x18\x04 \x01(\x03R\x0fcacheWriteShort\x12(\n" +
 	"\x10cache_write_long\x18\x05 \x01(\x03R\x0ecacheWriteLong\x120\n" +
-	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xc6\x05\n" +
+	"\x14cache_write_unstated\x18\x06 \x01(\x03R\x12cacheWriteUnstated\"\xe2\x05\n" +
 	"\fSyncResponse\x120\n" +
 	"\agranted\x18\x01 \x03(\v2\x16.orchestrator.v1.LeaseR\agranted\x122\n" +
 	"\arenewed\x18\x02 \x03(\v2\x18.orchestrator.v1.RenewalR\arenewed\x12\x12\n" +
@@ -3359,7 +3379,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x16command_timeout_millis\x18\n" +
 	" \x01(\x03R\x14commandTimeoutMillis\x12#\n" +
 	"\rconfig_commit\x18\v \x01(\tR\fconfigCommit\x124\n" +
-	"\x16rejected_config_commit\x18\f \x01(\tR\x14rejectedConfigCommit\x1a@\n" +
+	"\x16rejected_config_commit\x18\f \x01(\tR\x14rejectedConfigCommit\x12\x1a\n" +
+	"\breleased\x18\r \x03(\tR\breleased\x1a@\n" +
 	"\x12UsageSequenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"V\n" +

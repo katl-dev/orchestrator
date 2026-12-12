@@ -173,7 +173,7 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 	if report := onlyReport(t, p.r); report.GetResult() != nil {
 		t.Fatalf("result %v overtook round 2", report.GetResult())
 	}
-	if got := reportedNumbers(p.r.request().GetPushes()); !slices.Equal(got, []int64{2}) {
+	if got := reportedNumbers(requestOnce(t, p.r).GetPushes()); !slices.Equal(got, []int64{2}) {
 		t.Fatalf("reports after the acknowledgement = %v, want round 2", got)
 	}
 
@@ -187,7 +187,7 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 		t.Fatalf("attempt = (%+v, %v), want it running: queued rounds are no failed compare", record, err)
 	}
 	syncOnce(t, p.r)
-	if reports := p.r.request().GetPushes(); len(reports) != 0 {
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 0 {
 		t.Fatalf("runner kept reporting acknowledged pushes: %v", reports)
 	}
 	var moved int
@@ -200,7 +200,7 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncOnce(t, p.r)
-	if _, updates := e.branch.state(); updates != 2 || len(p.r.request().GetPushes()) != 0 {
+	if _, updates := e.branch.state(); updates != 2 || len(requestOnce(t, p.r).GetPushes()) != 0 {
 		t.Fatalf("repeated report made %d updates, want 2, and must be acknowledged again", updates)
 	}
 	if result := onlyReport(t, p.r).GetResult(); result.GetOutcome() != string(measures.OutcomeDone) {
@@ -228,7 +228,7 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 	units := p.r.units.(*processUnits)
 	var launched unitSpec
 	waitUntil(t, "the second attempt to launch", func() bool {
-		for _, report := range p.r.request().GetAttempts() {
+		for _, report := range requestOnce(t, p.r).GetAttempts() {
 			if spec := units.spec(unitPrefix + report.GetAttemptId()); spec.Name != "" && report.GetAttemptId() != e.id {
 				launched = spec
 				return true

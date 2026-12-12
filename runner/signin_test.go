@@ -93,7 +93,11 @@ func TestDeliveryScansSignInBeforePush(t *testing.T) {
 					t.Fatalf("round report disclosed the %s fixture", form.name)
 				}
 			}
-			if count := f.p.r.request().GetCredentialMatches()[credentialPush]; count == 0 {
+			req, err := f.p.r.request()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count := req.GetCredentialMatches()[credentialPush]; count == 0 {
 				t.Fatal("push match was not counted")
 			}
 			f.round(t)
@@ -183,7 +187,11 @@ func TestDeliveryScreensSignInInResult(t *testing.T) {
 	if result.GetOutcome() != "failed" || len(result.GetBody()) != 0 || result.GetUsage()["model-a"].GetInput() != 7 {
 		t.Fatal("stored result did not retain only the failed outcome and usage")
 	}
-	if count := f.p.r.request().GetCredentialMatches()[credentialResult]; count != 2 {
+	req, err := f.p.r.request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := req.GetCredentialMatches()[credentialResult]; count != 2 {
 		t.Fatalf("result matches = %d, want result and decoded event", count)
 	}
 	syncOnce(t, f.p.r)

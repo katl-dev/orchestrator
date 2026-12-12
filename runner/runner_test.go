@@ -2,7 +2,11 @@ package runner
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +30,7 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 	})
 	waitFor(t, gate.started)
 
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 0 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 0 {
 		t.Fatalf("slots during attempt = %v, want agent:0", slots)
 	}
 	if report := onlyReport(t, r); report.GetResult() != nil {
@@ -36,7 +40,7 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 	release()
 	waitForAttempts(t, r)
 	uploadOnce(t, r)
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 {
 		t.Fatalf("slots after exit = %v, want agent:1", slots)
 	}
 	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{"attempt"}})
@@ -44,8 +48,11 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 		t.Fatalf("stop changed or discarded the ended result: %v", report)
 	}
 	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{"attempt"}})
-	if reports := r.request().GetAttempts(); len(reports) != 0 {
+	if reports := requestOnce(t, r).GetAttempts(); len(reports) != 0 {
 		t.Fatalf("runner retained acknowledged reports: %v", reports)
+	}
+	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("work items after acknowledgement = %v, want [1]", items)
 	}
 }
 
@@ -61,7 +68,7 @@ func TestRunnerReservesRoomForHeartbeatsAndRotatesResults(t *testing.T) {
 	}
 	sent := make(map[string]bool)
 	for range 3 {
-		req := r.request()
+		req := requestOnce(t, r)
 		if size := proto.Size(req); size > apitransport.MaxMessageSize {
 			t.Fatalf("sync request is %d bytes", size)
 		}
@@ -90,7 +97,7 @@ func TestRunnerBoundsTemporaryExecution(t *testing.T) {
 	if report := onlyReport(t, r).GetResult(); report.GetOutcome() != "stopped" || report.GetUsageFinal() {
 		t.Fatalf("runtime-limited attempt result = %v, want stopped with incomplete usage", report)
 	}
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 {
 		t.Fatalf("slots after deadline = %v, want agent:1", slots)
 	}
 }
@@ -128,6 +135,15 @@ func receiveOnce(t *testing.T, r *Runner, answer *apiv1.SyncResponse) {
 	}
 }
 
+func requestOnce(t *testing.T, r *Runner) *apiv1.SyncRequest {
+	t.Helper()
+	req, err := r.request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
 func TestRunnerGatesResultOnUploads(t *testing.T) {
 	client := &uploadClient{unavailable: true, logUnavailable: true}
 	bash, err := exec.LookPath("bash")
@@ -155,5 +171,171 @@ func TestRunnerGatesResultOnUploads(t *testing.T) {
 	uploadOnce(t, r)
 	if report := onlyReport(t, r); report.GetResult().GetOutcome() != "done" {
 		t.Fatalf("result after uploads = %v, want done", report)
+	}
+}
+
+func workItemLease(id, item string, slots int32) *apiv1.Lease {
+	return &apiv1.Lease{
+		AttemptId: id, Generation: 1, WorkItem: item, Role: "author", Profile: testProfile,
+		Slots: map[string]int32{"agent": slots},
+	}
+}
+
+func releasedMark(t *testing.T, r *Runner, item string) (released, held bool) {
+	t.Helper()
+	err := r.db.QueryRow("SELECT released = 1 FROM work_items WHERE work_item = ?", item).Scan(&released)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return released, true
+}
+
+func TestRunnerRecordsWorkItemBeforeItsDirectory(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	// Preparation, which creates the work directory, waits for a ready Nix
+	// configuration, so the lease stays waiting and its directory is never created.
+	r.nixReady = false
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("attempt", "1", 5)}})
+	if _, held := releasedMark(t, r, "1"); !held {
+		t.Fatal("receiving the lease did not record its work item")
+	}
+	if _, err := os.Stat(r.layout.workDir("1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("work directory exists before the attempt starts: %v", err)
+	}
+	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("sync work items = %v, want [1]", items)
+	}
+}
+
+func TestRunnerReleaseMarkFollowsAnswersAndLeases(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	r.nixReady = false
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{
+		workItemLease("a1", "2", 5), workItemLease("b1", "1", 5),
+	}})
+	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1", "2"}) {
+		t.Fatalf("sync work items = %v, want [1 2] sorted", items)
+	}
+
+	// An unrecorded name is ignored, not inserted.
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1", "9"}})
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("answer naming item 1 did not set its mark")
+	}
+	if released, held := releasedMark(t, r, "2"); !held || released {
+		t.Fatalf("item 2, which the answer did not name: released=%v held=%v", released, held)
+	}
+	if _, held := releasedMark(t, r, "9"); held {
+		t.Fatal("an unrecorded released item gained a row")
+	}
+	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1", "2"}) {
+		t.Fatalf("sync work items = %v, want [1 2]", items)
+	}
+
+	// A later lease clears the mark, and a repeated answer sets it again.
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("b2", "1", 5)}})
+	if released, _ := releasedMark(t, r, "1"); released {
+		t.Fatal("a lease for item 1 left its mark set")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("repeated release lost the mark")
+	}
+
+	// A lease in the same answer as the release wins, including on replay.
+	answer := &apiv1.SyncResponse{Released: []string{"1"}, Granted: []*apiv1.Lease{workItemLease("b3", "1", 5)}}
+	for i := range 2 {
+		receiveOnce(t, r, answer)
+		if released, held := releasedMark(t, r, "1"); !held || released {
+			t.Fatalf("item 1 after delivery %d of the grant and release: released=%v held=%v", i+1, released, held)
+		}
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{"b1", "b2", "b3"}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{"b1", "b2", "b3"}})
+	if r.attempts["b3"] != nil {
+		t.Fatal("runner kept attempt b3 after its result was acknowledged")
+	}
+	if released, held := releasedMark(t, r, "1"); !held || released {
+		t.Fatalf("item 1 after all its attempts were acknowledged: released=%v held=%v", released, held)
+	}
+}
+
+func TestRunnerForgetsOnlyReleasedWorkItems(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Granted:  []*apiv1.Lease{workItemLease("a1", "1", 5), workItemLease("b1", "2", 5)},
+		Released: []string{"2"},
+	})
+	if err := r.forgetWorkItem("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := releasedMark(t, r, "1"); !held {
+		t.Fatal("forgetWorkItem removed an unreleased row")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"2"}})
+	for range 2 {
+		if err := r.forgetWorkItem("2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items := requestOnce(t, r).GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("sync work items = %v, want [1]", items)
+	}
+}
+
+type syncRecorder struct {
+	apiv1.APIClient
+	requests []*apiv1.SyncRequest
+	answer   *apiv1.SyncResponse
+}
+
+func (c *syncRecorder) Sync(_ context.Context, req *apiv1.SyncRequest, _ ...grpc.CallOption) (*apiv1.SyncResponse, error) {
+	c.requests = append(c.requests, req)
+	return c.answer, nil
+}
+
+func TestRunnerSyncListsRecordedItemsAndTakesInReleases(t *testing.T) {
+	client := &syncRecorder{answer: &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("a1", "1", 5)}}}
+	r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	client.answer = &apiv1.SyncResponse{Released: []string{"1"}}
+	for range 2 {
+		if err := r.sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := client.requests[0].GetWorkItems(); len(got) != 0 {
+		t.Fatalf("first sync listed %v, want none", got)
+	}
+	for i, req := range client.requests[1:] {
+		if !slices.Equal(req.GetWorkItems(), []string{"1"}) {
+			t.Fatalf("sync %d listed %v, want [1]", i+1, req.GetWorkItems())
+		}
+	}
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("the answer naming item 1 did not set its mark")
+	}
+}
+
+func TestRunnerSyncFailsWhenWorkItemsCannotBeRead(t *testing.T) {
+	client := &syncRecorder{answer: &apiv1.SyncResponse{}}
+	r := testRunner(t, Config{Client: client, Root: t.TempDir()})
+	r.nixReady = false
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("a1", "1", 5)}})
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.sync(t.Context()); err == nil || !strings.Contains(err.Error(), "list held work items") {
+		t.Errorf("sync error = %v, want a work item read failure", err)
+	}
+	if len(client.requests) != 0 {
+		t.Fatalf("control plane received %d requests without a readable inventory, want none", len(client.requests))
 	}
 }

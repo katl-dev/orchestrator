@@ -249,7 +249,7 @@ func TestShellFailingAtDefaultBranchCommitStartsNoAttempt(t *testing.T) {
 	if starts := r.units.(*processUnits).startCount(unitPrefix + "attempt"); starts != 0 {
 		t.Fatalf("the attempt started %d times", starts)
 	}
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
 		t.Fatalf("slots after the failure = %v, want everything free", slots)
 	}
 }
@@ -282,7 +282,7 @@ func TestShellFailingOnTheWorkItemsBranchIsTheRoundsFailure(t *testing.T) {
 	if starts := r.units.(*processUnits).startCount(unitPrefix + "attempt"); starts != 0 {
 		t.Fatalf("the attempt started %d times", starts)
 	}
-	if slots := r.request().GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
+	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
 		t.Fatalf("slots after the failure = %v, want everything free", slots)
 	}
 }
@@ -329,12 +329,12 @@ func TestNixConfigurationGatesCapacity(t *testing.T) {
 			fake.config = config
 			r.nix = fake.run
 			r.checkNix(t.Context())
-			if slots := r.request().GetFreeSlots(); slots["agent"] != 0 || slots["build"] != 0 {
+			if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 0 || slots["build"] != 0 {
 				t.Fatalf("slots = %v, want none while Nix is misconfigured", slots)
 			}
 			fake.config = nixConfigOK
 			r.checkNix(t.Context())
-			if slots := r.request().GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
+			if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 || slots["build"] != 1 {
 				t.Fatalf("slots = %v, want one of each once the configuration passes", slots)
 			}
 		})
@@ -750,7 +750,7 @@ func fixBranch(t *testing.T, repo repoFixture, branch string) string {
 
 func TestDefaultBranchFailureIsReportedWithTheSystemLabel(t *testing.T) {
 	r, _, _ := holdFixture(t)
-	req := r.request()
+	req := requestOnce(t, r)
 	if !strings.Contains(req.GetEnvironmentError(), "nix log line 100") {
 		t.Fatalf("environment error = %q, want Nix's log", req.GetEnvironmentError())
 	}
@@ -763,7 +763,7 @@ func TestEnvironmentErrorKeepsTheLogTailAsUTF8(t *testing.T) {
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
 	// One byte over the limit cuts the first byte of "é" and leaves its second.
 	r.hold = &envHold{log: "é" + strings.Repeat("x", environmentErrorKeep-4) + "end"}
-	got := r.request().GetEnvironmentError()
+	got := requestOnce(t, r).GetEnvironmentError()
 	if want := strings.Repeat("x", environmentErrorKeep-4) + "end"; got != want {
 		t.Fatalf("environment error has %d bytes (valid UTF-8 %v), want the log without the split rune", len(got), utf8.ValidString(got))
 	}
@@ -777,7 +777,7 @@ func TestRecheckAtAnUnchangedHeadCallsNoNix(t *testing.T) {
 	if got := fake.count("print-dev-env"); got != before {
 		t.Fatalf("the recheck called print-dev-env %d times at the tree that failed", got-before)
 	}
-	if r.request().GetEnvironmentError() == "" {
+	if requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("the hold cleared without a realisation")
 	}
 	if r.held["build"] != 0 || r.rechecking {
@@ -793,7 +793,7 @@ func TestRecheckClearsTheHoldWhenTheDefaultBranchRealises(t *testing.T) {
 	if fake.count("print-dev-env") != 2 {
 		t.Fatalf("print-dev-env calls = %d, want the failure and the repaired head", fake.count("print-dev-env"))
 	}
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q after the default branch realised", got)
 	}
 }
@@ -803,7 +803,7 @@ func TestRecheckReplacesTheHoldWhenAnotherCommitFails(t *testing.T) {
 	repo.commit(t, "main", map[string]string{"another": "x\n"})
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if r.request().GetEnvironmentError() == "" {
+	if requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("the hold cleared though the new head's shell does not realise")
 	}
 	r.mu.Lock()
@@ -822,7 +822,7 @@ func TestRecheckWaitsForItsInterval(t *testing.T) {
 	r.nextRecheck = time.Now().Add(time.Hour)
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if fake.count("print-dev-env") != 1 || r.request().GetEnvironmentError() == "" {
+	if fake.count("print-dev-env") != 1 || requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("a recheck ran before its interval")
 	}
 }
@@ -837,7 +837,7 @@ func TestWorkItemCommitRealisingDoesNotClearTheHold(t *testing.T) {
 	if starts := r.units.(*processUnits).startCount(unitPrefix + "second"); starts != 1 {
 		t.Fatalf("the work item's attempt started %d times, want 1", starts)
 	}
-	if r.request().GetEnvironmentError() == "" {
+	if requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("a work item's shell realising cleared the default branch's hold")
 	}
 }
@@ -852,7 +852,7 @@ func TestRecheckUsesTheControlPlanesShell(t *testing.T) {
 	repo := testRepo(t)
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", repo.main)}})
 	waitForAttempts(t, r)
-	if r.request().GetEnvironmentError() == "" {
+	if requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("the shell failing at the default branch set no hold")
 	}
 
@@ -862,7 +862,7 @@ func TestRecheckUsesTheControlPlanesShell(t *testing.T) {
 	})
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q after the repaired shell realised", got)
 	}
 	calls := fake.devEnvCalls()
@@ -889,7 +889,7 @@ func TestRecheckSucceedsFromAnEarlierRealisationOfTheTree(t *testing.T) {
 	if got := fake.count("print-dev-env"); got != before {
 		t.Fatalf("the recheck called print-dev-env %d times for a realised tree", got-before)
 	}
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q though the tree realised", got)
 	}
 }
@@ -956,7 +956,7 @@ func TestRecheckResultRequiresCurrentSettings(t *testing.T) {
 			receiveOnce(t, r, settings)
 			close(gate)
 			waitForAttempts(t, r)
-			if got := r.request().GetEnvironmentError(); (got != "") != changed {
+			if got := requestOnce(t, r).GetEnvironmentError(); (got != "") != changed {
 				t.Fatalf("environment error = %q after the original shell realised, want hold = %v", got, changed)
 			}
 			if changed {
@@ -966,7 +966,7 @@ func TestRecheckResultRequiresCurrentSettings(t *testing.T) {
 				if last := calls[len(calls)-1]; !strings.HasSuffix(last[len(last)-1], ".new") {
 					t.Fatalf("the recheck evaluated %q, want the new shell", last[len(last)-1])
 				}
-				if got := r.request().GetEnvironmentError(); got != "" {
+				if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 					t.Fatalf("environment error = %q after the new shell realised", got)
 				}
 			}
@@ -1052,7 +1052,7 @@ func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
 	lease.Environment.Shell = "old"
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
 	waitForAttempts(t, r)
-	if r.request().GetEnvironmentError() == "" {
+	if requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("the shell failing at the default branch set no hold")
 	}
 	if err := os.MkdirAll(filepath.Join(repo.source, filepath.Dir(target.ConfigPath)), 0o755); err != nil {
@@ -1072,7 +1072,7 @@ func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
 		Environment: &apiv1.Environment{Shell: "working"}, CommandTimeoutMillis: 60_000, ConfigCommit: repo.main,
 	})
 	probe() // nor is the control plane's, yet
-	if fake.count("print-dev-env") != calls || r.request().GetEnvironmentError() == "" {
+	if fake.count("print-dev-env") != calls || requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatalf("a probe applied settings of a configuration other than the head's: %d Nix calls", fake.count("print-dev-env")-calls)
 	}
 
@@ -1080,7 +1080,7 @@ func TestRecheckWaitsForSettingsOfTheHeadsConfiguration(t *testing.T) {
 		Environment: &apiv1.Environment{Shell: "new"}, CommandTimeoutMillis: 60_000, ConfigCommit: head,
 	})
 	probe()
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q after the head's shell realised", got)
 	}
 	devEnv := fake.devEnvCalls()
@@ -1106,7 +1106,7 @@ func TestRecheckUsesLastValidSettingsAtRejectedHead(t *testing.T) {
 	receiveOnce(t, r, settings)
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if fake.count("print-dev-env") != 1 || r.request().GetEnvironmentError() == "" {
+	if fake.count("print-dev-env") != 1 || requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("a probe used the last valid settings before the control plane had rejected the head's configuration")
 	}
 
@@ -1117,7 +1117,7 @@ func TestRecheckUsesLastValidSettingsAtRejectedHead(t *testing.T) {
 	if got := fake.count("print-dev-env"); got != 2 {
 		t.Fatalf("print-dev-env called %d times, want the initial failure and the repaired head", got)
 	}
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q after the repaired shell realised under the last valid configuration", got)
 	}
 }
@@ -1137,7 +1137,7 @@ func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
 	lease.CommandTimeoutMillis = 200
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
 	waitForAttempts(t, r)
-	if got := r.request().GetEnvironmentError(); !strings.Contains(got, "commands.timeout") {
+	if got := requestOnce(t, r).GetEnvironmentError(); !strings.Contains(got, "commands.timeout") {
 		t.Fatalf("environment error = %q, want the timeout", got)
 	}
 	fake.hang = false
@@ -1145,7 +1145,7 @@ func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
 
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if fake.count("print-dev-env") != calls || r.request().GetEnvironmentError() == "" {
+	if fake.count("print-dev-env") != calls || requestOnce(t, r).GetEnvironmentError() == "" {
 		t.Fatal("a probe under the timeout that failed evaluated the tree again")
 	}
 
@@ -1155,7 +1155,7 @@ func TestRecheckRetriesAnUnchangedTreeUnderALongerTimeout(t *testing.T) {
 	r.nextRecheck = time.Time{}
 	r.startRecheck(t.Context())
 	waitForAttempts(t, r)
-	if got := r.request().GetEnvironmentError(); got != "" {
+	if got := requestOnce(t, r).GetEnvironmentError(); got != "" {
 		t.Fatalf("environment error = %q after the longer timeout let the shell realise", got)
 	}
 }

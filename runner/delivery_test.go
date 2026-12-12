@@ -649,7 +649,7 @@ func TestDeliveryCheckCleanupRetriesMountedCheckout(t *testing.T) {
 	if registered := fixtureGit(t, r.layout.mirror(), "worktree", "list", "--porcelain"); !strings.Contains(registered, worktree) {
 		t.Fatalf("registration was removed while its checkout was mounted: %s", registered)
 	}
-	failures := r.request().GetRemovalFailures()
+	failures := requestOnce(t, r).GetRemovalFailures()
 	if len(failures) != 1 || failures[0].GetPath() != dir {
 		t.Fatalf("removal failures = %v, want the mounted checkout", failures)
 	}
