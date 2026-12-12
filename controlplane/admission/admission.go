@@ -86,6 +86,15 @@ func (a *Admitter) trust(ctx context.Context) (trust, error) {
 	return trust{app: app, maintainers: a.maintainers}, nil
 }
 
+// TrustedAccount reports whether id belongs to the App or a configured maintainer.
+func (a *Admitter) TrustedAccount(ctx context.Context, id int64) (bool, error) {
+	if id <= 0 {
+		return false, nil
+	}
+	t, err := a.trust(ctx)
+	return t.account(id), err
+}
+
 // lastWriter is who wrote a field last and when. A field with no sign of an
 // edit was written by its author when it was created. Any sign of one, an
 // editor GitHub names or an edit time, makes the edit the last write: the

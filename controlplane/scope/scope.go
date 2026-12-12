@@ -14,36 +14,42 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const (
 	interval  = time.Minute
-	skipLabel = "kindling/skip"
+	skipLabel = prefix + "/skip"
 )
 
 type issueSource interface {
 	OpenIssues() []github.Issue
 	Issue(context.Context, int) (github.Issue, error)
+	RefreshIssue(context.Context, int) (github.Issue, error)
+	InvalidateIssue(int)
 }
 
 type issueAdmitter interface {
 	IssueAdmitted(context.Context, github.Issue, string) (bool, error)
 	IssueMaterial(context.Context, int, string) (admission.Material, error)
+	TrustedAccount(context.Context, int64) (bool, error)
 }
 
 type reconciler struct {
 	store    *controlplane.Store
 	source   issueSource
 	admitter issueAdmitter
+	github   controlGitHub
+	now      func() time.Time
 }
 
 // NewController creates the repository-wide WorkItem admission controller.
-func NewController(store *controlplane.Store, cache *github.Cache, admitter *admission.Admitter) (*controlplane.Controller, error) {
-	return newController(store, cache, admitter)
+func NewController(store *controlplane.Store, cache *github.Cache, admitter *admission.Admitter, client *github.Client) (*controlplane.Controller, error) {
+	return newController(store, cache, admitter, client, time.Now)
 }
 
-func newController(store *controlplane.Store, source issueSource, admitter issueAdmitter) (*controlplane.Controller, error) {
-	r := reconciler{store: store, source: source, admitter: admitter}
+func newController(store *controlplane.Store, source issueSource, admitter issueAdmitter, client controlGitHub, now func() time.Time) (*controlplane.Controller, error) {
+	r := reconciler{store: store, source: source, admitter: admitter, github: client, now: now}
 	return controlplane.NewController(store, controlplane.Scope, interval, r.reconcile)
 }
 
@@ -52,8 +58,37 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	if !ok {
 		return interval, nil
 	}
-	repository := r.store.Identity().Repository
+	record, err := readControl(ctx, r.store)
+	if err != nil {
+		return 0, err
+	}
+	now := r.now()
+	progress, seen, watchErr := r.stepControl(ctx, &record, now)
+	after := interval
+	if progress.After > 0 {
+		after = min(after, progress.After)
+	}
+	if record.Issue.ObjectID == 0 {
+		return after, watchErr
+	}
+
 	open := r.source.OpenIssues()
+	app, strayErr := r.github.AppAccountID(ctx)
+	if strayErr == nil {
+		var strayAfter time.Duration
+		strayAfter, strayErr = r.retireStrays(ctx, &record, now, seen, open, app)
+		after = min(after, strayAfter)
+	}
+	cleanupErr := errors.Join(watchErr, strayErr)
+	allowed, err := controlAllowsWork(ctx, r.store, r.source, r.github.ReopenIssue, r.admitter.TrustedAccount)
+	if err != nil || !allowed {
+		return after, errors.Join(cleanupErr, err)
+	}
+	return after, errors.Join(cleanupErr, r.admit(ctx, cfg, open, record, app))
+}
+
+func (r reconciler) admit(ctx context.Context, cfg target.Config, open []github.Issue, record controlRecord, app int64) error {
+	repository := r.store.Identity().Repository
 	scopeIssues := make([]issues.ScopeIssue, 0, len(open))
 	order := controlplane.OrderInput{
 		Open:        make([]controlplane.OrderIssue, 0, len(open)),
@@ -63,6 +98,9 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	foreignBlockers := make(map[int]bool)
 	var milestone int
 	for _, snapshot := range open {
+		if record.skipsIssue(snapshot, app) {
+			continue
+		}
 		// The list can still include a snapshot that a webhook invalidated.
 		// The keyed read refreshes it before its labels and links affect admission.
 		issue, err := r.source.Issue(ctx, snapshot.Number)
@@ -70,9 +108,9 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 			continue
 		}
 		if err != nil {
-			return 0, fmt.Errorf("read open issue #%d: %w", snapshot.Number, err)
+			return fmt.Errorf("read open issue #%d: %w", snapshot.Number, err)
 		}
-		if issue.State != "OPEN" {
+		if issue.State != "OPEN" || record.skipsIssue(issue, app) {
 			continue
 		}
 		if cfg.Scope.Milestone != "" && issue.Milestone.Title == cfg.Scope.Milestone {
@@ -80,11 +118,11 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 		}
 		admitted, err := r.admitter.IssueAdmitted(ctx, issue, cfg.Work.ReadyLabel)
 		if err != nil {
-			return 0, fmt.Errorf("check cached admission of issue #%d: %w", issue.Number, err)
+			return fmt.Errorf("check cached admission of issue #%d: %w", issue.Number, err)
 		}
 		item, err := r.store.Get(ctx, controlplane.IssueKey(issue.Number))
 		if err != nil {
-			return 0, err
+			return err
 		}
 		labels := slices.Collect(maps.Keys(issue.Labels))
 		facts := cfg.Labels.Read(labels, issue.Type)
@@ -117,9 +155,9 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 		if !inScope || !issue.Selected || issue.InFlight || foreignBlockers[issue.Number] {
 			continue
 		}
-		ready, err := r.blockersMerged(ctx, issue.Blockers)
+		ready, err := r.blockersMerged(ctx, issue.Blockers, record)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		order.Open[i].Ready = ready
 	}
@@ -127,7 +165,7 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 	for _, ranked := range controlplane.WorkOrder(order) {
 		material, err := r.admitter.IssueMaterial(ctx, ranked.Number, cfg.Work.ReadyLabel)
 		if err != nil {
-			return 0, fmt.Errorf("refresh admission of issue #%d: %w", ranked.Number, err)
+			return fmt.Errorf("refresh admission of issue #%d: %w", ranked.Number, err)
 		}
 		if !material.Admitted {
 			continue
@@ -143,14 +181,17 @@ func (r reconciler) reconcile(ctx context.Context, _ controlplane.Key) (time.Dur
 			Step:             "admit",
 		})
 		if err != nil && !errors.Is(err, controlplane.ErrConflict) {
-			return 0, fmt.Errorf("admit issue #%d: %w", ranked.Number, err)
+			return fmt.Errorf("admit issue #%d: %w", ranked.Number, err)
 		}
 	}
-	return interval, nil
+	return nil
 }
 
-func (r reconciler) blockersMerged(ctx context.Context, numbers []int) (bool, error) {
+func (r reconciler) blockersMerged(ctx context.Context, numbers []int, record controlRecord) (bool, error) {
 	for _, n := range numbers {
+		if record.skipsNumber(n) {
+			return false, nil
+		}
 		issue, err := r.source.Issue(ctx, n)
 		if errors.Is(err, github.ErrNotFound) {
 			return false, nil

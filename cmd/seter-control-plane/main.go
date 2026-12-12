@@ -379,7 +379,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if cache != nil {
 			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
 			admitter.Store(issueAdmitter)
-			scopeController, err := scope.NewController(store, cache, issueAdmitter)
+			scopeController, err := scope.NewController(store, cache, issueAdmitter, cfg.githubClient)
 			if err != nil {
 				log.Error("start Scope controller", "error", err)
 			} else {

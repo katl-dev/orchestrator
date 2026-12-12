@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -45,33 +44,15 @@ func (c *Client) BranchActivity(ctx context.Context, branch string) ([]Activity,
 			return nil, err
 		}
 		all = append(all, entries...)
-		next = ""
-		if m := nextLink.FindStringSubmatch(link); m != nil {
-			// The transport signs every request, so a next page elsewhere
-			// than the API is refused rather than sent the installation token.
-			if !strings.HasPrefix(m[1], c.baseURL+"/") {
-				return nil, fmt.Errorf("GitHub activity next page is outside %s", c.baseURL)
-			}
-			next = m[1]
+		next, err = c.nextRESTPage(link)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return all, nil
 }
 
 func (c *Client) activityPage(ctx context.Context, target string) ([]Activity, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	response, err := c.http.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if err := c.auth.responseError(response); err != nil {
-		return nil, "", err
-	}
 	var raw []struct {
 		ID           int64  `json:"id"`
 		Ref          string `json:"ref"`
@@ -81,8 +62,9 @@ func (c *Client) activityPage(ctx context.Context, target string) ([]Activity, s
 			ID int64 `json:"id"`
 		} `json:"actor"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&raw); err != nil {
-		return nil, "", fmt.Errorf("decode GitHub activity: %w", err)
+	link, err := c.restJSON(ctx, http.MethodGet, target, nil, &raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("read GitHub activity page: %w", err)
 	}
 	entries := make([]Activity, len(raw))
 	for i, entry := range raw {
@@ -91,5 +73,17 @@ func (c *Client) activityPage(ctx context.Context, target string) ([]Activity, s
 			entries[i].ActorID = entry.Actor.ID
 		}
 	}
-	return entries, response.Header.Get("Link"), nil
+	return entries, link, nil
+}
+
+func (c *Client) nextRESTPage(link string) (string, error) {
+	match := nextLink.FindStringSubmatch(link)
+	if match == nil {
+		return "", nil
+	}
+	// The transport signs every request, so only follow links to the API.
+	if !strings.HasPrefix(match[1], c.baseURL+"/") {
+		return "", fmt.Errorf("GitHub next page is outside %s", c.baseURL)
+	}
+	return match[1], nil
 }
