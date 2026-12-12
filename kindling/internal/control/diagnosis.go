@@ -1,0 +1,284 @@
+package control
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	shared "github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+// The diagnoser's result is the part of a Triage that its actions use, so
+// unblock carries out either role's decision.
+//
+// Deliberate duplication: triagerSchema states the same fields. A shared
+// schema would offer this role the replanning fields that it may not use. Join
+// them if the diagnoser gains those actions.
+var diagnoserSchema = json.RawMessage(strings.ReplaceAll(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "reason", "title", "body", "blocked_by", "defect", "guidance", "kindling_change", "summary", "why", "do", "category"],
+  "properties": {
+    "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer"]},
+    "reason": {"type": "string"},
+    "title": {"type": "string"},
+    "body": {"type": "string"},
+    "blocked_by": {"type": "array", "items": {"type": "integer"}, "description": "For existing, the open issues that fix the cause. For task or design, the open prerequisites of the filed issue. Otherwise empty."},
+    "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
+    "guidance": {"type": "string"},
+    "kindling_change": {"type": "boolean"},
+    "summary": {"type": "string"},
+    "why": {"type": "string"},
+    "do": {"type": "string"},
+    "category": {"type": "string", "enum": [STATEMENT_CATEGORIES]}
+  }
+}`, "STATEMENT_CATEGORIES", `"", "`+strings.Join(statementCategories, `", "`)+`"`))
+
+const (
+	diagnosisStreams   = 4
+	diagnosisStreamCap = 256 << 10
+)
+
+// diagnosable reports whether a stop for cause is diagnosed before it becomes
+// Action needed. An issue gets one diagnosis between releases and the chain of
+// issues filed to unblock one another is bounded as triage's is, so a wrong
+// diagnosis still reaches the maintainer.
+func (s *Kindling) diagnosable(o observed, cause string) bool {
+	if _, ok := s.config().Roles[config.RoleDiagnoser]; !ok {
+		return false
+	}
+	switch cause {
+	// No model overrules an attempt's maintainer need. The others already name
+	// their cause and the step only the maintainer can take.
+	case causeNeed, causeRebuild, causeParent, causeUnassignedDrafts:
+		return false
+	}
+	// A deferral would abandon a closure that is part way through.
+	if closure, _ := o.pendingClosure(); closure != nil {
+		return false
+	}
+	return o.issue.State == "open" && o.generation < maxTriageGeneration &&
+		o.ledger.runsSinceRelease(config.RoleDiagnoser) == 0
+}
+
+// diagnosed reports whether the ledger ends with a diagnosis to carry out.
+func (l Ledger) diagnosed() bool {
+	last := l.last()
+	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDiagnosed && last.Triage != nil && last.Statement != nil
+}
+
+// withoutSpentDiagnosis drops a final diagnosis that decided nothing or that
+// kindling could not carry out. The steps before it then derive the original
+// stop again, which is held because the diagnosis still counts as run.
+func (l Ledger) withoutSpentDiagnosis() Ledger {
+	end := l.lastIndex()
+	if end >= 0 && l.Attempts[end].Outcome == outcomeRefused {
+		end = Ledger{Attempts: l.Attempts[:end]}.lastIndex()
+	} else if l.diagnosed() {
+		return l
+	}
+	if end >= 0 && l.Attempts[end].Role == config.RoleDiagnoser {
+		l.Attempts = l.Attempts[:end]
+	}
+	return l
+}
+
+// lastDiagnosis returns the diagnosis since the last release, and why kindling
+// refused it when it did.
+func (l Ledger) lastDiagnosis() (diagnosis *Attempt, refused string) {
+	attempts := l.sinceRelease()
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if attempts[i].Role != config.RoleDiagnoser || attempts[i].operatorStopped() {
+			continue
+		}
+		if i+1 < len(attempts) && attempts[i+1].Outcome == outcomeRefused {
+			refused = attempts[i+1].Detail
+		}
+		return &attempts[i], refused
+	}
+	return nil, ""
+}
+
+// awaitsDiagnosedFix reports whether the issue last stopped for the blockers
+// its diagnosis linked.
+func (l Ledger) awaitsDiagnosedFix() bool {
+	grant := l.lastGrant()
+	if grant == nil || grant.Outcome != outcomeDeferred {
+		return false
+	}
+	d, _ := l.lastDiagnosis()
+	return d != nil && d.Outcome == outcomeDiagnosed
+}
+
+func diagnosed(o observed) action {
+	last := o.ledger.last()
+	t := last.Triage
+	if t.Action != triageMaintainer {
+		return action{kind: actUnblock, reason: "diagnosed: " + t.Reason}
+	}
+	st := maintainerStatement(*last.Statement, t)
+	st.Blocks = t.Reason + "\n\nKindling stopped because: " + st.Blocks
+	return action{kind: actEscalate, reason: "diagnosed: " + t.Reason, statement: &st}
+}
+
+// diagnoseJob asks why kindling is about to hand the issue over. Any failure
+// is recorded as a spent diagnosis, so the issue is handed over rather than
+// retried by a kindling that may be what is broken.
+func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement) error {
+	n := o.issue.Number
+	// The attempt that stopped may have met a broken harness, so prefer the other.
+	var stopped *string
+	for _, a := range o.ledger.Attempts {
+		if a.Profile != "" {
+			stopped = &a.Profile
+		}
+	}
+	profile, err := shared.SelectIndependent(s.config().Roles[config.RoleDiagnoser].Profiles, stopped, "", s.family)
+	if err != nil {
+		return err
+	}
+	rec := Attempt{Role: config.RoleDiagnoser, Profile: profile, Started: time.Now(), Statement: &st}
+
+	t, err := s.diagnose(ctx, o, st, &rec)
+	switch {
+	case ctx.Err() != nil:
+		return err
+	case err != nil:
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+	case t != nil:
+		rec.Outcome, rec.Detail, rec.Triage = outcomeDiagnosed, t.Action+": "+t.Reason, t
+	}
+	return s.appendAttempt(ctx, n, rec)
+}
+
+// diagnose returns the decision, or nil with the outcome recorded on rec when
+// the attempt ended without a result.
+func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *Attempt) (*Triage, error) {
+	n := o.issue.Number
+	files, err := s.stopStreams(n)
+	if err != nil {
+		return nil, err
+	}
+	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
+	if err != nil {
+		return nil, err
+	}
+	rec.EnvID = env.ID
+	brief, err := s.diagnosisBrief(ctx, o, st, files)
+	if err != nil {
+		return nil, err
+	}
+
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+	if err != nil {
+		return nil, err
+	}
+	if run.outcome != "" {
+		rec.Outcome, rec.Detail = run.outcome, run.detail
+		return nil, nil
+	}
+	var t Triage
+	if err := json.Unmarshal(run.result, &t); err != nil {
+		return nil, fmt.Errorf("result does not match the schema: %w", err)
+	}
+	if !slices.Contains([]string{triageRetry, triageExisting, triageTask, triageDesign, triageMaintainer}, t.Action) {
+		return nil, fmt.Errorf("the diagnosis returned the unknown action %q", t.Action)
+	}
+	return &t, nil
+}
+
+// stopStreams returns the ends of the issue's latest attempt streams with
+// their standard errors, by file name.
+func (s *Kindling) stopStreams(n int) (map[string]string, error) {
+	dir := filepath.Join(s.ws.issueDir(n), "reports")
+	streams, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	modified := map[string]time.Time{}
+	for _, path := range streams {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		modified[path] = info.ModTime()
+	}
+	slices.SortFunc(streams, func(a, b string) int {
+		return cmp.Or(modified[b].Compare(modified[a]), strings.Compare(a, b))
+	})
+
+	files := map[string]string{}
+	for _, stream := range streams[:min(len(streams), diagnosisStreams)] {
+		for _, path := range []string{stream, strings.TrimSuffix(stream, ".jsonl") + ".stderr"} {
+			data, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if over := len(data) - diagnosisStreamCap; over > 0 {
+				data = data[over:]
+				// Start at a whole line, so each line of a stream still parses.
+				if i := bytes.IndexByte(data, '\n'); i >= 0 {
+					data = data[i+1:]
+				}
+			}
+			if len(data) > 0 {
+				files[filepath.Base(path)] = string(data)
+			}
+		}
+	}
+	return files, nil
+}
+
+func (s *Kindling) diagnosisBrief(ctx context.Context, o observed, st Statement, files map[string]string) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	built, err := s.syncBuild(ctx)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&b, "\n# Task\n\nKindling is about to ask the maintainer to unblock issue #%d. Find the cause and decide what follows. /work holds the default branch, read-only.\n\n## What the maintainer would be told\n\n**%s.** %s\n\n%s\n\n%s\n",
+		o.issue.Number, neutralise(st.Summary), neutralise(st.Blocks), neutralise(st.Why), neutralise(st.Do))
+	s.writeStop(&b, o)
+
+	b.WriteString("\n## The running kindling\n\n")
+	if built == "" {
+		b.WriteString("Its build cannot be identified, so it may lack fixes that /work has.\n")
+	} else {
+		fmt.Fprintf(&b, "It was built from %s. /work may hold fixes it lacks.\n", built)
+	}
+	if steps := s.config().Self.Rebuild; len(steps) > 0 {
+		fmt.Fprintf(&b, "The maintainer rebuilds it with:\n%s\n", indentedRebuild(strings.Join(steps, "\n")))
+	}
+	b.WriteString("\n## Attempt streams\n\n")
+	if len(files) == 0 {
+		b.WriteString("None are kept.\n")
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(&b, "- /launch/%s\n", name)
+	}
+	if err := s.writeOpenIssues(ctx, &b, o.issue.Number); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}

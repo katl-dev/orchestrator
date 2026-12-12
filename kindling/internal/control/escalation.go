@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,14 +149,20 @@ func (d issueDocument) statement(raised time.Time) *Statement {
 	return nil
 }
 
-// evidence is the last failing check report and the findings of a review that
-// did not approve, as far as kindling holds them.
+// evidence is the last failing check report, the findings of a review that did
+// not approve and the diagnosis of the stop, as far as kindling holds them.
 func (s *Kindling) evidence(o observed) string {
 	var b strings.Builder
 	b.WriteString(s.lastCheckReport(o))
 	if o.review != nil && o.review.Verdict != outcomeApprove {
 		b.WriteString("\nLatest review:\n")
 		writeReview(&b, o.review)
+	}
+	if d, refused := o.ledger.lastDiagnosis(); d != nil {
+		fmt.Fprintf(&b, "\nDiagnosis (%s): %s\n", d.Outcome, d.Detail)
+		if refused != "" {
+			fmt.Fprintf(&b, "Kindling could not carry it out: %s\n", refused)
+		}
 	}
 	return strings.TrimSpace(b.String())
 }

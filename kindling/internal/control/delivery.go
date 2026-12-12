@@ -245,6 +245,8 @@ var (
   }
 }`)
 
+	// Deliberate duplication: diagnoserSchema states the fields that its actions
+	// share with these. See there for when to join them.
 	triagerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
@@ -573,6 +575,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		config.RoleDesigner:     draftingSchema,
 		config.RoleInvestigator: investigatorSchema,
 		config.RoleTriager:      triagerSchema,
+		config.RoleDiagnoser:    diagnoserSchema,
 	}[role]
 	if template := cfg.Templates[role]; template != nil {
 		schema = template.Schema()

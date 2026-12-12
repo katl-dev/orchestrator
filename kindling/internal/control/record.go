@@ -174,6 +174,7 @@ const (
 	outcomeEscalated     = "escalated"      // not an attempt; see above
 	outcomeReleased      = "released"       // not an attempt; see above
 	outcomeTriaged       = "triaged"        // triager: decided what unblocks the issue; not yet carried out
+	outcomeDiagnosed     = "diagnosed"      // diagnoser: decided what follows from the cause; not yet carried out
 	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
 	outcomeRefused       = "refused"        // not an attempt: kindling could not carry out a triage decision
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
@@ -257,7 +258,7 @@ type Attempt struct {
 	Blockers      []int             `json:"blockers,omitempty"`
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
-	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue
+	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
 	PR        int        `json:"pr,omitempty"`        // raised/escalated: the open pull request the hold also labels
 }
 
@@ -498,14 +499,16 @@ func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int 
 
 // triages counts the triager's attempts since the maintainer last released the
 // issue, which deferrals do not reset, so triage cannot loop.
-func (l Ledger) triages() int {
+func (l Ledger) triages() int { return l.runsSinceRelease(config.RoleTriager) }
+
+func (l Ledger) runsSinceRelease(role string) int {
 	n := 0
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := l.Attempts[i]
 		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
 			break
 		}
-		if a.Role == config.RoleTriager && !a.operatorStopped() {
+		if a.Role == role && !a.operatorStopped() {
 			n++
 		}
 	}
@@ -592,7 +595,7 @@ func (l Ledger) lastGrant() *Attempt {
 }
 
 // deferral returns the last deferral still waiting for an author and the
-// triage decision that led to it, when the ledger holds it.
+// triager's or diagnoser's decision that led to it, when the ledger holds it.
 func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
@@ -605,7 +608,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 		}
 		if a.Outcome == outcomeDeferred {
 			prior := Ledger{Attempts: attempts[:i]}.last()
-			if prior != nil && prior.Role == config.RoleTriager {
+			if prior != nil && (prior.Role == config.RoleTriager || prior.Role == config.RoleDiagnoser) {
 				return a, prior
 			}
 			return a, nil

@@ -81,42 +81,19 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	if err != nil {
 		return "", err
 	}
-	open, err := s.gh.OpenIssues(ctx, nil)
-	if err != nil {
-		return "", err
-	}
 	var b strings.Builder
 	b.WriteString(text)
 	if err := s.writeLinkedWork(ctx, &b, o.issue.Number); err != nil {
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n# Task\n\nKindling cannot proceed with issue #%d. Decide what unblocks it. /work holds the default branch, read-only.\n\n## Why it stopped\n\n%s\n", o.issue.Number, reason)
-	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
-		fmt.Fprintf(&b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
-	}
-	writeHandovers(&b, o.ledger, o.authorRole())
-	if report := s.lastCheckReport(o); report != "" {
-		fmt.Fprintf(&b, "\n## Last check report\n\n%s\n", neutralise(report))
-	}
-	if o.latestReview != nil {
-		b.WriteString("\n## Latest review\n\n")
-		writeReview(&b, o.latestReview)
-	}
-	if o.readablePlan() {
-		writePlan(&b, o.plan)
-	}
-	b.WriteString("\n## History\n\n")
-	for _, a := range o.ledger.sinceRelease() {
-		fmt.Fprintf(&b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
-			a.Role, a.Profile, a.Outcome, oneLine(neutralise(a.Detail), 160))
-	}
+	s.writeStop(&b, o)
 	if o.pr != nil && o.pr.State == "open" {
-		fmt.Fprintf(&b, "\nOpen pull request #%d at %s.\n", o.pr.Number, o.pr.Head.SHA)
 		if !final && o.authorRole() == config.RoleImplementer {
 			b.WriteString("For a replan, choose keep or close.\n")
 		}
 	} else {
-		b.WriteString("\nThere is no open pull request. Leave pr_disposition empty.\n")
+		b.WriteString("Leave pr_disposition empty.\n")
 	}
 	b.WriteString("\n## Allowed actions\n\n")
 	if final {
@@ -141,22 +118,64 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 			b.WriteString("\nThe designer found that the issue still stands. close_issue is unavailable.\n")
 		}
 	}
-	b.WriteString("\n## Other open issues\n\n")
-	for _, i := range open {
-		if i.Number != o.issue.Number && s.trusts(i.User.Login) {
-			fmt.Fprintf(&b, "- #%d: %s\n", i.Number, i.Title)
-		}
+	if err := s.writeOpenIssues(ctx, &b, o.issue.Number); err != nil {
+		return "", err
 	}
 	return b.String(), nil
+}
+
+// writeStop writes what kindling holds about the stop: the need, handovers,
+// the last check report and review, the plan, the history and the open pull
+// request.
+func (s *Kindling) writeStop(b *strings.Builder, o observed) {
+	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
+		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
+	}
+	writeHandovers(b, o.ledger, o.authorRole())
+	if report := s.lastCheckReport(o); report != "" {
+		fmt.Fprintf(b, "\n## Last check report\n\n%s\n", neutralise(report))
+	}
+	if o.latestReview != nil {
+		b.WriteString("\n## Latest review\n\n")
+		writeReview(b, o.latestReview)
+	}
+	if o.readablePlan() {
+		writePlan(b, o.plan)
+	}
+	b.WriteString("\n## History\n\n")
+	for _, a := range o.ledger.sinceRelease() {
+		fmt.Fprintf(b, "- %s %s `%s` %s: %s\n", a.Started.UTC().Format("2006-01-02 15:04 UTC"),
+			a.Role, a.Profile, a.Outcome, oneLine(neutralise(a.Detail), 160))
+	}
+	if o.pr != nil && o.pr.State == "open" {
+		fmt.Fprintf(b, "\nOpen pull request #%d at %s.\n", o.pr.Number, o.pr.Head.SHA)
+	} else {
+		b.WriteString("\nThere is no open pull request.\n")
+	}
+}
+
+func (s *Kindling) writeOpenIssues(ctx context.Context, b *strings.Builder, except int) error {
+	open, err := s.gh.OpenIssues(ctx, nil)
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n## Other open issues\n\n")
+	for _, i := range open {
+		if i.Number != except && s.trusts(i.User.Login) {
+			fmt.Fprintf(b, "- #%d: %s\n", i.Number, i.Title)
+		}
+	}
+	return nil
 }
 
 func (o observed) readablePlan() bool {
 	return o.planInForce() && strings.TrimSpace(o.plan.Text) != ""
 }
 
-// unblock carries out the ledger's latest triage. Each write looks for its
+// unblock carries out the ledger's latest triage or diagnosis. Each write looks for its
 // earlier effect first. The terminal ledger entry records completion after
-// the requested changes succeed. A refusal sends the issue back to triage.
+// the requested changes succeed. A refusal sends the issue back to triage, or
+// on to the maintainer when the decision was the diagnoser's.
 func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	n, last := o.issue.Number, o.ledger.last()
 	t := *last.Triage
@@ -189,12 +208,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	case triageExisting:
 		blockers = t.existingBlockers()
 		if len(blockers) == 0 {
-			return refuse("Triage did not name any existing blockers.")
+			return refuse("The decision did not name any existing blockers.")
 		}
 		var links []link
 		for _, number := range blockers {
 			if number == n || number <= 0 {
-				return refuse(fmt.Sprintf("Triage named issue %d as a blocker, which cannot block this one.", number))
+				return refuse(fmt.Sprintf("The decision named issue %d as a blocker, which cannot block this one.", number))
 			}
 			b, problem, err := s.openIssueByNumber(ctx, number)
 			if err != nil {
@@ -217,7 +236,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 	case triageTask, triageDesign, triageSplit:
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
-			return refuse("Triage asked for an issue without a title and a body.")
+			return refuse("The decision asked for an issue without a title and a body.")
 		}
 		// The operation links the issue that stands for the draft, reads the link
 		// back, and finds an earlier filing of this triage by its key.
@@ -261,13 +280,13 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		}
 		b := filed[0].Issue
 		if b.State != "open" && t.Action != triageSplit {
-			return refuse(fmt.Sprintf("Triage asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
+			return refuse(fmt.Sprintf("The decision asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
 		if b.State == "open" {
 			blockers = []int{b.Number}
 		}
 	default:
-		return refuse("Triage returned the unknown action " + t.Action + ".")
+		return refuse("The decision returned the unknown action " + t.Action + ".")
 	}
 
 	text := "**Unblocked: retrying.**\n\n" + neutralise(t.Reason)

@@ -136,7 +136,7 @@ const (
 	actPlan                          // run the planner before the first implementer attempt
 	actRecheck                       // judge whether the review of a mechanically rebased head still holds
 	actTriage                        // run the triager on a stop it may decide
-	actUnblock                       // carry out the triager's decision
+	actUnblock                       // carry out the triager's or the diagnoser's decision
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
 	actAssessClosure
@@ -146,10 +146,11 @@ const (
 	actGroom
 	actScout
 	actArchReview
+	actDiagnose // find the cause of a stop before it becomes action needed
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose"}[k]
 }
 
 type action struct {
@@ -234,6 +235,7 @@ type fixInput struct {
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
 func derive(o observed, limits config.Limits) action {
+	o.ledger = o.ledger.withoutSpentDiagnosis()
 	closure, assessment := o.pendingClosure()
 	switch {
 	case o.issue.State != "open" && !o.unfinishedFiling():
@@ -247,6 +249,8 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actRelease, reason: labelActionNeeded + " removed"}
 	case o.unfinishedFiling():
 		return filing(o)
+	case o.ledger.diagnosed():
+		return diagnosed(o)
 	case closure != nil && assessment == nil:
 		return action{kind: actAssessClosure, reason: closure.Triage.Reason}
 	case assessment != nil && assessment.Outcome == closureStands:
@@ -254,6 +258,11 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actTriage, reason: reason, followClosure: true, final: !triageable(o, limits)}
 	case assessment != nil:
 		return action{kind: actApplyClosure, reason: assessment.Detail}
+	// A merged pull request's issue waits only on a blocker its diagnosis linked.
+	case o.pr != nil && o.pr.Merged && len(o.blockedBy) > 0:
+		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	case o.pr != nil && o.pr.Merged && o.needsBuild != nil:
+		return rebuild(*o.needsBuild)
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
 	case o.pr != nil && o.pr.Merged:
@@ -284,9 +293,7 @@ func derive(o observed, limits config.Limits) action {
 	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	case o.needsBuild != nil:
-		need := o.needsBuild
-		reason := fmt.Sprintf("blocker #%d merged changes that need a newer build of kindling", need.blocker)
-		return escalation(causeRebuild, reason, fmt.Sprint(need.blocker), need.merged, need.built, need.rebuild)
+		return rebuild(*o.needsBuild)
 	}
 	act := step(o, limits)
 	merging := act.kind == actMerge || act.kind == actQueue
@@ -306,6 +313,11 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
 	return act
+}
+
+func rebuild(need rebuildNeed) action {
+	reason := fmt.Sprintf("blocker #%d merged changes that need a newer build of kindling", need.blocker)
+	return escalation(causeRebuild, reason, fmt.Sprint(need.blocker), need.merged, need.built, need.rebuild)
 }
 
 // filing decides an issue whose pull request merged: its drafts are filed and
@@ -390,19 +402,7 @@ func triaged(o observed, limits config.Limits) action {
 	}
 	t := last.Triage
 	if t.Action == triageMaintainer {
-		st := fixedStatement(causeTriage, t.Reason)
-		if strings.TrimSpace(t.Summary) != "" {
-			st.Summary = strings.TrimSpace(t.Summary)
-		}
-		if strings.TrimSpace(t.Why) != "" {
-			st.Why = t.Why
-		}
-		if strings.TrimSpace(t.Do) != "" {
-			st.Do = t.Do
-		}
-		if slices.Contains(statementCategories, t.Category) {
-			st.Category = t.Category
-		}
+		st := maintainerStatement(fixedStatement(causeTriage, t.Reason), t)
 		if strings.TrimSpace(t.Reason) == "" {
 			st.Blocks = stopReason(o, limits)
 		}
@@ -412,6 +412,24 @@ func triaged(o observed, limits config.Limits) action {
 		return finalTriageEscalation(o, limits, fmt.Sprintf("The final triage returned %s, which only the maintainer may follow: %s", t.Action, t.Reason))
 	}
 	return action{kind: actUnblock, reason: "triaged: " + t.Reason}
+}
+
+// maintainerStatement is st with each part that the decision states replaced by
+// the decision's.
+func maintainerStatement(st Statement, t *Triage) Statement {
+	if strings.TrimSpace(t.Summary) != "" {
+		st.Summary = strings.TrimSpace(t.Summary)
+	}
+	if strings.TrimSpace(t.Why) != "" {
+		st.Why = t.Why
+	}
+	if strings.TrimSpace(t.Do) != "" {
+		st.Do = t.Do
+	}
+	if slices.Contains(statementCategories, t.Category) {
+		st.Category = t.Category
+	}
+	return st
 }
 
 func finalTriageEscalation(o observed, limits config.Limits, detail string) action {

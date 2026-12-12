@@ -296,7 +296,11 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 func writeTriageGuidance(b *strings.Builder, o observed) {
 	_, decision := o.ledger.deferral(o.authorRole())
 	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
-		fmt.Fprintf(b, "\n## Triage guidance\n\n%s\n\n%s\n", decision.Triage.Reason, decision.Triage.Guidance)
+		heading := "Triage guidance"
+		if decision.Role == config.RoleDiagnoser {
+			heading = "Diagnosis guidance"
+		}
+		fmt.Fprintf(b, "\n## %s\n\n%s\n\n%s\n", heading, decision.Triage.Reason, decision.Triage.Guidance)
 	}
 }
 
