@@ -68,6 +68,8 @@ type Gate struct {
 	Label    *GateLabel  `toml:"label"`
 	Requires []string    `toml:"requires"`
 	Timeout  duration    `toml:"timeout"`
+	// Host runs the gate as a host unit instead of in the Check sandbox.
+	Host bool `toml:"host"`
 }
 
 // GateCheck names the check a CI gate waits for on pull requests whose base
@@ -104,6 +106,8 @@ type Journeys struct {
 	// PassedLabel is the label added to a pull request whose journey passed.
 	// Empty means unset; an explicit empty value is refused in Parse.
 	PassedLabel string `toml:"passed_label"`
+	// BuildHost runs journeys.build as a host unit. Up and clean always are.
+	BuildHost bool `toml:"build_host"`
 }
 
 type Agents struct {
@@ -193,6 +197,9 @@ func Parse(data []byte) (Config, error) {
 	}
 	if cfg.Journeys.PassedLabel == "" && definesPassedLabel(metadata) {
 		return Config{}, fmt.Errorf("journeys.passed_label must be a non-empty label")
+	}
+	if err := validateHostMarkers(metadata); err != nil {
+		return Config{}, err
 	}
 	if err := cfg.validate(metadata); err != nil {
 		return Config{}, err
@@ -477,4 +484,36 @@ func (cfg Config) Clone() Config {
 	cfg.Labels.Exclude = slices.Clone(cfg.Labels.Exclude)
 	cfg.Release = cfg.Release.clone()
 	return cfg
+}
+
+// validateHostMarkers requires exact marker names and rejects table aliases
+// that could change host placement in decode order. Table names match struct
+// fields case-insensitively, while gate names are exact map keys. Decoding
+// another table for the same gate replaces its entire value, including Host.
+func validateHostMarkers(metadata toml.MetaData) error {
+	gateTables := make(map[string]string)
+	buildHostDefined := false
+	for _, key := range metadata.Keys() {
+		switch {
+		case len(key) >= 2 && strings.EqualFold(key[0], "gates"):
+			table, name := key[0], key[1]
+			if len(key) == 3 && strings.EqualFold(key[2], "host") && key[2] != "host" {
+				return fmt.Errorf("unknown target configuration key %s", key)
+			}
+			if previous, ok := gateTables[name]; !ok {
+				gateTables[name] = table
+			} else if previous != table && (metadata.IsDefined(previous, name, "host") || metadata.IsDefined(table, name, "host")) {
+				return fmt.Errorf("%s is ambiguous across table spellings", toml.Key{"gates", name, "host"})
+			}
+		case len(key) == 2 && strings.EqualFold(key[0], "journeys") && strings.EqualFold(key[1], "build_host"):
+			if key[1] != "build_host" {
+				return fmt.Errorf("unknown target configuration key %s", key)
+			}
+			if buildHostDefined {
+				return fmt.Errorf("journeys.build_host is set more than once")
+			}
+			buildHostDefined = true
+		}
+	}
+	return nil
 }

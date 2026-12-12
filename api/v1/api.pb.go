@@ -672,9 +672,14 @@ type Lease struct {
 	// computed it (docs/design/control-plane.md#the-work-order): 1 is first and a
 	// lower number ranks higher. Zero means no place and ranks after every placed
 	// lease. Each sync refreshes it through Renewal.
-	WorkOrder     int64 `protobuf:"varint,21,opt,name=work_order,json=workOrder,proto3" json:"work_order,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	WorkOrder            int64    `protobuf:"varint,21,opt,name=work_order,json=workOrder,proto3" json:"work_order,omitempty"`
+	Gates                []*Gate  `protobuf:"bytes,22,rep,name=gates,proto3" json:"gates,omitempty"`
+	JourneyBuild         *Command `protobuf:"bytes,23,opt,name=journey_build,json=journeyBuild,proto3" json:"journey_build,omitempty"`
+	JourneyUp            *Command `protobuf:"bytes,24,opt,name=journey_up,json=journeyUp,proto3" json:"journey_up,omitempty"`
+	JourneyClean         *Command `protobuf:"bytes,25,opt,name=journey_clean,json=journeyClean,proto3" json:"journey_clean,omitempty"`
+	JourneyTimeoutMillis int64    `protobuf:"varint,26,opt,name=journey_timeout_millis,json=journeyTimeoutMillis,proto3" json:"journey_timeout_millis,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Lease) Reset() {
@@ -854,9 +859,46 @@ func (x *Lease) GetWorkOrder() int64 {
 	return 0
 }
 
+func (x *Lease) GetGates() []*Gate {
+	if x != nil {
+		return x.Gates
+	}
+	return nil
+}
+
+func (x *Lease) GetJourneyBuild() *Command {
+	if x != nil {
+		return x.JourneyBuild
+	}
+	return nil
+}
+
+func (x *Lease) GetJourneyUp() *Command {
+	if x != nil {
+		return x.JourneyUp
+	}
+	return nil
+}
+
+func (x *Lease) GetJourneyClean() *Command {
+	if x != nil {
+		return x.JourneyClean
+	}
+	return nil
+}
+
+func (x *Lease) GetJourneyTimeoutMillis() int64 {
+	if x != nil {
+		return x.JourneyTimeoutMillis
+	}
+	return 0
+}
+
 type Command struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Args          []string               `protobuf:"bytes,1,rep,name=args,proto3" json:"args,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Args  []string               `protobuf:"bytes,1,rep,name=args,proto3" json:"args,omitempty"`
+	// host runs the operation as a host unit rather than in a sandbox.
+	Host          bool `protobuf:"varint,2,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -898,6 +940,73 @@ func (x *Command) GetArgs() []string {
 	return nil
 }
 
+func (x *Command) GetHost() bool {
+	if x != nil {
+		return x.Host
+	}
+	return false
+}
+
+type Gate struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Command       *Command               `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
+	TimeoutMillis int64                  `protobuf:"varint,3,opt,name=timeout_millis,json=timeoutMillis,proto3" json:"timeout_millis,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Gate) Reset() {
+	*x = Gate{}
+	mi := &file_api_v1_api_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Gate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Gate) ProtoMessage() {}
+
+func (x *Gate) ProtoReflect() protoreflect.Message {
+	mi := &file_api_v1_api_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Gate.ProtoReflect.Descriptor instead.
+func (*Gate) Descriptor() ([]byte, []int) {
+	return file_api_v1_api_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Gate) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Gate) GetCommand() *Command {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *Gate) GetTimeoutMillis() int64 {
+	if x != nil {
+		return x.TimeoutMillis
+	}
+	return 0
+}
+
 type Environment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Shell         string                 `protobuf:"bytes,1,opt,name=shell,proto3" json:"shell,omitempty"`
@@ -910,7 +1019,7 @@ type Environment struct {
 
 func (x *Environment) Reset() {
 	*x = Environment{}
-	mi := &file_api_v1_api_proto_msgTypes[11]
+	mi := &file_api_v1_api_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -922,7 +1031,7 @@ func (x *Environment) String() string {
 func (*Environment) ProtoMessage() {}
 
 func (x *Environment) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[11]
+	mi := &file_api_v1_api_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -935,7 +1044,7 @@ func (x *Environment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Environment.ProtoReflect.Descriptor instead.
 func (*Environment) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{11}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Environment) GetShell() string {
@@ -978,7 +1087,7 @@ type Renewal struct {
 
 func (x *Renewal) Reset() {
 	*x = Renewal{}
-	mi := &file_api_v1_api_proto_msgTypes[12]
+	mi := &file_api_v1_api_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -990,7 +1099,7 @@ func (x *Renewal) String() string {
 func (*Renewal) ProtoMessage() {}
 
 func (x *Renewal) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[12]
+	mi := &file_api_v1_api_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1003,7 +1112,7 @@ func (x *Renewal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Renewal.ProtoReflect.Descriptor instead.
 func (*Renewal) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{12}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Renewal) GetAttemptId() string {
@@ -1045,7 +1154,7 @@ type UploadRequest struct {
 
 func (x *UploadRequest) Reset() {
 	*x = UploadRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[13]
+	mi := &file_api_v1_api_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1057,7 +1166,7 @@ func (x *UploadRequest) String() string {
 func (*UploadRequest) ProtoMessage() {}
 
 func (x *UploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[13]
+	mi := &file_api_v1_api_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1070,7 +1179,7 @@ func (x *UploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadRequest.ProtoReflect.Descriptor instead.
 func (*UploadRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{13}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UploadRequest) GetAttemptId() string {
@@ -1185,7 +1294,7 @@ type RoundFiles struct {
 
 func (x *RoundFiles) Reset() {
 	*x = RoundFiles{}
-	mi := &file_api_v1_api_proto_msgTypes[14]
+	mi := &file_api_v1_api_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1197,7 +1306,7 @@ func (x *RoundFiles) String() string {
 func (*RoundFiles) ProtoMessage() {}
 
 func (x *RoundFiles) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[14]
+	mi := &file_api_v1_api_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1210,7 +1319,7 @@ func (x *RoundFiles) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoundFiles.ProtoReflect.Descriptor instead.
 func (*RoundFiles) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{14}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RoundFiles) GetRound() int64 {
@@ -1236,7 +1345,7 @@ type EventBatch struct {
 
 func (x *EventBatch) Reset() {
 	*x = EventBatch{}
-	mi := &file_api_v1_api_proto_msgTypes[15]
+	mi := &file_api_v1_api_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1248,7 +1357,7 @@ func (x *EventBatch) String() string {
 func (*EventBatch) ProtoMessage() {}
 
 func (x *EventBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[15]
+	mi := &file_api_v1_api_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1261,7 +1370,7 @@ func (x *EventBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventBatch.ProtoReflect.Descriptor instead.
 func (*EventBatch) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{15}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *EventBatch) GetEvents() []*AttemptEvent {
@@ -1283,7 +1392,7 @@ type AttemptEvent struct {
 
 func (x *AttemptEvent) Reset() {
 	*x = AttemptEvent{}
-	mi := &file_api_v1_api_proto_msgTypes[16]
+	mi := &file_api_v1_api_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1404,7 @@ func (x *AttemptEvent) String() string {
 func (*AttemptEvent) ProtoMessage() {}
 
 func (x *AttemptEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[16]
+	mi := &file_api_v1_api_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1417,7 @@ func (x *AttemptEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttemptEvent.ProtoReflect.Descriptor instead.
 func (*AttemptEvent) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{16}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AttemptEvent) GetSequence() int64 {
@@ -1342,7 +1451,7 @@ type LogChunk struct {
 
 func (x *LogChunk) Reset() {
 	*x = LogChunk{}
-	mi := &file_api_v1_api_proto_msgTypes[17]
+	mi := &file_api_v1_api_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1354,7 +1463,7 @@ func (x *LogChunk) String() string {
 func (*LogChunk) ProtoMessage() {}
 
 func (x *LogChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[17]
+	mi := &file_api_v1_api_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1367,7 +1476,7 @@ func (x *LogChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
 func (*LogChunk) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{17}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *LogChunk) GetOffset() int64 {
@@ -1393,7 +1502,7 @@ type TokensByModel struct {
 
 func (x *TokensByModel) Reset() {
 	*x = TokensByModel{}
-	mi := &file_api_v1_api_proto_msgTypes[18]
+	mi := &file_api_v1_api_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1405,7 +1514,7 @@ func (x *TokensByModel) String() string {
 func (*TokensByModel) ProtoMessage() {}
 
 func (x *TokensByModel) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[18]
+	mi := &file_api_v1_api_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1418,7 +1527,7 @@ func (x *TokensByModel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TokensByModel.ProtoReflect.Descriptor instead.
 func (*TokensByModel) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{18}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *TokensByModel) GetTokens() map[string]*Tokens {
@@ -1442,7 +1551,7 @@ type UsageSnapshot struct {
 
 func (x *UsageSnapshot) Reset() {
 	*x = UsageSnapshot{}
-	mi := &file_api_v1_api_proto_msgTypes[19]
+	mi := &file_api_v1_api_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1454,7 +1563,7 @@ func (x *UsageSnapshot) String() string {
 func (*UsageSnapshot) ProtoMessage() {}
 
 func (x *UsageSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[19]
+	mi := &file_api_v1_api_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1467,7 +1576,7 @@ func (x *UsageSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageSnapshot.ProtoReflect.Descriptor instead.
 func (*UsageSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{19}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *UsageSnapshot) GetSequence() int64 {
@@ -1525,7 +1634,7 @@ type UploadResponse struct {
 
 func (x *UploadResponse) Reset() {
 	*x = UploadResponse{}
-	mi := &file_api_v1_api_proto_msgTypes[20]
+	mi := &file_api_v1_api_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1537,7 +1646,7 @@ func (x *UploadResponse) String() string {
 func (*UploadResponse) ProtoMessage() {}
 
 func (x *UploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[20]
+	mi := &file_api_v1_api_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1550,7 +1659,7 @@ func (x *UploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadResponse.ProtoReflect.Descriptor instead.
 func (*UploadResponse) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{20}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *UploadResponse) GetEventsEnd() int64 {
@@ -1589,7 +1698,7 @@ type ListDecisionsRequest struct {
 
 func (x *ListDecisionsRequest) Reset() {
 	*x = ListDecisionsRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[21]
+	mi := &file_api_v1_api_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1601,7 +1710,7 @@ func (x *ListDecisionsRequest) String() string {
 func (*ListDecisionsRequest) ProtoMessage() {}
 
 func (x *ListDecisionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[21]
+	mi := &file_api_v1_api_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1614,7 +1723,7 @@ func (x *ListDecisionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDecisionsRequest.ProtoReflect.Descriptor instead.
 func (*ListDecisionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{21}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{22}
 }
 
 type ListDecisionsResponse struct {
@@ -1626,7 +1735,7 @@ type ListDecisionsResponse struct {
 
 func (x *ListDecisionsResponse) Reset() {
 	*x = ListDecisionsResponse{}
-	mi := &file_api_v1_api_proto_msgTypes[22]
+	mi := &file_api_v1_api_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1638,7 +1747,7 @@ func (x *ListDecisionsResponse) String() string {
 func (*ListDecisionsResponse) ProtoMessage() {}
 
 func (x *ListDecisionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[22]
+	mi := &file_api_v1_api_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1651,7 +1760,7 @@ func (x *ListDecisionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDecisionsResponse.ProtoReflect.Descriptor instead.
 func (*ListDecisionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{22}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListDecisionsResponse) GetDecisions() []*Decision {
@@ -1670,7 +1779,7 @@ type GetDecisionRequest struct {
 
 func (x *GetDecisionRequest) Reset() {
 	*x = GetDecisionRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[23]
+	mi := &file_api_v1_api_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1682,7 +1791,7 @@ func (x *GetDecisionRequest) String() string {
 func (*GetDecisionRequest) ProtoMessage() {}
 
 func (x *GetDecisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[23]
+	mi := &file_api_v1_api_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1695,7 +1804,7 @@ func (x *GetDecisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDecisionRequest.ProtoReflect.Descriptor instead.
 func (*GetDecisionRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{23}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetDecisionRequest) GetId() string {
@@ -1715,7 +1824,7 @@ type AnswerDecisionRequest struct {
 
 func (x *AnswerDecisionRequest) Reset() {
 	*x = AnswerDecisionRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[24]
+	mi := &file_api_v1_api_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1727,7 +1836,7 @@ func (x *AnswerDecisionRequest) String() string {
 func (*AnswerDecisionRequest) ProtoMessage() {}
 
 func (x *AnswerDecisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[24]
+	mi := &file_api_v1_api_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1740,7 +1849,7 @@ func (x *AnswerDecisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnswerDecisionRequest.ProtoReflect.Descriptor instead.
 func (*AnswerDecisionRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{24}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *AnswerDecisionRequest) GetId() string {
@@ -1767,7 +1876,7 @@ type RecordChoiceRequest struct {
 
 func (x *RecordChoiceRequest) Reset() {
 	*x = RecordChoiceRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[25]
+	mi := &file_api_v1_api_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1779,7 +1888,7 @@ func (x *RecordChoiceRequest) String() string {
 func (*RecordChoiceRequest) ProtoMessage() {}
 
 func (x *RecordChoiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[25]
+	mi := &file_api_v1_api_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1792,7 +1901,7 @@ func (x *RecordChoiceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordChoiceRequest.ProtoReflect.Descriptor instead.
 func (*RecordChoiceRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{25}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *RecordChoiceRequest) GetDecisionId() string {
@@ -1834,7 +1943,7 @@ type Decision struct {
 
 func (x *Decision) Reset() {
 	*x = Decision{}
-	mi := &file_api_v1_api_proto_msgTypes[26]
+	mi := &file_api_v1_api_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1846,7 +1955,7 @@ func (x *Decision) String() string {
 func (*Decision) ProtoMessage() {}
 
 func (x *Decision) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[26]
+	mi := &file_api_v1_api_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1859,7 +1968,7 @@ func (x *Decision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Decision.ProtoReflect.Descriptor instead.
 func (*Decision) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{26}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Decision) GetId() string {
@@ -1989,7 +2098,7 @@ type ListApprovalsRequest struct {
 
 func (x *ListApprovalsRequest) Reset() {
 	*x = ListApprovalsRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[27]
+	mi := &file_api_v1_api_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2001,7 +2110,7 @@ func (x *ListApprovalsRequest) String() string {
 func (*ListApprovalsRequest) ProtoMessage() {}
 
 func (x *ListApprovalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[27]
+	mi := &file_api_v1_api_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2014,7 +2123,7 @@ func (x *ListApprovalsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListApprovalsRequest.ProtoReflect.Descriptor instead.
 func (*ListApprovalsRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{27}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{28}
 }
 
 type ListApprovalsResponse struct {
@@ -2026,7 +2135,7 @@ type ListApprovalsResponse struct {
 
 func (x *ListApprovalsResponse) Reset() {
 	*x = ListApprovalsResponse{}
-	mi := &file_api_v1_api_proto_msgTypes[28]
+	mi := &file_api_v1_api_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2038,7 +2147,7 @@ func (x *ListApprovalsResponse) String() string {
 func (*ListApprovalsResponse) ProtoMessage() {}
 
 func (x *ListApprovalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[28]
+	mi := &file_api_v1_api_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2051,7 +2160,7 @@ func (x *ListApprovalsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListApprovalsResponse.ProtoReflect.Descriptor instead.
 func (*ListApprovalsResponse) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{28}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListApprovalsResponse) GetApprovals() []*Approval {
@@ -2070,7 +2179,7 @@ type GetApprovalRequest struct {
 
 func (x *GetApprovalRequest) Reset() {
 	*x = GetApprovalRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[29]
+	mi := &file_api_v1_api_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2082,7 +2191,7 @@ func (x *GetApprovalRequest) String() string {
 func (*GetApprovalRequest) ProtoMessage() {}
 
 func (x *GetApprovalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[29]
+	mi := &file_api_v1_api_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2095,7 +2204,7 @@ func (x *GetApprovalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApprovalRequest.ProtoReflect.Descriptor instead.
 func (*GetApprovalRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{29}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetApprovalRequest) GetId() string {
@@ -2123,7 +2232,7 @@ type Approval struct {
 
 func (x *Approval) Reset() {
 	*x = Approval{}
-	mi := &file_api_v1_api_proto_msgTypes[30]
+	mi := &file_api_v1_api_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2135,7 +2244,7 @@ func (x *Approval) String() string {
 func (*Approval) ProtoMessage() {}
 
 func (x *Approval) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[30]
+	mi := &file_api_v1_api_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2148,7 +2257,7 @@ func (x *Approval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Approval.ProtoReflect.Descriptor instead.
 func (*Approval) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{30}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Approval) GetId() string {
@@ -2230,7 +2339,7 @@ type ListAttemptsRequest struct {
 
 func (x *ListAttemptsRequest) Reset() {
 	*x = ListAttemptsRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[31]
+	mi := &file_api_v1_api_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2242,7 +2351,7 @@ func (x *ListAttemptsRequest) String() string {
 func (*ListAttemptsRequest) ProtoMessage() {}
 
 func (x *ListAttemptsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[31]
+	mi := &file_api_v1_api_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2255,7 +2364,7 @@ func (x *ListAttemptsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttemptsRequest.ProtoReflect.Descriptor instead.
 func (*ListAttemptsRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{31}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ListAttemptsRequest) GetLimit() int32 {
@@ -2274,7 +2383,7 @@ type ListAttemptsResponse struct {
 
 func (x *ListAttemptsResponse) Reset() {
 	*x = ListAttemptsResponse{}
-	mi := &file_api_v1_api_proto_msgTypes[32]
+	mi := &file_api_v1_api_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2286,7 +2395,7 @@ func (x *ListAttemptsResponse) String() string {
 func (*ListAttemptsResponse) ProtoMessage() {}
 
 func (x *ListAttemptsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[32]
+	mi := &file_api_v1_api_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2299,7 +2408,7 @@ func (x *ListAttemptsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttemptsResponse.ProtoReflect.Descriptor instead.
 func (*ListAttemptsResponse) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{32}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListAttemptsResponse) GetAttempts() []*Attempt {
@@ -2318,7 +2427,7 @@ type GetAttemptRequest struct {
 
 func (x *GetAttemptRequest) Reset() {
 	*x = GetAttemptRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[33]
+	mi := &file_api_v1_api_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2330,7 +2439,7 @@ func (x *GetAttemptRequest) String() string {
 func (*GetAttemptRequest) ProtoMessage() {}
 
 func (x *GetAttemptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[33]
+	mi := &file_api_v1_api_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2343,7 +2452,7 @@ func (x *GetAttemptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAttemptRequest.ProtoReflect.Descriptor instead.
 func (*GetAttemptRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{33}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *GetAttemptRequest) GetId() string {
@@ -2374,7 +2483,7 @@ type Attempt struct {
 
 func (x *Attempt) Reset() {
 	*x = Attempt{}
-	mi := &file_api_v1_api_proto_msgTypes[34]
+	mi := &file_api_v1_api_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2386,7 +2495,7 @@ func (x *Attempt) String() string {
 func (*Attempt) ProtoMessage() {}
 
 func (x *Attempt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[34]
+	mi := &file_api_v1_api_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2399,7 +2508,7 @@ func (x *Attempt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Attempt.ProtoReflect.Descriptor instead.
 func (*Attempt) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{34}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Attempt) GetId() string {
@@ -2505,7 +2614,7 @@ type ListEventsRequest struct {
 
 func (x *ListEventsRequest) Reset() {
 	*x = ListEventsRequest{}
-	mi := &file_api_v1_api_proto_msgTypes[35]
+	mi := &file_api_v1_api_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2517,7 +2626,7 @@ func (x *ListEventsRequest) String() string {
 func (*ListEventsRequest) ProtoMessage() {}
 
 func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[35]
+	mi := &file_api_v1_api_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2530,7 +2639,7 @@ func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsRequest.ProtoReflect.Descriptor instead.
 func (*ListEventsRequest) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{35}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListEventsRequest) GetKind() string {
@@ -2572,7 +2681,7 @@ type ListEventsResponse struct {
 
 func (x *ListEventsResponse) Reset() {
 	*x = ListEventsResponse{}
-	mi := &file_api_v1_api_proto_msgTypes[36]
+	mi := &file_api_v1_api_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2584,7 +2693,7 @@ func (x *ListEventsResponse) String() string {
 func (*ListEventsResponse) ProtoMessage() {}
 
 func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[36]
+	mi := &file_api_v1_api_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2597,7 +2706,7 @@ func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsResponse.ProtoReflect.Descriptor instead.
 func (*ListEventsResponse) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{36}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListEventsResponse) GetEvents() []*Event {
@@ -2629,7 +2738,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_api_v1_api_proto_msgTypes[37]
+	mi := &file_api_v1_api_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2641,7 +2750,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_api_v1_api_proto_msgTypes[37]
+	mi := &file_api_v1_api_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2654,7 +2763,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_api_v1_api_proto_rawDescGZIP(), []int{37}
+	return file_api_v1_api_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Event) GetSequence() int64 {
@@ -2775,7 +2884,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0fread_plan_usage\x18\x06 \x03(\tR\rreadPlanUsage\x1a@\n" +
 	"\x12UsageSequenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x82\a\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x9c\t\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -2804,13 +2913,24 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\vround_limit\x18\x14 \x01(\x05R\n" +
 	"roundLimit\x12\x1d\n" +
 	"\n" +
-	"work_order\x18\x15 \x01(\x03R\tworkOrder\x1a8\n" +
+	"work_order\x18\x15 \x01(\x03R\tworkOrder\x12+\n" +
+	"\x05gates\x18\x16 \x03(\v2\x15.orchestrator.v1.GateR\x05gates\x12=\n" +
+	"\rjourney_build\x18\x17 \x01(\v2\x18.orchestrator.v1.CommandR\fjourneyBuild\x127\n" +
+	"\n" +
+	"journey_up\x18\x18 \x01(\v2\x18.orchestrator.v1.CommandR\tjourneyUp\x12=\n" +
+	"\rjourney_clean\x18\x19 \x01(\v2\x18.orchestrator.v1.CommandR\fjourneyClean\x124\n" +
+	"\x16journey_timeout_millis\x18\x1a \x01(\x03R\x14journeyTimeoutMillis\x1a8\n" +
 	"\n" +
 	"SlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\x1d\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"1\n" +
 	"\aCommand\x12\x12\n" +
-	"\x04args\x18\x01 \x03(\tR\x04args\"z\n" +
+	"\x04args\x18\x01 \x03(\tR\x04args\x12\x12\n" +
+	"\x04host\x18\x02 \x01(\bR\x04host\"u\n" +
+	"\x04Gate\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x122\n" +
+	"\acommand\x18\x02 \x01(\v2\x18.orchestrator.v1.CommandR\acommand\x12%\n" +
+	"\x0etimeout_millis\x18\x03 \x01(\x03R\rtimeoutMillis\"z\n" +
 	"\vEnvironment\x12\x14\n" +
 	"\x05shell\x18\x01 \x01(\tR\x05shell\x12\x18\n" +
 	"\asystems\x18\x02 \x03(\tR\asystems\x12%\n" +
@@ -3007,7 +3127,7 @@ func file_api_v1_api_proto_rawDescGZIP() []byte {
 	return file_api_v1_api_proto_rawDescData
 }
 
-var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_api_v1_api_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
 var file_api_v1_api_proto_goTypes = []any{
 	(*PingRequest)(nil),           // 0: orchestrator.v1.PingRequest
 	(*PingResponse)(nil),          // 1: orchestrator.v1.PingResponse
@@ -3020,114 +3140,120 @@ var file_api_v1_api_proto_goTypes = []any{
 	(*SyncResponse)(nil),          // 8: orchestrator.v1.SyncResponse
 	(*Lease)(nil),                 // 9: orchestrator.v1.Lease
 	(*Command)(nil),               // 10: orchestrator.v1.Command
-	(*Environment)(nil),           // 11: orchestrator.v1.Environment
-	(*Renewal)(nil),               // 12: orchestrator.v1.Renewal
-	(*UploadRequest)(nil),         // 13: orchestrator.v1.UploadRequest
-	(*RoundFiles)(nil),            // 14: orchestrator.v1.RoundFiles
-	(*EventBatch)(nil),            // 15: orchestrator.v1.EventBatch
-	(*AttemptEvent)(nil),          // 16: orchestrator.v1.AttemptEvent
-	(*LogChunk)(nil),              // 17: orchestrator.v1.LogChunk
-	(*TokensByModel)(nil),         // 18: orchestrator.v1.TokensByModel
-	(*UsageSnapshot)(nil),         // 19: orchestrator.v1.UsageSnapshot
-	(*UploadResponse)(nil),        // 20: orchestrator.v1.UploadResponse
-	(*ListDecisionsRequest)(nil),  // 21: orchestrator.v1.ListDecisionsRequest
-	(*ListDecisionsResponse)(nil), // 22: orchestrator.v1.ListDecisionsResponse
-	(*GetDecisionRequest)(nil),    // 23: orchestrator.v1.GetDecisionRequest
-	(*AnswerDecisionRequest)(nil), // 24: orchestrator.v1.AnswerDecisionRequest
-	(*RecordChoiceRequest)(nil),   // 25: orchestrator.v1.RecordChoiceRequest
-	(*Decision)(nil),              // 26: orchestrator.v1.Decision
-	(*ListApprovalsRequest)(nil),  // 27: orchestrator.v1.ListApprovalsRequest
-	(*ListApprovalsResponse)(nil), // 28: orchestrator.v1.ListApprovalsResponse
-	(*GetApprovalRequest)(nil),    // 29: orchestrator.v1.GetApprovalRequest
-	(*Approval)(nil),              // 30: orchestrator.v1.Approval
-	(*ListAttemptsRequest)(nil),   // 31: orchestrator.v1.ListAttemptsRequest
-	(*ListAttemptsResponse)(nil),  // 32: orchestrator.v1.ListAttemptsResponse
-	(*GetAttemptRequest)(nil),     // 33: orchestrator.v1.GetAttemptRequest
-	(*Attempt)(nil),               // 34: orchestrator.v1.Attempt
-	(*ListEventsRequest)(nil),     // 35: orchestrator.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),    // 36: orchestrator.v1.ListEventsResponse
-	(*Event)(nil),                 // 37: orchestrator.v1.Event
-	nil,                           // 38: orchestrator.v1.SyncRequest.FreeSlotsEntry
-	nil,                           // 39: orchestrator.v1.AttemptResult.UsageEntry
-	nil,                           // 40: orchestrator.v1.SyncResponse.UsageSequenceEntry
-	nil,                           // 41: orchestrator.v1.Lease.SlotsEntry
-	nil,                           // 42: orchestrator.v1.RoundFiles.FilesEntry
-	nil,                           // 43: orchestrator.v1.TokensByModel.TokensEntry
-	nil,                           // 44: orchestrator.v1.UsageSnapshot.UsageEntry
-	nil,                           // 45: orchestrator.v1.UsageSnapshot.LoadsEntry
-	(*timestamppb.Timestamp)(nil), // 46: google.protobuf.Timestamp
+	(*Gate)(nil),                  // 11: orchestrator.v1.Gate
+	(*Environment)(nil),           // 12: orchestrator.v1.Environment
+	(*Renewal)(nil),               // 13: orchestrator.v1.Renewal
+	(*UploadRequest)(nil),         // 14: orchestrator.v1.UploadRequest
+	(*RoundFiles)(nil),            // 15: orchestrator.v1.RoundFiles
+	(*EventBatch)(nil),            // 16: orchestrator.v1.EventBatch
+	(*AttemptEvent)(nil),          // 17: orchestrator.v1.AttemptEvent
+	(*LogChunk)(nil),              // 18: orchestrator.v1.LogChunk
+	(*TokensByModel)(nil),         // 19: orchestrator.v1.TokensByModel
+	(*UsageSnapshot)(nil),         // 20: orchestrator.v1.UsageSnapshot
+	(*UploadResponse)(nil),        // 21: orchestrator.v1.UploadResponse
+	(*ListDecisionsRequest)(nil),  // 22: orchestrator.v1.ListDecisionsRequest
+	(*ListDecisionsResponse)(nil), // 23: orchestrator.v1.ListDecisionsResponse
+	(*GetDecisionRequest)(nil),    // 24: orchestrator.v1.GetDecisionRequest
+	(*AnswerDecisionRequest)(nil), // 25: orchestrator.v1.AnswerDecisionRequest
+	(*RecordChoiceRequest)(nil),   // 26: orchestrator.v1.RecordChoiceRequest
+	(*Decision)(nil),              // 27: orchestrator.v1.Decision
+	(*ListApprovalsRequest)(nil),  // 28: orchestrator.v1.ListApprovalsRequest
+	(*ListApprovalsResponse)(nil), // 29: orchestrator.v1.ListApprovalsResponse
+	(*GetApprovalRequest)(nil),    // 30: orchestrator.v1.GetApprovalRequest
+	(*Approval)(nil),              // 31: orchestrator.v1.Approval
+	(*ListAttemptsRequest)(nil),   // 32: orchestrator.v1.ListAttemptsRequest
+	(*ListAttemptsResponse)(nil),  // 33: orchestrator.v1.ListAttemptsResponse
+	(*GetAttemptRequest)(nil),     // 34: orchestrator.v1.GetAttemptRequest
+	(*Attempt)(nil),               // 35: orchestrator.v1.Attempt
+	(*ListEventsRequest)(nil),     // 36: orchestrator.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),    // 37: orchestrator.v1.ListEventsResponse
+	(*Event)(nil),                 // 38: orchestrator.v1.Event
+	nil,                           // 39: orchestrator.v1.SyncRequest.FreeSlotsEntry
+	nil,                           // 40: orchestrator.v1.AttemptResult.UsageEntry
+	nil,                           // 41: orchestrator.v1.SyncResponse.UsageSequenceEntry
+	nil,                           // 42: orchestrator.v1.Lease.SlotsEntry
+	nil,                           // 43: orchestrator.v1.RoundFiles.FilesEntry
+	nil,                           // 44: orchestrator.v1.TokensByModel.TokensEntry
+	nil,                           // 45: orchestrator.v1.UsageSnapshot.UsageEntry
+	nil,                           // 46: orchestrator.v1.UsageSnapshot.LoadsEntry
+	(*timestamppb.Timestamp)(nil), // 47: google.protobuf.Timestamp
 }
 var file_api_v1_api_proto_depIdxs = []int32{
-	38, // 0: orchestrator.v1.SyncRequest.free_slots:type_name -> orchestrator.v1.SyncRequest.FreeSlotsEntry
+	39, // 0: orchestrator.v1.SyncRequest.free_slots:type_name -> orchestrator.v1.SyncRequest.FreeSlotsEntry
 	5,  // 1: orchestrator.v1.SyncRequest.attempts:type_name -> orchestrator.v1.AttemptReport
 	3,  // 2: orchestrator.v1.SyncRequest.plan_usage:type_name -> orchestrator.v1.PlanUsageReading
-	46, // 3: orchestrator.v1.PlanUsageReading.observed_at:type_name -> google.protobuf.Timestamp
+	47, // 3: orchestrator.v1.PlanUsageReading.observed_at:type_name -> google.protobuf.Timestamp
 	4,  // 4: orchestrator.v1.PlanUsageReading.limits:type_name -> orchestrator.v1.PlanUsageLimit
-	46, // 5: orchestrator.v1.PlanUsageLimit.resets_at:type_name -> google.protobuf.Timestamp
+	47, // 5: orchestrator.v1.PlanUsageLimit.resets_at:type_name -> google.protobuf.Timestamp
 	6,  // 6: orchestrator.v1.AttemptReport.result:type_name -> orchestrator.v1.AttemptResult
-	39, // 7: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
+	40, // 7: orchestrator.v1.AttemptResult.usage:type_name -> orchestrator.v1.AttemptResult.UsageEntry
 	9,  // 8: orchestrator.v1.SyncResponse.granted:type_name -> orchestrator.v1.Lease
-	12, // 9: orchestrator.v1.SyncResponse.renewed:type_name -> orchestrator.v1.Renewal
-	40, // 10: orchestrator.v1.SyncResponse.usage_sequence:type_name -> orchestrator.v1.SyncResponse.UsageSequenceEntry
-	41, // 11: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
+	13, // 9: orchestrator.v1.SyncResponse.renewed:type_name -> orchestrator.v1.Renewal
+	41, // 10: orchestrator.v1.SyncResponse.usage_sequence:type_name -> orchestrator.v1.SyncResponse.UsageSequenceEntry
+	42, // 11: orchestrator.v1.Lease.slots:type_name -> orchestrator.v1.Lease.SlotsEntry
 	10, // 12: orchestrator.v1.Lease.prepare:type_name -> orchestrator.v1.Command
 	10, // 13: orchestrator.v1.Lease.refresh:type_name -> orchestrator.v1.Command
 	10, // 14: orchestrator.v1.Lease.fix:type_name -> orchestrator.v1.Command
 	10, // 15: orchestrator.v1.Lease.context:type_name -> orchestrator.v1.Command
 	10, // 16: orchestrator.v1.Lease.focused:type_name -> orchestrator.v1.Command
 	10, // 17: orchestrator.v1.Lease.check:type_name -> orchestrator.v1.Command
-	11, // 18: orchestrator.v1.Lease.environment:type_name -> orchestrator.v1.Environment
-	15, // 19: orchestrator.v1.UploadRequest.events:type_name -> orchestrator.v1.EventBatch
-	17, // 20: orchestrator.v1.UploadRequest.log:type_name -> orchestrator.v1.LogChunk
-	19, // 21: orchestrator.v1.UploadRequest.usage:type_name -> orchestrator.v1.UsageSnapshot
-	14, // 22: orchestrator.v1.UploadRequest.round_files:type_name -> orchestrator.v1.RoundFiles
-	6,  // 23: orchestrator.v1.UploadRequest.result:type_name -> orchestrator.v1.AttemptResult
-	42, // 24: orchestrator.v1.RoundFiles.files:type_name -> orchestrator.v1.RoundFiles.FilesEntry
-	16, // 25: orchestrator.v1.EventBatch.events:type_name -> orchestrator.v1.AttemptEvent
-	43, // 26: orchestrator.v1.TokensByModel.tokens:type_name -> orchestrator.v1.TokensByModel.TokensEntry
-	44, // 27: orchestrator.v1.UsageSnapshot.usage:type_name -> orchestrator.v1.UsageSnapshot.UsageEntry
-	45, // 28: orchestrator.v1.UsageSnapshot.loads:type_name -> orchestrator.v1.UsageSnapshot.LoadsEntry
-	26, // 29: orchestrator.v1.ListDecisionsResponse.decisions:type_name -> orchestrator.v1.Decision
-	46, // 30: orchestrator.v1.Decision.deadline:type_name -> google.protobuf.Timestamp
-	30, // 31: orchestrator.v1.ListApprovalsResponse.approvals:type_name -> orchestrator.v1.Approval
-	34, // 32: orchestrator.v1.ListAttemptsResponse.attempts:type_name -> orchestrator.v1.Attempt
-	46, // 33: orchestrator.v1.Attempt.granted:type_name -> google.protobuf.Timestamp
-	46, // 34: orchestrator.v1.Attempt.ended:type_name -> google.protobuf.Timestamp
-	37, // 35: orchestrator.v1.ListEventsResponse.events:type_name -> orchestrator.v1.Event
-	46, // 36: orchestrator.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
-	7,  // 37: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
-	7,  // 38: orchestrator.v1.TokensByModel.TokensEntry.value:type_name -> orchestrator.v1.Tokens
-	7,  // 39: orchestrator.v1.UsageSnapshot.UsageEntry.value:type_name -> orchestrator.v1.Tokens
-	18, // 40: orchestrator.v1.UsageSnapshot.LoadsEntry.value:type_name -> orchestrator.v1.TokensByModel
-	0,  // 41: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
-	2,  // 42: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
-	13, // 43: orchestrator.v1.API.Upload:input_type -> orchestrator.v1.UploadRequest
-	21, // 44: orchestrator.v1.API.ListDecisions:input_type -> orchestrator.v1.ListDecisionsRequest
-	23, // 45: orchestrator.v1.API.GetDecision:input_type -> orchestrator.v1.GetDecisionRequest
-	24, // 46: orchestrator.v1.API.AnswerDecision:input_type -> orchestrator.v1.AnswerDecisionRequest
-	25, // 47: orchestrator.v1.API.RecordChoice:input_type -> orchestrator.v1.RecordChoiceRequest
-	27, // 48: orchestrator.v1.API.ListApprovals:input_type -> orchestrator.v1.ListApprovalsRequest
-	29, // 49: orchestrator.v1.API.GetApproval:input_type -> orchestrator.v1.GetApprovalRequest
-	31, // 50: orchestrator.v1.API.ListAttempts:input_type -> orchestrator.v1.ListAttemptsRequest
-	33, // 51: orchestrator.v1.API.GetAttempt:input_type -> orchestrator.v1.GetAttemptRequest
-	35, // 52: orchestrator.v1.API.ListEvents:input_type -> orchestrator.v1.ListEventsRequest
-	1,  // 53: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
-	8,  // 54: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
-	20, // 55: orchestrator.v1.API.Upload:output_type -> orchestrator.v1.UploadResponse
-	22, // 56: orchestrator.v1.API.ListDecisions:output_type -> orchestrator.v1.ListDecisionsResponse
-	26, // 57: orchestrator.v1.API.GetDecision:output_type -> orchestrator.v1.Decision
-	26, // 58: orchestrator.v1.API.AnswerDecision:output_type -> orchestrator.v1.Decision
-	26, // 59: orchestrator.v1.API.RecordChoice:output_type -> orchestrator.v1.Decision
-	28, // 60: orchestrator.v1.API.ListApprovals:output_type -> orchestrator.v1.ListApprovalsResponse
-	30, // 61: orchestrator.v1.API.GetApproval:output_type -> orchestrator.v1.Approval
-	32, // 62: orchestrator.v1.API.ListAttempts:output_type -> orchestrator.v1.ListAttemptsResponse
-	34, // 63: orchestrator.v1.API.GetAttempt:output_type -> orchestrator.v1.Attempt
-	36, // 64: orchestrator.v1.API.ListEvents:output_type -> orchestrator.v1.ListEventsResponse
-	53, // [53:65] is the sub-list for method output_type
-	41, // [41:53] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	12, // 18: orchestrator.v1.Lease.environment:type_name -> orchestrator.v1.Environment
+	11, // 19: orchestrator.v1.Lease.gates:type_name -> orchestrator.v1.Gate
+	10, // 20: orchestrator.v1.Lease.journey_build:type_name -> orchestrator.v1.Command
+	10, // 21: orchestrator.v1.Lease.journey_up:type_name -> orchestrator.v1.Command
+	10, // 22: orchestrator.v1.Lease.journey_clean:type_name -> orchestrator.v1.Command
+	10, // 23: orchestrator.v1.Gate.command:type_name -> orchestrator.v1.Command
+	16, // 24: orchestrator.v1.UploadRequest.events:type_name -> orchestrator.v1.EventBatch
+	18, // 25: orchestrator.v1.UploadRequest.log:type_name -> orchestrator.v1.LogChunk
+	20, // 26: orchestrator.v1.UploadRequest.usage:type_name -> orchestrator.v1.UsageSnapshot
+	15, // 27: orchestrator.v1.UploadRequest.round_files:type_name -> orchestrator.v1.RoundFiles
+	6,  // 28: orchestrator.v1.UploadRequest.result:type_name -> orchestrator.v1.AttemptResult
+	43, // 29: orchestrator.v1.RoundFiles.files:type_name -> orchestrator.v1.RoundFiles.FilesEntry
+	17, // 30: orchestrator.v1.EventBatch.events:type_name -> orchestrator.v1.AttemptEvent
+	44, // 31: orchestrator.v1.TokensByModel.tokens:type_name -> orchestrator.v1.TokensByModel.TokensEntry
+	45, // 32: orchestrator.v1.UsageSnapshot.usage:type_name -> orchestrator.v1.UsageSnapshot.UsageEntry
+	46, // 33: orchestrator.v1.UsageSnapshot.loads:type_name -> orchestrator.v1.UsageSnapshot.LoadsEntry
+	27, // 34: orchestrator.v1.ListDecisionsResponse.decisions:type_name -> orchestrator.v1.Decision
+	47, // 35: orchestrator.v1.Decision.deadline:type_name -> google.protobuf.Timestamp
+	31, // 36: orchestrator.v1.ListApprovalsResponse.approvals:type_name -> orchestrator.v1.Approval
+	35, // 37: orchestrator.v1.ListAttemptsResponse.attempts:type_name -> orchestrator.v1.Attempt
+	47, // 38: orchestrator.v1.Attempt.granted:type_name -> google.protobuf.Timestamp
+	47, // 39: orchestrator.v1.Attempt.ended:type_name -> google.protobuf.Timestamp
+	38, // 40: orchestrator.v1.ListEventsResponse.events:type_name -> orchestrator.v1.Event
+	47, // 41: orchestrator.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
+	7,  // 42: orchestrator.v1.AttemptResult.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	7,  // 43: orchestrator.v1.TokensByModel.TokensEntry.value:type_name -> orchestrator.v1.Tokens
+	7,  // 44: orchestrator.v1.UsageSnapshot.UsageEntry.value:type_name -> orchestrator.v1.Tokens
+	19, // 45: orchestrator.v1.UsageSnapshot.LoadsEntry.value:type_name -> orchestrator.v1.TokensByModel
+	0,  // 46: orchestrator.v1.API.Ping:input_type -> orchestrator.v1.PingRequest
+	2,  // 47: orchestrator.v1.API.Sync:input_type -> orchestrator.v1.SyncRequest
+	14, // 48: orchestrator.v1.API.Upload:input_type -> orchestrator.v1.UploadRequest
+	22, // 49: orchestrator.v1.API.ListDecisions:input_type -> orchestrator.v1.ListDecisionsRequest
+	24, // 50: orchestrator.v1.API.GetDecision:input_type -> orchestrator.v1.GetDecisionRequest
+	25, // 51: orchestrator.v1.API.AnswerDecision:input_type -> orchestrator.v1.AnswerDecisionRequest
+	26, // 52: orchestrator.v1.API.RecordChoice:input_type -> orchestrator.v1.RecordChoiceRequest
+	28, // 53: orchestrator.v1.API.ListApprovals:input_type -> orchestrator.v1.ListApprovalsRequest
+	30, // 54: orchestrator.v1.API.GetApproval:input_type -> orchestrator.v1.GetApprovalRequest
+	32, // 55: orchestrator.v1.API.ListAttempts:input_type -> orchestrator.v1.ListAttemptsRequest
+	34, // 56: orchestrator.v1.API.GetAttempt:input_type -> orchestrator.v1.GetAttemptRequest
+	36, // 57: orchestrator.v1.API.ListEvents:input_type -> orchestrator.v1.ListEventsRequest
+	1,  // 58: orchestrator.v1.API.Ping:output_type -> orchestrator.v1.PingResponse
+	8,  // 59: orchestrator.v1.API.Sync:output_type -> orchestrator.v1.SyncResponse
+	21, // 60: orchestrator.v1.API.Upload:output_type -> orchestrator.v1.UploadResponse
+	23, // 61: orchestrator.v1.API.ListDecisions:output_type -> orchestrator.v1.ListDecisionsResponse
+	27, // 62: orchestrator.v1.API.GetDecision:output_type -> orchestrator.v1.Decision
+	27, // 63: orchestrator.v1.API.AnswerDecision:output_type -> orchestrator.v1.Decision
+	27, // 64: orchestrator.v1.API.RecordChoice:output_type -> orchestrator.v1.Decision
+	29, // 65: orchestrator.v1.API.ListApprovals:output_type -> orchestrator.v1.ListApprovalsResponse
+	31, // 66: orchestrator.v1.API.GetApproval:output_type -> orchestrator.v1.Approval
+	33, // 67: orchestrator.v1.API.ListAttempts:output_type -> orchestrator.v1.ListAttemptsResponse
+	35, // 68: orchestrator.v1.API.GetAttempt:output_type -> orchestrator.v1.Attempt
+	37, // 69: orchestrator.v1.API.ListEvents:output_type -> orchestrator.v1.ListEventsResponse
+	58, // [58:70] is the sub-list for method output_type
+	46, // [46:58] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_api_v1_api_proto_init() }
@@ -3135,7 +3261,7 @@ func file_api_v1_api_proto_init() {
 	if File_api_v1_api_proto != nil {
 		return
 	}
-	file_api_v1_api_proto_msgTypes[13].OneofWrappers = []any{
+	file_api_v1_api_proto_msgTypes[14].OneofWrappers = []any{
 		(*UploadRequest_Events)(nil),
 		(*UploadRequest_Log)(nil),
 		(*UploadRequest_Usage)(nil),
@@ -3148,7 +3274,7 @@ func file_api_v1_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_v1_api_proto_rawDesc), len(file_api_v1_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   46,
+			NumMessages:   47,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

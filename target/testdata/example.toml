@@ -27,10 +27,12 @@ timeout = "40m"
 command = ["scripts/orchestrator/gate", "vmtest"]
 paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent means always
 requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
+host = true                         # runs as a host unit, not in the Check sandbox
 timeout = "90m"
 
 [journeys]
 build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
+build_host = true                                # build runs as a host unit; up and clean always do
 up = ["scripts/orchestrator/journey-up"]         # from the trusted checkout
 clean = ["scripts/orchestrator/journey-clean"]   # from the trusted checkout
 requires = ["kvm", "mkosi"]

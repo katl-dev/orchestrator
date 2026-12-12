@@ -121,28 +121,46 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	}
 	fix := make([]*apiv1.Command, 0, len(lease.Fix))
 	for _, args := range lease.Fix {
-		fix = append(fix, encodeCommand(args))
+		fix = append(fix, encodeCommand(args, false))
 	}
+	gates := make([]*apiv1.Gate, 0, len(lease.Gates))
+	for _, gate := range lease.Gates {
+		gates = append(gates, &apiv1.Gate{
+			Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host), TimeoutMillis: gate.Timeout.Milliseconds(),
+		})
+	}
+	journeys := lease.Journeys
+	// This is the one place that decides where an operation runs
+	// (target-repository.md#how-a-command-runs). A gate and journeys.build run
+	// as host units only when the configuration marks them; journeys.up and
+	// journeys.clean always do; no other operation runs as a host unit, and no
+	// configuration makes one. Host selects host execution only: the sandbox
+	// profile of any other operation belongs to that operation.
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
 		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
-		Prepare: encodeCommand(lease.Prepare), Refresh: encodeCommand(lease.Refresh), Fix: fix,
-		Context: encodeCommand(lease.Context), Focused: encodeCommand(lease.Focused), Check: encodeCommand(lease.Check),
+		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
+		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
 		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,
 		Environment: &apiv1.Environment{
 			Shell: lease.Environment.Shell, Systems: lease.Environment.Systems,
 			CacheVariable: lease.Environment.CacheVariable, Paths: lease.Environment.Paths,
 		},
 		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
+		Gates:                gates,
+		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
+		JourneyUp:            encodeCommand(journeys.Up, true),
+		JourneyClean:         encodeCommand(journeys.Clean, true),
+		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),
 	}
 }
 
-func encodeCommand(args []string) *apiv1.Command {
+func encodeCommand(args []string, host bool) *apiv1.Command {
 	if len(args) == 0 {
 		return nil
 	}
-	return &apiv1.Command{Args: args}
+	return &apiv1.Command{Args: args, Host: host}
 }
 
 func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
