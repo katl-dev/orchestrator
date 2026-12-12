@@ -46,7 +46,7 @@ func StoreRoot(path string) string { return storeRoot(path) }
 
 // Tools names absolute paths supplied by the runner's pinned environment.
 type Tools struct {
-	Bwrap, Pasta, CABundle string
+	Bwrap, Pasta, CABundle, Env string
 }
 
 type Profile string
@@ -193,7 +193,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 		args = append(args, "--dev-bind", device, device)
 	}
 	args = append(args, "--chdir", sandboxlayout.WorkDir, "--clearenv")
-	vars, err := b.environ()
+	vars, err := commandEnv(b.Env.Vars, sandboxlayout.HomeDir, sandboxlayout.User, caBundle, sandboxlayout.CacheDir, b.CacheVariable, b.ExtraEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -326,20 +326,17 @@ func within(path, dir string) bool {
 
 // Deliberate duplication: kindling/internal/sandbox/sandbox.go assembles the
 // same fixed environment. Share it when both launchers use one sandbox package.
-func (b Box) environ() (map[string]string, error) {
-	vars := map[string]string{}
-	maps.Copy(vars, b.Env.Vars)
-	maps.Copy(vars, map[string]string{
-		"HOME": sandboxlayout.HomeDir, "USER": sandboxlayout.User, "LOGNAME": sandboxlayout.User,
-		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": sandboxlayout.TmpDir, "TERM": "dumb",
-		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
-		// Nix compiler wrappers need a writable build directory.
-		"NIX_BUILD_TOP": sandboxlayout.TmpDir,
-	})
-	if b.CacheVariable != "" {
-		vars[b.CacheVariable] = sandboxlayout.CacheDir
+func commandEnv(shell map[string]string, home, user, caBundle, cache, cacheVariable string, extraEnv []string) (map[string]string, error) {
+	if err := sandboxlayout.ValidateCacheVariable(cacheVariable); err != nil {
+		return nil, err
 	}
-	for _, kv := range b.ExtraEnv {
+	vars := map[string]string{}
+	maps.Copy(vars, shell)
+	maps.Copy(vars, sandboxlayout.FixedEnvironment(home, user, caBundle))
+	if cacheVariable != "" {
+		vars[cacheVariable] = cache
+	}
+	for _, kv := range extraEnv {
 		key, value, found := strings.Cut(kv, "=")
 		if !found {
 			return nil, fmt.Errorf("adapter environment entry requires a name and a value")
@@ -348,7 +345,7 @@ func (b Box) environ() (map[string]string, error) {
 	}
 	for key, value := range vars {
 		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
-			return nil, fmt.Errorf("invalid sandbox environment variable name or value")
+			return nil, fmt.Errorf("invalid command environment variable name or value")
 		}
 	}
 	return vars, nil

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -27,11 +28,88 @@ type testProcess struct {
 	done  chan struct{}
 }
 
+func TestHostSweepObservesUnitAfterStopTimeout(t *testing.T) {
+	// Reject unbounded calls and repeating a stop without first checking
+	// whether the manager already finished it.
+	for _, tc := range []struct {
+		name        string
+		stillActive bool
+		want        []string
+	}{
+		{"stop completed", false, []string{"list", "state", "stop", "list", "state", "release"}},
+		{"stop still needed", true, []string{"list", "state", "stop", "list", "state", "stop", "release"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &hostSweepUnits{t: t, active: true, stillActive: tc.stillActive}
+			if err := sweepHostUnits(t.Context(), u); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(u.calls, tc.want) {
+				t.Errorf("manager calls = %v, want %v", u.calls, tc.want)
+			}
+		})
+	}
+}
+
+type hostSweepUnits struct {
+	units
+	t                         *testing.T
+	active, stillActive, lost bool
+	calls                     []string
+	previous                  context.Context
+}
+
+const orphanHostUnit = "seter-host-orphan"
+
+func (u *hostSweepUnits) called(ctx context.Context, call, name, wantName string) {
+	u.t.Helper()
+	if name != wantName {
+		u.t.Fatalf("%s called for %q, want %q", call, name, wantName)
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > hostManagerTimeout {
+		u.t.Fatalf("%s has no manager call deadline", call)
+	}
+	if u.previous != nil && u.previous.Err() == nil {
+		u.t.Fatalf("%s was called before the previous call's context was cancelled", call)
+	}
+	u.previous = ctx
+	u.calls = append(u.calls, call)
+}
+
+func (u *hostSweepUnits) list(ctx context.Context, prefix string) ([]string, error) {
+	u.called(ctx, "list", prefix, hostPrefix)
+	return []string{orphanHostUnit}, nil
+}
+
+func (u *hostSweepUnits) state(ctx context.Context, name string) (unitState, error) {
+	u.called(ctx, "state", name, orphanHostUnit)
+	return unitState{Active: u.active}, nil
+}
+
+func (u *hostSweepUnits) stop(ctx context.Context, name string) error {
+	u.called(ctx, "stop", name, orphanHostUnit)
+	if !u.lost {
+		u.lost = true
+		u.active = u.stillActive
+		return context.DeadlineExceeded
+	}
+	u.active = false
+	return nil
+}
+
+func (u *hostSweepUnits) release(ctx context.Context, name string) error {
+	u.called(ctx, "release", name, orphanHostUnit)
+	if u.active {
+		u.t.Fatal("release called for an active unit")
+	}
+	return nil
+}
+
 func newProcessUnits(t *testing.T) *processUnits {
 	t.Helper()
 	u := &processUnits{processes: make(map[string]*testProcess), starts: make(map[string]int), specs: make(map[string]unitSpec)}
 	t.Cleanup(func() {
-		names, _ := u.list(context.Background())
+		names, _ := u.list(context.Background(), "")
 		for _, name := range names {
 			if err := u.stop(context.Background(), name); err != nil {
 				t.Error(err)
@@ -113,12 +191,14 @@ func (u *processUnits) state(_ context.Context, name string) (unitState, error) 
 	return unitState{}, nil
 }
 
-func (u *processUnits) list(context.Context) ([]string, error) {
+func (u *processUnits) list(_ context.Context, prefix string) ([]string, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	var names []string
 	for name := range u.processes {
-		names = append(names, name)
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
 	}
 	return names, nil
 }
@@ -193,9 +273,47 @@ func TestSystemdRunArgs(t *testing.T) {
 	})
 	want := []string{
 		"--user", "--quiet", "--unit=seter-attempt-a", "--slice=seter-attempt.slice", "--working-directory=/roles/author",
-		"-p", "CPUQuota=400%", "-p", "MemoryMax=16G", "-p", "TasksMax=8192", "-p", "RuntimeMaxSec=0.2", "-p", "Delegate=yes",
+		"-p", "CPUQuota=400%", "-p", "MemoryMax=16G", "-p", "TasksMax=8192", "-p", "RuntimeMaxSec=0.2",
+		"-p", "KillMode=control-group", "-p", "Delegate=yes",
 		"-p", "StandardInput=file:/reports/stdin", "-p", "StandardOutput=truncate:/reports/stream", "-p", "StandardError=append:/reports/log",
 		"--setenv=PATH=/bin", "--", "/bin/harness", "--stream",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("systemd argv = %q, want %q", got, want)
+	}
+}
+
+func TestSystemdRunArgsForHost(t *testing.T) {
+	// Reject a unit that loses the check limits, leaks manager variables, or
+	// prevents a host tool from using a setuid helper to map subordinate IDs.
+	got := systemdRunArgs(unitSpec{
+		Name: "seter-host-a", Slice: "seter-host.slice", Dir: "/work/wi-1/src", RuntimeDir: "seter-host-a",
+		Argv:  []string{"/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build"},
+		Stdin: os.DevNull, Stdout: "/reports/host.out", Stderr: "/reports/host.err",
+		Limits: UnitLimits{CPUQuota: "200%", MemoryMax: "4G", TasksMax: 1024}, Runtime: time.Minute,
+	})
+	sandboxing := []string{
+		"NoNewPrivileges", "PrivateUsers", "PrivateTmp", "ProtectSystem", "ProtectHome", "PrivateNetwork",
+		"PrivateMounts", "PrivateDevices", "SystemCallFilter", "RestrictNamespaces", "RestrictSUIDSGID",
+	}
+	for i, arg := range got {
+		if arg == "--" {
+			break
+		}
+		if arg == "-p" {
+			prop, _, _ := strings.Cut(got[i+1], "=")
+			if slices.Contains(sandboxing, prop) {
+				t.Errorf("host unit sets sandboxing property %s", prop)
+			}
+		}
+	}
+	want := []string{
+		"--user", "--quiet", "--unit=seter-host-a", "--slice=seter-host.slice", "--working-directory=/work/wi-1/src",
+		"-p", "CPUQuota=200%", "-p", "MemoryMax=4G", "-p", "TasksMax=1024", "-p", "RuntimeMaxSec=60",
+		"-p", "KillMode=control-group", "-p", "Delegate=yes",
+		"-p", "StandardInput=file:/dev/null", "-p", "StandardOutput=truncate:/reports/host.out", "-p", "StandardError=append:/reports/host.err",
+		"-p", "RuntimeDirectory=seter-host-a", "-p", "RuntimeDirectoryMode=0700",
+		"--", "/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("systemd argv = %q, want %q", got, want)
@@ -223,11 +341,16 @@ func TestSystemdUnitOutput(t *testing.T) {
 			t.Errorf("state for %q = %+v, want %+v", out, got, want)
 		}
 	}
-	got := parseUnitList("seter-attempt-a.service loaded active running Attempt\nseter-attempt-b.service loaded failed failed Attempt\n")
+	out := "seter-attempt-a.service loaded active running Attempt\nseter-attempt-b.service loaded failed failed Attempt\n" +
+		"seter-host-a.service loaded active running Host\nseter-host.slice loaded active active Slice\n"
+	got := parseUnitList(out, unitPrefix)
 	if want := []string{"seter-attempt-a", "seter-attempt-b"}; !slices.Equal(got, want) {
 		t.Errorf("units = %v, want %v", got, want)
 	}
-	if got := parseUnitList("\n"); len(got) != 0 {
+	if got := parseUnitList(out, hostPrefix); !slices.Equal(got, []string{"seter-host-a"}) {
+		t.Errorf("host units = %v, want [seter-host-a]", got)
+	}
+	if got := parseUnitList("\n", unitPrefix); len(got) != 0 {
 		t.Errorf("empty list returned %v", got)
 	}
 }

@@ -599,7 +599,7 @@ func TestAdoptionStopsOrphanUnit(t *testing.T) {
 	if err := os.WriteFile(stdin, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	name := unitPrefix + "orphan"
+	// Leave one unit of each kind active to catch adoption that sweeps only attempts.
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -608,16 +608,18 @@ func TestAdoptionStopsOrphanUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.units.start(t.Context(), unitSpec{
-		Name: name, Dir: dir, Argv: []string{bash, "-c", `exec "$1" 60`, "fixture", sleep}, Runtime: time.Minute,
-		Stdin: stdin, Stdout: filepath.Join(dir, "stdout"), Stderr: filepath.Join(dir, "stderr"),
-	}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{unitPrefix + "orphan", hostPrefix + "x"} {
+		if err := r.units.start(t.Context(), unitSpec{
+			Name: name, Dir: dir, Argv: []string{bash, "-c", `exec "$1" 60`, "fixture", sleep}, Runtime: time.Minute,
+			Stdin: stdin, Stdout: filepath.Join(dir, name+".out"), Stderr: filepath.Join(dir, name+".err"),
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := r.adopt(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if names, err := r.units.list(t.Context()); err != nil || len(names) != 0 {
+	if names, err := r.units.list(t.Context(), ""); err != nil || len(names) != 0 {
 		t.Fatalf("units after adoption = %v, want none (error %v)", names, err)
 	}
 }

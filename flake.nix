@@ -94,6 +94,7 @@
           sandboxTestTools = [
             pkgs.bash
             pkgs.coreutils
+            pkgs.util-linux
           ];
         in
         {

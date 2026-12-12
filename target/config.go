@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 // ConfigPath is the target configuration's path in the repository.
@@ -318,6 +319,9 @@ func configKeyType(schema reflect.Type, key string) reflect.Type {
 }
 
 func (cfg Config) validate(metadata toml.MetaData) error {
+	if err := sandboxlayout.ValidateCacheVariable(cfg.Environment.CacheVariable); err != nil {
+		return err
+	}
 	if err := validateCommand("commands.check", cfg.Commands.Check); err != nil {
 		return err
 	}

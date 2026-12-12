@@ -1,0 +1,24 @@
+package sandboxlayout
+
+import "fmt"
+
+// FixedEnvironment gives the variables every command receives, with paths
+// and the user supplied by its launcher.
+func FixedEnvironment(home, user, caBundle string) map[string]string {
+	return map[string]string{
+		"HOME": home, "USER": user, "LOGNAME": user,
+		"LANG": "C.UTF-8", "TZ": "UTC", "TMPDIR": TmpDir, "TERM": "dumb",
+		"SSL_CERT_FILE": caBundle, "NIX_SSL_CERT_FILE": caBundle,
+		// Nix compiler wrappers need a writable build directory.
+		"NIX_BUILD_TOP": TmpDir,
+	}
+}
+
+// ValidateCacheVariable keeps the cache setting from replacing a fixed
+// variable, the command search path, or the host unit's runtime directory.
+func ValidateCacheVariable(name string) error {
+	if _, fixed := FixedEnvironment("", "", "")[name]; fixed || name == "PATH" || name == "XDG_RUNTIME_DIR" {
+		return fmt.Errorf("environment.cache_variable %q is reserved", name)
+	}
+	return nil
+}
