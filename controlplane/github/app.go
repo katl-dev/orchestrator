@@ -50,6 +50,10 @@ type Client struct {
 const requestTimeout = 30 * time.Second
 
 func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, error) {
+	id, err := strconv.ParseInt(appID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, errors.New("GitHub App ID must be a positive integer")
+	}
 	owner, repo, auth, err := newAppTransport(baseURL, repository, appID, privateKey)
 	if err != nil {
 		return nil, err
@@ -64,10 +68,6 @@ func newAppTransport(baseURL, repository, appID string, privateKey []byte) (owne
 	owner, repo, _ = strings.Cut(repository, "/")
 	if owner == "" || repo == "" || strings.Contains(repo, "/") {
 		return "", "", nil, errors.New("expected GitHub repository in owner/name form")
-	}
-	id, err := strconv.ParseInt(appID, 10, 64)
-	if err != nil || id <= 0 {
-		return "", "", nil, errors.New("GitHub App ID must be a positive integer")
 	}
 	if baseURL == "" {
 		baseURL = "https://api.github.com"
@@ -222,6 +222,17 @@ func (a *appTransport) appRequest(ctx context.Context, method, path, jwt string,
 		return fmt.Errorf("GitHub App %s %s: %w", method, path, err)
 	}
 	return json.NewDecoder(response.Body).Decode(result)
+}
+
+func (a *appTransport) readApp(ctx context.Context, result any) error {
+	if err := a.limited(); err != nil {
+		return err
+	}
+	jwt, err := a.jwt()
+	if err != nil {
+		return err
+	}
+	return a.appRequest(ctx, http.MethodGet, "/app", jwt, nil, result)
 }
 
 func (a *appTransport) RoundTrip(req *http.Request) (*http.Response, error) {

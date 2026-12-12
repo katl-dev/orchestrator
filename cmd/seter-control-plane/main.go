@@ -292,6 +292,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	defer func() { _ = webhookListener.Close() }()
 
 	var cache *github.Cache
+	var settings *github.Settings
 	var measureLoop atomic.Pointer[controlplane.MeasuresLoop]
 	// The brief builders read the admitter once they exist (#32).
 	var admitter atomic.Pointer[admission.Admitter]
@@ -303,6 +304,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				store.Requeue(controlplane.IssueKey(n))
 			}
 		})
+		if cfg.pushTokens != nil {
+			settings = github.NewSettings(cfg.githubClient, cfg.pushTokens)
+		} else {
+			log.Info("skip GitHub repository settings check without a runner App")
+		}
 	}
 	webhookHandler := github.NewWebhook(cache, cfg.webhookSecret, func() {
 		if loop := measureLoop.Load(); loop != nil {
@@ -339,8 +345,14 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	storeDone := make(chan *controlplane.Store, 1)
 	controllerDone := make(chan error, 1)
 	go func() {
-		store := waitForStore(checkCtx, cfg, &ready, log)
+		var store *controlplane.Store
 		defer func() { storeDone <- store }()
+		var resyncs sync.WaitGroup
+		defer resyncs.Wait()
+		if settings != nil {
+			resyncs.Go(func() { settings.Run(checkCtx, log) })
+		}
+		store = waitForStore(checkCtx, cfg, &ready, log)
 		if store == nil {
 			return
 		}
@@ -382,12 +394,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		// Advertise readiness only after Sync can use the active leases.
 		ready.set(store, nil)
 		if cache != nil {
-			resyncDone := make(chan struct{})
-			go func() {
-				defer close(resyncDone)
-				cache.Run(checkCtx, log)
-			}()
-			defer func() { <-resyncDone }()
+			resyncs.Go(func() { cache.Run(checkCtx, log) })
 		}
 		if loop != nil {
 			loop.Run(checkCtx)
