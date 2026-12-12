@@ -116,10 +116,24 @@ func (r *Runner) commitTree(ctx context.Context, commit string) (string, error) 
 	return runGit(ctx, "--git-dir", r.layout.mirror(), "rev-parse", "--verify", commit+"^{tree}")
 }
 
+// worktreeGitArgs resolves the runner-owned metadata before a worker can edit
+// its worktree. Subsequent Git commands do not discover a repository there.
+func (r *Runner) worktreeGitArgs(ctx context.Context, worktree string) ([]string, error) {
+	dir, err := runGit(ctx, "-C", worktree, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(filepath.Join(r.layout.mirror(), "worktrees"), dir)
+	if err != nil || !pathComponent(rel) {
+		return nil, errors.New("the worktree has no linked metadata in the runner mirror")
+	}
+	return []string{"-C", worktree, "--git-dir", dir, "--work-tree", worktree}, nil
+}
+
 // worktreeTree returns the tree the round would commit: the files of the
 // worktree that are tracked or not ignored. A temporary index outside the
 // worktree leaves the worktree's own index and the files untouched.
-func (r *Runner) worktreeTree(ctx context.Context, worktree string) (string, error) {
+func (r *Runner) worktreeTree(ctx context.Context, worktreeGit []string) (string, error) {
 	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
 		return "", err
 	}
@@ -131,7 +145,7 @@ func (r *Runner) worktreeTree(ctx context.Context, worktree string) (string, err
 	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
 	var tree string
 	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}, {"write-tree"}} {
-		out, err := runGitEnv(ctx, env, append([]string{"-C", worktree}, args...)...)
+		out, err := runGitEnv(ctx, env, append(slices.Clone(worktreeGit), args...)...)
 		if err != nil {
 			return "", err
 		}

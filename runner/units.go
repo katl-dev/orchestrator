@@ -41,6 +41,7 @@ type unitSpec struct {
 
 type unitState struct {
 	Active, TimedOut, Failed bool
+	ExitStatus               int
 }
 
 const hostManagerTimeout = 10 * time.Second
@@ -48,6 +49,15 @@ const hostManagerTimeout = 10 * time.Second
 // sweepHostUnits retries a bounded cleanup pass. A failed manager call leaves
 // the named unit's state unknown, so each pass observes it before writing.
 func sweepHostUnits(ctx context.Context, u units, d *diskLayout) error {
+	return retrySweep(ctx, func() error { return sweepHostUnitsOnce(ctx, u, d) })
+}
+
+// sweepCommandUnits runs the same bounded pass over the units with one prefix.
+func sweepCommandUnits(ctx context.Context, u units, prefix string) error {
+	return retrySweep(ctx, func() error { return sweepCommandUnitsOnce(ctx, u, prefix) })
+}
+
+func retrySweep(ctx context.Context, once func() error) error {
 	var err error
 	for _, delay := range []time.Duration{0, 100 * time.Millisecond, 200 * time.Millisecond} {
 		if delay > 0 {
@@ -60,19 +70,40 @@ func sweepHostUnits(ctx context.Context, u units, d *diskLayout) error {
 		if ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
-		if err = sweepHostUnitsOnce(ctx, u, d); err == nil {
+		if err = once(); err == nil {
 			return nil
 		}
 	}
 	return err
 }
 
-func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
+func listUnits(ctx context.Context, u units, prefix string) ([]string, error) {
 	call, cancel := context.WithTimeout(ctx, hostManagerTimeout)
-	names, err := u.list(call, hostPrefix)
-	cancel()
+	defer cancel()
+	names, err := u.list(call, prefix)
 	if err != nil {
-		return fmt.Errorf("list host units: %w", err)
+		return nil, fmt.Errorf("list %s units: %w", prefix, err)
+	}
+	return names, nil
+}
+
+func sweepCommandUnitsOnce(ctx context.Context, u units, prefix string) error {
+	names, err := listUnits(ctx, u, prefix)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := releaseUnit(ctx, u, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
+	names, err := listUnits(ctx, u, hostPrefix)
+	if err != nil {
+		return err
 	}
 	for _, name := range names {
 		if err := releaseHostUnit(ctx, u, d, name); err != nil {
@@ -93,12 +124,13 @@ func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
 	return nil
 }
 
-func releaseHostUnit(ctx context.Context, u units, d *diskLayout, name string) error {
+// releaseUnit stops a unit only while it is observed active, then releases it.
+func releaseUnit(ctx context.Context, u units, name string) error {
 	call, cancel := context.WithTimeout(ctx, hostManagerTimeout)
 	state, err := u.state(call, name)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("observe host unit %s: %w", name, err)
+		return fmt.Errorf("observe unit %s: %w", name, err)
 	}
 	if state.Active {
 		// A stop is needed only while the named unit is still active.
@@ -106,7 +138,7 @@ func releaseHostUnit(ctx context.Context, u units, d *diskLayout, name string) e
 		err = u.stop(call, name)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("stop host unit %s: %w", name, err)
+			return fmt.Errorf("stop unit %s: %w", name, err)
 		}
 	}
 	// Releasing an already unloaded unit is a no-op.
@@ -114,7 +146,14 @@ func releaseHostUnit(ctx context.Context, u units, d *diskLayout, name string) e
 	err = u.release(call, name)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("release host unit %s: %w", name, err)
+		return fmt.Errorf("release unit %s: %w", name, err)
+	}
+	return nil
+}
+
+func releaseHostUnit(ctx context.Context, u units, d *diskLayout, name string) error {
+	if err := releaseUnit(ctx, u, name); err != nil {
+		return err
 	}
 	if d.runtimeRoot != "" {
 		d.cleanup(d.hostRuntime(name))
@@ -176,7 +215,7 @@ func (systemdUnits) start(ctx context.Context, u unitSpec) error {
 }
 
 func (systemdUnits) state(ctx context.Context, name string) (unitState, error) {
-	out, err := unitCommand(ctx, "show", "-p", "ActiveState,Result", name+".service")
+	out, err := unitCommand(ctx, "show", "-p", "ActiveState,Result,ExecMainCode,ExecMainStatus", name+".service")
 	return parseUnitState(out), err
 }
 
@@ -215,6 +254,7 @@ func unitCommand(ctx context.Context, args ...string) (string, error) {
 
 func parseUnitState(out string) unitState {
 	var state unitState
+	var code string
 	for line := range strings.Lines(out) {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch key {
@@ -223,13 +263,87 @@ func parseUnitState(out string) unitState {
 			case "active", "activating", "deactivating", "reloading":
 				state.Active = true
 			}
+		case "ExecMainCode":
+			code = value
+		case "ExecMainStatus":
+			state.ExitStatus, _ = strconv.Atoi(value)
 		case "Result":
 			state.TimedOut = value == "timeout"
 			state.Failed = value != "" && value != "success"
 		}
 	}
+	if state.Failed && code != "" && code != "1" {
+		// ExecMainStatus is a signal number when the command did not exit.
+		state.ExitStatus = -1
+	}
 	return state
 }
+
+// runCommand holds the caller's slot until the command has exited.
+// Deliberate duplication: probeUsage in probe.go polls its own unit to service
+// the stdin hold. Share the loop if target commands need that hold.
+func (r *Runner) runCommand(ctx context.Context, spec unitSpec) (state unitState, err error) {
+	if err := ctx.Err(); err != nil {
+		return unitState{}, err
+	}
+	call, cancel := context.WithTimeout(ctx, spec.Runtime+5*time.Second)
+	defer cancel()
+	exited := false
+	defer func() {
+		// A lost start response can leave the named unit running. Stopping
+		// and releasing an absent unit are safe to repeat.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if !exited {
+			if stopErr := r.units.stop(cleanup, spec.Name); stopErr != nil {
+				// The manager may have stopped the unit despite losing its
+				// response. Repeat the write only if observation shows it live.
+				cleanupErr := retryObservation(cleanup, func() error {
+					state, observeErr := r.units.state(cleanup, spec.Name)
+					if observeErr != nil || !state.Active {
+						return observeErr
+					}
+					return r.units.stop(cleanup, spec.Name)
+				})
+				if cleanupErr != nil {
+					err = errors.Join(err, &commandStopError{errors.Join(stopErr, cleanupErr)})
+					return
+				}
+			}
+		}
+		err = errors.Join(err, r.units.release(cleanup, spec.Name))
+	}()
+	if err := r.units.start(call, spec); err != nil {
+		return unitState{}, err
+	}
+	poll := time.NewTicker(r.poll)
+	defer poll.Stop()
+	for {
+		var state unitState
+		err := retryObservation(call, func() error {
+			observe, cancel := context.WithTimeout(call, hostManagerTimeout)
+			defer cancel()
+			var err error
+			state, err = r.units.state(observe, spec.Name)
+			return err
+		})
+		if err != nil {
+			return unitState{}, err
+		}
+		if !state.Active {
+			exited = true
+			return state, nil
+		}
+		select {
+		case <-call.Done():
+			return unitState{}, call.Err()
+		case <-poll.C:
+		}
+	}
+}
+
+// commandStopError means the caller cannot release a worktree for reuse.
+type commandStopError struct{ error }
 
 func parseUnitList(out, prefix string) []string {
 	var names []string

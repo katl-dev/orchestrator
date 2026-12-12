@@ -10,7 +10,7 @@ A **delivery job** is the pod spec of this design: the plan step, the worker tem
 
 1. **Prepare** (runner): worktree, and a context pack built without a model: the files the plan names, their direct dependencies and nearby tests from the target repository's `context` command, and the focused check the worker will call ([target-repository.md](target-repository.md#context-files)).
 2. **Implement** (model): the worker takes the step. Inside its turn it compiles, writes and runs focused tests for what it touched, and fixes its own failures, so it ends the turn with a change it has seen work ([The inner loop](#the-inner-loop)). It does not format, lint, or run the full suite or the gates.
-3. **Check** (runner): the target repository's `fix` and `check` commands (formatting, lint, the full suite), offline and from the worktree alone, whose check report is rendered into a failure report of at most about 40 lines: failing tests, first error with `file:line` ([target-repository.md](target-repository.md#the-check-report)).
+3. **Check** (runner): `fix` runs offline in the worktree. The target repository's `check` (formatting, lint, the full suite) runs offline in a fresh checkout of the candidate commit after that checkout's `prepare` and `refresh`. A flake rerun uses another fresh checkout of the same commit and repeats the setup ([target-repository.md](target-repository.md#operations)). The runner renders the [check report](target-repository.md#the-check-report) into a failure report of at most about 40 lines, with the failing tests and first error with `file:line`.
 4. **Fix** (model): the runner sends the report to the same session where the harness can resume it, so the cache is still warm; otherwise it starts a fresh session with the report and a handover.
 5. **Stop early** on the worker's own handover, on no progress (the same failing set twice), on the round limit (3 to start) or on a turn or attempt limit, keep the work, and report to the control plane ([Handing over](#handing-over)).
 6. **Commit and push** (runner), with the message from the worker's result.
@@ -101,7 +101,7 @@ Status: proposal
 What access is for decides where the line is. Two things stay closed, and each has its reason.
 
 - *Authority.* An attempt holds no GitHub sign-in and nothing that reaches the control plane. It cannot push, merge, label, comment or file. It returns a structured result and code acts on it ([Agent boundary](#agent-boundary)). The reason is that a confused or steered agent must not be able to act.
-- *Verification.* The runner's checks run with no network, from the worktree alone, in the environment the commit declares. Whatever the agent fetched or ran inside its turn is no evidence: only what is committed, and what the commit's own lock files let the runner fetch before the network is cut, takes part in a check. The reason is that a check must give the same result on every runner (principle 9).
+- *Verification.* The runner's checks run with no network, from a fresh checkout of the committed candidate, in the environment the commit declares. Whatever the agent fetched or ran inside its turn is no evidence: only what is committed, and what the commit's own lock files let the runner fetch before the network is cut, takes part in a check. The reason is that a check must give the same result on every runner (principle 9).
 
 Everything between those two is open. The consequences follow.
 
