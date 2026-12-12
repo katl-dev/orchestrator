@@ -165,12 +165,17 @@ func (s *Store) RecordTarget(data []byte, commit string) error {
 	}
 	cfg, err := target.Parse(data)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err != nil {
 		s.rejectedConfigCommit = commit
+		s.mu.Unlock()
 		return fmt.Errorf("parse target configuration at %q: %w", commit, err)
 	}
+	changed := s.targetCommit != commit
 	s.target, s.targetCommit, s.rejectedConfigCommit = cfg, commit, ""
+	s.mu.Unlock()
+	if changed {
+		s.notify(ScopeKey)
+	}
 	return nil
 }
 

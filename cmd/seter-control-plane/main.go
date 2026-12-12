@@ -304,6 +304,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			if store, err := ready.current(); err == nil {
 				store.Requeue(controlplane.IssueKey(n), controlplane.ScopeKey)
 			}
+		}, func(data []byte, commit string) error {
+			store, err := ready.current()
+			if err != nil {
+				return err
+			}
+			return store.RecordTarget(data, commit)
 		})
 		if cfg.pushTokens != nil {
 			settings = github.NewSettings(cfg.githubClient, cfg.pushTokens)

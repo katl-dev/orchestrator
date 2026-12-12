@@ -209,7 +209,7 @@ func setup(t *testing.T) *env {
 // admitter builds an Admitter over a new cache, so each call reads GitHub as
 // the test left it.
 func (e *env) admitter(maintainers ...int64) *Admitter {
-	return New(github.NewCache(e.client, nil), e.client, heads.New(e.store, e.client), maintainers)
+	return New(github.NewCache(e.client, nil, nil), e.client, heads.New(e.store, e.client), maintainers)
 }
 
 func ids(comments []Comment) []int64 {

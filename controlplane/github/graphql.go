@@ -72,6 +72,19 @@ const prsQuery = `query PRs($owner: String!, $repo: String!, $after: String, $st
 	}
 }`
 
+const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $path: String!) {
+	repository(owner: $owner, name: $repo) {
+		defaultBranchRef {
+			target {
+				oid
+				... on Commit {
+					file(path: $path) { object { ... on Blob { text isBinary isTruncated } } }
+				}
+			}
+		}
+	}
+}`
+
 const issueQuery = `query Issue($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) { issue(number: $number) { ` + issueFields + ` } }
 }`

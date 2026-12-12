@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const (
@@ -73,8 +75,9 @@ type cached[T any] struct {
 
 // Cache keeps snapshots for one repository. Returned snapshots are read-only.
 type Cache struct {
-	client  *Client
-	requeue func(int)
+	client       *Client
+	requeue      func(int)
+	recordTarget func(data []byte, commit string) error
 
 	mu                  sync.RWMutex
 	version             uint64
@@ -85,11 +88,14 @@ type Cache struct {
 	resyncMu sync.Mutex
 }
 
-func NewCache(client *Client, requeue func(int)) *Cache {
+func NewCache(client *Client, requeue func(int), recordTarget func(data []byte, commit string) error) *Cache {
 	if requeue == nil {
 		requeue = func(int) {}
 	}
-	return &Cache{client: client, requeue: requeue, issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR])}
+	return &Cache{
+		client: client, requeue: requeue, recordTarget: recordTarget,
+		issues: make(map[int]cached[Issue]), prs: make(map[int]cached[PR]),
+	}
 }
 
 func (c *Cache) invalidateIssues(numbers []int) {
@@ -214,19 +220,27 @@ func (c *Cache) Run(ctx context.Context, log *slog.Logger) {
 	for ctx.Err() == nil {
 		start := time.Now()
 		full := !start.Before(nextFull)
-		err := c.resync(ctx, full)
+		resyncErr := c.resync(ctx, full)
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil && full {
+		if resyncErr != nil {
+			log.Warn("resync GitHub repository", "error", resyncErr)
+		} else if full {
 			nextFull = start.Add(fullInterval)
+		}
+		var targetErr error
+		if c.recordTarget != nil {
+			targetErr = c.resyncTarget(ctx, log)
+			if targetErr != nil && ctx.Err() == nil {
+				log.Warn("read target configuration", "error", targetErr)
+			}
 		}
 		next := start.Add(incrementalInterval)
 		if nextFull.After(start) && nextFull.Before(next) {
 			next = nextFull
 		}
-		if err != nil {
-			log.Warn("resync GitHub repository", "error", err)
+		for _, err := range []error{resyncErr, targetErr} {
 			var limit *rateLimitError
 			if errors.As(err, &limit) && limit.until.After(next) {
 				next = limit.until
@@ -240,6 +254,49 @@ func (c *Cache) Run(ctx context.Context, log *slog.Logger) {
 		case <-timer.C:
 		}
 	}
+}
+
+func (c *Cache) resyncTarget(ctx context.Context, log *slog.Logger) error {
+	data, err := graphQuery[struct {
+		DefaultBranchRef *struct {
+			Target struct {
+				OID  string
+				File struct {
+					Object *struct {
+						Text                  *string
+						IsBinary, IsTruncated bool
+					}
+				}
+			}
+		}
+	}](ctx, c.client, targetConfigQuery, map[string]any{"path": target.ConfigPath})
+	if err != nil {
+		return err
+	}
+	if data.DefaultBranchRef == nil || data.DefaultBranchRef.Target.OID == "" {
+		return errors.New("GitHub default branch has no head commit")
+	}
+	head := data.DefaultBranchRef.Target
+	blob := head.File.Object
+	var contents []byte
+	var reason string
+	switch {
+	case blob == nil:
+		reason = "file is missing"
+	case blob.IsBinary:
+		reason = "file is binary"
+	case blob.IsTruncated:
+		reason = "file is truncated"
+	case blob.Text == nil:
+		reason = "file has no blob text"
+	default:
+		contents = []byte(*blob.Text)
+	}
+	// RecordTarget leaves the same state when repeated with the same bytes and commit.
+	if err := c.recordTarget(contents, head.OID); err != nil {
+		log.Warn("reject target configuration", "commit", head.OID, "reason", reason, "error", err)
+	}
+	return nil
 }
 
 func (c *Cache) resync(ctx context.Context, full bool) error {
