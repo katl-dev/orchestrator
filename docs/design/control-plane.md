@@ -286,7 +286,7 @@ The first rule that holds gives the phase:
 10. The target branch's merge queue holds the pull request: queued.
 11. The store records a removal of the head from the queue that the WorkItem controller has not settled: settle it by its reason ([The Merge controller](#the-merge-controller)). A removal for failed checks waits for the Journey judge's verdict, and one it judges `real` makes the head to fix, with the failing jobs, until the head changes.
 12. No pull request, no plan in force, and the issue was not drafted by the Designer: to plan. A plan is in force once the store records it ([delivery.md](delivery.md#delivery-loop)).
-13. The review in force has the `design` verdict, or reviewer attempts asking for changes since the latest Planner attempt reach `work.review_rounds`: stopped, to triage.
+13. Stop for triage when the review in force has the `design` verdict or the current plan cycle reaches `work.review_rounds`. Count the first rejection and each later rejection that follows an author attempt delivering a head or answering the previous rejection on an unchanged head.
 14. The review in force asks for changes, or a required check failed on the head that no Journey judge attempt for the head calls a flake or the environment: to fix.
 15. The review in force approves, the head's required checks passed, and, when the head changes the orchestrator's own paths, an approving review of the maintainer's covers its change ([issues.md](issues.md#the-maintainer-approves-them)): ready to merge.
 16. A pull request exists: waiting for its checks or its review.

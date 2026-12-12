@@ -139,11 +139,15 @@ func TestDerive(t *testing.T) {
 		impl(outcomeDone, "h0", 1), impl(outcomeDone, "h0b", 1), impl(outcomeDone, "h1", 1),
 		{Role: config.RoleResolver, Outcome: outcomeNotMechanical, From: "h1"},
 	}}
+	rejection := &Review{Head: "h1", Verdict: outcomeChanges, Findings: []Finding{
+		{Severity: severityBlocking, Body: "Handle the empty input."},
+	}}
 	tests := []struct {
-		name   string
-		o      observed
-		want   actionKind
-		reason string // a substring the reason must hold, when set
+		name          string
+		o             observed
+		want          actionKind
+		reason        string // a substring the reason must hold, when set
+		wantReviewFix bool
 	}{
 		{
 			name: "new issue is implemented",
@@ -313,6 +317,36 @@ func TestDerive(t *testing.T) {
 			want: actRebase,
 		},
 		{
+			// The author answers on the reviewed head before a resolver can
+			// rewrite it, even when the pull request conflicts.
+			name: "a conflict on a rejected head goes to the author with the review",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), conflict: true, ci: ciSuccess,
+				review: rejection,
+				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges)}},
+			},
+			want: actImplement, wantReviewFix: true,
+		},
+		{
+			name: "a behind rejected head with failing CI goes to the author with both findings",
+			o: observed{
+				issue: openIssue(), pr: openPR("h1", false), behind: true, ci: ciFailure,
+				ciFailed: []github.Job{{Name: "Checks", Conclusion: "failure"}},
+				review:   rejection,
+				ledger:   Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges)}},
+			},
+			want: actImplement, wantReviewFix: true,
+		},
+		{
+			name: "a conflict after the author answers the review goes to rebase",
+			o: observed{
+				issue: openIssue(), pr: openPR("h2", false), conflict: true, ci: ciSuccess,
+				review: rejection,
+				ledger: Ledger{Attempts: []Attempt{impl(outcomeDone, "h1", 1), reviewed(outcomeChanges), impl(outcomeDone, "h2", 1)}},
+			},
+			want: actRebase,
+		},
+		{
 			// The resolver costs no implementer attempt, so the limit does
 			// not stop it.
 			name: "a conflict at the implementer's limit still goes to the resolver",
@@ -361,6 +395,11 @@ func TestDerive(t *testing.T) {
 			}
 			if !strings.Contains(got.reason, tt.reason) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
+			}
+			if tt.wantReviewFix && (got.fix == nil || got.fix.head != tt.o.pr.Head.SHA || got.fix.review == nil ||
+				got.fix.review.Head != tt.o.review.Head || !slices.Equal(got.fix.review.Findings, tt.o.review.Findings) ||
+				!slices.Equal(got.fix.ci, tt.o.ciFailed)) {
+				t.Errorf("fix = %+v, want the current head, its review and any failed CI jobs", got.fix)
 			}
 		})
 	}
@@ -540,6 +579,22 @@ func TestDeriveReviewsDoNotConverge(t *testing.T) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
 		})
+	}
+}
+
+// Counting a second rejection after only a mechanical rewrite would stop the
+// issue for triage before the author had a chance to answer either review.
+func TestStepReviewRoundsAfterRewrite(t *testing.T) {
+	review := &Review{Head: "h3", Verdict: outcomeChanges}
+	o := observed{
+		issue: openIssue(), pr: openPR("h3", false), ci: ciSuccess,
+		review: review, ledger: rewrittenRejectionLedger(),
+	}
+	limits := withTriage
+	limits.ReviewRounds = 2
+	got := step(o, limits)
+	if got.kind != actImplement || got.fix == nil || got.fix.review != review {
+		t.Errorf("step = %v (%s), fix %+v, want implement with the current review", got.kind, got.reason, got.fix)
 	}
 }
 

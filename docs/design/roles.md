@@ -306,7 +306,7 @@ The fixer starts below the implementer: `claude/sonnet/low` against `claude/sonn
 
 ## The Re-checker's comparison
 
-**Proposed.** The runner gives the Re-checker the reviewed and current patches and an interdiff of the two computed from zero-context patches, with hunk line numbers and `index` lines removed, which is empty when the rebase kept the change. The Re-checker returns `holds` or `stale`, and is told to return `stale` when unsure, since a full review follows. A head that holds keeps its review, whatever that review's verdict. The heads it checks are those the resolver and fixer produce ([delivery.md](delivery.md#rebases)).
+**Proposed.** The runner gives the Re-checker the reviewed and current patches and an interdiff of the two computed from zero-context patches, with hunk line numbers and `index` lines removed, which is empty when the rebase kept the change. The Re-checker returns `holds` or `stale`, and is told to return `stale` when unsure, since a full review follows. A head that holds keeps its approval. The Re-checker sees only rewrites of approved heads from the resolver or fixer. When a review asks for changes, the author answers on the reviewed head before any rebase ([delivery.md](delivery.md#rebases)).
 
 ## Further roles
 

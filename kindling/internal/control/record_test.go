@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
@@ -125,11 +126,51 @@ func TestWriterReadsOlderCleanRebaseRecords(t *testing.T) {
 func TestRejectionsCountBothReviewers(t *testing.T) {
 	l := Ledger{Attempts: []Attempt{
 		{Role: config.RoleReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
+		{Role: config.RoleImplementer, PlanStarted: planStarted, Outcome: outcomeDone, Head: "h2"},
 		{Role: config.RoleRiskyReviewer, PlanStarted: planStarted, Outcome: outcomeChanges},
+		impl(outcomeDone, "h3", 1),
 		{Role: config.RoleRiskyReviewer, Outcome: outcomeChanges},
 	}}
-	if count, latest := l.rejections(planStarted); count != 2 || latest != outcomeChanges {
+	if count, latest := l.rejections(planStarted, config.RoleImplementer); count != 2 || latest != outcomeChanges {
 		t.Errorf("rejections in this plan = %d, latest %q, want two changes verdicts", count, latest)
+	}
+}
+
+func rewrittenRejectionLedger() Ledger {
+	return Ledger{Attempts: []Attempt{
+		impl(outcomeDone, "h1", 1),
+		reviewed(outcomeChanges),
+		{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"},
+		{Role: config.RoleFixer, Outcome: outcomeDone, From: "h2", Head: "h3"},
+		{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: "h3"},
+	}}
+}
+
+// Treating a resolver or fixer as the author would count three rounds.
+func TestRejectionsAfterRewrite(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		response Attempt
+	}{
+		{"author writes a head", impl(outcomeDone, "h4", 1)},
+		{"author answers on the same head", Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h3", Unchanged: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := rewrittenRejectionLedger()
+			l.Attempts = append(l.Attempts, tt.response, Attempt{Role: config.RoleReviewer, Outcome: outcomeChanges, Head: tt.response.Head})
+			if count, latest := l.rejections(time.Time{}, config.RoleImplementer); count != 2 || latest != outcomeChanges {
+				t.Errorf("rejections = %d, latest %q, want 2 and %q", count, latest, outcomeChanges)
+			}
+		})
+	}
+}
+
+// Skipping an uncounted rejection entirely would hide its design verdict.
+func TestRejectionsKeepLatestUncountedDesignVerdict(t *testing.T) {
+	l := rewrittenRejectionLedger()
+	l.Attempts[len(l.Attempts)-1].Outcome = outcomeDesign
+	if count, latest := l.rejections(time.Time{}, config.RoleImplementer); count != 1 || latest != outcomeDesign {
+		t.Errorf("rejections = %d, latest %q, want 1 and %q", count, latest, outcomeDesign)
 	}
 }
 

@@ -383,12 +383,13 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Models["two/e"] = config.Model{Family: "z"}
 	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/e/low"}}
-	head := f.seedReplan(outcomeChanges, Attempt{})
-	if err := f.s.appendAttempt(context.Background(), 7, Attempt{
-		Role: config.RoleReviewer, Profile: "two/d/low", Outcome: outcomeChanges, Head: head,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	f.seedReplan(outcomeChanges, Attempt{})
+	head := f.repo.commit(branchName(7), map[string]string{"old-pr.txt": "Answer the first review.\n"}, "Answer the first review")
+	f.seedReview(Review{Head: head, Verdict: outcomeChanges, Profile: "two/d/low", Summary: priorReviewText})
+	f.record(append(f.ledger(),
+		Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeDone, Head: head},
+		Attempt{Role: config.RoleReviewer, Profile: "two/d/low", Outcome: outcomeChanges, Head: head},
+	)...)
 
 	f.replanStep(actTriage)
 	f.replanStep(actUnblock)
