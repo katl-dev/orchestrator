@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -358,7 +359,13 @@ func (h deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	if !ok {
 		return agent.Launch{}, fmt.Errorf("no fake attempt for %s", spec.Profile)
 	}
-	return agent.Launch{Argv: []string{"bash", "-ec", script + "\nprintf 'done\\n'"}}, nil
+	// The implementer's result has the template's shape, every other role's the
+	// drafting schema's.
+	done := "done"
+	if bytes.Contains(spec.ResultSchema, []byte(`"follow_ups"`)) {
+		done = "done-template"
+	}
+	return agent.Launch{Argv: []string{"bash", "-ec", script + "\nprintf '" + done + "\\n'"}}, nil
 }
 
 func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) error {
@@ -366,12 +373,15 @@ func (deliveryHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 	if err != nil {
 		return err
 	}
-	if string(out) != "done\n" {
+	result := json.RawMessage("{\"status\":\"done\",\"commit_subject\":\"Revise the change\"}")
+	switch string(out) {
+	case "done\n":
+	case "done-template\n":
+		result = json.RawMessage(mustTemplated(implementerResult{Status: outcomeDone, Summary: "Revised it.", CommitSubject: "Revise the change"}))
+	default:
 		return fmt.Errorf("fake attempt did not finish: %q", out)
 	}
-	if err := emit(agent.Event{
-		Kind: agent.EventResult, Result: json.RawMessage("{\"status\":\"done\",\"commit_subject\":\"Revise the change\"}"),
-	}); err != nil {
+	if err := emit(agent.Event{Kind: agent.EventResult, Result: result}); err != nil {
 		return err
 	}
 	return emit(agent.Event{Kind: agent.EventEnd})

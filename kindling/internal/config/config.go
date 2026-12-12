@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	roletemplates "github.com/katl-dev/orchestrator/roles"
 )
 
 type Config struct {
@@ -44,6 +45,10 @@ type Config struct {
 	// Instructions holds each role's instructions, read at load from the
 	// operator's files, never from a work item's commit.
 	Instructions map[string]string `toml:"-"`
+	// Templates holds the role template of each role that runs on one, read
+	// from the binary. The role's result schema derives from it, and its
+	// Instructions begin with the template's text.
+	Templates map[string]*roletemplates.Template `toml:"-"`
 	// Path is the file the configuration was loaded from, which a reload
 	// reads again.
 	Path string `toml:"-"`
@@ -91,8 +96,8 @@ type Self struct {
 	// outside the sandbox. When false, Paths is empty and kindling merges such
 	// a pull request like any other.
 	MaintainerMerges bool `toml:"maintainer_merges"`
-	// Paths hold kindling. While MaintainerMerges is set, Load always includes
-	// "kindling/".
+	// Paths hold kindling and the role templates it runs on. While
+	// MaintainerMerges is set, Load always includes "kindling/" and "roles/".
 	Paths []string `toml:"paths"`
 	// Sources names what the binary is built from. An empty list disables
 	// the rebuild rule.
@@ -101,7 +106,12 @@ type Self struct {
 	Rebuild []string `toml:"rebuild"`
 }
 
-const selfPath = "kindling/"
+// selfPaths are always maintainer-merged while Self.MaintainerMerges is set:
+// kindling itself, and the templates whose text and result schema it runs.
+var selfPaths = []string{"kindling/", "roles/"}
+
+// templateOf names the template each templated role runs on.
+var templateOf = map[string]string{RoleImplementer: "implementer"}
 
 type Merge struct {
 	// Queue is switched together with the merge-queue rule on the default branch.
@@ -253,8 +263,12 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: github.private_key: %w", path, err)
 	}
-	if c.Self.MaintainerMerges && !slices.Contains(c.Self.Paths, selfPath) {
-		c.Self.Paths = append(c.Self.Paths, selfPath)
+	if c.Self.MaintainerMerges {
+		for _, p := range selfPaths {
+			if !slices.Contains(c.Self.Paths, p) {
+				c.Self.Paths = append(c.Self.Paths, p)
+			}
+		}
 	}
 	for name, h := range c.Harnesses {
 		if meta.IsDefined("harnesses", name, "bin") {
@@ -292,6 +306,18 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 			return nil, fmt.Errorf("role %s: %w", name, err)
 		}
 		c.Instructions[name] = string(b)
+	}
+	// A templated role's instructions are the template's text followed by what
+	// kindling adds. The sandbox rendering of the text names folders kindling
+	// does not mount, so it is not used.
+	c.Templates = map[string]*roletemplates.Template{}
+	for name, template := range templateOf {
+		t, err := roletemplates.Load(template)
+		if err != nil {
+			return nil, fmt.Errorf("role %s: %w", name, err)
+		}
+		c.Templates[name] = t
+		c.Instructions[name] = t.CommonBody + "\n\n" + t.Body + "\n\n" + c.Instructions[name]
 	}
 	return c, nil
 }

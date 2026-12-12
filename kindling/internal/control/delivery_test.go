@@ -22,7 +22,7 @@ func TestDeliveryPreservesUnappliedKeptWork(t *testing.T) {
 				Kind: needPrerequisite, Summary: "A dependency must land",
 				What: "The upstream API is missing", Why: "It belongs to another change",
 			}
-			stop := mustJSON(implementerResult{Status: outcomeStopped, Need: n})
+			stop := mustTemplated(implementerResult{Status: outcomeStopped, Need: n})
 			h := &scriptedReviewer{results: []string{stop, stop}}
 			f.fakeDelivery(h)
 
@@ -78,7 +78,7 @@ func TestDeliveryReloadsWithoutCheckingOrCommitting(t *testing.T) {
 	})
 	n := environmentNeed()
 	h := &scriptedReviewer{
-		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
+		results: []string{mustTemplated(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > delivery.txt",
 			fmt.Sprintf("test -f delivery.txt && test ! -e checked && test \"$(git rev-parse HEAD)\" = %s && "+
@@ -128,7 +128,7 @@ func TestDeliveryKeepsStoppedWorkUntilPush(t *testing.T) {
 		Why: "More work remains", State: "partial.txt exists", Suggest: "retry",
 	}
 	h := &scriptedReviewer{
-		results: []string{mustJSON(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
+		results: []string{mustTemplated(implementerResult{Status: outcomeStopped, Need: n}), replanDelivery},
 		scripts: []string{
 			"printf unfinished > partial.txt && touch updated-shell",
 			fmt.Sprintf(`[[ "$SHELL_SETTING" == new && "$(cat partial.txt)" == unfinished &&

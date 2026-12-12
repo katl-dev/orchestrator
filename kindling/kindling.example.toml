@@ -79,18 +79,19 @@ refresh = ["go", "mod", "tidy"]
 # round.
 fix = [["gofumpt", "-w", "."]]
 
-# Kindling's own code. While maintainer_merges is true, kindling merges a pull
-# request that changes one of these paths only after a login in github.trusted
-# approves it in a review: it labels it kindling/maintainer-merge, keeps it
-# current and asks you to approve it, and "kindling/" is always included. Set
+# Kindling's own code and the role templates under roles/ that its roles run
+# on. While maintainer_merges is true, kindling merges a pull request that
+# changes one of these paths only after a login in github.trusted approves it
+# in a review: it labels it kindling/maintainer-merge, keeps it current and asks
+# you to approve it, and "kindling/" and "roles/" are always included. Set
 # maintainer_merges = false, and leave out paths, to have kindling merge such a
 # pull request like any other.
 [self]
 maintainer_merges = true
-paths = ["kindling/"]
+paths = ["kindling/", "roles/"]
 
 # Paths the running binary is built from.
-sources = ["kindling/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
+sources = ["kindling/", "roles/", "field/", "sandboxlayout/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
 # Steps printed for the maintainer when a newer build is needed.
 rebuild = ["jj git fetch && jj new main", "nix profile upgrade kindling", "systemctl --user restart kindling"]
 

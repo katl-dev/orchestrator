@@ -41,8 +41,8 @@ When editing the copied config, see [Reference repositories](#reference-reposito
 
 The role instructions are read from that checkout when kindling starts, never
 from the commit an attempt works on. The built binary is what runs, so a merged
-change to `kindling/` takes effect only when you rebuild it ([Running a newer
-build](#running-a-newer-build)). The configuration requires
+change to `kindling/` or `roles/` takes effect only when you rebuild it
+([Running a newer build](#running-a-newer-build)). The configuration requires
 `[roles.risky-change-reviewer]`. Its profiles should span two model families. With one
 family in the list, every judgment comes from that family, and the review says
 when it is the writer's family.
@@ -318,8 +318,8 @@ Action needed. After a release, the investigator amends the same report.
 No pull request kindling opens closes its issue. Each ends in the trailer
 `Kindling-Refs: #N`, which is no closing keyword, and kindling closes the
 issue after the merge, once the drafts in force are filed, exactly as it does for
-a design. The implementer's and the fixer's results carry follow-ups in the same
-`drafts` field: work outside the issue's Done-when that the change showed is
+a design. The implementer's results carry follow-ups in `follow_ups` and the
+fixer's in `drafts`: work outside the issue's Done-when that the change showed is
 needed, and what the change cannot show before it merges. The set in force may hold at
 most `limits.author_followups` (3) of them, a fixer's counted with the set it adds to, checked at the end of the turn like
 the designer's, and a fixer's may not reuse a key already in force. An
@@ -488,6 +488,54 @@ A rebase starts without one and takes a slot only around resolver or fixer
 work, so a clean rebase that passes the checks can run while every slot is held.
 `kindling status` lists a running rebase and counts held slots in `slots_used`.
 
+## Role templates
+
+The implementer runs on the template `roles/implementer.md`, which the binary
+carries. Kindling sends the harness the result schema derived from the
+template, and instructions made of `roles/common.md`'s shared text, the
+template's text and then the supplement that `roles.implementer.instructions`
+names. The supplement under `kindling/roles/` holds only what kindling adds,
+never what `roles/common.md` already says. The instructions are not the
+template's sandbox rendering, which names an output folder that kindling does
+not mount.
+
+
+Kindling checks each result with the template's validator and translates it
+into the ledger's result types, so stored attempts, settling and filing at merge
+are unchanged:
+
+- `commit` becomes the commit message, and a non-empty `risks` is appended to
+  the pull request's description.
+- `need` keeps its handling: `missing` is the summary, `blocks` or `tried` what
+  was missing or tried, `why` or `concluded` why, `commands` the tools,
+  and `steps` the maintainer's steps. An environment need triggers the shell
+  reload as before.
+- `met` takes the met path: kindling verifies the references against the
+  default branch and closes the issue with the evidence.
+- Follow-ups name earlier follow-ups by key in `parent_draft` and `after`.
+  Kindling turns each key into the position of that follow-up, and refuses a
+  key that names no earlier follow-up, an unknown one, a later one or its own,
+  with its path in the result, for example
+  `follow_ups[2].after[0]: "x" names no earlier follow-up`. `accepts` of `yes`
+  makes the task its parent epic's acceptance task. The templates have no
+  `kindling_change` field, so a follow-up whose title or body contains
+  `kindling/` is treated as expected to touch kindling and is filed
+  `priority/p0`; the supplement tells the agent to write the path only in a
+  follow-up that does.
+
+A result the template's validator refuses, or that has an unknown follow-up key,
+goes back to the same session with the problems and their paths, and the checks
+do not run. It gets one round beyond `limits.rounds`, once per attempt, and a
+repaired result that is refused again ends the attempt whatever rounds remain.
+A follow-up returned unchanged keeps the `kindling/` classification recorded for
+its key, since the template cannot carry it. An attempt that ends on a refusal
+says so in its detail: `result validation refused the result after N rounds: …`,
+or `the same result validation failure twice in a row`. Its outcome is `checks_failed` or `no_progress` as for a failed
+check. A change under `roles/` is merged by the maintainer, as one under
+`kindling/` is ([Changes to kindling](#changes-to-kindling)).
+
+The other roles keep the schemas and instructions that kindling holds.
+
 ## Tracker tools
 
 Kindling serves three read-only MCP tools to every attempt on a loopback port
@@ -535,12 +583,13 @@ attempt. The design is [Equipped attempts](../docs/design/delivery.md#equipped-a
 
 While `self.maintainer_merges` is true, the default, kindling merges a pull
 request that changes anything under `self.paths`, which then always include
-`kindling/`, only after you approve it. Set it to false, with no `self.paths`,
-and kindling merges such a pull request like any other. It decides this from
-the pull request's diff against its merge base, never from a label or a title.
-Such a pull request gets the label `kindling/maintainer-merge` (create it in
-the repository, as `kindling/skip`), which only displays that decision:
-removing it changes nothing and kindling puts it back.
+`kindling/` and `roles/`, the templates that kindling's roles run on, only after
+you approve it. Set it to false, with no `self.paths`, and kindling merges such
+a pull request like any other. It decides this from the pull request's diff
+against its merge base, never from a label or a title. Such a pull request gets
+the label `kindling/maintainer-merge` (create it in the repository, as
+`kindling/skip`), which only displays that decision: removing it changes
+nothing and kindling puts it back.
 
 Kindling checks, reviews, fixes and rebases this pull request as it would any
 other. When it is approved by its reviewer and green, kindling takes it out of
@@ -713,8 +762,11 @@ running or cancelled head files nothing.
 ### Filing
 
 Kindling labels a newly filed issue `priority/p0` when the draft describes work
-expected to touch `kindling/`, including mixed changes. This applies to work
-drafted by delivery, review, design, triage or grooming. An existing issue
+expected to touch `kindling/`, including mixed changes. The implementer's
+follow-ups have no field for it, so kindling reads their title and body for
+`kindling/`. This applies to work drafted by delivery, review, design, triage or
+grooming.
+ An existing issue
 found by duplicate matching or by replaying a filing keeps its labels.
 
 Every issue kindling opens goes through one operation, triage's, the

@@ -25,6 +25,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 type ghState struct {
@@ -725,6 +726,8 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 		Repo: "o/r", StateDir: repo.ws.root, Limits: testLimits,
 		GitHub: config.GitHub{Trusted: []string{"a", "b"}},
 		Self:   config.Self{Paths: []string{"kindling/"}},
+		// The implementer's result schema and decoding derive from its template.
+		Templates: map[string]*roles.Template{config.RoleImplementer: implementerTemplate(t)},
 	}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, _, err := f.s.store.create("o/r"); err != nil {

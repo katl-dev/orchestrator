@@ -40,14 +40,8 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			if tc.role == config.RolePlanner {
 				h.results = []string{mustJSON(plannerResult{Status: "met", Risk: []riskMark{}, Met: claim})}
 			} else {
-				h.results = []string{mustJSON(map[string]any{
-					"status": "met", "summary": "", "commit_subject": "", "commit_body": "",
-					"need": map[string]any{
-						"kind": "", "summary": "", "what": "", "why": "", "issue": 0,
-						"tools": []string{}, "state": "", "suggest": "", "category": "", "do": "",
-					},
-					"drafts": []draft{}, "met": claim,
-				})}
+				h.results = []string{templated(t, implementerResult{Status: outcomeMet, Met: claim})}
+
 				h.scripts = []string{"printf 'local change\\n' > a.txt"}
 			}
 			f.fakeDelivery(h)
@@ -134,7 +128,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	f.repo.commit("main", map[string]string{"later.txt": "later change\n"}, "advance main")
 	claim.Refs = []string{ancestor}
 	h.results = []string{
-		mustJSON(implementerResult{Status: outcomeMet, Met: claim}),
+		mustTemplated(implementerResult{Status: outcomeMet, Met: claim}),
 		planResult(t),
 		mustJSON(Triage{Action: triageMaintainer, Summary: "Review the remaining work"}),
 	}
@@ -261,10 +255,11 @@ func TestMetResultSchemas(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		schema json.RawMessage
+		refs   string
 		want   bool
 	}{
-		{name: "planner", schema: plannerSchema, want: true},
-		{name: "implementer", schema: implementerSchema, want: true},
+		{name: "planner", schema: plannerSchema, refs: "refs", want: true},
+		{name: "implementer", schema: implementerTemplate(t).Schema(), refs: "references", want: true},
 		{name: "designer and fixer", schema: draftingSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,7 +267,11 @@ func TestMetResultSchemas(t *testing.T) {
 				Required   []string
 				Properties struct {
 					Status struct{ Enum []string }
-					Met    *struct{ Required []string }
+					Met    *struct {
+						Required []string
+						// The template's met is null unless its status is met.
+						AnyOf []struct{ Required []string }
+					}
 				}
 			}
 			if err := json.Unmarshal(tc.schema, &schema); err != nil {
@@ -283,8 +282,14 @@ func TestMetResultSchemas(t *testing.T) {
 				(schema.Properties.Met != nil) != tc.want {
 				t.Errorf("schema has the wrong met fields: %s", tc.schema)
 			}
-			if m := schema.Properties.Met; m != nil && !slices.Equal(m.Required, []string{"account", "refs"}) {
-				t.Errorf("met requires %v, want account and refs", m.Required)
+			if m := schema.Properties.Met; m != nil {
+				required := m.Required
+				if len(m.AnyOf) > 0 {
+					required = m.AnyOf[0].Required
+				}
+				if !slices.Equal(required, []string{"account", tc.refs}) {
+					t.Errorf("met requires %v, want account and %s", required, tc.refs)
+				}
 			}
 		})
 	}

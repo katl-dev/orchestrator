@@ -886,3 +886,11 @@ func (s *Kindling) scoutProfile(o observed) string {
 	misses += countStructure(o.reviews)
 	return escalate(o.ledger, config.RoleScout, s.config().Roles[config.RoleScout].Profiles, misses)
 }
+
+// replaceNote tells o's author how its result relates to the drafts in force.
+func (o observed) replaceNote() string {
+	if o.authorRole() == config.RoleImplementer {
+		return replaceFollowUpsNote
+	}
+	return replaceDraftsNote
+}

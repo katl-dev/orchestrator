@@ -190,7 +190,7 @@ func TestReconcileFixesMergeGroupFailureWithEvidence(t *testing.T) {
 				f, h = newDesign(t, result)
 				f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{"two/d/low"}}
 			} else {
-				f, h = newImplementer(t, result)
+				f, h = newImplementer(t, doneResult(t))
 			}
 			f.s.config().Slots = 1
 			f.s.config().Merge.Queue = true

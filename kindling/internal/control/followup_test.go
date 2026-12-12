@@ -46,7 +46,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 	want := []draft{leaseDraft(), tableDraft()}
 
 	t.Run("with follow-ups", func(t *testing.T) {
-		f, _ := newImplementer(t, designResult(t, want...))
+		f, _ := newImplementer(t, doneResult(t, want...))
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -60,7 +60,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 		if len(comments) != 1 || !comments[0].Started.Equal(attempt.Started) {
 			t.Fatalf("drafts comments %+v, want one keyed to the attempt started %v", comments, attempt.Started)
 		}
-		if got, w := marshal(t, comments[0].Drafts), marshal(t, want); got != w {
+		if got, w := marshal(t, comments[0].Drafts), marshal(t, listed(want)); got != w {
 			t.Errorf("recorded drafts\n%s\nwant\n%s", got, w)
 		}
 		if body := f.state().PRBody; !strings.HasSuffix(body, "\n\nKindling-Refs: #7\n") || strings.Contains(body, "Closes #7") {
@@ -69,7 +69,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 	})
 
 	t.Run("without follow-ups", func(t *testing.T) {
-		f, _ := newImplementer(t, designResult(t))
+		f, _ := newImplementer(t, doneResult(t))
 
 		if err := f.runAuthor(); err != nil {
 			t.Fatal(err)
@@ -89,7 +89,7 @@ func TestImplementerResultRecordsItsFollowUps(t *testing.T) {
 func TestFollowUpsOverTheCapGoBackInTheTurn(t *testing.T) {
 	four := []draft{leaseDraft(), tableDraft(), budgetDraft(), named(leaseDraft(), "extra-thing", "Extra")}
 	three := four[:3]
-	f, h := newImplementer(t, designResult(t, four...), designResult(t, three...))
+	f, h := newImplementer(t, doneResult(t, four...), doneResult(t, three...))
 
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)

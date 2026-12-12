@@ -236,10 +236,28 @@ func writeDrafts(b *strings.Builder, drafts []draft, note string) {
 	fmt.Fprintf(b, "\n## Drafts in force\n\n```json\n%s\n```\n\n%s\n", text, note)
 }
 
+// writeAuthorDrafts is writeDrafts for the drafts in force of o's author. The
+// implementer's result names follow-ups by key, so it is shown them so.
+func writeAuthorDrafts(b *strings.Builder, o observed, note string) {
+	drafts := o.authorDrafts()
+	if o.authorRole() != config.RoleImplementer {
+		writeDrafts(b, drafts, note)
+		return
+	}
+	if len(drafts) == 0 {
+		return
+	}
+	text, _ := json.MarshalIndent(renderFollowUps(drafts), "", "  ")
+	fmt.Fprintf(b, "\n## Follow-ups in force\n\n```json\n%s\n```\n\n%s\n", text, note)
+}
+
 const (
 	replaceDraftsNote = "Your result's drafts replace these whole. Return each one that still applies, with its key unchanged."
-	addDraftsNote     = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
-	reviewDraftsNote  = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
+	// The implementer's result field is follow_ups.
+	replaceFollowUpsNote = "Your result's follow_ups replace these whole. Return each one that still applies, with its key unchanged."
+
+	addDraftsNote    = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
+	reviewDraftsNote = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
 )
 
 // reusedKey returns the key of the first draft that has the key of a draft in

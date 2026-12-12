@@ -163,14 +163,15 @@ var (
     "need": ` + needSchema + `
   }
 }`)
-	// draftingResultSchema supplies drafts to the designer, fixer and implementer.
-	// Only the implementer can also report that the Done-when is already met.
-	draftingResultSchema = strings.ReplaceAll(`{
+	// draftingSchema is the result of the designer and the fixer, and of the
+	// implementer's handover turn. The implementer's own result derives from its
+	// role template.
+	draftingSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"MET_REQUIRED],
+  "required": ["status", "summary", "commit_subject", "commit_body", "need", "drafts"],
   "properties": {
-    "status": {"type": "string", "enum": ["done", "stopped"MET_STATUS]},
+    "status": {"type": "string", "enum": ["done", "stopped"]},
     "summary": {"type": "string"},
     "commit_subject": {"type": "string"},
     "commit_body": {"type": "string"},
@@ -178,14 +179,9 @@ var (
     "drafts": {
       "type": "array",
       "items": DRAFT_ITEM
-    }MET_PROPERTY
+    }
   }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`))
-	draftingSchema    = json.RawMessage(strings.NewReplacer("MET_REQUIRED", "", "MET_STATUS", "", "MET_PROPERTY", "").Replace(draftingResultSchema))
-	implementerSchema = json.RawMessage(strings.ReplaceAll(strings.NewReplacer(
-		"MET_REQUIRED", `, "met"`,
-		"MET_STATUS", `, "met"`,
-	).Replace(draftingResultSchema), "MET_PROPERTY", ",\n    "+metProperty))
+}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", "epic"`)))
 	investigatorSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
@@ -595,7 +591,6 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 
 	schema := map[string]json.RawMessage{
-		config.RoleImplementer:   implementerSchema,
 		config.RoleReviewer:      reviewerSchema,
 		config.RoleRiskyReviewer: reviewerSchema,
 		config.RoleScout:         scoutSchema,
@@ -608,7 +603,11 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		config.RoleInvestigator:  investigatorSchema,
 		config.RoleTriager:       triagerSchema,
 	}[role]
+	if role == config.RoleImplementer {
+		schema = cfg.Templates[role].Schema()
+	}
 	writable := writes(role)
+
 	if len(readOnlySchema) > 0 {
 		schema, writable = readOnlySchema[0], false
 	}
@@ -882,9 +881,13 @@ type rounds struct {
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
 	giveUp func() string
-	// refusalRound grants one round beyond max when validate refuses a result, so
-	// a result that only needs its drafts corrected does not lose its work.
+	// refusalRound grants one round beyond max for a refused result, so its
+	// author can correct it and keep the work.
 	refusalRound bool
+	// decode, when set, reads the agent's result in place of json.Unmarshal. A
+	// problem it returns refuses the result: the agent is asked for the whole
+	// result again, and the checks do not run.
+	decode func(json.RawMessage) (implementerResult, []string)
 }
 
 type roundsResult struct {
@@ -924,7 +927,10 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 
 	var prevReport, lastReload string
 	var usedReloads int
-	var repaired bool
+	var repairedLegacyNeed bool
+	// refused says whether the report of the current round came from refusing the
+	// result rather than from the checks.
+	var refused, prevRefused bool
 	turn := agentTurn{text: brief, resume: resume}
 	res.record.Rounds = 1
 	for {
@@ -938,7 +944,14 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 		res.raw = run.result
 		res.result = implementerResult{}
-		if err := json.Unmarshal(run.result, &res.result); err != nil {
+		var refusal []string
+		// A template result gets one repair, whatever rounds remain. A second
+		// refusal in a row ends the attempt, whichever stage refuses it.
+		repairing := prevRefused
+		prevRefused = false
+		if r.decode != nil {
+			res.result, refusal = r.decode(run.result)
+		} else if err := json.Unmarshal(run.result, &res.result); err != nil {
 			res.record.Outcome, res.record.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 			return res, nil
 		}
@@ -953,17 +966,22 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			}
 			return agentTurn{text: fresh}
 		}
-		if res.result.Status == outcomeStopped {
-			need := res.result.Need
-			if problems := validateNeed(r.role, need); len(problems) > 0 {
-				if repaired || !r.canResume || session == "" {
-					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(problems, "; ")
+		if len(refusal) == 0 && res.result.Status == outcomeStopped {
+			refusal = validateNeed(r.role, res.result.Need)
+			if len(refusal) > 0 && r.decode == nil {
+				// For roles using the legacy result shape, need repair only resumes
+				// an existing session and does not spend a round.
+				if repairedLegacyNeed || !r.canResume || session == "" {
+					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
 					return res, nil
 				}
-				repaired = true
-				turn = nextTurn(repairBrief(problems, "result"), "Result to repair")
+				repairedLegacyNeed = true
+				turn = nextTurn(repairBrief(refusal, "result"), "Result to repair")
 				continue
 			}
+		}
+		if len(refusal) == 0 && res.result.Status == outcomeStopped {
+			need := res.result.Need
 			if need.Kind != needEnvironment {
 				res.record.stop(need)
 				return res, nil
@@ -986,9 +1004,10 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			turn = nextTurn(lastReload, "Development shell reload")
 			continue
 		}
-		switch res.result.Status {
-		case outcomeDone:
-		case outcomeMet:
+		switch {
+		case len(refusal) > 0:
+		case res.result.Status == outcomeDone:
+		case res.result.Status == outcomeMet:
 			if res.record.Role == config.RoleImplementer {
 				res.record.Outcome = outcomeMet
 			} else {
@@ -1002,14 +1021,19 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 
 		var passed bool
 		var report string
-		if r.validate != nil {
+		refused = len(refusal) > 0
+		if refused {
+			report = repairBrief(refusal, "result")
+		} else if r.validate != nil {
 			if report, err = r.validate(res.result, res.raw); err != nil {
 				return res, err
 			}
-			if report != "" && r.refusalRound {
-				r.refusalRound = false
-				r.max++
-			}
+			refused = report != ""
+		}
+		prevRefused = refused
+		if refused && r.refusalRound {
+			r.refusalRound = false
+			r.max++
 		}
 		if report == "" {
 			if passed, report, err = r.check(); err != nil {
@@ -1025,15 +1049,26 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, r.giveUp()
 			return res, nil
 		case report == prevReport:
-			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same check failure twice in a row"
+			what := "check"
+			if refused {
+				what = "result validation"
+			}
+			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same "+what+" failure twice in a row"
 			return res, nil
-		case res.record.Rounds >= r.max:
+		case res.record.Rounds >= r.max || (r.decode != nil && refused && repairing):
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
+			if refused {
+				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, oneLine(report, 300))
+			}
 			return res, nil
 		}
 		prevReport = report
 		fix := "The checks failed after your last turn.\n\n" + report + "\n\nFix the cause, then end your turn with the result again."
+		if refused {
+			fix = report
+		}
 		turn = nextTurn(fix, "Previous round")
+
 		res.record.Rounds++
 	}
 }
@@ -1449,7 +1484,7 @@ type delivery struct {
 	files      map[string]string // extra files for the launch folder
 }
 
-const handoverBrief = "Stop work here. Return stopped with a handover need and empty drafts. Record what you tried and how each approach failed, what you concluded, what works in the worktree and what command demonstrates it, and whether to retry, design or split. Make no further changes."
+const handoverBrief = "Stop work here. Return stopped with a handover need. Record what you tried and how each approach failed, what you concluded, what works in the worktree and what command demonstrates it, and whether to retry, design or split. Make no further changes."
 
 // deliver runs the issue's author with check-and-fix rounds and, if the checks
 // pass, commits, pushes and opens or updates the pull request.
@@ -1653,6 +1688,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	var handoverRun agentRun
 	var ranHandover bool
 	if o.authorRole() == config.RoleImplementer {
+		template := s.config().Templates[config.RoleImplementer]
+		// A result that breaks the template goes back for one repair, as one
+		// that breaks the drafts rules does.
+		r.decode = func(raw json.RawMessage) (implementerResult, []string) {
+			return decodeImplementer(template, raw, o.authorDrafts())
+		}
+		r.refusalRound = true
 		r.handover = func(session string) (Need, bool) {
 			// runAgent checkpoints into this copy. Clone slices it can update
 			// before merging the handover's usage into the final attempt.
@@ -1660,10 +1702,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			checkpoint.Usage = slices.Clone(active.Usage)
 			checkpoint.OtherModels = slices.Clone(active.OtherModels)
 			turn := agentTurn{text: handoverBrief, resume: session, timeout: s.config().Limits.HandoverTimeout.Duration}
-			run, err := s.runAgent(ctx, n, &checkpoint, env, d.work, turn, baseline, d.files, draftingSchema)
+			run, err := s.runAgent(ctx, n, &checkpoint, env, d.work, turn, baseline, d.files, template.Schema())
 			handoverRun, ranHandover = run, run.resume != "" || run.session != ""
-			var result implementerResult
-			if err != nil || run.outcome != "" || json.Unmarshal(run.result, &result) != nil {
+			if err != nil || run.outcome != "" {
+				return Need{}, false
+			}
+			result, problems := decodeImplementer(template, run.result, nil)
+			if len(problems) > 0 {
 				return Need{}, false
 			}
 			return result.Need, result.Status == outcomeStopped && result.Need.Kind == needHandover &&

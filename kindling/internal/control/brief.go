@@ -121,7 +121,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	}
 	writePlan(&b, o.plan)
 	if fix != nil {
-		writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
+		writeAuthorDrafts(&b, o, o.replaceNote())
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
@@ -308,8 +308,10 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	var b strings.Builder
 	b.WriteString(text)
 	writeConflict(&b, o.pr.Number, conflicted)
-	writeDrafts(&b, o.authorDrafts(), replaceDraftsNote)
+	// Only the author's result carries the drafts; the resolver's has no field
+	// for them.
 	if author {
+		writeAuthorDrafts(&b, o, o.replaceNote())
 		writeTriageGuidance(&b, o)
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
