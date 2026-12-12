@@ -193,15 +193,14 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 	}
 }
 
-// nextPage returns the cursor of the following page, or nil after the last. A
-// thread is read to its end, however long, because a missing page would hide
-// text the rule must judge. A cursor seen before means the pages loop.
+// nextPage returns the cursor of the following page, or nil after the last.
+// A cursor seen before means the pages loop.
 func nextPage(info pageInfo, seen map[string]bool) (*string, error) {
 	if !info.HasNextPage {
 		return nil, nil
 	}
 	if info.EndCursor == "" || seen[info.EndCursor] {
-		return nil, errors.New("GitHub comment cursor did not advance")
+		return nil, errors.New("GitHub pagination cursor did not advance")
 	}
 	seen[info.EndCursor] = true
 	return &info.EndCursor, nil

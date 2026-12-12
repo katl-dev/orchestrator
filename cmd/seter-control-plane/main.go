@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -300,7 +301,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	} else {
 		cache = github.NewCache(cfg.githubClient, func(n int) {
 			if store, err := ready.current(); err == nil {
-				store.Requeue(controlplane.IssueKey(n))
+				store.Requeue(controlplane.IssueKey(n), controlplane.ScopeKey)
 			}
 		})
 	}
@@ -352,14 +353,24 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return
 		}
 		leases.Store(active)
-		if cache != nil {
-			admitter.Store(admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts))
-		}
 		go func() {
 			controller.Run(checkCtx)
 			controllerDone <- nil
 		}()
-		if cfg.githubClient != nil {
+		if cache != nil {
+			issueAdmitter := admission.New(cache, cfg.githubClient, heads.New(store, cfg.githubClient), cfg.trustedAccounts)
+			admitter.Store(issueAdmitter)
+			scopeController, err := scope.NewController(store, cache, issueAdmitter)
+			if err != nil {
+				log.Error("start Scope controller", "error", err)
+			} else {
+				scopeDone := make(chan struct{})
+				go func() {
+					defer close(scopeDone)
+					scopeController.Run(checkCtx)
+				}()
+				defer func() { <-scopeDone }()
+			}
 			workItems, err := controlplane.NewWorkItemController(store, cfg.githubClient)
 			if err != nil {
 				log.Error("start WorkItem controller", "error", err)

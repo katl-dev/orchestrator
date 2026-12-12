@@ -3,10 +3,10 @@
 // context builder takes the Text and Material this package returns, and Text
 // has no constructor outside it, so unadmitted text cannot be passed on.
 //
-// Every call reads GitHub and the store and keeps no decision, so an outsider's
-// edit, a label applied again or a change to the maintainer list takes effect
-// at the next call. Whatever cannot be established, such as an author, an
-// editor or a time, means the text is not admitted.
+// Material reads use fresh data and keep no decision, so an outsider's edit,
+// a label applied again or a change to the maintainer list takes effect at
+// the next read. Whatever cannot be established, such as an author, an editor
+// or a time, means the text is not admitted.
 package admission
 
 import (
@@ -151,6 +151,16 @@ func admitComments(comments []github.Comment, t trust) (admitted []Comment, with
 		}
 	}
 	return admitted, withheld
+}
+
+// IssueAdmitted checks a supplied issue snapshot without refreshing it.
+// Use IssueMaterial for a fresh decision before admitting a WorkItem.
+func (a *Admitter) IssueAdmitted(ctx context.Context, issue github.Issue, readyLabel string) (bool, error) {
+	t, err := a.trust(ctx)
+	if err != nil {
+		return false, err
+	}
+	return issueAdmitted(issue, t, readyLabel), nil
 }
 
 // IssueMaterial returns what a brief may hold of issue n. readyLabel is the

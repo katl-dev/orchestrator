@@ -24,18 +24,29 @@ const (
 const timelineArgs = `itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT], last: 100`
 
 const issueFields = `
-	number state title body createdAt updatedAt lastEditedAt
+	number state stateReason title body createdAt updatedAt lastEditedAt
 	issueType { name } milestone { number title }
 	author ` + actorFields + ` editor ` + actorFields + `
 	assignees(first: 100) { nodes { databaseId } }
 	labels(first: 100) { nodes { name } }
-	blockedBy(first: 100) { nodes { number repository { nameWithOwner } } }
+	blockedBy(first: 100) ` + blockerFields + `
 	subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
 	timelineItems(` + timelineArgs + `) ` + timelineFields + `
 	titleHistory: timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) {
 		nodes { ... on RenamedTitleEvent { ` + renameFields + ` } }
 	}
 `
+
+const blockerFields = `{
+	pageInfo { hasNextPage endCursor }
+	nodes { number repository { nameWithOwner } }
+}`
+
+const blockersQuery = `query Blockers($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) { blockedBy(first: 100, after: $after) ` + blockerFields + ` }
+	}
+}`
 
 const prFields = `
 	number headRefName headRefOid state merged mergedAt updatedAt title body
@@ -115,7 +126,7 @@ type graphIssueRef struct {
 
 type graphIssue struct {
 	Number                             int
-	State, Title, Body                 string
+	State, StateReason, Title, Body    string
 	CreatedAt, UpdatedAt, LastEditedAt time.Time
 	Author, Editor                     graphActor
 	IssueType                          struct{ Name string }
@@ -158,11 +169,38 @@ func issueRefs(items []graphIssueRef) []IssueRef {
 
 func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, error) {
 	issue := Issue{
-		Number: node.Number, State: node.State, Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
+		Number: node.Number, State: node.State, StateReason: node.StateReason,
+		Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
 		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, Author: node.Author.actor(),
 		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
 		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
 		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
+	}
+	// A page of completed blockers cannot establish readiness while another
+	// page remains. The inline page covers issues with at most 100 links.
+	if node.BlockedBy.PageInfo.HasNextPage {
+		cursors := make(map[string]bool)
+		page := node.BlockedBy
+		for {
+			after, err := nextPage(page.PageInfo, cursors)
+			if err != nil {
+				return Issue{}, err
+			}
+			if after == nil {
+				break
+			}
+			data, err := graphQuery[struct {
+				Issue *struct{ BlockedBy connection[graphIssueRef] }
+			}](ctx, c, blockersQuery, map[string]any{"number": node.Number, "after": after})
+			if err != nil {
+				return Issue{}, err
+			}
+			if data.Issue == nil {
+				return Issue{}, ErrNotFound
+			}
+			page = data.Issue.BlockedBy
+			issue.BlockedBy = append(issue.BlockedBy, issueRefs(page.Nodes)...)
+		}
 	}
 	for _, assignee := range node.Assignees.Nodes {
 		issue.Assignees = append(issue.Assignees, assignee.actor())

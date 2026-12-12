@@ -44,15 +44,15 @@ type IssueRef struct {
 }
 
 type Issue struct {
-	Number                   int
-	State, Title, Body, Type string
-	Milestone                Milestone
-	Assignees                []Actor
-	Labels                   map[string]Attribution
-	BlockedBy, SubIssues     []IssueRef
-	CreatedAt, UpdatedAt     time.Time
-	Author                   Actor
-	TitleEdit, BodyEdit      Attribution
+	Number                                int
+	State, StateReason, Title, Body, Type string
+	Milestone                             Milestone
+	Assignees                             []Actor
+	Labels                                map[string]Attribution
+	BlockedBy, SubIssues                  []IssueRef
+	CreatedAt, UpdatedAt                  time.Time
+	Author                                Actor
+	TitleEdit, BodyEdit                   Attribution
 }
 
 type PR struct {

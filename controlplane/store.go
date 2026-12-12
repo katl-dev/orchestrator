@@ -26,6 +26,7 @@ import (
 type Kind string
 
 const (
+	Scope    Kind = "scope"
 	WorkItem Kind = "work_items"
 	Attempt  Kind = "attempts"
 	Review   Kind = "reviews"
@@ -36,7 +37,7 @@ const (
 	Budget   Kind = "budgets"
 )
 
-var tables = [...]Kind{WorkItem, Attempt, Review, Release, Decision, Approval, Runner, Budget}
+var tables = [...]Kind{Scope, WorkItem, Attempt, Review, Release, Decision, Approval, Runner, Budget}
 
 func (k Kind) valid() bool {
 	for _, table := range tables {
@@ -52,6 +53,9 @@ type Key struct {
 	Kind Kind
 	ID   string
 }
+
+// ScopeKey identifies the repository-wide admission pass.
+var ScopeKey = Key{Kind: Scope, ID: "scope"}
 
 // IssueKey identifies the WorkItem for the given issue number.
 func IssueKey(n int) Key { return Key{Kind: WorkItem, ID: strconv.Itoa(n)} }
@@ -787,6 +791,9 @@ func (s *Store) EventsAfter(ctx context.Context, kind Kind, id string, after int
 // on its periodic pass. A WorkItem with a push awaiting its branch move
 // counts even before the store holds a WorkItem resource for it.
 func (s *Store) resyncKeys(ctx context.Context, kind Kind) ([]Key, error) {
+	if kind == Scope {
+		return []Key{ScopeKey}, nil
+	}
 	keys, err := s.keys(ctx, kind)
 	if err != nil || kind != WorkItem {
 		return keys, err
