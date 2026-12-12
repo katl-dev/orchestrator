@@ -187,17 +187,24 @@ const (
 	needHandover     = "handover"
 	needPrerequisite = "prerequisite"
 	needDesign       = "design"
+	needSplit        = "split"
 	needMaintainer   = "maintainer"
 )
 
+// Need records why an attempt stopped.
+//
+// Deliberate duplication: kindling/roles/planner.md and kindling/roles/triager.md
+// also describe the first part and remainder of a split request. Generate the
+// shared field descriptions from one definition if changes to the split fields
+// leave the Go comments and role instructions out of sync.
 type Need struct {
-	Kind     string   `json:"kind"`     // environment, handover, prerequisite, design or maintainer
-	Summary  string   `json:"summary"`  // one line, at most 120 characters
-	What     string   `json:"what"`     // what is missing and what was tried; handover: each approach and how it failed
-	Why      string   `json:"why"`      // why this attempt cannot provide it; handover: what it concluded
+	Kind     string   `json:"kind"`     // environment, handover, prerequisite, design, split or maintainer
+	Summary  string   `json:"summary"`  // one line, at most 120 characters (split: the first part's title)
+	What     string   `json:"what"`     // what is missing and what was tried (handover: approaches and failures, split: first part with its Done-when)
+	Why      string   `json:"why"`      // why this attempt cannot provide it (handover: conclusions, split: why the parts can land separately)
 	Issue    int      `json:"issue"`    // the issue that provides it, or 0
 	Tools    []string `json:"tools"`    // environment: command names expected on PATH
-	State    string   `json:"state"`    // handover: what in the worktree works, what does not, and the command that shows it
+	State    string   `json:"state"`    // handover: what in the worktree works, what fails and how to show it. Split: what remains on the source issue
 	Suggest  string   `json:"suggest"`  // handover: retry, design or split
 	Category string   `json:"category"` // maintainer: as Statement.Category
 	Do       string   `json:"do"`       // maintainer: the steps
@@ -605,6 +612,7 @@ func (l Ledger) lastGrant() *Attempt {
 
 // deferral returns the last deferral still waiting for an author and the
 // triager's or diagnoser's decision that led to it, when the ledger holds it.
+// A replan or a closure as met supersedes earlier guidance for the planner.
 func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
@@ -612,7 +620,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 		if a.operatorStopped() {
 			continue
 		}
-		if authored(*a, role) {
+		if authored(*a, role) || role == config.RolePlanner && (a.Outcome == outcomeReplanned || a.closedMet()) {
 			return nil, nil
 		}
 		if a.Outcome == outcomeDeferred {

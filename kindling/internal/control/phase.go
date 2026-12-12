@@ -470,7 +470,8 @@ func step(o observed, limits config.Limits) action {
 				return action{kind: actEscalate, reason: reason, statement: &Statement{
 					Summary: n.Summary, Blocks: n.What, Why: n.Why, Do: n.Do, Category: n.Category, Cause: causeNeed,
 				}}
-			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needHandover && n.Suggest != "retry":
+			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needSplit ||
+				n.Kind == needHandover && n.Suggest != "retry":
 				return escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
 			}
 		case last.Outcome == outcomeMet && last.Met != nil && !last.Met.Closed:

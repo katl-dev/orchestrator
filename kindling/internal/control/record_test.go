@@ -674,3 +674,26 @@ func TestNeedValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePlannerSplitNeed(t *testing.T) {
+	valid := plannerSplitNeed()
+	if problems := validateNeed(config.RolePlanner, valid); len(problems) != 0 {
+		t.Fatalf("valid planner split refused: %v", problems)
+	}
+	for _, tc := range []struct {
+		name, role string
+		change     func(*Need)
+	}{
+		{"missing first part", config.RolePlanner, func(n *Need) { n.What = "" }},
+		{"missing remainder", config.RolePlanner, func(n *Need) { n.State = "" }},
+		{"implementer split", config.RoleImplementer, func(*Need) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := valid
+			tc.change(&n)
+			if problems := validateNeed(tc.role, n); len(problems) == 0 {
+				t.Errorf("accepted an invalid split from %s: %+v", tc.role, n)
+			}
+		})
+	}
+}

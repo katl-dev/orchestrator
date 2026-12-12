@@ -105,7 +105,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 			b.WriteString(" /work holds a clean checkout of the default branch.")
 		}
 		b.WriteString("\n")
-		writeTriageGuidance(&b, o)
+		writeTriageGuidance(&b, o, o.authorRole())
 		writePlan(&b, o.plan)
 		writeHandovers(&b, o.ledger, o.authorRole())
 		return b.String(), nil
@@ -115,7 +115,7 @@ func (s *Kindling) implementBrief(ctx context.Context, o observed, fix *fixInput
 	} else if err := s.writeFix(ctx, &b, o, fix); err != nil {
 		return "", err
 	}
-	writeTriageGuidance(&b, o)
+	writeTriageGuidance(&b, o, o.authorRole())
 	if o.plan != nil {
 		b.WriteString("\nFollow the plan below. The review holds the change to it.\n")
 	}
@@ -293,8 +293,8 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 	}
 }
 
-func writeTriageGuidance(b *strings.Builder, o observed) {
-	_, decision := o.ledger.deferral(o.authorRole())
+func writeTriageGuidance(b *strings.Builder, o observed, role string) {
+	_, decision := o.ledger.deferral(role)
 	if decision != nil && decision.Triage != nil && strings.TrimSpace(decision.Triage.Guidance) != "" {
 		heading := "Triage guidance"
 		if decision.Role == config.RoleDiagnoser {
@@ -316,7 +316,7 @@ func (s *Kindling) conflictBrief(ctx context.Context, o observed, conflicted []s
 	// for them.
 	if author {
 		writeAuthorDrafts(&b, o, o.replaceNote())
-		writeTriageGuidance(&b, o)
+		writeTriageGuidance(&b, o, o.authorRole())
 	}
 	writeHandovers(&b, o.ledger, o.authorRole())
 	return b.String(), nil
@@ -598,14 +598,17 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if o.replan == nil {
-		return text + "\n# Task\n\n/work holds the default branch, read-only. Plan the work needed to meet the issue's Done-when.\n", nil
-	}
 	var b strings.Builder
 	b.WriteString(text)
+	if o.replan == nil {
+		b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Plan the work needed to meet the issue's Done-when.\n")
+		writeTriageGuidance(&b, o, config.RolePlanner)
+		return b.String(), nil
+	}
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
 	t, target := o.replan.Triage, o.replan.TriageTarget
 	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
+	writeTriageGuidance(&b, o, config.RolePlanner)
 	if t.Action != triageChange {
 		b.WriteString("\nPlan afresh from the rewritten issue and the triage guidance.\n")
 		return b.String(), nil
