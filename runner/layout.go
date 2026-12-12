@@ -19,6 +19,11 @@ type diskLayout struct {
 	// cacheRoot holds one shared cache per environment identity. It is "" when
 	// the runner has none, so every work item starts with an empty cache.
 	cacheRoot string
+	// runtimeRoot is the runner's private directory under XDG_RUNTIME_DIR.
+	runtimeRoot string
+	unshare     string
+	hostPath    []string
+	walk        []string
 	// cloneFile shares src's data with dst. It is nil in production, which
 	// uses a reflink; a test sets it for a file system without one.
 	cloneFile func(dst, src *os.File) error
@@ -51,6 +56,14 @@ func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror
 func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
 func (d *diskLayout) trustedHome() string { return filepath.Join(d.root, "trusted", "home") }
 func (d *diskLayout) stateDB() string     { return filepath.Join(d.root, "state", "runner.db") }
+func (d *diskLayout) hostRuntimes() string {
+	return filepath.Join(d.runtimeRoot, "host")
+}
+
+func (d *diskLayout) hostRuntime(name string) string {
+	return filepath.Join(d.hostRuntimes(), name)
+}
+
 func (d *diskLayout) servicesDir(attempt string) string {
 	return filepath.Join(d.root, "services", attempt)
 }

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +32,6 @@ type units interface {
 
 type unitSpec struct {
 	Name, Slice, Dir      string
-	RuntimeDir            string
 	Argv, Env             []string
 	Stdin, Stdout, Stderr string
 	Limits                UnitLimits
@@ -45,7 +47,7 @@ const hostManagerTimeout = 10 * time.Second
 
 // sweepHostUnits retries a bounded cleanup pass. A failed manager call leaves
 // the named unit's state unknown, so each pass observes it before writing.
-func sweepHostUnits(ctx context.Context, u units) error {
+func sweepHostUnits(ctx context.Context, u units, d *diskLayout) error {
 	var err error
 	for _, delay := range []time.Duration{0, 100 * time.Millisecond, 200 * time.Millisecond} {
 		if delay > 0 {
@@ -58,14 +60,14 @@ func sweepHostUnits(ctx context.Context, u units) error {
 		if ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
-		if err = sweepHostUnitsOnce(ctx, u); err == nil {
+		if err = sweepHostUnitsOnce(ctx, u, d); err == nil {
 			return nil
 		}
 	}
 	return err
 }
 
-func sweepHostUnitsOnce(ctx context.Context, u units) error {
+func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
 	call, cancel := context.WithTimeout(ctx, hostManagerTimeout)
 	names, err := u.list(call, hostPrefix)
 	cancel()
@@ -73,28 +75,49 @@ func sweepHostUnitsOnce(ctx context.Context, u units) error {
 		return fmt.Errorf("list host units: %w", err)
 	}
 	for _, name := range names {
-		call, cancel = context.WithTimeout(ctx, hostManagerTimeout)
-		state, err := u.state(call, name)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("observe host unit %s: %w", name, err)
+		if err := releaseHostUnit(ctx, u, d, name); err != nil {
+			return err
 		}
-		if state.Active {
-			// A stop is needed only while the named unit is still active.
-			call, cancel = context.WithTimeout(ctx, hostManagerTimeout)
-			err = u.stop(call, name)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("stop host unit %s: %w", name, err)
+	}
+	if d.runtimeRoot != "" {
+		entries, err := os.ReadDir(d.hostRuntimes())
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("read host unit runtime directories", "path", d.hostRuntimes(), "error", err)
+		}
+		for _, entry := range entries {
+			if !slices.Contains(names, entry.Name()) {
+				d.cleanup(d.hostRuntime(entry.Name()))
 			}
 		}
-		// Releasing an already unloaded unit is a no-op.
+	}
+	return nil
+}
+
+func releaseHostUnit(ctx context.Context, u units, d *diskLayout, name string) error {
+	call, cancel := context.WithTimeout(ctx, hostManagerTimeout)
+	state, err := u.state(call, name)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("observe host unit %s: %w", name, err)
+	}
+	if state.Active {
+		// A stop is needed only while the named unit is still active.
 		call, cancel = context.WithTimeout(ctx, hostManagerTimeout)
-		err = u.release(call, name)
+		err = u.stop(call, name)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("release host unit %s: %w", name, err)
+			return fmt.Errorf("stop host unit %s: %w", name, err)
 		}
+	}
+	// Releasing an already unloaded unit is a no-op.
+	call, cancel = context.WithTimeout(ctx, hostManagerTimeout)
+	err = u.release(call, name)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("release host unit %s: %w", name, err)
+	}
+	if d.runtimeRoot != "" {
+		d.cleanup(d.hostRuntime(name))
 	}
 	return nil
 }
@@ -131,10 +154,6 @@ func systemdRunArgs(u unitSpec) []string {
 		"-p", "StandardInput=file:" + u.Stdin,
 		"-p", "StandardOutput=truncate:" + u.Stdout,
 		"-p", "StandardError=append:" + u.Stderr,
-	}
-	// The manager owns the unit's runtime directory and removes it on stop.
-	if u.RuntimeDir != "" {
-		args = append(args, "-p", "RuntimeDirectory="+u.RuntimeDir, "-p", "RuntimeDirectoryMode=0700")
 	}
 	// Sandboxed and host commands clear their environment and carry their
 	// variables in argv.
