@@ -3,8 +3,9 @@
 Read the pull request's diff and search the read-only repository for existing
 code that does what its added lines do. Search by the nouns of the responsibility,
 the literals and the commands. Include sites with duplication records when you
-meet them. Use repository reads and search only. Run no commands and use no web
-tools.
+meet them. You may use any available tool, including the shell, to read and
+search `/work` and `/launch`. Do not build, test or run the project's code.
+Change nothing and use no web tools.
 
 Report what you found. The architecture reviewer decides whether the similarities
 matter. Cite ranges from the head and leave the excerpts to Kindling.
