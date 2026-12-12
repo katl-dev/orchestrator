@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -279,6 +281,45 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 	return clean, false
 }
 
+func (r *Runner) screenRoundReport(a *attempt, round int64, outcome checkOutcome) checkOutcome {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	patterns, err := a.signIn.patterns()
+	if err != nil {
+		// Deliberate duplication: checkRound in delivery.go also renders a
+		// credential scan error and hashes it for no_progress via the general
+		// tool diagnostic path. Share a constructor if a third round scan
+		// needs the same failure identity and report.
+		diagnostic := err.Error()
+		outcome.report = target.RenderError("credential scan", diagnostic)
+		if outcome.commitErr == nil {
+			outcome.failed = true
+			outcome.commit = ""
+			outcome.failure = roundFailure{
+				operation:  "credential scan: scan failed",
+				diagnostic: sha256.Sum256([]byte(diagnostic)),
+			}
+		}
+		return outcome
+	}
+	matches := scanText(patterns, []byte(outcome.report))
+	if len(matches) == 0 {
+		return outcome
+	}
+	r.recordSignInMatches(a, credentialResult, fmt.Sprintf("round %d report", round), matches)
+	var listing strings.Builder
+	appendSignInMatches(&listing, outcome.operation+" report", matches)
+	fmt.Fprintf(&listing, "The report of %s was withheld. Remove the model sign-in value from what it prints.", outcome.operation)
+	outcome.report = target.RenderError("credential scan", listing.String())
+	return outcome
+}
+
+func appendSignInMatches(listing *strings.Builder, location string, matches []match) {
+	for _, m := range matches {
+		fmt.Fprintf(listing, "%s:%d: contains the model sign-in (%s)\n", location, m.line, m.form)
+	}
+}
+
 func (r *Runner) scanCandidate(ctx context.Context, a *attempt, candidate string) (string, error) {
 	r.mu.Lock()
 	patterns, err := a.signIn.patterns()
@@ -324,9 +365,7 @@ func (r *Runner) scanCandidate(ctx context.Context, a *attempt, candidate string
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.recordSignInMatches(a, credentialPush, path, matches)
-		for _, m := range matches {
-			fmt.Fprintf(&listing, "%s:%d: contains the model sign-in (%s)\n", path, m.line, m.form)
-		}
+		appendSignInMatches(&listing, path, matches)
 	}
 	for _, object := range objects {
 		header, rest, ok := bytes.Cut(batch, []byte("\n"))
