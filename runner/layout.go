@@ -15,7 +15,13 @@ import (
 
 type diskLayout struct {
 	root string
-	mu   sync.Mutex
+	// cacheRoot holds one shared cache per environment identity. It is "" when
+	// the runner has none, so every work item starts with an empty cache.
+	cacheRoot string
+	// cloneFile shares src's data with dst. It is nil in production, which
+	// uses a reflink; a test sets it for a file system without one.
+	cloneFile func(dst, src *os.File) error
+	mu        sync.Mutex
 	// retryWait waits d between tries of a mirror fetch and returns the
 	// context's error when that ends first. Nil waits on a timer; tests replace it.
 	retryWait func(ctx context.Context, d time.Duration) error

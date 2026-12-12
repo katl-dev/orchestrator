@@ -40,6 +40,9 @@ type Config struct {
 	Harnesses map[string]agent.Harness
 	Agent     *agent.Config
 	Root      string
+	// CacheRoot holds the shared caches by environment identity. Empty means
+	// there are none and work items start with empty caches.
+	CacheRoot string
 	Remote    string
 	Limits    UnitLimits
 	UsageStep float64
@@ -121,7 +124,7 @@ func New(cfg Config) (*Runner, error) {
 		cfg.UsageStep = 0.50
 	}
 	r := &Runner{
-		cfg: cfg, layout: diskLayout{root: root}, runtimeLimit: attemptTimeout, poll: time.Second,
+		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second,
 		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 	}
