@@ -382,22 +382,26 @@ func (cfg Config) validateLabels() error {
 	if l.AreaPrefix == "" {
 		return fmt.Errorf("labels.area_prefix must not be empty")
 	}
-	// GitHub label names are case-insensitive, so two spellings are one label.
-	seen := map[string]string{}
-	prefix := strings.ToLower(l.AreaPrefix)
+	// Two spellings count as one label here whenever issues.Labels.Read matches them.
+	type configuredLabel struct {
+		name string
+		key  string
+	}
+	var seen []configuredLabel
 	for _, list := range lists {
 		for _, label := range list.labels {
 			if label == "" {
 				return fmt.Errorf("%s must not list an empty label", list.key)
 			}
-			folded := strings.ToLower(label)
-			if first, ok := seen[folded]; ok {
-				return fmt.Errorf("label %q is in both %s and %s", label, first, list.key)
+			for _, first := range seen {
+				if issues.SameLabel(label, first.name) {
+					return fmt.Errorf("label %q is in both %s and %s", label, first.key, list.key)
+				}
 			}
-			seen[folded] = list.key
-			if strings.HasPrefix(folded, prefix) {
+			if issues.HasLabelPrefix(label, l.AreaPrefix) {
 				return fmt.Errorf("%s label %q begins with labels.area_prefix %q", list.key, label, l.AreaPrefix)
 			}
+			seen = append(seen, configuredLabel{name: label, key: list.key})
 		}
 	}
 	return nil

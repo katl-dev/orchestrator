@@ -53,7 +53,7 @@ func (l Labels) Read(labels []string, issueType string) LabelFacts {
 		}
 	}
 	for _, label := range labels {
-		if hasLabelPrefix(label, l.AreaPrefix) {
+		if HasLabelPrefix(label, l.AreaPrefix) {
 			facts.Areas = append(facts.Areas, label)
 		}
 	}
@@ -109,7 +109,7 @@ func (l Labels) Areas(named, targetLabels []string) (labels, dropped []string) {
 	var seen []string
 	for _, name := range named {
 		label := name
-		if !hasLabelPrefix(label, l.AreaPrefix) {
+		if !HasLabelPrefix(label, l.AreaPrefix) {
 			label = l.AreaPrefix + label
 		}
 		if labelIndex(seen, label) >= 0 {
@@ -149,15 +149,22 @@ func (l Labels) EpicPass(issueType string, current []string) (add, remove []stri
 	return add, remove
 }
 
+// SameLabel reports whether two spellings name the same label under Unicode case folding.
+func SameLabel(a, b string) bool {
+	return strings.EqualFold(a, b)
+}
+
 func labelIndex(labels []string, name string) int {
-	return slices.IndexFunc(labels, func(label string) bool { return strings.EqualFold(label, name) })
+	return slices.IndexFunc(labels, func(label string) bool { return SameLabel(label, name) })
 }
 
 func hasAnyLabel(labels, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return labelIndex(labels, name) >= 0 })
 }
 
-func hasLabelPrefix(label, prefix string) bool {
+// HasLabelPrefix reports whether label begins with prefix under Unicode case folding.
+// Target validation uses this rule to detect exactly the area labels Labels.Read matches.
+func HasLabelPrefix(label, prefix string) bool {
 	// EqualFold can match runes of different byte widths, such as k and K.
 	end := 0
 	for range prefix {
