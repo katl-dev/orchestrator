@@ -2501,9 +2501,7 @@ func (h *headLines) read(path string) {
 }
 
 func (s *Kindling) missingMarks(ctx context.Context, head string, instances []Instance) ([]string, error) {
-	if !slices.ContainsFunc(instances, func(in Instance) bool {
-		return in.Decision == decisionLeave || in.Decision == decisionIssue
-	}) {
+	if !slices.ContainsFunc(instances, needsRecord) {
 		return nil, nil
 	}
 	marks, err := s.ws.marked(ctx, head, s.config().Architecture.Marker)

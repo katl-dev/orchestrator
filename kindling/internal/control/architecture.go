@@ -188,6 +188,10 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	return problems
 }
 
+func needsRecord(in Instance) bool {
+	return in.Decision == decisionIssue || in.Decision == decisionLeave && in.Relation == "duplicate"
+}
+
 func unmarkedFiles(instances []Instance, marks []Mark, present func(path string) bool) []string {
 	marked := make(map[string]bool, len(marks))
 	for _, m := range marks {
@@ -195,7 +199,7 @@ func unmarkedFiles(instances []Instance, marks []Mark, present func(path string)
 	}
 	missing := map[string]bool{}
 	for _, in := range instances {
-		if in.Decision != decisionLeave && in.Decision != decisionIssue {
+		if !needsRecord(in) {
 			continue
 		}
 		for _, at := range append([]Location{in.Added}, in.Existing...) {

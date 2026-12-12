@@ -41,10 +41,11 @@
 - When your brief shows follow-ups in force, your result replaces them whole:
   return each one that still applies, with its key unchanged.
 
-When you knowingly keep code apart from another implementation of the same
-responsibility, write a comment beginning with the configured duplication
-marker at each site. Name the other sites and say what would make joining them
-worth it. Add the same record when an architectural finding asks for it.
+When you knowingly keep two implementations of the same contract apart, write
+a comment beginning with the configured duplication marker at each site. Name
+the other sites and say what would make joining them worth it. Similar code
+with a different contract needs no record. Add the same record when an
+architectural finding asks for it.
 
 ## When the Done-when is met
 
