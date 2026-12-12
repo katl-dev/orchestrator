@@ -349,6 +349,10 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	listing, err := r.scanCandidate(scan, a, candidate)
 	cancelScan()
 	if err != nil {
+		// Deliberate duplication: screenRoundReport in signin.go also renders
+		// a credential scan error and hashes it for no_progress. Share a
+		// constructor if a third round scan needs the same failure identity
+		// and report.
 		return couldNotRun("credential scan", "scan failed", err.Error())
 	}
 	if listing != "" {

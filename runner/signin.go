@@ -286,6 +286,10 @@ func (r *Runner) screenRoundReport(a *attempt, round int64, outcome checkOutcome
 	defer r.mu.Unlock()
 	patterns, err := a.signIn.patterns()
 	if err != nil {
+		// Deliberate duplication: checkRound in delivery.go also renders a
+		// credential scan error and hashes it for no_progress via the general
+		// tool diagnostic path. Share a constructor if a third round scan
+		// needs the same failure identity and report.
 		diagnostic := err.Error()
 		outcome.report = target.RenderError("credential scan", diagnostic)
 		if outcome.commitErr == nil {

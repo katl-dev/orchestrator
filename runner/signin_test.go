@@ -181,7 +181,11 @@ func TestDeliveryScreensSignInInRoundReport(t *testing.T) {
 				}
 			}
 			assertScreened("pending report", signInRoundReport(t, f))
-			if count := f.p.r.request().GetCredentialMatches()[credentialResult]; count == 0 {
+			req, err := f.p.r.request()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count := req.GetCredentialMatches()[credentialResult]; count == 0 {
 				t.Fatal("round report match was not counted")
 			}
 			f.round(t)
@@ -227,7 +231,11 @@ func TestDeliveryPreservesRoundReportWithoutSignInMatch(t *testing.T) {
 	if got, want := string(rounds[1]["report.md"]), target.RenderError("refresh", diagnostic); got != want {
 		t.Fatalf("report = %q, want %q", got, want)
 	}
-	if count := f.p.r.request().GetCredentialMatches()[credentialResult]; count != 0 {
+	req, err := f.p.r.request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := req.GetCredentialMatches()[credentialResult]; count != 0 {
 		t.Fatalf("report matches = %d, want zero", count)
 	}
 }
