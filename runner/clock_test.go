@@ -156,18 +156,21 @@ func roleWithTurnLimits(runtime, request time.Duration) func(string) (*roles.Tem
 
 type turnUnitProbe struct {
 	*processUnits
+	startAttempt   func(context.Context, unitSpec) error
 	stopAttempt    func(context.Context, string) error
 	releaseAttempt func()
-	started        time.Time
+	launchDeadline time.Time
 	ended          unitState
 }
 
 func (u *turnUnitProbe) start(ctx context.Context, spec unitSpec) error {
-	err := u.processUnits.start(ctx, spec)
 	if spec.Name == unitPrefix+"attempt" {
-		u.started = time.Now()
+		u.launchDeadline, _ = ctx.Deadline()
+		if u.startAttempt != nil {
+			return u.startAttempt(ctx, spec)
+		}
 	}
-	return err
+	return u.processUnits.start(ctx, spec)
 }
 
 func (u *turnUnitProbe) stop(ctx context.Context, name string) error {
@@ -244,6 +247,19 @@ func TestRunnerExhaustsHeldRequestBudget(t *testing.T) {
 	harness := stallWithInheritedStdout(t)
 	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", harness))
 	r.loadRole = roleWithTurnLimits(runtime, request)
+	u := &turnUnitProbe{processUnits: r.units.(*processUnits)}
+	// Exhausting both budgets takes as long as the real backstop. Delay the
+	// test backstop so a runner that never stops the turn fails this test.
+	u.startAttempt = func(ctx context.Context, spec unitSpec) error {
+		spec.Runtime += time.Second
+		return u.processUnits.start(ctx, spec)
+	}
+	stopped := false
+	u.stopAttempt = func(ctx context.Context, name string) error {
+		stopped = true
+		return u.processUnits.stop(ctx, name)
+	}
+	r.units = u
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
 	waitFor(t, harness.started)
 
@@ -258,6 +274,9 @@ func TestRunnerExhaustsHeldRequestBudget(t *testing.T) {
 		t.Fatal("pause granted after the request budget was exhausted")
 	}
 	waitForAttempts(t, r)
+	if !stopped || u.ended.TimedOut {
+		t.Fatalf("runner stop = %t, unit state = %+v, want a runner stop before the backstop", stopped, u.ended)
+	}
 	requireStoppedTurn(t, r)
 }
 

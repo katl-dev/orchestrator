@@ -115,18 +115,25 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	r.reserve(a, 1)
 	limits := p.role.Limits
 	runtime := limits.TurnRuntime
+	launchTimeout := hostManagerTimeout
 	if runtime > 0 {
+		launchTimeout = min(launchTimeout, runtime)
 		runtime += limits.RequestRuntime
 	}
+	// The unit can run before the manager replies. Charge that wait to this
+	// turn and let the watcher take over by the time its runtime is spent.
+	call, cancel := context.WithTimeout(ctx, launchTimeout)
+	clock := newTurnClock(limits)
 	// The sandbox clears the environment, so nothing passes through the unit.
-	_ = r.units.start(ctx, unitSpec{
+	_ = r.units.start(call, unitSpec{
 		Name: unitPrefix + id, Slice: attemptSlice, Dir: p.launchDir, Argv: argv,
 		Stdin: files.stdin, Stdout: files.stream, Stderr: files.log,
 		Limits: r.cfg.Limits, Runtime: runtime, Needs: p.launch.Needs,
 	})
+	cancel()
 	// Even when start returns an error, the manager may have received the
 	// request. The watcher resolves the outcome from the unit and its files.
-	a.clock = newTurnClock(limits)
+	a.clock = clock
 	r.watch(ctx, a, p.harness, p.model, false)
 	return nil
 }

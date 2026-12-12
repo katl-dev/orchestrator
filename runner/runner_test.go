@@ -106,8 +106,8 @@ func TestRunnerBoundsTemporaryExecution(t *testing.T) {
 			t.Error("stop has no bounded manager deadline")
 		}
 		if stops == 1 {
-			if elapsed := time.Since(u.started); elapsed < runtime {
-				t.Errorf("stop after %s, want at least the role's %s runtime", elapsed, runtime)
+			if u.launchDeadline.IsZero() || time.Now().Before(u.launchDeadline) {
+				t.Error("stop attempted before the role's runtime elapsed")
 			}
 			return context.DeadlineExceeded
 		}
@@ -128,6 +128,36 @@ func TestRunnerBoundsTemporaryExecution(t *testing.T) {
 	if slots := requestOnce(t, r).GetFreeSlots(); slots["agent"] != 1 {
 		t.Fatalf("slots after deadline = %v, want agent:1", slots)
 	}
+}
+
+func TestRunnerCountsDelayedLaunchReplyAgainstTurnRuntime(t *testing.T) {
+	// A manager can start the process and lose the reply. If the turn gets
+	// its entire runtime after the launch deadline, the unit backstop wins.
+	const runtime, request = time.Second, 500 * time.Millisecond
+	harness := stallWithInheritedStdout(t)
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", harness))
+	r.loadRole = roleWithTurnLimits(runtime, request)
+	u := &turnUnitProbe{processUnits: r.units.(*processUnits)}
+	u.startAttempt = func(ctx context.Context, spec unitSpec) error {
+		if err := u.processUnits.start(ctx, spec); err != nil {
+			return err
+		}
+		if u.launchDeadline.IsZero() || time.Until(u.launchDeadline) > runtime {
+			t.Error("launch reply must be bounded by the role's runtime")
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	r.units = u
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{testLease("attempt", testRepo(t).main)}})
+
+	waitFor(t, harness.started)
+	waitForAttempts(t, r)
+	if u.ended.TimedOut {
+		t.Fatal("unit reached its backstop while the runner waited to enforce the role's runtime")
+	}
+	requireStoppedTurn(t, r)
 }
 
 type uploadClient struct {
