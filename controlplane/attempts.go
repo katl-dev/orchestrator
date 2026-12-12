@@ -25,10 +25,13 @@ type Grant struct {
 	Profile        string        `json:"profile"`
 	WritesBranch   bool          `json:"writes_branch"`
 	// Branch is the WorkItem's pull request branch that a passing round moves.
-	Branch    string                 `json:"branch"`
-	Charged   []int                  `json:"charged"`
-	StartHead string                 `json:"start_head"`
-	Rates     map[string]agent.Price `json:"rates"`
+	Branch string `json:"branch"`
+	// InitialBranchHead overrides the first branch compare when the checkout
+	// starts from the default branch. An empty value expects an absent ref.
+	InitialBranchHead *string                `json:"initial_branch_head,omitempty"`
+	Charged           []int                  `json:"charged"`
+	StartHead         string                 `json:"start_head"`
+	Rates             map[string]agent.Price `json:"rates"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.
@@ -218,12 +221,24 @@ func (s *Store) Attempts(ctx context.Context) ([]AttemptRecord, error) {
 	return readAttempts(ctx, s.db)
 }
 
+// WorkItemAttempts returns the item's attempts in generation order.
+func (s *Store) WorkItemAttempts(ctx context.Context, workItem string) ([]AttemptRecord, error) {
+	return queryAttempts(ctx, s.db, `
+		SELECT data FROM attempts WHERE json_extract(data, '$.work_item') = ?
+		ORDER BY json_extract(data, '$.generation')
+	`, workItem)
+}
+
 type attemptQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 func readAttempts(ctx context.Context, q attemptQuerier) ([]AttemptRecord, error) {
-	rows, err := q.QueryContext(ctx, "SELECT data FROM attempts ORDER BY id")
+	return queryAttempts(ctx, q, "SELECT data FROM attempts ORDER BY id")
+}
+
+func queryAttempts(ctx context.Context, q attemptQuerier, query string, args ...any) ([]AttemptRecord, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -559,18 +574,24 @@ func (s *Store) RecordPushOutcome(ctx context.Context, attemptID string, number 
 // PendingPush is a passing round whose branch move is not yet decided.
 type PendingPush struct {
 	Push
-	Branch string
+	Branch, ExpectedHead string
 }
 
 // pendingPushes lists the WorkItem's passing pushes awaiting a branch move,
-// oldest attempt and lowest number first.
+// oldest attempt and lowest number first. A first move compares the recorded
+// branch value when the runner checked out the default branch.
 func (s *Store) pendingPushes(ctx context.Context, workItem string) ([]PendingPush, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.attempt_id, p.number, p.commit_hash, p.replaces, p.kind, COALESCE(json_extract(a.data, '$.branch'), '')
+		SELECT p.attempt_id, p.number, p.commit_hash, p.replaces, p.kind, COALESCE(json_extract(a.data, '$.branch'), ''),
+			CASE WHEN p.replaces = json_extract(a.data, '$.start_head') AND NOT EXISTS (
+				SELECT 1 FROM attempt_pushes previous
+				WHERE previous.attempt_id = p.attempt_id AND previous.number < p.number AND previous.outcome = ?
+			) THEN COALESCE(json_extract(a.data, '$.initial_branch_head'), p.replaces)
+			ELSE p.replaces END
 		FROM attempt_pushes p JOIN attempts a ON a.id = p.attempt_id
 		WHERE p.outcome = ? AND p.kind = ? AND json_extract(a.data, '$.work_item') = ?
 		ORDER BY json_extract(a.data, '$.generation'), p.number
-	`, PushPending, PushPassing, workItem)
+	`, PushMoved, PushPending, PushPassing, workItem)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +600,7 @@ func (s *Store) pendingPushes(ctx context.Context, workItem string) ([]PendingPu
 	var pushes []PendingPush
 	for rows.Next() {
 		var push PendingPush
-		if err := rows.Scan(&push.AttemptID, &push.Number, &push.Commit, &push.Replaces, &push.Kind, &push.Branch); err != nil {
+		if err := rows.Scan(&push.AttemptID, &push.Number, &push.Commit, &push.Replaces, &push.Kind, &push.Branch, &push.ExpectedHead); err != nil {
 			return nil, err
 		}
 		pushes = append(pushes, push)

@@ -1,0 +1,330 @@
+package workitem
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/measures"
+)
+
+const interval = time.Minute
+
+type issueSource interface {
+	Issue(context.Context, int) (github.Issue, error)
+	RefreshIssue(context.Context, int) (github.Issue, error)
+}
+
+type repository interface {
+	BranchPullRequests(context.Context, string) ([]github.PR, error)
+	AppAccountID(context.Context) (int64, error)
+	CloseIssue(context.Context, int) error
+	BranchHead(context.Context, string) (string, error)
+	UpdateBranch(context.Context, string, string, string) error
+}
+
+type reconciler struct {
+	store      *controlplane.Store
+	leases     *controlplane.Leases
+	issues     issueSource
+	repo       repository
+	material   materialSource
+	moveBranch func(context.Context, controlplane.Key) (time.Duration, error)
+}
+
+// NewController creates the controller for admitted WorkItems.
+func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *github.Client, cache *github.Cache, admitter *admission.Admitter) (*controlplane.Controller, error) {
+	r := newReconciler(store, leases, gh, cache, admitter)
+	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
+}
+
+func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource) reconciler {
+	return reconciler{
+		store: store, leases: leases, repo: repo, issues: issues, material: material,
+		moveBranch: controlplane.NewBranchStep(store, repo),
+	}
+}
+
+func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
+	defer func() {
+		if err != nil {
+			r.leases.Withdraw(key.ID)
+		}
+	}()
+	branchWait, err := r.moveBranch(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	row, err := r.store.Get(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	if row.Revision == 0 {
+		// Branch moves are also queued for attempts predating WorkItem admission.
+		r.leases.Withdraw(key.ID)
+		return branchWait, nil
+	}
+	wait := interval
+	if branchWait > 0 {
+		wait = min(wait, branchWait)
+	}
+	cfg, _, configured := r.store.Target()
+	if !configured {
+		r.leases.Withdraw(key.ID)
+		return wait, nil
+	}
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		return 0, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
+	}
+	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds)
+	if err != nil {
+		return 0, err
+	}
+	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel)
+}
+
+func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, riskLabel string, reviewRounds int) (Facts, error) {
+	f := Facts{Plans: item.Plans, ReviewRounds: reviewRounds}
+	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
+	if err != nil {
+		return Facts{}, err
+	}
+	f.Attempts = attempts
+
+	prs, err := r.repo.BranchPullRequests(ctx, Branch(item.Issue))
+	if err != nil {
+		return Facts{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
+	}
+	if len(prs) != 0 {
+		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
+		f.PR = &PRFact{
+			Number: pr.Number, Head: pr.HeadOID, AuthorID: pr.Author.ID,
+			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
+		}
+	}
+
+	read := r.issues.Issue
+	if f.PR != nil && f.PR.Merged {
+		// A cached OPEN from before our close would look like a reopen once
+		// the checkpoint exists. Read now both to distinguish those cases
+		// and before writing the close.
+		read = r.issues.RefreshIssue
+	}
+	snapshot, err := read(ctx, item.Issue)
+	if errors.Is(err, github.ErrNotFound) {
+		f.IssueClosed = true
+		f.PR = nil
+		return f, nil
+	}
+	if err != nil {
+		return Facts{}, fmt.Errorf("read WorkItem issue %s: %w", key.ID, err)
+	}
+	f.IssueClosed = snapshot.State == "CLOSED"
+	if f.PR != nil && f.PR.Merged && !f.IssueClosed {
+		f.ReopenedAfterMerge, err = r.store.StepRecorded(ctx, key, closeStep(f.PR.Number))
+		if err != nil {
+			return Facts{}, err
+		}
+	}
+	for label := range snapshot.Labels {
+		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
+	}
+	if f.IssueClosed {
+		return f, nil
+	}
+	if err := r.readSteering(ctx, item.Issue, &f); err != nil {
+		return Facts{}, err
+	}
+	f.Reviews, err = itemReviews(ctx, r.store, key)
+	return f, err
+}
+
+func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
+	holds, err := decisions.ListHolds(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	f.Hold = slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
+		return hold.Number == issue && hold.Phase == string(decisions.Held)
+	})
+	asks, err := decisions.ListDecisions(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	targetsItem := func(number int) bool { return number == issue || f.PR != nil && number == f.PR.Number }
+	f.Unanswered = slices.ContainsFunc(asks, func(ask decisions.DecisionView) bool {
+		return targetsItem(ask.Target) && ask.Unanswered()
+	})
+	if f.Unanswered {
+		return nil
+	}
+	approvals, err := decisions.ListApprovals(ctx, r.store)
+	if err != nil {
+		return err
+	}
+	f.Unanswered = slices.ContainsFunc(approvals, func(approval decisions.ApprovalView) bool {
+		return targetsItem(approval.Number) && approval.Open()
+	})
+	return nil
+}
+
+func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, readyLabel string) error {
+	phase, rule := Compute(f)
+	role := ""
+	if !slices.ContainsFunc(f.Attempts, busy) {
+		role = nextRole(phase, f.Attempts)
+	}
+	if role == "" {
+		r.leases.Withdraw(key.ID)
+	}
+	item.NextRole = role
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	_, err = r.store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: string(phase), Data: data, Cause: fmt.Sprintf("rule %d: %s", rule, phase),
+	})
+	if errors.Is(err, controlplane.ErrConflict) {
+		r.leases.Withdraw(key.ID)
+		r.store.Requeue(key)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if phase == Done || f.PR == nil || f.PR.Closed || f.PR.Merged {
+		if err := r.store.ClearHeadWait(ctx, key); err != nil {
+			return err
+		}
+	}
+	merged := phase == Done && f.PR != nil && f.PR.Merged
+	if merged && f.IssueClosed {
+		if err := r.recordIssueClosed(ctx, key, f.PR.Number); err != nil {
+			return err
+		}
+	}
+	// SettleApplied fences repeats. Settlement is this pass's step; its store
+	// notification schedules the next decision from the settled result.
+	for _, attempt := range f.Attempts {
+		if attempt.State == measures.StateEnded {
+			_, err := r.store.SettleApplied(ctx, attempt.ID)
+			return err
+		}
+	}
+	if merged && !f.IssueClosed {
+		return r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
+	}
+	if role == "" {
+		return nil
+	}
+	var generation int64
+	for _, attempt := range f.Attempts {
+		generation = max(generation, attempt.Generation)
+	}
+	return r.dispatch(ctx, key, item, f, rule, role, generation+1, readyLabel)
+}
+
+func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
+	var role string
+	switch phase {
+	case ToPlan:
+		role = planner
+	case Ready, ToImplement, ToFix:
+		role = implementer
+	default:
+		return ""
+	}
+	// The store orders attempts by generation. The state of a single record
+	// can change from expired to fenced without becoming a second failure.
+	failures := 0
+	for i := len(attempts) - 1; i >= 0; i-- {
+		a := attempts[i]
+		if a.EnvironmentError != "" {
+			continue
+		}
+		failed := a.State == measures.StateExpired || a.State == measures.StateSettled &&
+			(a.Settlement == measures.SettlementFenced ||
+				a.Settlement == measures.SettlementApplied && a.Outcome == measures.OutcomeFailed)
+		if !failed {
+			break
+		}
+		failures++
+		if failures == 2 {
+			return debugger
+		}
+		switch a.Role {
+		case planner, implementer, debugger:
+			role = a.Role
+		}
+	}
+	return role
+}
+
+func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string) error {
+	_, defaultHead, _ := r.store.Target()
+	grant := controlplane.Grant{WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead}
+	if role == implementer || role == debugger {
+		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
+		if f.PR != nil && rule != 3 && rule != 4 {
+			// Every PR on the branch contributes native facts. A delivery on
+			// an open PR requires one that the App opened.
+			app, err := r.repo.AppAccountID(ctx)
+			if err != nil || app != f.PR.AuthorID {
+				r.leases.Withdraw(key.ID)
+				return err
+			}
+			admitted, err := r.material.HeadAdmitted(ctx, key, grant.Branch, f.PR.Head)
+			if err != nil || !admitted {
+				r.leases.Withdraw(key.ID)
+				return err
+			}
+			grant.StartHead = f.PR.Head
+		} else {
+			head, err := r.repo.BranchHead(ctx, grant.Branch)
+			if err != nil {
+				return err
+			}
+			grant.InitialBranchHead = &head
+		}
+	}
+	brief, admitted, err := r.brief(ctx, item, f.PR, role, generation, readyLabel)
+	if err != nil || !admitted {
+		r.leases.Withdraw(key.ID)
+		return err
+	}
+	job := controlplane.Job{
+		Grant: grant,
+		Brief: brief, Generation: generation,
+	}
+	// Want replaces demand by WorkItem. Sync consumes it once and checks that
+	// the grant still has the generation this brief was made for.
+	return r.leases.Want(job)
+}
+
+func closeStep(pr int) string { return fmt.Sprintf("closed:%d", pr) }
+
+func (r reconciler) closeAfterMerge(ctx context.Context, key controlplane.Key, issue, pr int) error {
+	// The step records an observed or successful close. A repeated pass first
+	// reads the current issue from GitHub, so a lost PATCH response is recovered
+	// from the closed state and a reopen after the checkpoint stays open.
+	if err := r.repo.CloseIssue(ctx, issue); err != nil {
+		return err
+	}
+	return r.recordIssueClosed(ctx, key, pr)
+}
+
+func (r reconciler) recordIssueClosed(ctx context.Context, key controlplane.Key, pr int) error {
+	_, err := r.store.RecordEventOnce(ctx, key, closeStep(pr), fmt.Sprintf("issue closed after merge of #%d", pr))
+	return err
+}

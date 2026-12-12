@@ -72,6 +72,39 @@ const prsQuery = `query PRs($owner: String!, $repo: String!, $after: String, $st
 	}
 }`
 
+const branchPRsQuery = `query BranchPRs($owner: String!, $repo: String!, $branch: String!, $after: String) {
+	repository(owner: $owner, name: $repo) {
+		pullRequests(first: 50, after: $after, headRefName: $branch, states: [OPEN, CLOSED, MERGED]) {
+			pageInfo { hasNextPage endCursor }
+			nodes { ` + prFields + ` }
+		}
+	}
+}`
+
+// BranchPullRequests reads pull requests in all states from the named head branch.
+func (c *Client) BranchPullRequests(ctx context.Context, branch string) ([]PR, error) {
+	var prs []PR
+	var after *string
+	cursors := make(map[string]bool)
+	for {
+		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c, branchPRsQuery,
+			map[string]any{"branch": branch, "after": after})
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range data.PullRequests.Nodes {
+			prs = append(prs, node.snapshot())
+		}
+		after, err = nextPage(data.PullRequests.PageInfo, cursors)
+		if err != nil {
+			return nil, err
+		}
+		if after == nil {
+			return prs, nil
+		}
+	}
+}
+
 const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $path: String!) {
 	repository(owner: $owner, name: $repo) {
 		defaultBranchRef {

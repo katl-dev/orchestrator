@@ -32,6 +32,10 @@ type LeaseConfig struct {
 // the Top and Place that WorkOrder gives its item.
 type Job struct {
 	Grant
+	// Generation binds a brief assembled from earlier attempts to the next
+	// grant it was prepared for. Zero permits any generation.
+	Generation int64
+
 	Brief  string
 	Labels []string
 	Slots  map[string]int
@@ -466,12 +470,21 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 				Request: gate.Request,
 			})
 		}
+		var stale bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
+			stale = job.Generation != 0 && job.Generation != candidate.Generation
+			if stale {
+				return false
+			}
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation
 			return report.AdmitGrant == nil || report.AdmitGrant(*answer, lease)
 		})
 		if err != nil {
 			return err
+		}
+		if stale {
+			delete(l.demand, job.WorkItem)
+			continue
 		}
 		if record.ID == "" {
 			continue
