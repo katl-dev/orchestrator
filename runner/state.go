@@ -68,6 +68,25 @@ func openState(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// A push is numbered per attempt and outlives the attempt's own row: a
+	// salvage push can follow the acknowledgement of its result. An intent is
+	// recorded before git runs, so a crash repeats the push, which is safe.
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS pushes (
+		attempt_id TEXT NOT NULL,
+		number INTEGER NOT NULL CHECK (number >= 1),
+		generation INTEGER NOT NULL,
+		work_item TEXT NOT NULL,
+		commit_hash TEXT NOT NULL,
+		start_head TEXT NOT NULL,
+		kind TEXT NOT NULL CHECK (kind IN ('passing', 'salvage')),
+		state TEXT NOT NULL CHECK (state IN ('intent', 'pushed', 'acked')),
+		moved INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (attempt_id, number)
+	)`)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 

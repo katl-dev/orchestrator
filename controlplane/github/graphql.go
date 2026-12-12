@@ -215,46 +215,60 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	}
 }
 
-func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any) (T, error) {
-	var zero T
+// graphPost sends one GraphQL request and returns its data object. The
+// repository's owner and name are always supplied as variables.
+func graphPost(ctx context.Context, c *Client, query string, variables map[string]any) (json.RawMessage, error) {
 	variables["owner"], variables["repo"] = c.owner, c.repo
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/graphql", bytes.NewReader(body))
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(req)
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if err := c.auth.responseError(response); err != nil {
-		return zero, err
+		return nil, err
 	}
 	var result struct {
-		Data   struct{ Repository *T }
+		Data   json.RawMessage
 		Errors []struct{ Type, Message string }
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
-		return zero, err
+		return nil, err
 	}
 	for _, failure := range result.Errors {
 		if failure.Type == "RATE_LIMITED" {
-			return zero, c.auth.limit(response.Header)
+			return nil, c.auth.limit(response.Header)
 		}
 	}
 	if len(result.Errors) != 0 {
 		if result.Errors[0].Type == "NOT_FOUND" {
-			return zero, ErrNotFound
+			return nil, ErrNotFound
 		}
-		return zero, fmt.Errorf("GitHub GraphQL: %s", result.Errors[0].Message)
+		return nil, fmt.Errorf("GitHub GraphQL: %s", result.Errors[0].Message)
 	}
-	if result.Data.Repository == nil {
+	return result.Data, nil
+}
+
+func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any) (T, error) {
+	var zero T
+	data, err := graphPost(ctx, c, query, variables)
+	if err != nil {
+		return zero, err
+	}
+	var result struct{ Repository *T }
+	if err := json.Unmarshal(data, &result); err != nil {
+		return zero, err
+	}
+	if result.Repository == nil {
 		return zero, ErrNotFound
 	}
-	return *result.Data.Repository, nil
+	return *result.Repository, nil
 }

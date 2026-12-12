@@ -17,16 +17,18 @@ var ErrUnknownAttempt = errors.New("unknown attempt")
 
 // Grant holds the facts fixed when the control plane grants a lease.
 type Grant struct {
-	Runner         string                 `json:"runner"`
-	Grace          time.Duration          `json:"grace"`
-	WorkItem       string                 `json:"work_item"`
-	Role           string                 `json:"role"`
-	TemplateDigest string                 `json:"template_digest"`
-	Profile        string                 `json:"profile"`
-	WritesBranch   bool                   `json:"writes_branch"`
-	Charged        []int                  `json:"charged"`
-	StartHead      string                 `json:"start_head"`
-	Rates          map[string]agent.Price `json:"rates"`
+	Runner         string        `json:"runner"`
+	Grace          time.Duration `json:"grace"`
+	WorkItem       string        `json:"work_item"`
+	Role           string        `json:"role"`
+	TemplateDigest string        `json:"template_digest"`
+	Profile        string        `json:"profile"`
+	WritesBranch   bool          `json:"writes_branch"`
+	// Branch is the WorkItem's pull request branch that a passing round moves.
+	Branch    string                 `json:"branch"`
+	Charged   []int                  `json:"charged"`
+	StartHead string                 `json:"start_head"`
+	Rates     map[string]agent.Price `json:"rates"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.
@@ -275,6 +277,9 @@ func validateGrant(grant Grant) error {
 	if grant.WorkItem == "" || grant.Role == "" {
 		return errors.New("attempt grant requires a WorkItem and role")
 	}
+	if grant.WritesBranch && grant.Branch == "" {
+		return errors.New("attempt grant that writes the branch requires its name")
+	}
 	return nil
 }
 
@@ -513,9 +518,15 @@ func resolvePendingPush(ctx context.Context, tx *sql.Tx, attemptID string, numbe
 	return changed != 0, err
 }
 
-// RecordPushOutcome records the result of the move. A retry finds the push
-// already resolved and leaves its outcome unchanged.
-func (s *Store) RecordPushOutcome(ctx context.Context, attemptID string, number int64, moved bool) error {
+// RecordPushOutcome resolves a pending push as moved, held or compare_failed.
+// A retry finds the push already resolved and leaves its outcome unchanged.
+// Only a failed compare stops the attempt.
+func (s *Store) RecordPushOutcome(ctx context.Context, attemptID string, number int64, outcome PushOutcome) error {
+	switch outcome {
+	case PushMoved, PushHeld, PushCompareFailed:
+	default:
+		return fmt.Errorf("push outcome %q is not a resolution", outcome)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -526,22 +537,69 @@ func (s *Store) RecordPushOutcome(ctx context.Context, attemptID string, number 
 	if err != nil {
 		return err
 	}
-	outcome := PushMoved
-	if !moved {
-		outcome = PushCompareFailed
-	}
 	changed, err := resolvePendingPush(ctx, tx, attemptID, number, outcome)
 	if err != nil || !changed {
 		return err
 	}
 	const reason = "compare failed"
-	if !moved && record.Stop != reason {
+	if outcome == PushCompareFailed && record.Stop != reason {
 		record.Stop = reason
 		if err := updateAttempt(ctx, tx, record); err != nil {
 			return err
 		}
 	}
 	return s.commitAttempt(tx, record)
+}
+
+// PendingPush is a passing round whose branch move is not yet decided.
+type PendingPush struct {
+	Push
+	Branch string
+}
+
+// pendingPushes lists the WorkItem's passing pushes awaiting a branch move,
+// oldest attempt and lowest number first.
+func (s *Store) pendingPushes(ctx context.Context, workItem string) ([]PendingPush, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.attempt_id, p.number, p.commit_hash, p.replaces, p.kind, COALESCE(json_extract(a.data, '$.branch'), '')
+		FROM attempt_pushes p JOIN attempts a ON a.id = p.attempt_id
+		WHERE p.outcome = ? AND p.kind = ? AND json_extract(a.data, '$.work_item') = ?
+		ORDER BY json_extract(a.data, '$.generation'), p.number
+	`, PushPending, PushPassing, workItem)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var pushes []PendingPush
+	for rows.Next() {
+		var push PendingPush
+		if err := rows.Scan(&push.AttemptID, &push.Number, &push.Commit, &push.Replaces, &push.Kind, &push.Branch); err != nil {
+			return nil, err
+		}
+		pushes = append(pushes, push)
+	}
+	return pushes, rows.Err()
+}
+
+// pushAdmitted reports whether the lease fence still admits moving the
+// branch to the push's commit.
+func (s *Store) pushAdmitted(ctx context.Context, attemptID string, number int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	record, err := readAttempt(ctx, tx, attemptID)
+	if err != nil {
+		return false, err
+	}
+	facts, err := attemptFenceFacts(ctx, tx, record, number)
+	if err != nil {
+		return false, err
+	}
+	return fenceAdmits(facts), nil
 }
 
 // Pushes returns all recorded pushes in ascending number order.
@@ -627,4 +685,17 @@ func (s *Store) busyAttemptPhase(ctx context.Context, workItem string) (measures
 		return "", nil
 	}
 	return phase, err
+}
+
+// movePending reports whether the attempt is open and has a passing push whose
+// branch move is not yet decided. Its result waits for that outcome: a result
+// ends the attempt, and an ended attempt no longer admits a move.
+func (s *Store) movePending(ctx context.Context, attemptID string) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM attempt_pushes p JOIN attempts a ON a.id = p.attempt_id
+			WHERE p.attempt_id = ? AND p.kind = ? AND p.outcome = ? AND a.phase = ?)
+	`, attemptID, PushPassing, PushPending, measures.StateOpen).Scan(&pending)
+	return pending, err
 }

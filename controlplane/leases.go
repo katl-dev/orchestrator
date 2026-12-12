@@ -49,6 +49,7 @@ type SyncReport struct {
 	FreeSlots   map[string]int
 	BuildQueued bool
 	Attempts    []AttemptReport
+	Pushes      []PushReport
 	Readings    []PlanUsageReading
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
@@ -69,12 +70,27 @@ type AttemptReport struct {
 	Result     *AttemptResult
 }
 
+// PushReport is a runner's report of a commit it pushed to an attempt ref.
+type PushReport struct {
+	Push
+	Generation int64
+}
+
+// PushAck settles a push report. Moved is true when the WorkItem's branch
+// holds the commit.
+type PushAck struct {
+	AttemptID string
+	Number    int64
+	Moved     bool
+}
+
 // SyncAnswer gives the runner its lease decisions and committed acknowledgements.
 type SyncAnswer struct {
 	Granted        []LeaseGrant
 	Renewed        []Renewal
 	Stop           []string
 	Acknowledged   []string
+	PushAcks       []PushAck
 	UsageSequences map[string]int64
 	ReadPlanUsage  []string
 }
@@ -200,6 +216,13 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	}
 
 	answer := SyncAnswer{UsageSequences: make(map[string]int64)}
+	// Pushes come first: a result in the same sync ends its attempt, and a
+	// round pushed before it must be judged while the attempt can still be open.
+	for _, push := range report.Pushes {
+		if err := l.reportPush(ctx, runner, push, now, &answer); err != nil {
+			return SyncAnswer{}, err
+		}
+	}
 	for _, attempt := range report.Attempts {
 		if err := l.reportAttempt(ctx, runner, attempt, now, &answer); err != nil {
 			return SyncAnswer{}, err
@@ -221,6 +244,41 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	return answer, nil
 }
 
+// reportPush records a reported push and acknowledges it once its outcome is
+// decided. The control plane moves the branch later, from the WorkItem
+// controller, so a sync makes no GitHub call. A repeat is recognised by the
+// store's (attempt, number) key; a push whose move is pending gets no
+// acknowledgement and the runner sends it again.
+func (l *Leases) reportPush(ctx context.Context, runner string, report PushReport, now time.Time, answer *SyncAnswer) error {
+	record, err := l.store.Attempt(ctx, report.AttemptID)
+	if err != nil && !errors.Is(err, ErrUnknownAttempt) {
+		return err
+	}
+	ack := PushAck{AttemptID: report.AttemptID, Number: report.Number}
+	if err != nil || record.Runner != runner || record.Generation != report.Generation {
+		// The report is recorded nowhere and moves nothing.
+		answer.Stop = append(answer.Stop, report.AttemptID)
+		answer.PushAcks = append(answer.PushAcks, ack)
+		return nil
+	}
+	if err := l.expireDue(ctx, record, now); err != nil {
+		return err
+	}
+	outcome, _, err := l.store.RecordPush(ctx, report.Push)
+	if err != nil {
+		return err
+	}
+	if outcome == PushPending {
+		return nil
+	}
+	ack.Moved = outcome == PushMoved
+	answer.PushAcks = append(answer.PushAcks, ack)
+	if outcome == PushCompareFailed {
+		answer.Stop = append(answer.Stop, report.AttemptID)
+	}
+	return nil
+}
+
 func (l *Leases) reportAttempt(ctx context.Context, runner string, report AttemptReport, now time.Time, answer *SyncAnswer) error {
 	record, err := l.store.Attempt(ctx, report.ID)
 	if err != nil && !errors.Is(err, ErrUnknownAttempt) {
@@ -234,17 +292,29 @@ func (l *Leases) reportAttempt(ctx context.Context, runner string, report Attemp
 
 	answer.UsageSequences[record.ID] = record.UsageSequence
 
+	if err := l.expireDue(ctx, record, now); err != nil {
+		return err
+	}
+	// The stop decision is durable: a runner that restarted between receiving
+	// a push acknowledgement and acting on its stop hears it again.
+	if record.Stop != "" {
+		answer.Stop = append(answer.Stop, report.ID)
+	}
 	if report.Result != nil {
 		ended, err := l.endAttempt(ctx, record, *report.Result, now)
-		if err != nil {
+		switch {
+		case err == nil:
+			answer.UsageSequences[record.ID] = ended.UsageSequence
+			if ended.State == measures.StateSettled {
+				answer.Stop = append(answer.Stop, report.ID)
+				answer.Acknowledged = append(answer.Acknowledged, report.ID)
+			}
+			return nil
+		case errors.Is(err, ErrResultPushPending):
+			// Renew the lease so the runner can repeat the result after the move.
+		default:
 			return err
 		}
-		answer.UsageSequences[record.ID] = ended.UsageSequence
-		if ended.State == measures.StateSettled {
-			answer.Stop = append(answer.Stop, report.ID)
-			answer.Acknowledged = append(answer.Acknowledged, report.ID)
-		}
-		return nil
 	}
 
 	if err := l.expireDue(ctx, record, now); err != nil {
@@ -289,6 +359,14 @@ func (l *Leases) expireDue(ctx context.Context, record AttemptRecord, now time.T
 func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result AttemptResult, now time.Time) (AttemptRecord, error) {
 	if err := l.expireDue(ctx, record, now); err != nil {
 		return AttemptRecord{}, err
+	}
+	// Ending an open attempt would fence a passing push with no outcome yet.
+	moving, err := l.store.movePending(ctx, record.ID)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if moving {
+		return AttemptRecord{}, ErrResultPushPending
 	}
 	ended, _, err := l.store.EndAttempt(ctx, record.ID, result)
 	if err != nil {

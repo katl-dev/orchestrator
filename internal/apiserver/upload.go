@@ -87,7 +87,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 		return nil, status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, controlplane.ErrNotHolder):
 		return nil, status.Error(codes.PermissionDenied, err.Error())
-	case errors.Is(err, controlplane.ErrUploadGap):
+	case errors.Is(err, controlplane.ErrUploadGap), errors.Is(err, controlplane.ErrResultPushPending):
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	case ctx.Err() != nil:
 		return nil, status.FromContextError(ctx.Err()).Err()

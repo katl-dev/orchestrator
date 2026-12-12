@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -272,14 +273,24 @@ func (d *diskLayout) linkedToMirror(ctx context.Context, dir string) bool {
 	return commonErr == nil && mirrorErr == nil && os.SameFile(commonInfo, mirrorInfo)
 }
 
+// gitWaitDelay bounds how long a git command may hold the runner after its
+// context ends: a child that outlives it, or one that keeps the output pipes
+// open, is abandoned.
+var gitWaitDelay = 5 * time.Second
+
 func runGit(ctx context.Context, args ...string) (string, error) {
 	return runGitEnv(ctx, nil, args...)
 }
 
+// runGitEnv runs git with the supplied environment, inheriting it if env is nil.
+// Git runs in its own process group so that the end of ctx takes down the
+// transport helpers it started, which would otherwise keep the pipes open.
 func runGitEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = env
-	cmd.WaitDelay = 5 * time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = gitWaitDelay
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

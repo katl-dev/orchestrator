@@ -65,7 +65,7 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 
 		grant := Grant{
 			WorkItem: test.item, Role: "implementer", TemplateDigest: "template",
-			Profile: "harness/model/effort", WritesBranch: true,
+			Profile: "harness/model/effort", WritesBranch: true, Branch: "wi-a",
 			Charged: []int{7, 8}, StartHead: "head",
 			Rates: map[string]agent.Price{"model": {Input: 2}},
 		}
@@ -86,7 +86,7 @@ func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	ctx := t.Context()
-	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}).ID
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
 	key := Key{Kind: Attempt, ID: id}
 	pending := Push{AttemptID: id, Number: 1, Commit: "before-expiry", Kind: PushPassing}
 	if changed, err := store.SettleApplied(ctx, id); err == nil || changed {
@@ -159,7 +159,7 @@ func TestExpiredAttemptSettlesFencedAndIgnoresRepeat(t *testing.T) {
 func TestAttemptFenceUsesLatestWriter(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	ctx := t.Context()
-	grant := Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}
+	grant := Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}
 	earlier := grantAttempt(t, store, grant).ID
 	current := grantAttempt(t, store, grant).ID
 	reviewer := grantAttempt(t, store, Grant{WorkItem: "A", Role: "reviewer"}).ID
@@ -208,7 +208,7 @@ func TestAttemptFenceUsesLatestWriter(t *testing.T) {
 func TestAttemptPushesKeepOriginalReportsInNumberOrder(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	ctx := t.Context()
-	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}).ID
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
 	first := Push{AttemptID: id, Number: 1, Commit: "one", Replaces: "start", Kind: PushPassing}
 	second := Push{AttemptID: id, Number: 2, Commit: "two", Replaces: "one", Kind: PushPassing}
 	third := Push{AttemptID: id, Number: 3, Commit: "three", Replaces: "one", Kind: PushPassing}
@@ -216,10 +216,10 @@ func TestAttemptPushesKeepOriginalReportsInNumberOrder(t *testing.T) {
 
 	assertPushReport(t, store, first, PushPending, true)
 	assertPushReport(t, store, first, PushPending, true)
-	if err := store.RecordPushOutcome(ctx, id, 1, true); err != nil {
+	if err := store.RecordPushOutcome(ctx, id, 1, PushMoved); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RecordPushOutcome(ctx, id, 1, false); err != nil {
+	if err := store.RecordPushOutcome(ctx, id, 1, PushCompareFailed); err != nil {
 		t.Fatal(err)
 	}
 	assertPushReport(t, store, first, PushMoved, false)
@@ -255,13 +255,13 @@ func TestAttemptPushesKeepOriginalReportsInNumberOrder(t *testing.T) {
 func TestCompareFailureStopsAttempt(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	ctx := t.Context()
-	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}).ID
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
 
 	// A salvage must be held even when the fence would admit a passing round.
 	assertPushReport(t, store, Push{AttemptID: id, Number: 1, Commit: "salvage", Kind: PushSalvage}, PushHeld, false)
 	push := Push{AttemptID: id, Number: 2, Commit: "passing", Kind: PushPassing}
 	assertPushReport(t, store, push, PushPending, true)
-	if err := store.RecordPushOutcome(ctx, id, push.Number, false); err != nil {
+	if err := store.RecordPushOutcome(ctx, id, push.Number, PushCompareFailed); err != nil {
 		t.Fatal(err)
 	}
 
@@ -357,5 +357,24 @@ func TestAttemptStoredWithLaneLoads(t *testing.T) {
 	all, err := store.Attempts(ctx)
 	if err != nil || len(all) != 1 || !reflect.DeepEqual(all[0], want) {
 		t.Fatalf("attempts = (%+v, %v), want [%+v]", all, err, want)
+	}
+}
+
+func TestBranchWriterGrantNamesItsBranch(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	if _, err := store.GrantAttempt(t.Context(), Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}); err == nil {
+		t.Fatal("granted a branch writer that names no branch")
+	}
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
+	assertPushReport(t, store, Push{AttemptID: id, Number: 1, Commit: "one", Kind: PushPassing}, PushPending, true)
+	if err := store.RecordPushOutcome(t.Context(), id, 1, PushPending); err == nil {
+		t.Fatal("recorded pending as a push outcome")
+	}
+	if err := store.RecordPushOutcome(t.Context(), id, 1, PushHeld); err != nil {
+		t.Fatal(err)
+	}
+	// Holding a push is not a failed compare and leaves the attempt running.
+	if record, err := store.Attempt(t.Context(), id); err != nil || record.Stop != "" {
+		t.Fatalf("attempt after a held push = (%+v, %v), want it not stopped", record, err)
 	}
 }

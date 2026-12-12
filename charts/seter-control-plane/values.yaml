@@ -17,6 +17,8 @@ repository: katl-dev/katl
 # SETER_WEBHOOK_SECRET together to enable GitHub resync and webhook delivery.
 # SETER_TRUSTED_ACCOUNTS holds the maintainer's GitHub account IDs, comma
 # separated, whose text and readiness label admission trusts besides the App.
+# Set SETER_GITHUB_RUNNER_APP_ID and SETER_GITHUB_RUNNER_APP_PRIVATE_KEY (RSA
+# PEM) of the runner App together to hand runners push tokens.
 existingSecret: seter-control-plane
 
 # Listener and Service ports.

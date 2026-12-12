@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -22,7 +23,7 @@ import (
 // every call that passes authentication: while it reports an error, the call
 // fails with Unavailable naming that error. leases returns the runner lease
 // table once the controller has started.
-func NewServer(maintainerToken string, runnerTokens map[string]string, current func() (*controlplane.Store, error), leases func() *controlplane.Leases) (*grpc.Server, error) {
+func NewServer(maintainerToken string, runnerTokens map[string]string, current func() (*controlplane.Store, error), leases func() *controlplane.Leases, options ...Option) (*grpc.Server, error) {
 	callers := make(map[[sha256.Size]byte]Caller, len(runnerTokens)+1)
 	if !validToken(maintainerToken) {
 		return nil, errors.New("invalid maintainer token")
@@ -58,7 +59,11 @@ func NewServer(maintainerToken string, runnerTokens map[string]string, current f
 			},
 		),
 	)
-	apiv1.RegisterAPIServer(server, service{leases: leases})
+	svc := service{leases: leases}
+	for _, option := range options {
+		option(&svc)
+	}
+	apiv1.RegisterAPIServer(server, svc)
 	return server, nil
 }
 
@@ -122,10 +127,20 @@ func storeFromContext(ctx context.Context) *controlplane.Store {
 
 type service struct {
 	apiv1.UnimplementedAPIServer
-	leases func() *controlplane.Leases
+	leases     func() *controlplane.Leases
+	pushTokens func(context.Context) (string, time.Time, error)
 }
 
 func (service) Ping(ctx context.Context, _ *apiv1.PingRequest) (*apiv1.PingResponse, error) {
 	caller, _ := CallerFromContext(ctx)
 	return &apiv1.PingResponse{RunnerName: caller.RunnerName}, nil
+}
+
+// Option configures optional parts of the API server.
+type Option func(*service)
+
+// WithPushTokens supplies the runner App tokens that Sync hands to a runner
+// that reports it has something to push. A server without it hands out none.
+func WithPushTokens(mint func(context.Context) (token string, expires time.Time, err error)) Option {
+	return func(s *service) { s.pushTokens = mint }
 }

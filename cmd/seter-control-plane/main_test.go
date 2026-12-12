@@ -65,6 +65,19 @@ func TestPartialGitHubCredentials(t *testing.T) {
 	}
 }
 
+func TestPartialRunnerAppCredentials(t *testing.T) {
+	t.Setenv("SETER_REPOSITORY", "o/r")
+	t.Setenv("SETER_GITHUB_RUNNER_APP_ID", "43")
+	t.Setenv("SETER_GITHUB_RUNNER_APP_PRIVATE_KEY", "")
+	if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "together") {
+		t.Fatalf("readConfig with only a runner App ID = %v, want partial credentials error", err)
+	}
+	t.Setenv("SETER_GITHUB_RUNNER_APP_PRIVATE_KEY", "not a key")
+	if _, err := readConfig(nil); err == nil {
+		t.Fatal("readConfig accepted a runner App key that is not an RSA PEM")
+	}
+}
+
 type startLog struct {
 	APIAddr          string `json:"api_addr"`
 	MetricsAddr      string `json:"metrics_addr"`
