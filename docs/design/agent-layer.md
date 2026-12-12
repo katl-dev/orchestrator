@@ -16,8 +16,31 @@ Three constraints come from the rest of the system. The runner supervises attemp
 | --- | --- |
 | Call provider APIs and run our own tool loop | Rejected. It rebuilds a harness, which is a non-goal, and cannot use subscription sign-ins. |
 | One launcher script per harness with a shared command-line contract (`codex-role` and a `claude-role` twin) | Rejected as the end state. The contract would live in shell in another repository, each script would parse and classify on its own, and the runner still could not read usage or sessions uniformly. |
-| A standard agent protocol (Agent Client Protocol) spoken by every harness through its adapter | Not chosen. It would delegate the interface to a standard, and it can later be one implementation of the interface below. |
+| A standard agent protocol (Agent Client Protocol) spoken by every harness through its adapter | Rejected, as the transport and as an adapter beside the native two, for the reasons in [Agent Client Protocol](#agent-client-protocol). |
 | A Go interface in the runner with one in-tree adapter per harness | Proposed. |
+
+### Agent Client Protocol
+
+The Agent Client Protocol (ACP) is JSON-RPC over stdio between a client, normally an editor, and an agent. Neither vendor CLI speaks it. The Claude Code adapter `@agentclientprotocol/claude-agent-acp` wraps the Claude Agent SDK, and `@agentclientprotocol/codex-acp` wraps `codex app-server`. Both are Node programs. The table compares what an attempt needs with ACP schema 1.25.0, claude-agent-acp 0.117.1 and codex-acp 2.14.1, read from their source. Both adapters build on `@agentclientprotocol/sdk` 2.14.
+
+| Need | ACP itself | claude-agent-acp | codex-acp |
+| --- | --- | --- | --- |
+| Explicit model | A session config option of category `model`, whose ID and values the agent defines | Yes, through its `model` option | Yes, through its `model` option |
+| Explicit effort | A config option of category `thought_level`, with values the agent defines | Yes, through its effort option | Yes, as a reasoning-level suffix on the model value |
+| Token usage | `usage_update` is stable and carries only context size and cumulative cost. Turn tokens are the unstable `usage` field of the `session/prompt` response, with no model ID. The draft Token Usage RFD replaces that field with a `token_usage` update for each model request | Turn totals of input, output, cache read and cache write, with no cache retention. Per-model totals appear only in the adapter's own `_meta.quota` | Turn totals reconstructed from the app-server's thread totals. Per-model totals appear only in `_meta.quota`, which attributes every token to the current model |
+| Request usage (Load events) | Only in the draft `token_usage` update | No | No |
+| Session resume | `session/load` and `session/resume`, each a declared agent capability | Yes, from the transcript in the configuration directory | Yes, from the thread in the Codex home |
+| Structured result | None. A turn ends with a stop reason, and the answer is message text | No. Agent SDK options pass through `_meta.claudeCode.options`, but the result's `structured_output` reaches no ACP message | No. The adapter uses the app-server's `outputSchema` only to generate its own session titles |
+| Read-only access | Session modes, with IDs the agent defines | No. Its modes are permission modes. `plan` withholds edits but has the agent propose a plan for approval instead of doing the role's work | Yes, the `read-only` mode |
+| Compaction events | `compaction_update`, which a v1 client opts into | Yes | Yes |
+| Web tools and subagents off | No standard control | Only through `_meta.claudeCode.options` | Only through the adapter's own session options |
+| Headless driving | The client must answer `session/request_permission` while the turn runs, and also the `fs` and `terminal` requests if it advertises them | As ACP | As ACP |
+
+ACP is rejected as the transport. It carries neither of the two things the rest of the system is built on. The first is a result checked against the role's schema. Without it, every attempt falls back to a schema stated in the prompt and a repair turn. The second is tokens attributed to a model. Without them, pricing by model and the policy check on harness-internal subagents cannot run. On Claude Code, it also loses request usage and cache writes by retention, which [budget.md](budget.md) measures. ACP names model, effort and read-only mode only by option IDs and values that each adapter defines, and the web tools and subagents only by `_meta` keys and options of each adapter. Per-harness code therefore remains. It would sit in the ACP adapter's extensions, beside the harness's credential files, network destinations, version probe and plan-usage probe, none of which ACP covers.
+
+ACP is also rejected as one adapter beside the native two. The interface's adapters are pure translations over a stream file that a unit writes after the runner has gone ([runner.md](runner.md)). An ACP agent cannot run that way, because it waits for its client to answer requests during the turn. The unit would need a client process that speaks the protocol, approves every permission request and writes the session updates to the stream. Each harness would then run through three versioned programs instead of one: the vendor's harness, the Node adapter around its SDK or app-server, and that client. Each would also report less than its native adapter does. The other benefit a standard offered, an interface that does not fit one vendor's stream, already comes from the [fake harness](#testing).
+
+A harness that can be driven only through ACP would get its own adapter behind this interface like any other, with the client process in its launch. The capability fallbacks below cover what its agent does not report.
 
 ## Terms
 
