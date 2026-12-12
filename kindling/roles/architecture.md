@@ -41,6 +41,14 @@ appears. A third instance reopens the question and may still warrant `leave`.
 For a new instance at a site that carries a duplication record, name what
 reopened the question or decide `leave`.
 
+<!--
+Deliberate duplication: The recorded-duplication and Later heads rules here,
+archBrief in kindling/internal/control/brief.go, and the refusal in
+validateInstances in kindling/internal/control/architecture.go present the
+settled-decision rule at different points in the review. Update them together
+when validation changes. Share the brief and refusal wording if they keep drifting.
+-->
+
 **Later heads.** Omit entries whose decisions are already settled on this pull
 request, including earlier `leave` entries. Revisit a consolidation only to
 check whether it was carried out. When the brief provides `/launch/changes.patch`,
