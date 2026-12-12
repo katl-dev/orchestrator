@@ -296,10 +296,7 @@ func TestTrustedMainReplacesReadOnlyDirectory(t *testing.T) {
 	f.mustSync()
 
 	// The mirror still registers the worktree that the plain directory replaces.
-	if err := makeDirsWritable(f.trusted); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(f.trusted); err != nil {
+	if err := f.layout.remove(f.trusted); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(f.trusted, "stray"), 0o755); err != nil {

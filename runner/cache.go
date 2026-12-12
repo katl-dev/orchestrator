@@ -53,21 +53,27 @@ func (d *diskLayout) seedCache(ctx context.Context, item, identity string) error
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err == nil && string(held) == identity {
-		// Lstat, so a symlink at cache/ is never taken for the cache.
-		info, err := os.Lstat(cache)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err == nil && info.IsDir() {
-			return nil
-		}
+	// Inspect the directory entry itself, since a symlink cannot hold the cache.
+	info, err := os.Lstat(cache)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if info != nil && info.IsDir() && string(held) == identity {
+		return nil
 	}
 	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := removeScratch(cache); err != nil {
-		return err
+	if info != nil && !info.IsDir() {
+		// A malformed cache entry is a single name. Unlink never follows a
+		// symlink or removes a directory.
+		if err := unix.Unlink(cache); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		if err := d.remove(cache); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(cache, 0o700); err != nil {
 		return err
@@ -79,7 +85,7 @@ func (d *diskLayout) seedCache(ctx context.Context, item, identity string) error
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := removeScratch(cache); err != nil {
+			if err := d.remove(cache); err != nil {
 				return err
 			}
 			if err := os.MkdirAll(cache, 0o700); err != nil {

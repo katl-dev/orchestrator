@@ -103,10 +103,7 @@ func (r *Runner) removeServices(id string) {
 		stop()
 		delete(r.serviceStops, id)
 	}
-	// Removal is a no-op after the first pass has removed the directory.
-	if err := os.RemoveAll(r.layout.servicesDir(id)); err != nil {
-		slog.Warn("remove attempt services", "attempt", id, "err", err)
-	}
+	r.layout.cleanup(r.layout.servicesDir(id))
 }
 
 // serviceConn keeps any payload bytes buffered while reading the service name.

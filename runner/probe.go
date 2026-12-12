@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -98,11 +97,7 @@ func (r *Runner) probeUsage(ctx context.Context, pool, harness string, probe age
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil
 	}
-	defer func() {
-		if err := os.RemoveAll(dir); err != nil {
-			slog.Warn("remove plan usage probe directory", "pool", pool, "path", dir, "error", err)
-		}
-	}()
+	defer r.layout.cleanup(dir)
 	files := reportPaths(dir)
 
 	ctx, cancel := context.WithTimeout(ctx, probeRuntime)

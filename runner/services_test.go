@@ -22,18 +22,63 @@ import (
 func servicesRoot(t *testing.T) string {
 	t.Helper()
 	// Use a short parent so a long TMPDIR cannot exhaust the Unix socket path.
-	dir, err := os.MkdirTemp("/tmp", "seter-svc-")
+	parent, err := os.MkdirTemp("/tmp", "seter-")
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := filepath.Join(parent, "svc")
 	t.Cleanup(func() {
-		// The runner leaves its trusted checkout read-only.
-		_ = makeDirsWritable(dir)
-		if err := os.RemoveAll(dir); err != nil {
+		layout := diskLayout{root: parent}
+		if err := layout.remove(root); err != nil {
+			t.Error(err)
+		}
+		layout.drain(context.Background())
+		if err := os.Remove(filepath.Join(parent, "trash")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		if err := os.Remove(parent); err != nil {
 			t.Error(err)
 		}
 	})
-	return dir
+	return root
+}
+
+// A service tree that is deleted directly never reaches the drain or appears
+// in the runner's failure report.
+func TestRemoveServicesReportsAndRetriesThroughTrash(t *testing.T) {
+	r := removalTestRunner(t)
+	const id = "attempt"
+	dir := r.layout.servicesDir(id)
+	locked := filepath.Join(dir, "locked")
+	writeTestFile(t, filepath.Join(locked, "held"), "service state")
+	t.Cleanup(func() { _ = makeDirsWritable(dir) })
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	r.removeServices(id)
+	assertRemovalAbsent(t, dir)
+	fault := errors.New("service unlink failed")
+	r.layout.unlink = func(path string) error {
+		if filepath.Base(path) == "held" {
+			return fault
+		}
+		return os.Remove(path)
+	}
+	r.layout.drain(t.Context())
+	failures := r.request().GetRemovalFailures()
+	prefix := filepath.Join(r.layout.root, "trash", "services-"+id+"-")
+	if len(failures) != 1 || !strings.HasPrefix(failures[0].GetPath(), prefix) || failures[0].GetReason() != fault.Error() {
+		t.Fatalf("service removal failures = %v, want one for %s", failures, prefix)
+	}
+	path := failures[0].GetPath()
+	r.layout.unlink = nil
+	makeRemovalDue(&r.layout, path)
+	r.layout.drain(t.Context())
+	assertRemovalAbsent(t, path)
+	if failures := r.request().GetRemovalFailures(); len(failures) != 0 {
+		t.Fatalf("service removal failure persisted after retry: %v", failures)
+	}
 }
 
 func implementerService(role *roles.Template) bool { return role.Role == "implementer" }

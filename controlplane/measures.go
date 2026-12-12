@@ -2,15 +2,17 @@ package controlplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/katl-dev/orchestrator/measures"
 )
 
-// MeasuresLoop recomputes budget measures on attempt, pull request and issue
-// changes, and at least every five minutes as the reporting windows move.
+// MeasuresLoop recomputes measures on attempt, runner, pull request and
+// issue changes, and at least every five minutes as the reporting windows move.
 type MeasuresLoop struct {
 	store    *Store
 	exporter *measures.Exporter
@@ -42,7 +44,7 @@ func (m *MeasuresLoop) Changed() {
 // Run updates the exporter until ctx is canceled. Run one loop per exporter.
 func (m *MeasuresLoop) Run(ctx context.Context) {
 	unsubscribe := m.store.Subscribe(func(key Key) {
-		if key.Kind == Attempt {
+		if key.Kind == Attempt || key.Kind == Runner {
 			m.Changed()
 		}
 	})
@@ -70,6 +72,26 @@ func (m *MeasuresLoop) recompute(ctx context.Context) error {
 		return err
 	}
 	records := measures.Records{Attempts: attempts}
+	keys, err := m.store.List(ctx, Runner)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		resource, err := m.store.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if resource.Revision == 0 {
+			continue
+		}
+		var runner runnerRecord
+		if err := json.Unmarshal(resource.Data, &runner); err != nil {
+			return fmt.Errorf("decode runner %q: %w", key.ID, err)
+		}
+		records.Runners = append(records.Runners, measures.Runner{
+			Name: key.ID, RemovalFailures: len(runner.RemovalFailures), DiskBytes: runner.DiskBytes,
+		})
+	}
 	if m.github != nil {
 		records.MergedPRs, records.Closed, err = m.github(ctx)
 		if err != nil {

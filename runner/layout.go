@@ -23,6 +23,10 @@ type diskLayout struct {
 	// uses a reflink; a test sets it for a file system without one.
 	cloneFile func(dst, src *os.File) error
 	mu        sync.Mutex
+	removal   removalState
+	// Tests can inject the host mount table or an unlink failure.
+	mountinfo func() (string, error)
+	unlink    func(string) error
 	// retryWait waits d between tries of a mirror fetch and returns the
 	// context's error when that ends first. Nil waits on a timer; tests replace it.
 	retryWait func(ctx context.Context, d time.Duration) error
@@ -112,7 +116,7 @@ func (d *diskLayout) ensureMirror(ctx context.Context, remote string) error {
 	// The rename publishes a complete mirror. A later pass discards a partial clone.
 	staging := mirror + ".partial"
 	if err := d.retryFetch(ctx, func() error {
-		if err := os.RemoveAll(staging); err != nil {
+		if err := d.remove(staging); err != nil {
 			return err
 		}
 		_, err := runGit(ctx, "clone", "--mirror", "--", remote, staging)
@@ -265,16 +269,8 @@ func (d *diskLayout) linkWorktree(ctx context.Context, dir, commit string) (crea
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		// Remove directly what the runner can unlink. Only a read-only directory needs a mode
-		// change, and only directories do: unlinking a file needs just its directory.
-		if err := os.RemoveAll(dir); err != nil {
-			if !errors.Is(err, fs.ErrPermission) {
-				return false, err
-			}
-			_ = makeDirsWritable(dir) // The removal below reports what still fails.
-			if err := os.RemoveAll(dir); err != nil {
-				return false, err
-			}
+		if err := d.remove(dir); err != nil {
+			return false, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -348,19 +344,6 @@ func (d *diskLayout) signIns(harness string) string {
 // envProfile is the Nix profile that roots the environment realised for a tree.
 func (d *diskLayout) envProfile(tree string) string { return filepath.Join(d.root, "env", tree) }
 func (d *diskLayout) envTemp() string               { return filepath.Join(d.root, "env") }
-
-// removeScratch deletes a scratch folder the unit's tools wrote. Trees copied
-// from the Nix store hold directories without write permission, which
-// os.RemoveAll cannot empty, so it restores owner access on directories first.
-func removeScratch(dir string) error {
-	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if entry != nil && entry.IsDir() {
-			_ = os.Chmod(path, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(dir)
-}
 
 const (
 	fetchTries     = 5

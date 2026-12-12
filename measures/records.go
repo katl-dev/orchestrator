@@ -79,9 +79,17 @@ type MergedPR struct {
 	Merged time.Time
 }
 
-// Records are the inputs of Compute.
+// Runner holds the disk status from a runner's last sync.
+type Runner struct {
+	Name            string
+	RemovalFailures int
+	DiskBytes       map[string]int64
+}
+
+// Records are the inputs of the exporter.
 type Records struct {
 	Attempts  []Attempt
+	Runners   []Runner
 	MergedPRs []MergedPR
 	Closed    map[int]bool // closed issues; an absent issue is open
 }

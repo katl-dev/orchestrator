@@ -147,6 +147,12 @@ func New(cfg Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.CacheRoot != "" {
+		cfg.CacheRoot, err = filepath.Abs(cfg.CacheRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cfg.Labels = append(slices.Clone(cfg.Labels), slices.Collect(maps.Keys(cfg.Harnesses))...)
 	slices.Sort(cfg.Labels)
 	cfg.Labels = slices.Compact(cfg.Labels)
@@ -161,8 +167,9 @@ func New(cfg Config) (*Runner, error) {
 		cfg.UsageStep = 0.50
 	}
 	r := &Runner{
-		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
-		nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
+		cfg: cfg, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
+		layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot, removal: removalState{wake: make(chan struct{}, 1)}},
+		nix:    execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops: make(map[string]func()),
@@ -191,6 +198,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.pushing.Wait()
 		_ = r.db.Close()
 	}()
+	r.layout.removeAbandoned()
+	r.running.Go(func() { r.drainLoop(ctx) })
 	if r.units != nil {
 		if err := sandbox.WriteEtc(r.layout.etcDir()); err != nil {
 			return err
@@ -272,6 +281,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 		}
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
+	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
 	for _, a := range r.waiting {
 		if a.phase != waiting {
 			continue

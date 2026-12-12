@@ -123,6 +123,11 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	// A scratch folder left by an interrupted start holds nothing the next
+	// unit may see. Release it here so an in-place fallback runs outside mu.
+	if err := r.layout.remove(r.layout.scratchDir(lease.GetWorkItem(), lease.GetAttemptId())); err != nil {
+		return prepareOutcome{err: err}
+	}
 	// A log left by an interrupted run of this step is not this run's. Nothing
 	// uploads a waiting attempt's log, so removing it makes the step safe to repeat.
 	if err := os.Remove(r.layout.reports(lease.GetWorkItem(), lease.GetAttemptId()).log); err != nil && !errors.Is(err, os.ErrNotExist) {

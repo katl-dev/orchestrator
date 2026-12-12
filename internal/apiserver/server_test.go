@@ -2,8 +2,10 @@ package apiserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -659,6 +661,44 @@ func TestSyncCarriesEnvironmentErrorToRunnerAndAttempt(t *testing.T) {
 	}
 	if held.GetEnvironment() == nil || held.GetCommandTimeoutMillis() <= 0 || held.GetConfigCommit() != "config" || held.GetRejectedConfigCommit() != "rejected" {
 		t.Fatalf("held runner's answer = %v, want recovery settings from config and rejection of rejected", held)
+	}
+}
+
+// A heartbeat must replace the previous disk status, including when the
+// runner reports that the failure and its trash usage have cleared.
+func TestSyncReplacesRunnerRemovalStatus(t *testing.T) {
+	store := testSyncStore(t)
+	sync := syncWithLeases(t, controlplane.NewLeases(store, controlplane.LeaseConfig{}))
+	failure := &apiv1.RemovalFailure{
+		Path: "/runner/trash/work-123", Reason: "permission denied", Leftovers: []string{"/runner/trash/work-123/file"},
+	}
+	sync(&apiv1.SyncRequest{
+		RemovalFailures: []*apiv1.RemovalFailure{failure},
+		DiskBytes:       map[string]int64{"trash": 4096},
+	})
+	read := func() ([]controlplane.RemovalFailure, map[string]int64) {
+		t.Helper()
+		resource, err := store.Get(t.Context(), controlplane.Key{Kind: controlplane.Runner, ID: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status struct {
+			RemovalFailures []controlplane.RemovalFailure `json:"removal_failures"`
+			DiskBytes       map[string]int64              `json:"disk_bytes"`
+		}
+		if err := json.Unmarshal(resource.Data, &status); err != nil {
+			t.Fatal(err)
+		}
+		return status.RemovalFailures, status.DiskBytes
+	}
+	failures, bytes := read()
+	if len(failures) != 1 || failures[0].Path != failure.Path || failures[0].Reason != failure.Reason ||
+		!slices.Equal(failures[0].Leftovers, failure.Leftovers) || bytes["trash"] != 4096 {
+		t.Fatalf("runner status = %v, %v", failures, bytes)
+	}
+	sync(&apiv1.SyncRequest{})
+	if failures, bytes := read(); len(failures) != 0 || len(bytes) != 0 {
+		t.Fatalf("runner status after a clean sync = %v, %v", failures, bytes)
 	}
 }
 

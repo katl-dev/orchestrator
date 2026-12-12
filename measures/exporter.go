@@ -1,6 +1,7 @@
 package measures
 
 import (
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -17,26 +18,29 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
-	prDollarsDesc            = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
-	mergedPRsDesc            = desc("merged_prs", "PRs merged in the window.", "window")
-	mergedPRDollarsDesc      = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
-	spendDollarsDesc         = desc("spend_dollars", "Spend of the attempts that ended in the window.", "window", "role", "class")
-	attemptsDesc             = desc("attempts", "Attempts that ended in the window.", "window", "role", "profile", "class")
-	chargedDollarsDesc       = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "charge")
-	cacheReadDesc            = desc("cache_read_tokens", "Cache-read tokens.", "window", "role", "profile")
-	cacheWriteDesc           = desc("cache_write_tokens", "Cache-write tokens of every retention.", "window", "role", "profile")
-	compactionsDesc          = desc("compactions", "Compactions of attempts whose compactions were observed.", "window", "role", "profile")
-	compactionObservedDesc   = desc("compaction_observed_attempts", "Attempts whose compactions were observed.", "window", "role", "profile")
-	startupDollarsDesc       = desc("startup_dollars", "Startup dollars of the startup cohort.", "window", "role")
-	startupCohortDollarsDesc = desc("startup_cohort_dollars", "Spend of the startup cohort.", "window", "role")
-	reloadDollarsDesc        = desc("reload_dollars", "Reload dollars of the reload cohort.", "window", "role", "kind")
-	reloadCohortDollarsDesc  = desc("reload_cohort_dollars", "Spend of the reload cohort.", "window", "role")
-	inexactDesc              = desc("inexact_attempts", "Inexact attempts among those the figure summed.", "figure", "window", "pr", "reason")
+	prDollarsDesc             = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
+	mergedPRsDesc             = desc("merged_prs", "PRs merged in the window.", "window")
+	mergedPRDollarsDesc       = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
+	spendDollarsDesc          = desc("spend_dollars", "Spend of the attempts that ended in the window.", "window", "role", "class")
+	attemptsDesc              = desc("attempts", "Attempts that ended in the window.", "window", "role", "profile", "class")
+	chargedDollarsDesc        = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "charge")
+	cacheReadDesc             = desc("cache_read_tokens", "Cache-read tokens.", "window", "role", "profile")
+	cacheWriteDesc            = desc("cache_write_tokens", "Cache-write tokens of every retention.", "window", "role", "profile")
+	compactionsDesc           = desc("compactions", "Compactions of attempts whose compactions were observed.", "window", "role", "profile")
+	compactionObservedDesc    = desc("compaction_observed_attempts", "Attempts whose compactions were observed.", "window", "role", "profile")
+	startupDollarsDesc        = desc("startup_dollars", "Startup dollars of the startup cohort.", "window", "role")
+	startupCohortDollarsDesc  = desc("startup_cohort_dollars", "Spend of the startup cohort.", "window", "role")
+	reloadDollarsDesc         = desc("reload_dollars", "Reload dollars of the reload cohort.", "window", "role", "kind")
+	reloadCohortDollarsDesc   = desc("reload_cohort_dollars", "Spend of the reload cohort.", "window", "role")
+	inexactDesc               = desc("inexact_attempts", "Inexact attempts among those the figure summed.", "figure", "window", "pr", "reason")
+	runnerRemovalFailuresDesc = desc("runner_removal_failures", "Trees the runner could not remove.", "runner")
+	runnerDiskBytesDesc       = desc("runner_disk_bytes", "Allocated bytes reported by the runner, by owner kind.", "runner", "owner")
 
 	descs = []*prometheus.Desc{
 		prDollarsDesc, mergedPRsDesc, mergedPRDollarsDesc, spendDollarsDesc, attemptsDesc,
 		chargedDollarsDesc, cacheReadDesc, cacheWriteDesc, compactionsDesc, compactionObservedDesc,
 		startupDollarsDesc, startupCohortDollarsDesc, reloadDollarsDesc, reloadCohortDollarsDesc, inexactDesc,
+		runnerRemovalFailuresDesc, runnerDiskBytesDesc,
 	}
 )
 
@@ -47,6 +51,7 @@ type Exporter struct {
 
 	mu      sync.Mutex
 	figures Figures
+	runners []Runner
 }
 
 // NewExporter returns an exporter that has no series until its first Update.
@@ -62,9 +67,15 @@ func (e *Exporter) Update(r Records, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	runners := make([]Runner, 0, len(r.Runners))
+	for _, runner := range r.Runners {
+		runner.DiskBytes = maps.Clone(runner.DiskBytes)
+		runners = append(runners, runner)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.figures = figures
+	e.runners = runners
 	return nil
 }
 
@@ -95,11 +106,17 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 // Collect implements prometheus.Collector.
 func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	e.mu.Lock()
-	f := e.figures // Update replaces the maps and never changes them.
+	f, runners := e.figures, e.runners // Update replaces these snapshots.
 	e.mu.Unlock()
 
 	gauge := func(d *prometheus.Desc, value float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, value, labels...)
+	}
+	for _, runner := range runners {
+		gauge(runnerRemovalFailuresDesc, float64(runner.RemovalFailures), runner.Name)
+		for owner, bytes := range runner.DiskBytes {
+			gauge(runnerDiskBytesDesc, float64(bytes), runner.Name, owner)
+		}
 	}
 	for k, v := range f.PRDollars {
 		gauge(prDollarsDesc, v, strconv.Itoa(k.PR), strconv.Itoa(k.Issue), k.Role)

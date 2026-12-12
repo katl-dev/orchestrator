@@ -1,0 +1,625 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	removeTimeout = 10 * time.Minute
+	drainInterval = time.Minute
+	drainMaxWait  = 6 * time.Hour
+	maxLeftovers  = 5
+)
+
+type removalState struct {
+	mu      sync.Mutex
+	retries map[string]removalRetry
+	sources map[string]*removalSource
+	bytes   int64
+	wake    chan struct{}
+}
+
+type removalRetry struct {
+	failure *apiv1.RemovalFailure
+	// An in-place retry is for this directory only. The owner may have
+	// recreated its path once the original directory went away.
+	original fs.FileInfo
+	due      time.Time
+	wait     time.Duration
+}
+
+type removalSource struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockRemovalSource serializes release and retry of the same in-place tree.
+// A trash entry has no owner and is processed only by the drain.
+func (d *diskLayout) lockRemovalSource(path string) func() {
+	s := &d.removal
+	s.mu.Lock()
+	if s.sources == nil {
+		s.sources = make(map[string]*removalSource)
+	}
+	source := s.sources[path]
+	if source == nil {
+		source = &removalSource{}
+		s.sources[path] = source
+	}
+	source.refs++
+	s.mu.Unlock()
+
+	source.mu.Lock()
+	return func() {
+		source.mu.Unlock()
+		s.mu.Lock()
+		source.refs--
+		if source.refs == 0 {
+			delete(s.sources, path)
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (d *diskLayout) trashRoots() [2]string {
+	var cacheTrash string
+	if d.cacheRoot != "" {
+		cacheTrash = filepath.Join(d.cacheRoot, ".trash")
+	}
+	return [2]string{filepath.Join(d.root, "trash"), cacheTrash}
+}
+
+func (d *diskLayout) removalRoot(path string) (root, trash, rel string, err error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", "", "", fmt.Errorf("refusing to remove %q: not a clean absolute path", path)
+	}
+	trashes := d.trashRoots()
+	for i, candidate := range [2]string{d.root, d.cacheRoot} {
+		if candidate == "" {
+			continue
+		}
+		if path == candidate || strings.HasPrefix(candidate, path+"/") ||
+			path == trashes[i] || strings.HasPrefix(path, trashes[i]+"/") {
+			return "", "", "", fmt.Errorf("refusing to remove %q: runner root or trash", path)
+		}
+		relative, relErr := filepath.Rel(candidate, path)
+		if relErr == nil && filepath.IsLocal(relative) && len(candidate) > len(root) {
+			root, trash, rel = candidate, trashes[i], relative
+		}
+	}
+	if root == "" {
+		err = fmt.Errorf("refusing to remove %q: outside the runner roots", path)
+	}
+	return
+}
+
+// removalPath resolves the configured root, which may itself be a symlink.
+// Below it, every ancestor of the tree must be a real directory.
+func removalPath(root, rel string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	path := resolved
+	parts := strings.Split(rel, "/")
+	for _, part := range parts[:len(parts)-1] {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("refusing to traverse %s: not a directory", path)
+		}
+	}
+	return filepath.Join(resolved, rel), nil
+}
+
+// remove releases a tree. Repeating the release sees an absent source after
+// the rename, and repeating the drain sees only the entries still present.
+func (d *diskLayout) remove(path string) error {
+	root, trash, rel, err := d.removalRoot(path)
+	if err != nil {
+		return err
+	}
+
+	unlock := d.lockRemovalSource(path)
+	defer unlock()
+	actual, info, err := removalDirectory(root, rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		d.recordRemoval(path, nil, nil, nil)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+	if remaining, err := d.checkRemovalMounts(ctx, actual, info); err != nil {
+		d.recordRemoval(path, info, err, remaining)
+		d.wakeDrain()
+		return err
+	}
+
+	actualTrash := filepath.Join(strings.TrimSuffix(actual, rel), filepath.Base(trash))
+	if err := makeRemovalDirWritable(actual, info); err == nil {
+		err = moveToTrash(ctx, actual, actualTrash, strings.ReplaceAll(rel, "/", "-"))
+		if err == nil {
+			d.recordRemoval(path, nil, nil, nil)
+			d.wakeDrain()
+			return nil
+		}
+	}
+	remaining, cause := d.unlinkTree(ctx, actual, info)
+	d.recordRemoval(path, info, cause, remaining)
+	d.wakeDrain()
+	return cause
+}
+
+func removalDirectory(root, rel string) (string, fs.FileInfo, error) {
+	path, err := removalPath(root, rel)
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := os.Lstat(path)
+	if err == nil && !info.IsDir() {
+		err = fmt.Errorf("refusing to remove %s: not a directory", path)
+	}
+	return path, info, err
+}
+
+func moveToTrash(ctx context.Context, path, trash, name string) error {
+	if err := os.Mkdir(trash, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(trash)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("trash %s is not a directory", trash)
+	}
+	for ctx.Err() == nil {
+		dst := filepath.Join(trash, fmt.Sprintf("%s-%08x", name, rand.Uint32()))
+		err := unix.Renameat2(unix.AT_FDCWD, path, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (d *diskLayout) wakeDrain() {
+	select {
+	case d.removal.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) drainLoop(ctx context.Context) {
+	ticker := time.NewTicker(drainInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		r.layout.drain(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-r.layout.removal.wake:
+		}
+	}
+}
+
+func (d *diskLayout) recordRemoval(path string, original fs.FileInfo, err error, remaining []string) {
+	s := &d.removal
+	s.mu.Lock()
+	if err == nil {
+		delete(s.retries, path)
+		s.mu.Unlock()
+		return
+	}
+	if s.retries == nil {
+		s.retries = make(map[string]removalRetry)
+	}
+	prior := s.retries[path]
+	reason := err.Error()
+	if prior.failure != nil && (original == nil || prior.original != nil && os.SameFile(original, prior.original)) {
+		reason = prior.failure.Reason
+	} else {
+		prior.wait = 0
+	}
+	// Names on disk can contain bytes that cannot be sent in a protobuf string.
+	for i, entry := range remaining {
+		remaining[i] = strings.ToValidUTF8(entry, "\uFFFD")
+	}
+	failure := &apiv1.RemovalFailure{
+		Path: strings.ToValidUTF8(path, "\uFFFD"), Reason: strings.ToValidUTF8(reason, "\uFFFD"), Leftovers: remaining,
+	}
+	wait := min(max(drainInterval, prior.wait*2), drainMaxWait)
+	s.retries[path] = removalRetry{
+		failure: failure, original: original, due: time.Now().Add(jitter(wait)), wait: wait,
+	}
+	s.mu.Unlock()
+	slog.Warn("removal-failed", "path", path, "reason", failure.Reason, "leftovers", remaining)
+}
+
+func (d *diskLayout) removalStatus() ([]*apiv1.RemovalFailure, map[string]int64) {
+	s := &d.removal
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var failures []*apiv1.RemovalFailure
+	for _, path := range slices.Sorted(maps.Keys(s.retries)) {
+		failures = append(failures, s.retries[path].failure)
+	}
+	return failures, map[string]int64{"trash": s.bytes}
+}
+
+func (d *diskLayout) drain(ctx context.Context) {
+	s := &d.removal
+	s.mu.Lock()
+	candidates := maps.Clone(s.retries)
+	s.mu.Unlock()
+	if candidates == nil {
+		candidates = make(map[string]removalRetry)
+	}
+	for _, trash := range d.trashRoots() {
+		if trash == "" {
+			continue
+		}
+		root, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			slog.Warn("read runner trash", "path", trash, "error", err)
+		}
+		for _, entry := range entries {
+			path := filepath.Join(trash, entry.Name())
+			if _, known := candidates[path]; !known {
+				candidates[path] = removalRetry{}
+			}
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(candidates)) {
+		if ctx.Err() != nil {
+			return
+		}
+		d.drainTree(ctx, path, candidates[path])
+	}
+	d.measureTrash(ctx)
+}
+
+func (d *diskLayout) drainTree(ctx context.Context, path string, retry removalRetry) {
+	var root, rel string
+	if retry.original != nil {
+		unlock := d.lockRemovalSource(path)
+		defer unlock()
+		d.removal.mu.Lock()
+		retry = d.removal.retries[path]
+		d.removal.mu.Unlock()
+		if retry.original == nil {
+			return
+		}
+		var err error
+		root, _, rel, err = d.removalRoot(path)
+		if err != nil {
+			d.recordRemoval(path, nil, nil, nil)
+			return
+		}
+	} else {
+		// Resolve from the configured root, so a replaced trash directory
+		// still has to pass the same ancestor checks as the original tree.
+		trash := filepath.Dir(path)
+		root, rel = filepath.Dir(trash), filepath.Join(filepath.Base(trash), filepath.Base(path))
+	}
+	actual, info, err := removalDirectory(root, rel)
+	if errors.Is(err, fs.ErrNotExist) || retry.original != nil && info != nil && !os.SameFile(retry.original, info) {
+		d.recordRemoval(path, nil, nil, nil)
+		return
+	}
+	if time.Now().Before(retry.due) {
+		return
+	}
+	var remaining []string
+	if err == nil {
+		treeCtx, cancel := context.WithTimeout(ctx, removeTimeout)
+		defer cancel()
+		remaining, err = d.checkRemovalMounts(treeCtx, actual, info)
+		if err == nil {
+			remaining, err = d.unlinkTree(treeCtx, actual, info)
+		}
+	}
+	if ctx.Err() == nil {
+		d.recordRemoval(path, retry.original, err, remaining)
+	}
+}
+
+func (d *diskLayout) measureTrash(ctx context.Context) {
+	s := &d.removal
+	s.mu.Lock()
+	pending := maps.Clone(s.retries)
+	s.mu.Unlock()
+	table, err := d.readMountinfo()
+	if err != nil {
+		return
+	}
+	var bytes int64
+	for _, trash := range d.trashRoots() {
+		if trash != "" {
+			root, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
+			if err == nil {
+				bytes += trashBytes(ctx, root, mountsUnder(table, root), false)
+			}
+		}
+	}
+	for path, retry := range pending {
+		if retry.original == nil {
+			continue
+		}
+		root, _, rel, err := d.removalRoot(path)
+		if err != nil {
+			continue
+		}
+		actual, info, err := removalDirectory(root, rel)
+		if err == nil && os.SameFile(retry.original, info) {
+			bytes += trashBytes(ctx, actual, mountsUnder(table, actual), true)
+		}
+	}
+	if ctx.Err() == nil {
+		s.mu.Lock()
+		s.bytes = bytes
+		s.mu.Unlock()
+	}
+}
+
+func trashBytes(ctx context.Context, root string, mounts []string, includeRoot bool) int64 {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() {
+		return 0
+	}
+	dev := info.Sys().(*syscall.Stat_t).Dev
+	var bytes int64
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err != nil {
+			return nil
+		}
+		if slices.Contains(mounts, path) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if path == root && !includeRoot {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if stat.Dev != dev {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		bytes += stat.Blocks * 512
+		return nil
+	})
+	return bytes
+}
+
+// removeAbandoned runs before adoption or a new environment evaluation.
+// The patterns name only temporary directories with no live creator at startup.
+func (d *diskLayout) removeAbandoned() {
+	dir := d.envTemp()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("read runner environment directory", "path", dir, "error", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".index-") || strings.HasPrefix(name, ".src-") || strings.HasPrefix(name, ".archive-") {
+			d.cleanup(filepath.Join(dir, name))
+		}
+	}
+	d.cleanup(d.mirror() + ".partial")
+}
+
+func (d *diskLayout) cleanup(path string) {
+	if err := d.remove(path); err != nil {
+		slog.Warn("release runner directory", "path", path, "error", err)
+	}
+}
+
+func (d *diskLayout) readMountinfo() (string, error) {
+	if d.mountinfo != nil {
+		return d.mountinfo()
+	}
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	return string(data), err
+}
+
+func (d *diskLayout) checkRemovalMounts(ctx context.Context, path string, info fs.FileInfo) ([]string, error) {
+	table, err := d.readMountinfo()
+	if err != nil {
+		return []string{path}, fmt.Errorf("refusing to remove %s: read mount table: %w", path, err)
+	}
+	if mounts := mountsUnder(table, path); len(mounts) > 0 {
+		return leftovers(ctx, path, info, mounts),
+			fmt.Errorf("refusing to remove %s: mounted filesystems at %s", path, strings.Join(mounts, ", "))
+	}
+	return nil, nil
+}
+
+func (d *diskLayout) unlinkTree(ctx context.Context, path string, info fs.FileInfo) ([]string, error) {
+	unlink := d.unlink
+	if unlink == nil {
+		unlink = os.Remove
+	}
+	err := removePath(ctx, path, info.Sys().(*syscall.Stat_t).Dev, unlink)
+	// The tree could have vanished even if an individual unlink failed.
+	_, statErr := os.Lstat(path)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = statErr
+		if err == nil {
+			err = fmt.Errorf("directory still exists: %s", path)
+		}
+	}
+	return leftovers(ctx, path, info, nil), err
+}
+
+func makeRemovalDirWritable(path string, info fs.FileInfo) error {
+	if info.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid()) && info.Mode() != fs.ModeDir|0o700 {
+		return os.Chmod(path, 0o700)
+	}
+	return nil
+}
+
+// mountsUnder, unescapeMountinfo, removePath and leftovers are adapted from
+// katl's internal/devclean/remove.go.
+func mountsUnder(mountinfo, root string) []string {
+	var found []string
+	for line := range strings.SplitSeq(mountinfo, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		point := unescapeMountinfo(fields[4])
+		if point == root || strings.HasPrefix(point, root+"/") {
+			found = append(found, point)
+		}
+	}
+	return found
+}
+
+func unescapeMountinfo(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// removePath unlinks symlinks as entries and stays on the tree's filesystem.
+// It keeps the first error and still tries unrelated entries.
+func removePath(ctx context.Context, path string, dev uint64, unlink func(string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Sys().(*syscall.Stat_t).Dev != dev {
+		return fmt.Errorf("skipping %s: different filesystem", path)
+	}
+	var first error
+	if info.IsDir() {
+		first = makeRemovalDirWritable(path, info)
+		list, err := os.ReadDir(path)
+		if err != nil {
+			if first != nil {
+				return first
+			}
+			return err
+		}
+		for _, entry := range list {
+			if ctx.Err() != nil {
+				break
+			}
+			err := removePath(ctx, filepath.Join(path, entry.Name()), dev, unlink)
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	err = ctx.Err()
+	if err == nil {
+		err = unlink(path)
+	}
+	if first != nil {
+		return first
+	}
+	return err
+}
+
+func leftovers(ctx context.Context, root string, info fs.FileInfo, mounts []string) []string {
+	var found []string
+	dev := info.Sys().(*syscall.Stat_t).Dev
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch {
+		case err != nil:
+			found = append(found, path)
+		case slices.Contains(mounts, path):
+			found = append(found, path)
+			if len(found) < maxLeftovers && entry.IsDir() {
+				return fs.SkipDir
+			}
+		case entry.IsDir():
+			info, err := entry.Info()
+			var list []os.DirEntry
+			if err == nil && info.Sys().(*syscall.Stat_t).Dev == dev {
+				list, _ = os.ReadDir(path)
+			}
+			if len(list) == 0 {
+				found = append(found, path)
+				if len(found) < maxLeftovers {
+					return fs.SkipDir
+				}
+			}
+		default:
+			found = append(found, path)
+		}
+		if len(found) >= maxLeftovers {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if len(found) == 0 {
+		return []string{root}
+	}
+	return found
+}
