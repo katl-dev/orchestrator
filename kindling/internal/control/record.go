@@ -256,6 +256,9 @@ type Attempt struct {
 	Replan        *replanCompletion `json:"replan,omitempty"`
 	Blocker       int               `json:"blocker,omitempty"` // legacy deferrals
 	Blockers      []int             `json:"blockers,omitempty"`
+	// ReleasedBlockers are the recorded blockers that a later decision on the
+	// blocker stopped this issue waiting for, open or not.
+	ReleasedBlockers []int `json:"released_blockers,omitempty"`
 	// Final marks a stuck entry triage has no further say in, or a final triage.
 	Final     bool       `json:"final,omitempty"`
 	Statement *Statement `json:"statement,omitempty"` // the statement for a raised or held issue, or the one a diagnosis came before
@@ -354,12 +357,15 @@ type Triage struct {
 	Body     string `json:"body"`
 	// Defect applies to filing decisions. An empty value in an older entry
 	// counts as defectNone.
-	Defect          string `json:"defect"`
-	BlockedBy       []int  `json:"blocked_by,omitempty"` // open prerequisites of the source or the filed issue
-	Guidance        string `json:"guidance,omitempty"`
-	ReplacementBody string `json:"replacement_body,omitempty"`
-	PRDisposition   string `json:"pr_disposition,omitempty"`
-	KindlingChange  bool   `json:"kindling_change"`
+	Defect    string `json:"defect"`
+	BlockedBy []int  `json:"blocked_by,omitempty"` // open prerequisites of the source or the filed issue
+	// ReleaseDependants names open issues that wait on the source and need
+	// nothing that stays on it. It applies to triageSplit and triageExisting.
+	ReleaseDependants []int  `json:"release_dependants,omitempty"`
+	Guidance          string `json:"guidance,omitempty"`
+	ReplacementBody   string `json:"replacement_body,omitempty"`
+	PRDisposition     string `json:"pr_disposition,omitempty"`
+	KindlingChange    bool   `json:"kindling_change"`
 }
 
 const (

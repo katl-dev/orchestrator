@@ -720,7 +720,11 @@ For a confirmed closure, kindling saves the account in its local store before in
 
 A `change` revises a readable plan with triage's guidance and the latest review of the recorded pull request. A
 `redo` starts the plan afresh from the corrected issue when the work still matters. A `split` files the first part as a sibling or
-standalone blocker and plans the remainder once the blockers close. All
+standalone blocker and plans the remainder once the blockers close. Triage also
+names the source's dependants that need only that part: each is linked to it,
+and its link to the source is then removed. An `existing` decision likewise
+names dependants whose need has already merged, and kindling removes their links
+before it adds the new blockers, so a stale link does not read as a cycle. All
 three rewrite the issue body and leave the prior plan comments readable.
 When a pull request is open, triage chooses whether to keep it for delivery
 under the replacement plan or close it with a reason and delete its branch.

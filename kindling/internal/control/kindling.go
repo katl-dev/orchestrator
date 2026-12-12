@@ -1562,7 +1562,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		// each recorded prerequisite that GitHub did not list as open.
 		if grant := o.ledger.lastGrant(); grant != nil {
 			for _, n := range grant.recordedBlockers() {
-				if slices.Contains(o.blockedBy, n) {
+				if slices.Contains(o.blockedBy, n) || slices.Contains(grant.ReleasedBlockers, n) {
 					continue
 				}
 				b, err := s.gh.Issue(ctx, n)

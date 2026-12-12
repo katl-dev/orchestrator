@@ -28,13 +28,14 @@ import (
 var diagnoserSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "reason", "title", "body", "blocked_by", "defect", "guidance", "kindling_change", "summary", "why", "do", "category"],
+  "required": ["action", "reason", "title", "body", "blocked_by", "release_dependants", "defect", "guidance", "kindling_change", "summary", "why", "do", "category"],
   "properties": {
     "action": {"type": "string", "enum": ["retry", "existing", "task", "design", "maintainer"]},
     "reason": {"type": "string"},
     "title": {"type": "string"},
     "body": {"type": "string"},
     "blocked_by": {"type": "array", "items": {"type": "integer"}, "description": "For existing, the open issues that fix the cause. For task or design, the open prerequisites of the filed issue. Otherwise empty."},
+    "release_dependants": {"type": "array", "items": {"type": "integer"}, "description": "For existing, the open dependants of this issue whose need has already merged. Otherwise empty."},
     "defect": {"type": "string", "enum": ["none", "merged", "fails_check"]},
     "guidance": {"type": "string"},
     "kindling_change": {"type": "boolean"},

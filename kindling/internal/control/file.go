@@ -724,6 +724,23 @@ func (s *Kindling) addLink(ctx context.Context, l link, prior map[int64][]github
 	return s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID)
 }
 
+// removeLink removes l unless GitHub no longer records it, which detects a
+// repeat.
+func (s *Kindling) removeLink(ctx context.Context, l link) error {
+	if linked, err := s.linked(ctx, l); err != nil || !linked {
+		return err
+	}
+	if err := s.gh.RemoveBlockedBy(ctx, l.waiting.Number, l.blocker.ID); err != nil {
+		return err
+	}
+	// A cycle check that still saw the link would refuse a valid one.
+	linked, err := s.linked(ctx, l)
+	if err == nil && linked {
+		err = fmt.Errorf("#%d is still recorded as blocked by #%d", l.waiting.Number, l.blocker.Number)
+	}
+	return err
+}
+
 // reaches walks the open blockers of from, including earlier batch links.
 func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior map[int64][]github.Issue) (bool, error) {
 	byID := map[int64]github.Issue{from.ID: from}

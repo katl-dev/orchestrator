@@ -799,3 +799,92 @@ func TestReplanCompletionCreditsOnceAcrossReplay(t *testing.T) {
 		}
 	}
 }
+
+// A dependant that needed only work that has merged can make the source's real
+// prerequisite look like a cycle. Reject checking the prerequisite against the
+// stale link, and releasing a dependant the decision did not name.
+func TestExistingReleasesStaleDependants(t *testing.T) {
+	f := newFiling(t)
+	for _, n := range []int{8, 43, 51} {
+		f.add(github.Issue{Number: n})
+	}
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{43: {51}, 51: {7}, 8: {7}} })
+	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
+		Action: triageExisting, Reason: "The remainder needs the record.", BlockedBy: []int{43}, ReleaseDependants: []int{51},
+	}})
+	f.replanStep(actUnblock)
+
+	st := f.state()
+	if !slices.Equal(st.Edges[7], []int{43}) || len(st.Edges[51]) != 0 || !slices.Equal(st.Edges[8], []int{7}) {
+		t.Errorf("dependencies = %v, want #7 blocked by #43, #51 released and #8 still waiting on #7", st.Edges)
+	}
+	if next := f.next(); next.kind != actWait || next.reason != "blocked by #43" {
+		t.Errorf("next = %s (%s), want to wait for #43", next.kind, next.reason)
+	}
+}
+
+// Scope that a split moves takes the dependants that needed only it along.
+// Reject freeing one before it waits on the part, leaving its recorded deferral
+// on the source in force, moving one that needs the remainder, and letting the
+// epic's acceptance task go. Each write may be lost and repeated.
+func TestSplitMovesDependantsToTheFirstPart(t *testing.T) {
+	for _, failure := range []string{
+		"",
+		"POST issues/8/dependencies/blocked_by",
+		"DELETE issues/8/dependencies/blocked_by/7000",
+	} {
+		t.Run(failure, func(t *testing.T) {
+			decision := replanDecision(triageSplit, "")
+			decision.ReleaseDependants = []int{8, 21}
+			f, _ := replanFixture(t, []string{marshal(t, decision)})
+			f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &Need{Kind: needPrerequisite, Summary: "split the work"}})
+			f.addEpic(20)
+			f.add(github.Issue{Number: 8})
+			f.add(github.Issue{Number: 9})
+			f.add(github.Issue{Number: 21, Body: "**Accepts:** #20"})
+			f.edit(func(st *ghState) {
+				st.Parent, st.Parents = 20, map[int]int{21: 20}
+				st.Edges = map[int][]int{8: {7}, 9: {7}, 21: {7}}
+			})
+			if err := f.s.store.edit(8, func(d *issueDocument) {
+				d.Ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{7}}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			f.replanStep(actTriage)
+			if failure != "" {
+				f.edit(func(st *ghState) { st.Lost, st.FailOn = true, failure })
+				if err := f.reconcile(); err == nil {
+					t.Fatal("the lost response was not reported")
+				}
+				if len(f.state().Edges[8]) == 0 {
+					t.Fatal("#8 was free to start while the split was unfinished")
+				}
+				f.restartReplan()
+			}
+			f.replanStep(actUnblock)
+
+			st, filed := f.state(), f.created()
+			if len(filed) != 1 {
+				t.Fatalf("filed %d issues, want 1", len(filed))
+			}
+			part := filed[0].Number
+			if !slices.Equal(st.Edges[8], []int{part}) || !slices.Equal(st.Edges[9], []int{7}) ||
+				!slices.Equal(st.Edges[7], []int{part}) || !slices.Contains(st.Edges[21], 7) {
+				t.Errorf("dependencies = %v, want #8 and #7 on #%d, and #9 and #21 still on #7", st.Edges, part)
+			}
+
+			for _, want := range [][]int{{part}, nil} {
+				o, err := f.s.observe(context.Background(), 8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(o.blockedBy, want) {
+					t.Errorf("#8 waits on %v, want %v", o.blockedBy, want)
+				}
+				f.edit(func(st *ghState) { st.update(part, func(i *github.Issue) { i.State = "closed" }) })
+			}
+		})
+	}
+}
