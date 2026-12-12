@@ -25,6 +25,16 @@ type runnerRecord struct {
 	// EnvironmentError is the runner's report that its default-branch shell
 	// does not realise. While it is set, no runner of the same system is leased work.
 	EnvironmentError string `json:"environment_error,omitempty"`
+	// Present while the runner reports the removal-failed condition.
+	RemovalFailures []RemovalFailure `json:"removal_failures,omitempty"`
+	DiskBytes       map[string]int64 `json:"disk_bytes,omitempty"`
+}
+
+// RemovalFailure describes a tree the runner has not been able to remove.
+type RemovalFailure struct {
+	Path      string   `json:"path"`
+	Reason    string   `json:"reason"`
+	Leftovers []string `json:"leftovers,omitempty"`
 }
 
 func (l *Leases) register(ctx context.Context, record runnerRecord) error {

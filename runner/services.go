@@ -92,21 +92,32 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 	return dir, nil
 }
 
-func (r *Runner) removeServices(id string) {
+// removeServices stops the listener before releasing its directory. The
+// filesystem work runs in the background because callers may hold mu.
+// A nil channel means the ID could not name a service directory.
+func (r *Runner) removeServices(id string) <-chan error {
 	// Persisted waiting or failed leases may have never passed preparation.
 	if !attemptIDPattern.MatchString(id) {
-		return
+		return nil
 	}
 	r.servicesMu.Lock()
-	defer r.servicesMu.Unlock()
 	if stop := r.serviceStops[id]; stop != nil {
 		stop()
 		delete(r.serviceStops, id)
 	}
-	// Removal is a no-op after the first pass has removed the directory.
-	if err := os.RemoveAll(r.layout.servicesDir(id)); err != nil {
-		slog.Warn("remove attempt services", "attempt", id, "err", err)
-	}
+	r.servicesMu.Unlock()
+
+	done := make(chan error, 1)
+	dir := r.layout.servicesDir(id)
+	r.running.Go(func() {
+		err := r.layout.remove(dir)
+		if err != nil {
+			slog.Warn("remove attempt services", "path", dir, "error", err)
+		}
+		done <- err
+		close(done)
+	})
+	return done
 }
 
 // serviceConn keeps any payload bytes buffered while reading the service name.

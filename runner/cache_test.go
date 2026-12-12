@@ -153,6 +153,7 @@ func TestSeedCacheReplacesACacheWithReadOnlyDirectories(t *testing.T) {
 	if exists(filepath.Join(d.cacheDir("1"), "mod")) {
 		t.Fatal("the old cache survived")
 	}
+	d.drain(t.Context())
 }
 
 func TestSeedCacheRejectsAnIdentityOutsideTheStore(t *testing.T) {

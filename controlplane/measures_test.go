@@ -120,3 +120,33 @@ func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 	clock.Store(first.Add(8 * 24 * time.Hour).UnixNano())
 	waitForMeasures(t, handler, useful28d, useful7dSeries)
 }
+
+// The gauges change on runner updates alone, including a sync that clears
+// a failure and stops reporting any disk usage.
+func TestMeasuresRecomputeRunnerRemovalAndDiskGauges(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	exporter := measures.NewExporter()
+	loop, err := NewMeasuresLoop(store, exporter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.interval = time.Hour
+	runMeasures(t, loop)
+	handler := exporter.Handler()
+	leases := NewLeases(store, LeaseConfig{})
+
+	const failures = "katl_orchestrator_runner_removal_failures{runner=\"a\"}"
+	const trash = "katl_orchestrator_runner_disk_bytes{owner=\"trash\",runner=\"a\"}"
+	syncRunner(t, leases, "a", SyncReport{})
+	waitForMeasures(t, handler, failures+" 0\n", "")
+
+	syncRunner(t, leases, "a", SyncReport{
+		RemovalFailures: []RemovalFailure{{Path: "/runner/trash/work-123", Reason: "permission denied"}},
+		DiskBytes:       map[string]int64{"trash": 4096},
+	})
+	waitForMeasures(t, handler, failures+" 1\n", "")
+	waitForMeasures(t, handler, trash+" 4096\n", "")
+
+	syncRunner(t, leases, "a", SyncReport{})
+	waitForMeasures(t, handler, failures+" 0\n", trash)
+}

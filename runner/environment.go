@@ -127,7 +127,7 @@ func (r *Runner) worktreeTree(ctx context.Context, worktree string) (string, err
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer r.layout.cleanup(dir)
 	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
 	var tree string
 	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}, {"write-tree"}} {
@@ -246,7 +246,7 @@ func (r *Runner) evaluate(ctx context.Context, tree, system, shell string, log *
 	if err != nil {
 		return sandbox.Env{}, err
 	}
-	defer func() { _ = os.RemoveAll(src) }()
+	defer r.layout.cleanup(src)
 	if err := r.exportTree(ctx, tree, src); err != nil {
 		return sandbox.Env{}, err
 	}
@@ -419,7 +419,7 @@ func (r *Runner) exportTree(ctx context.Context, tree, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(gitDir) }()
+	defer r.layout.cleanup(gitDir)
 	format, err := runGit(ctx, "--git-dir", r.layout.mirror(), "rev-parse", "--show-object-format")
 	if err != nil {
 		return err

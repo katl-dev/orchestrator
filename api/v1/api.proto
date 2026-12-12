@@ -51,6 +51,16 @@ message SyncRequest {
   // The tail of Nix's log while this runner's default-branch shell does not
   // realise, and empty otherwise.
   string environment_error = 9;
+  // Trees the runner could not remove, present while the failure persists.
+  repeated RemovalFailure removal_failures = 10;
+  // Bytes allocated to each kind of disk owner.
+  map<string, int64> disk_bytes = 11;
+}
+
+message RemovalFailure {
+  string path = 1;
+  string reason = 2;
+  repeated string leftovers = 3;
 }
 
 // PushReport names a commit the runner pushed to an attempt ref.

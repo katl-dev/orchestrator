@@ -974,7 +974,7 @@ func (h *scratchWriter) Decode(resume *agent.Session, stream io.Reader, emit fun
 	return h.Harness.Decode(resume, stream, emit)
 }
 
-// A scratch folder the runner cannot empty with os.RemoveAll must neither stop
+// A read-only scratch folder must neither stop
 // the runner nor keep the attempt from ending with its result.
 func TestReadOnlyScratchDoesNotKeepTheResult(t *testing.T) {
 	sys := startLeaseSystem(t)
