@@ -97,7 +97,12 @@ func TestValidateInstances(t *testing.T) {
 		{"repeated consolidation", func(v *instanceCheck, in *Instance) {
 			v.since = map[string]map[int]bool{}
 			v.earlier = []Instance{*in}
+			v.sites = nil
 		}, ""},
+		{"unreported location in repeated consolidation", func(v *instanceCheck, in *Instance) {
+			v.earlier = []Instance{{Decision: decisionConsolidate, Added: in.Added, Existing: []Location{{Path: "a.go", Line: 4}}}}
+			v.sites = nil
+		}, "instances[0].existing[0]"},
 		{"reopening a decision on the same head", func(v *instanceCheck, in *Instance) {
 			prior := *in
 			prior.Decision = decisionLeave
@@ -157,9 +162,9 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			}}
 			f := newFixture(t)
 			f.fakeDelivery(h)
-			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 2 })
+			f.configure(func(c *config.Config) { c.Limits.ArchitectureRounds = 3 })
 			f.configure(func(c *config.Config) {
-				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: "Deliberate duplication:"}
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1, Marker: "Deliberate duplication:"}
 			})
 			f.configure(func(c *config.Config) {
 				c.Roles = map[string]config.RoleSpec{
@@ -242,6 +247,43 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			}) {
 				t.Errorf("findings = %+v, want a blocking finding at the added site", act.fix.arch.Findings)
 			}
+			if decision != decisionConsolidate {
+				return
+			}
+
+			// An empty report still hands the comment-only answer to the judge,
+			// who can repeat the consolidation using the earlier locations.
+			fix := f.repo.commit("kindling/issue-7", map[string]string{
+				"b.go": "package example\n\n" + added + "// Deliberate duplication: see a.go.\n",
+			}, "add a comment instead of consolidating")
+			f.edit(func(st *ghState) { st.PR.Head.SHA = fix })
+			author.Head = fix
+			if err := f.s.appendAttempt(ctx, 7, author); err != nil {
+				t.Fatal(err)
+			}
+			h.results = append(h.results,
+				mustJSON(scoutResult{Searched: []string{"name"}}),
+				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{in}}),
+			)
+			o = observe()
+			act = derive(o, f.s.config().Limits)
+			if act.kind != actScout || act.scout.trigger != scoutConsolidate {
+				t.Fatalf("next action = %s with scout input %+v and %d added lines, want consolidation scout", act.kind, act.scout, o.addedSince)
+			}
+			if err := f.s.scoutJob(ctx, o, act); err != nil {
+				t.Fatal(err)
+			}
+			o = observe()
+			if act = derive(o, f.s.config().Limits); act.kind != actArchReview {
+				t.Fatalf("next action after empty report = %+v, want architecture review", act)
+			}
+			if err := f.s.archReviewJob(ctx, o, profile); err != nil {
+				t.Fatal(err)
+			}
+			o = observe()
+			if act = derive(o, f.s.config().Limits); act.kind != actImplement || o.arch == nil || o.arch.Head != fix || o.arch.Outcome != outcomeRestructure {
+				t.Fatalf("next action = %+v, judgment = %+v, want restructuring on the new head", act, o.arch)
+			}
 		})
 	}
 }
@@ -276,6 +318,63 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 		if got := derive(o, testLimits); got.kind != actReview {
 			t.Errorf("next action for %s = %s, want review", tt.head, got.kind)
 		}
+	}
+}
+
+// A record fix should not rescout code already searched, but it must add
+// every mark. Code added across unscouted heads still accumulates.
+func TestObserveArchitectureAfterDuplicationRecords(t *testing.T) {
+	f := newFixture(t)
+	const marker = "Deliberate duplication:"
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1, Marker: marker}
+	})
+	const branch = "kindling/issue-7"
+	const existing = "package example\n\nfunc repoName() string { return \"repo\" }\n"
+	const added = "package example\n\nfunc projectName() string { return \"repo\" }\n"
+	const markedAdded = added + "\n// " + marker + " see a.go.\n"
+	f.repo.commit("main", map[string]string{"a.go": existing}, "existing code")
+	head := f.repo.commit(branch, map[string]string{"b.go": added}, "code to scout")
+	oneMark := f.repo.commit(branch, map[string]string{"b.go": markedAdded}, "record added site")
+	bothMarks := f.repo.commit(branch, map[string]string{"a.go": existing + "\n// " + marker + " see b.go.\n"}, "record existing site")
+	oneLine := f.repo.commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\n"}, "add one code line")
+	twoLines := f.repo.commit(branch, map[string]string{"b.go": markedAdded + "// package information\nvar alias = projectName // inline comment\nvar name = alias\n"}, "add another code line")
+	f.repo.fetch()
+
+	in := duplicateInstance()
+	in.Decision = decisionLeave
+	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+	for _, tt := range []struct {
+		name, head, judgment string
+		floor, added         int
+		unmarked             []string
+		want                 actionKind
+	}{
+		{"one missing mark", oneMark, outcomeStructured, 1, 0, []string{"a.go"}, actImplement},
+		{"both marks present", bothMarks, outcomeStructured, 1, 0, nil, actReview},
+		{"both marks after blocking judgment", bothMarks, outcomeRestructure, 1, 0, nil, actReview},
+		{"one code line", oneLine, outcomeStructured, 1, 1, nil, actScout},
+		{"one line below the floor", oneLine, outcomeStructured, 2, 1, nil, actReview},
+		{"two lines across heads", twoLines, outcomeStructured, 2, 2, nil, actScout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f.configure(func(c *config.Config) { c.Architecture.MinAdded = tt.floor })
+			judged := Attempt{Role: config.RoleArchitecture, Head: head, Outcome: tt.judgment, Instances: []Instance{in}}
+			o := observed{
+				issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
+				ledger: Ledger{Attempts: []Attempt{scout, judged, impl(outcomeDone, tt.head, 0)}},
+			}
+			if err := f.s.observeArchitecture(context.Background(), &o, pullRequestRecords{}); err != nil {
+				t.Fatal(err)
+			}
+			if o.addedSince != tt.added || !slices.Equal(o.unmarked, tt.unmarked) {
+				t.Fatalf("addedSince = %d, unmarked = %v, want %d and %v", o.addedSince, o.unmarked, tt.added, tt.unmarked)
+			}
+			act := derive(o, testLimits)
+			if act.kind != tt.want || tt.want == actScout && act.scout.trigger != scoutAdded {
+				t.Errorf("next action = %+v, want %s", act, tt.want)
+			}
+		})
 	}
 }
 

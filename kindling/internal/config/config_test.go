@@ -49,6 +49,9 @@ func TestExampleLoads(t *testing.T) {
 	if c.Limits.ArchitectureRounds != 2 || c.Architecture.MinAdded != 1 || c.Architecture.Marker != "Deliberate duplication:" {
 		t.Errorf("architectural review defaults = %+v, rounds = %d", c.Architecture, c.Limits.ArchitectureRounds)
 	}
+	if !slices.Equal(c.Architecture.Comments, []string{"//"}) {
+		t.Errorf("architecture.comments = %q, want the example prefix", c.Architecture.Comments)
+	}
 	if c.Instructions[RoleScout] == "" || c.Instructions[RoleArchitecture] == "" {
 		t.Error("architectural review instructions not read")
 	}
@@ -267,6 +270,8 @@ func TestValidateSettings(t *testing.T) {
 		{"architecture web", "[roles.architecture]", "[roles.architecture]\nweb = true", "roles.architecture.web: a role that judges a change has no web tools"},
 		{"one architecture family", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\", \"codex/sol/medium\"]", "instructions = \"roles/architecture.md\"\nprofiles = [\"claude/opus/medium\"]", `role "architecture"`},
 		{"no code paths", `code = ["**/*.go"]`, "code = []", "architecture requires code patterns"},
+		{"omitted comment prefixes", `comments = ["//"]`, "", ""},
+		{"blank comment prefix", `comments = ["//"]`, `comments = ["//", " \t"]`, "architecture requires nonblank comment prefixes"},
 		{"negative reloads", "reloads = 2", "reloads = -1", "limits.reloads must not be negative"},
 		{"zero handover timeout", "handover_timeout = \"5m\"", "handover_timeout = \"0s\"", "limits.handover_timeout must be positive"},
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},

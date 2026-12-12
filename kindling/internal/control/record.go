@@ -218,6 +218,7 @@ const (
 	outcomeRestructure = "restructure"
 	outcomeMore        = "more"
 	scoutAdded         = "added"
+	scoutConsolidate   = "consolidate"
 	scoutMore          = "more"
 	scoutUnrecorded    = "unrecorded"
 )

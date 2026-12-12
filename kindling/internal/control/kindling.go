@@ -1767,7 +1767,8 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 				haveLatest = haveLatest || r.Started.Equal(o.scout.Started)
 			}
 		}
-		if haveLatest || o.scout.Candidates == 0 && len(report.Candidates) > 0 {
+		// A successful empty search can be recovered from its ledger entry.
+		if haveLatest || o.scout.Candidates == 0 && pending[timeKey(o.scout.Started)] && o.scout.Head == head {
 			o.scoutReport = &report
 		}
 		kept = o.ledger.keptChange(head, o.scout.Head)
@@ -1783,7 +1784,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	}
 	var err error
 	if !kept {
-		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests)
+		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
 		if err != nil {
 			return err
 		}

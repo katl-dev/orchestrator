@@ -862,6 +862,19 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 	if o.addedSince >= max(o.minAdded, 1) {
 		return scout(scoutAdded, "")
 	}
+	judged := o.latestJudged
+	if judged == nil && o.arch != nil && o.arch.Outcome != outcomeMore {
+		judged = o.arch
+	}
+	restructure := judged != nil && judged.Outcome == outcomeRestructure
+	keptJudgment := restructure && o.ledger.keptChange(head, judged.Head)
+	// Restructuring can also mean that the author only owes a record.
+	revisitConsolidation := restructure && !keptJudgment && slices.ContainsFunc(judged.Instances, func(in Instance) bool {
+		return in.Decision == decisionConsolidate
+	})
+	if revisitConsolidation && (o.scout == nil || !o.ledger.keptChange(head, o.scout.Head)) {
+		return scout(scoutConsolidate, "")
+	}
 	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
 	if archOnHead && archFollowsScout && o.arch.Outcome == outcomeMore && !o.scoutRan(head, scoutMore) {
 		return scout(scoutMore, o.arch.Detail)
@@ -870,21 +883,19 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 		if o.scout.Candidates > 0 && o.scoutReport == nil {
 			return scout(scoutUnrecorded, "")
 		}
-		if o.scoutReport != nil && len(o.scoutReport.Candidates) > 0 {
+		if o.scoutReport != nil && (revisitConsolidation || len(o.scoutReport.Candidates) > 0) {
+			if revisitConsolidation {
+				return action{kind: actArchReview, reason: "revisit the consolidation on " + shortSHA(head)}
+			}
 			return action{kind: actArchReview, reason: "judge the scout's candidates on " + shortSHA(head)}
 		}
 	}
 
-	judged := o.latestJudged
-	if judged == nil && o.arch != nil && o.arch.Outcome != outcomeMore {
-		judged = o.arch
-	}
 	var instances []Instance
-	restructure := judged != nil && judged.Outcome == outcomeRestructure && o.ledger.keptChange(head, judged.Head)
-	if restructure {
+	if keptJudgment {
 		instances = judged.Instances
 	}
-	if restructure || len(o.unmarked) > 0 {
+	if keptJudgment || len(o.unmarked) > 0 {
 		if n := o.ledger.restructures(o.planScope()); n >= max(limits.ArchitectureRounds, 1) {
 			reason := fmt.Sprintf("the architectural reviews did not converge: %d asked for restructuring", n)
 			return escalation(causeBudget, reason, reason)

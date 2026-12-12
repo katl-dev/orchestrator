@@ -128,12 +128,12 @@ type Risk struct {
 	Label string   `toml:"label"`
 }
 
-// Architecture configures the architectural review: which added code the scout
-// searches, which paths it leaves out, where designs live, and the marker that
-// records a deliberate duplication.
+// Architecture configures the architectural review: which paths and added
+// lines trigger the scout, where designs live, and the duplication marker.
 type Architecture struct {
 	Code     []string `toml:"code"`
 	Tests    []string `toml:"tests"`
+	Comments []string `toml:"comments"`
 	Docs     []string `toml:"docs"`
 	MinAdded int      `toml:"min_added"`
 	Marker   string   `toml:"marker"`
@@ -389,6 +389,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	if len(c.Architecture.Code) == 0 || c.Architecture.MinAdded < 1 || strings.TrimSpace(c.Architecture.Marker) == "" {
 		return fmt.Errorf("architecture requires code patterns, a positive min_added and a marker")
+	}
+	for _, prefix := range c.Architecture.Comments {
+		if strings.TrimSpace(prefix) == "" {
+			return fmt.Errorf("architecture requires nonblank comment prefixes")
+		}
 	}
 	if err := checkPaths("self.paths", c.Self.Paths); err != nil {
 		return err

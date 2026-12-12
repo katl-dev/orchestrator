@@ -135,6 +135,9 @@ func validateInstances(v instanceCheck, res archResult) []string {
 	var problems []string
 	for i, in := range res.Instances {
 		field := fmt.Sprintf("instances[%d]", i)
+		repeatsConsolidation := func(old Instance) bool {
+			return in.Decision == decisionConsolidate && old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
+		}
 		if !validLocation(in.Added, v.lines) || !v.added[in.Added.Path][in.Added.Line] {
 			problems = append(problems, field+".added: cite an added line in the head")
 		}
@@ -142,10 +145,14 @@ func validateInstances(v instanceCheck, res archResult) []string {
 			problems = append(problems, field+".existing: cite one to five existing locations")
 		}
 		for j, at := range in.Existing {
-			if !validLocation(at, v.lines) || !slices.ContainsFunc(v.sites, func(r Range) bool {
+			reported := slices.ContainsFunc(v.sites, func(r Range) bool {
 				return r.Path == at.Path && at.Line >= r.Line && at.Line-r.Line < r.Lines
-			}) {
-				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site", field, j))
+			})
+			earlier := slices.ContainsFunc(v.earlier, func(old Instance) bool {
+				return repeatsConsolidation(old) && slices.Contains(old.Existing, at)
+			})
+			if !validLocation(at, v.lines) || !reported && !earlier {
+				problems = append(problems, fmt.Sprintf("%s.existing[%d]: cite a line within a reported site or reuse a location from the consolidation you are repeating", field, j))
 			}
 		}
 		if !singleLine(in.What) || strings.TrimSpace(in.Divergence) == "" || strings.TrimSpace(in.Cost) == "" {
@@ -177,12 +184,8 @@ func validateInstances(v instanceCheck, res archResult) []string {
 		}) {
 			problems = append(problems, field+".added: this location already has an architectural decision on this head")
 		}
-		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] {
-			if in.Decision != decisionConsolidate || !slices.ContainsFunc(v.earlier, func(old Instance) bool {
-				return old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
-			}) {
-				problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
-			}
+		if v.since != nil && !v.since[in.Added.Path][in.Added.Line] && !slices.ContainsFunc(v.earlier, repeatsConsolidation) {
+			problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
 		}
 	}
 	return problems

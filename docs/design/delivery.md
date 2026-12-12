@@ -261,7 +261,7 @@ Two bounded attempts on a pull request's head, by two new roles. A **scout** on 
 
 **They run before the correctness review**, on the first head that passes the checks, so that the correctness reviewer reads the shape the change will keep and a consolidation does not invalidate a review already paid for.
 
-**Trigger.** Code decides from the diff against the merge base, with no model: the scout runs when the change adds at least a configured number of lines (one by default) in paths configured as code and not as tests. A change to documentation or tests alone, a design, a spike's report, and a rebase that kept the change do not pay for it. On a later head it runs again only when the same count, taken over the diff since the head it last searched for, fires.
+**Trigger.** Code decides from the diff against the merge base, with no model: the scout runs when the change adds at least a configured number of lines (one by default) in paths configured as code and not as tests. On a later head the trigger counts additions since the last scouted head when it is an ancestor. Against either base, the count excludes blank lines and lines starting with a configured comment prefix after leading whitespace. A change to documentation or tests alone, a design, a spike's report, and a rebase that kept the change do not fire the trigger.
 
 **The floor stays at one line.** katl's duplicates were small: a default path and two partition names copied a third time (katl#1287), and an endpoint built in three places (katl#492). A higher floor would skip exactly those. The scout also runs on the cheapest profile, and most small changes end at its report. The measures decide whether to raise the floor. They report the scout's spend as a share of all spend, and its runs and instances grouped by the lines of code the change added (1 to 9, 10 to 49, 50 or more). The floor is raised to the lower bound of the next group up when both of these hold over the last 50 scouted pull requests in a group:
 
@@ -323,14 +323,14 @@ The reviewer's result is a list of **instances**, at most ten, drawn from the sc
 - `consolidate`: the change is altered in this pull request to call or extend what exists. It is the expected answer when the risk is present, when what exists already fits and calling it is cheaper than the copy, or when the record shows this is the third instance of the same thing.
 - `issue`: joining is right and reaches beyond this task, so it is filed and the pull request proceeds as it is.
 
-Code holds the result to its own reasoning: `consolidate` and `issue` are invalid with Risk `none`, `leave` is invalid with Risk `present` unless the Reason says why two answers are correct, every Location must exist in the head, and each Existing location must lie within a site the scout reported. An invalid result gets the agent layer's one repair turn.
+Code holds the result to its own reasoning: `consolidate` and `issue` are invalid with Risk `none`, `leave` is invalid with Risk `present` unless the Reason says why two answers are correct, and every Location must exist in the head. Each Existing location must lie within a site the scout reported or reuse a location from a repeated consolidation. An invalid result gets the agent layer's one repair turn.
 
 ### What code does with it
 
 | Decision | Code then |
 | --- | --- |
 | `leave` | With Relation `duplicate`, requires the record (below) to be in the change; if the author already wrote it, nothing more happens. With Relation `similar`, requires nothing: the instance stays in the review's published result |
-| `consolidate` | Sends the instances to the author as blocking findings, as a review asking for changes does. The new head is checked, and reviewed again under the trigger |
+| `consolidate` | Sends the instances to the author as blocking findings, as a review asking for changes does. The author's new head is checked, then scouted and reviewed again whether or not the trigger fires |
 | `issue` | Files a task through intake ([issues.md](issues.md#filing-an-issue)) from the instance, with the three answers in its body and a "Done when" that names every caller, and a priority from its Risk (below), and requires the record in the change with the issue's number, whatever the Relation. The origin marker is keyed by the pull request's issue, the review and the instance's position, and is searched for before filing. The pull request is not blocked by it |
 
 When no instance asks for a change and every record is present, the head goes to the correctness review.
