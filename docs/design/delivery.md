@@ -38,7 +38,7 @@ Reviews that reach the limit of rounds, `work.review_rounds` ([target-repository
 **Test efficiently**
 
 - The model never reads raw test output. While coding it runs its focused tests through the target repository's focused check ([target-repository.md](target-repository.md#the-focused-check)), which prints one line for a pass and a capped report for a failure; the runner's own runs feed it reports of the same form.
-- Narrowest first: the worker's focused tests inside its turn, the full suite from the runner after it, full gates once at the end, VM journeys only at the PR gate.
+- Narrowest first: the worker's focused tests inside its turn, and the build and the targeted gate it asks the runner for where the focused check cannot reach ([The inner loop](#the-inner-loop)); the full suite from the runner after it, full gates once at the end, VM journeys only at the PR gate.
 - The runner reruns a failing test and checks the known-flake list before reporting; flakes become their own issues and are never debugged in the job.
 - Warm build caches per runner save wall time; while the runner tests, the worker's turn is over and costs nothing.
 
@@ -152,6 +152,8 @@ Status: proposal
 
 **A world to explore.** Where the target configures journeys, an implementer or a debugger may boot its change in a development world, with the source and root on the nodes, to explore and debug a change the focused check cannot reach ([journeys.md](journeys.md#development-worlds)). What it sees there helps it write the change and is never evidence: the runner's checks, gates and the journey decide.
 
+**A build or a gate on request.** A change the focused check cannot test, such as katl's change to boot, installation, updates or disk layout, needs an image built and the VM tests it adds or modifies run on both kernel flavours, with the run's own summary read ([target-repository.md](target-repository.md#requests)). Inside its turn the implementer asks the runner for it with the request command: `request gate vm-targeted TestFirstInstallTargetDiskBootSmoke`, for katl's configuration as the example. The runner runs the target's own gate on the worktree as it stands, on its host where the gate needs it, and returns the rendered report and a read-only folder holding the run's evidence; the agent reads which tests passed there, fixes, and asks again, all in one turn and one round ([runner.md](runner.md#the-request-command)). The time it waits counts against its request limit and not its turn's runtime. What it reads is never evidence: the gate still runs on the pushed head. The role instructions say when to ask: for a change in the paths of a requestable gate, before ending the turn, and never as a substitute for the focused check where that can reach the change.
+
 ### Handing over
 
 An agent that builds, tests and fixes inside one turn can circle: each fix looks locally reasonable, the failing set does not shrink, and the turn ends at a limit with the context full of attempts. The loop is bounded at three levels, and only the last two are relied on.
@@ -169,7 +171,8 @@ A handover is a result and no failure of the agent's, and the instructions say s
 
 | Limit | Enforced | Applies |
 | --- | --- | --- |
-| Turn runtime | The runner stops the unit | Every harness |
+| Turn runtime, which does not run while a request or `world open` is in flight | The runner stops the unit | Every harness |
+| Request time in the turn ([runner.md](runner.md#the-request-command)) | The runner refuses or stops the request | Every harness |
 | Turn spend, from priced usage | The runner stops the unit where usage streams; otherwise it is checked when the turn ends | Every harness, at one of the two points |
 | Compactions in the attempt (two by default) | The runner stops the unit | Where the harness reports compactions; a turn that has compacted twice no longer holds what it tried |
 | Rounds (3 to start) | Between turns | Every harness |
@@ -179,19 +182,21 @@ A handover is a result and no failure of the agent's, and the instructions say s
 **The implementer's values.** These are starting values from the implementer's template ([roles.md](roles.md#the-format)). The measures below replace them.
 
 - *Turn runtime: 30 minutes.* It is long enough to compile, write focused tests, run them and fix a failure several times. A turn that circles for longer is unlikely to stop circling.
+- *Request time: 4 hours.* It holds an image build and two runs of a 90-minute VM gate, which is what a boot or install change needs to see a fix work. It bounds the `agent` slot that sits idle while the runner works.
 - *Handover turn: 5 minutes.* The turn writes four fields from a context that already holds what they say, and does no work.
-- *Turn spend: none to start.* The runtime bounds a turn's spend to what the profile can spend in 30 minutes. The item's spend cap bounds the issue ([budget.md](budget.md)). A spend limit set before any turn is measured would either never fire or stop turns that would have finished.
+- *Turn spend: none to start.* The runtime bounds a turn's spend to what the profile can spend in 30 minutes, plus the calls with which it waits on a request, about one per `SETER_REQUEST_WAIT` of request time. The item's spend cap bounds the issue ([budget.md](budget.md)). A spend limit set before any turn is measured would either never fire or stop turns that would have finished.
 
 **The measure that sets them.** For each role and profile, the measures report:
 
-- the runtime and the priced spend of each turn that ended with a result;
-- the share of turns that a runtime or spend limit stopped;
+- the runtime, the request time and the priced spend of each turn that ended with a result, where runtime excludes the request time;
+- the share of turns that a runtime, request or spend limit stopped;
 - the share of handover turns that their own limit stopped, so that the handover was built without a model.
 
 Over a role's last 100 turns that ended with a result, the rule gives:
 
 - the turn runtime limit: 1.5 times the 95th percentile of their runtime, rounded up to five minutes;
-- the turn spend limit: 1.5 times the 95th percentile of their spend.
+- the turn spend limit: 1.5 times the 95th percentile of their spend;
+- the request limit: 1.5 times the 95th percentile of their request time, over the turns that made a request, rounded up to five minutes.
 
 The rule gives no value until 100 such turns are measured. The report shows the value the rule gives beside the value in force, and the maintainer changes the configuration. A limit set this way rarely stops a turn that would have finished. It stops a circling turn once that turn has run half as long again as nearly every turn that finished. The handover limit is doubled when more than one handover turn in ten reaches it, because a handover built without a model loses what the agent concluded.
 
