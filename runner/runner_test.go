@@ -2,7 +2,11 @@ package runner
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +50,9 @@ func TestRunnerReportsCapacityAndRetainsStoppedResult(t *testing.T) {
 	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{"attempt"}})
 	if reports := r.request().GetAttempts(); len(reports) != 0 {
 		t.Fatalf("runner retained acknowledged reports: %v", reports)
+	}
+	if items := r.request().GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("work items after acknowledgement = %v, want [1]", items)
 	}
 }
 
@@ -155,5 +162,142 @@ func TestRunnerGatesResultOnUploads(t *testing.T) {
 	uploadOnce(t, r)
 	if report := onlyReport(t, r); report.GetResult().GetOutcome() != "done" {
 		t.Fatalf("result after uploads = %v, want done", report)
+	}
+}
+
+func workItemLease(id, item string, slots int32) *apiv1.Lease {
+	return &apiv1.Lease{
+		AttemptId: id, Generation: 1, WorkItem: item, Role: "author", Profile: testProfile,
+		Slots: map[string]int32{"agent": slots},
+	}
+}
+
+func releasedMark(t *testing.T, r *Runner, item string) (released, held bool) {
+	t.Helper()
+	err := r.db.QueryRow("SELECT released = 1 FROM work_items WHERE work_item = ?", item).Scan(&released)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return released, true
+}
+
+func TestRunnerRecordsWorkItemBeforeItsDirectory(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	// Preparation, which creates the work directory, waits for a ready Nix
+	// configuration, so the lease stays waiting and its directory is never created.
+	r.nixReady = false
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("attempt", "1", 5)}})
+	if _, held := releasedMark(t, r, "1"); !held {
+		t.Fatal("receiving the lease did not record its work item")
+	}
+	if _, err := os.Stat(r.layout.workDir("1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("work directory exists before the attempt starts: %v", err)
+	}
+	if items := r.request().GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("sync work items = %v, want [1]", items)
+	}
+}
+
+func TestRunnerReleaseMarkFollowsAnswersAndLeases(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{
+		workItemLease("a1", "2", 5), workItemLease("b1", "1", 5),
+	}})
+	if items := r.request().GetWorkItems(); !slices.Equal(items, []string{"1", "2"}) {
+		t.Fatalf("sync work items = %v, want [1 2] sorted", items)
+	}
+
+	// An unrecorded name is ignored, not inserted.
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1", "9"}})
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("answer naming item 1 did not set its mark")
+	}
+	if released, held := releasedMark(t, r, "2"); !held || released {
+		t.Fatalf("item 2, which the answer did not name: released=%v held=%v", released, held)
+	}
+	if _, held := releasedMark(t, r, "9"); held {
+		t.Fatal("an unrecorded released item gained a row")
+	}
+	if items := r.request().GetWorkItems(); !slices.Equal(items, []string{"1", "2"}) {
+		t.Fatalf("sync work items = %v, want [1 2]", items)
+	}
+
+	// A later lease clears the mark, and a repeated answer sets it again.
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("b2", "1", 5)}})
+	if released, _ := releasedMark(t, r, "1"); released {
+		t.Fatal("a lease for item 1 left its mark set")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("repeated release lost the mark")
+	}
+
+	// A lease in the same answer as the release wins.
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}, Granted: []*apiv1.Lease{workItemLease("b3", "1", 5)}})
+	if released, _ := releasedMark(t, r, "1"); released {
+		t.Fatal("a release in the answer that leased the item left its mark set")
+	}
+}
+
+func TestRunnerForgetsOnlyReleasedWorkItems(t *testing.T) {
+	r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", buildHarness(t)))
+	receiveOnce(t, r, &apiv1.SyncResponse{
+		Granted:  []*apiv1.Lease{workItemLease("a1", "1", 5), workItemLease("b1", "2", 5)},
+		Released: []string{"2"},
+	})
+	if err := r.forgetWorkItem("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := releasedMark(t, r, "1"); !held {
+		t.Fatal("forgetWorkItem removed an unreleased row")
+	}
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"2"}})
+	for range 2 {
+		if err := r.forgetWorkItem("2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items := r.request().GetWorkItems(); !slices.Equal(items, []string{"1"}) {
+		t.Fatalf("sync work items = %v, want [1]", items)
+	}
+}
+
+type syncRecorder struct {
+	apiv1.APIClient
+	requests []*apiv1.SyncRequest
+	answer   *apiv1.SyncResponse
+}
+
+func (c *syncRecorder) Sync(_ context.Context, req *apiv1.SyncRequest, _ ...grpc.CallOption) (*apiv1.SyncResponse, error) {
+	c.requests = append(c.requests, req)
+	return c.answer, nil
+}
+
+func TestRunnerSyncListsRecordedItemsAndTakesInReleases(t *testing.T) {
+	client := &syncRecorder{answer: &apiv1.SyncResponse{Granted: []*apiv1.Lease{workItemLease("a1", "1", 5)}}}
+	r := testRunner(t, runnerConfig(t, client, "a-token", buildHarness(t)))
+	if err := r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	client.answer = &apiv1.SyncResponse{Released: []string{"1"}}
+	for range 2 {
+		if err := r.sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := client.requests[0].GetWorkItems(); len(got) != 0 {
+		t.Fatalf("first sync listed %v, want none", got)
+	}
+	for i, req := range client.requests[1:] {
+		if !slices.Equal(req.GetWorkItems(), []string{"1"}) {
+			t.Fatalf("sync %d listed %v, want [1]", i+1, req.GetWorkItems())
+		}
+	}
+	if released, _ := releasedMark(t, r, "1"); !released {
+		t.Fatal("the answer naming item 1 did not set its mark")
 	}
 }
