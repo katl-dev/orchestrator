@@ -200,7 +200,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if got := f.commentsOn(70, "**Kindling risky-change review**"); len(got) != 1 {
 		t.Errorf("risky review displays = %q, want one", got)
 	}
-	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerSchema) ||
+	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) ||
 		!strings.Contains(h.specs[0].Brief, "## Risk") || !strings.Contains(h.specs[0].Brief, `carries the "risk" label`) {
 		t.Error("want one review turn with the reviewer schema, risk brief and web tools disabled")
 	}

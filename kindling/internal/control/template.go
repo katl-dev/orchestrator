@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/roles"
@@ -118,6 +119,64 @@ func decodeImplementer(t *roles.Template, raw json.RawMessage, inForce []draft) 
 	}
 	if in.Met != nil {
 		out.Met = metClaim{Account: in.Met.Account, Refs: in.Met.References}
+	}
+	return out, nil
+}
+
+type templateReview struct {
+	Verdict   string            `json:"verdict"`
+	Summary   string            `json:"summary"`
+	Findings  []templateFinding `json:"findings"`
+	FollowUps []followUp        `json:"follow_ups"`
+}
+
+type templateFinding struct {
+	At       Location `json:"at"`
+	Severity string   `json:"severity"`
+	Origin   string   `json:"origin"`
+	Ground   *string  `json:"ground"`
+	Carries  *string  `json:"carries"`
+	Body     string   `json:"body"`
+}
+
+// decodeReviewer validates the result before translating it into the findings
+// kindling settles, records and files at merge.
+func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (reviewerResult, []string) {
+	c := roles.Context{LaterRound: earlier != nil}
+	var inForce []draft
+	if earlier != nil {
+		// The brief numbers every finding, including non-blocking ones.
+		for i, f := range earlier.Findings {
+			if f.Severity == severityBlocking {
+				c.EarlierBlocking = append(c.EarlierBlocking, i+1)
+			}
+		}
+		inForce = followUpDrafts(earlier.Findings)
+	}
+	if err := t.Validate(raw, c); err != nil {
+		return reviewerResult{}, validationProblems(err)
+	}
+	var in templateReview
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return reviewerResult{}, []string{"$: " + err.Error()}
+	}
+	drafts, problems := translateFollowUps("follow_ups", in.FollowUps, inForce)
+	if len(problems) > 0 {
+		return reviewerResult{}, problems
+	}
+	out := reviewerResult{Verdict: in.Verdict, Summary: in.Summary, Findings: make([]Finding, 0, len(in.Findings)+len(drafts))}
+	for _, f := range in.Findings {
+		var carries int
+		if f.Carries != nil {
+			// Validation checked that this names an earlier blocking finding.
+			carries, _ = strconv.Atoi(*f.Carries)
+		}
+		out.Findings = append(out.Findings, Finding{
+			Location: f.At, Severity: f.Severity, Ground: deref(f.Ground), Carries: carries, Body: f.Body,
+		})
+	}
+	for _, d := range drafts {
+		out.Findings = append(out.Findings, Finding{Severity: severityFollowUp, Body: d.Title, Draft: &d})
 	}
 	return out, nil
 }

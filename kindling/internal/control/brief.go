@@ -415,7 +415,7 @@ the default branch is in /launch/diff.patch.
 		writeDrafts(&b, o.followUps, reviewDraftsNote)
 	}
 	if len(o.judged) > 0 {
-		b.WriteString("\n## Architectural review\n\nThe architectural decisions are settled, as the plan is. Report any duplication you believe the review missed as a structure finding, which never blocks.\n")
+		b.WriteString("\n## Architectural review\n\nThe decisions about similar or duplicate code are settled. Do not weigh duplication again.\n")
 		instances := o.judged
 		if o.latestJudged != nil {
 			fmt.Fprintf(&b, "\n%s\n", o.latestJudged.Detail)
@@ -431,7 +431,7 @@ the default branch is in /launch/diff.patch.
 	if haveChanges {
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
-	b.WriteString("\nThe findings are numbered. A blocking finding of yours must either set `carries` to the number of one of the earlier review's blocking findings that the head has not resolved, or lie on a line the head added since the earlier review. Kindling records any other blocking finding as a nit.\n")
+	b.WriteString("\nFor an earlier blocking finding the head has not resolved, set `origin` to `unresolved` and `carries` to that finding's number below. A `new` blocking finding must lie on a line the head added since the earlier review, or kindling records it as a nit.\n")
 	if !o.spike() {
 		b.WriteString("\nA follow-up finding of the earlier review is filed only if the last review of the merged head returns it, so return again each one that still applies.\n")
 	}

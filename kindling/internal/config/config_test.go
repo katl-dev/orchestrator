@@ -468,10 +468,10 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{RoleImplementer} {
+	for role, name := range map[string]string{RoleImplementer: "implementer", RoleReviewer: "reviewer", RoleRiskyReviewer: "reviewer"} {
 		tmpl := c.Templates[role]
-		if tmpl == nil || len(tmpl.Schema()) == 0 {
-			t.Fatalf("%s has no template: %+v", role, c.Templates)
+		if tmpl == nil || tmpl.Role != name || len(tmpl.Schema()) == 0 {
+			t.Fatalf("%s did not load the %s template with a schema", role, name)
 		}
 		prefix := tmpl.CommonBody + "\n\n" + tmpl.Body + "\n\n"
 		got := c.Instructions[role]

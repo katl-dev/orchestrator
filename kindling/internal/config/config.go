@@ -111,7 +111,11 @@ type Self struct {
 var selfPaths = []string{"kindling/", "roles/"}
 
 // templateOf names the template each templated role runs on.
-var templateOf = map[string]string{RoleImplementer: "implementer"}
+var templateOf = map[string]string{
+	RoleImplementer:   "implementer",
+	RoleReviewer:      "reviewer",
+	RoleRiskyReviewer: "reviewer",
+}
 
 type Merge struct {
 	// Queue is switched together with the merge-queue rule on the default branch.

@@ -9,7 +9,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 // scriptedReviewer returns the next scripted result on each run and reports a
@@ -90,9 +93,36 @@ func (h *scriptedReviewer) Decode(stream io.Reader, emit func(agent.Event) error
 	return nil
 }
 
-// reviewResultJSON renders a reviewer result with the given findings.
+var reviewerTemplate = func() *roles.Template {
+	tmpl, err := roles.Load("reviewer")
+	if err != nil {
+		panic(err)
+	}
+	return tmpl
+}()
+
+// reviewResultJSON renders findings and their follow-ups in the template's shape.
 func reviewResultJSON(verdict string, findings ...Finding) string {
-	return mustJSON(reviewerResult{Verdict: verdict, Summary: "s", Findings: findings})
+	entries := make([]templateFinding, 0, len(findings))
+	for _, f := range findings {
+		if f.Severity == severityFollowUp {
+			continue
+		}
+		entry := templateFinding{At: f.Location, Severity: f.Severity, Origin: "new", Body: f.Body}
+		if f.Ground != "" {
+			entry.Ground = &f.Ground
+		}
+		if f.Carries != 0 {
+			entry.Origin = "unresolved"
+			carries := strconv.Itoa(f.Carries)
+			entry.Carries = &carries
+		}
+		entries = append(entries, entry)
+	}
+	return mustJSON(map[string]any{
+		"verdict": verdict, "summary": "s", "findings": entries,
+		"follow_ups": renderFollowUps(followUpDrafts(findings)),
+	})
 }
 
 func blockingAt(path string, line int, ground string, carries int) Finding {
@@ -102,7 +132,7 @@ func blockingAt(path string, line int, ground string, carries int) Finding {
 // reviewFixture prepares a pull request on branch kindling/issue-7 whose head
 // is returned, with the scripted reviewer configured. With earlier set, the head
 // changes only line 5 of a.go, and the pull request holds a review of the
-// commit before it with one blocking finding at a.go:2.
+// commit before it with a nit and then a blocking finding at a.go:2.
 func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfile string) (*fixture, string) {
 	t.Helper()
 	f := newFixture(t)
@@ -136,7 +166,10 @@ func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfi
 	if earlier {
 		f.seedReview(Review{
 			Head: reviewed, Verdict: outcomeChanges, Profile: earlierProfile,
-			Findings: []Finding{blockingAt("a.go", 2, groundRule, 0)},
+			Findings: []Finding{
+				{Location: Location{Path: "a.go", Line: 1}, Severity: severityNit, Body: "nit"},
+				blockingAt("a.go", 2, groundRule, 0),
+			},
 		})
 	}
 	return f, head
@@ -177,7 +210,7 @@ func (f *fixture) reviewerAttempts() []Attempt {
 // fresh session, a repair priced as if it were a full run, and posting a result
 // that is still invalid.
 func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "none", 0))
+	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 
 	t.Run("repaired", func(t *testing.T) {
@@ -248,7 +281,7 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "none", 0))
+	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
@@ -396,7 +429,7 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 	}{
 		{"unchanged line without an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 0)}, outcomeApprove, []bool{true}},
 		{"changed line", []Finding{blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{false}},
-		{"unchanged line carrying an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 1)}, outcomeChanges, []bool{false}},
+		{"unchanged line carrying an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 2)}, outcomeChanges, []bool{false}},
 		{"one demoted, one kept", []Finding{blockingAt("a.go", 9, groundRule, 0), blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{true, false}},
 		{"line next to the change", []Finding{blockingAt("a.go", 4, groundRule, 0)}, outcomeApprove, []bool{true}},
 	} {
@@ -499,29 +532,27 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 	}
 }
 
-// A carry that names nothing blocking in the earlier review is refused, as is
-// one with no earlier review at all.
-func TestRefusalsOfCarries(t *testing.T) {
-	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0), {Location: Location{Path: "a.go", Line: 2}, Severity: severityNit, Body: "n"}}}
-	for _, tc := range []struct {
-		name    string
-		earlier *Review
-		finding Finding
-		want    string
-	}{
-		{"no ground", nil, blockingAt("a.go", 1, "none", 0), "findings[0].ground"},
-		{"carry without an earlier review", nil, blockingAt("a.go", 1, groundRule, 1), "findings[0].carries"},
-		{"carry out of range", earlier, blockingAt("a.go", 1, groundRule, 3), "findings[0].carries"},
-		{"carry of a nit", earlier, blockingAt("a.go", 1, groundRule, 2), "findings[0].carries"},
-		{"valid carry", earlier, blockingAt("a.go", 1, groundRule, 1), ""},
-		{"nit is never refused", earlier, Finding{Severity: severityNit, Ground: "none", Carries: 9}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := refusals([]Finding{tc.finding}, tc.earlier, 3)
-			if (tc.want == "") != (len(got) == 0) || (tc.want != "" && !strings.HasPrefix(got[0], tc.want)) {
-				t.Errorf("refusals = %q, want %q", got, tc.want)
-			}
-		})
+// Numbering blocking findings alone would accept the nit's number and refuse
+// the blocking finding's number.
+func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
+	h := &scriptedReviewer{results: []string{
+		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 1)),
+		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 2)),
+	}}
+	f, head := reviewFixture(t, h, true, "one/a/high")
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].carries") {
+		t.Fatalf("want a repair turn naming findings[0].carries, got %+v", h.specs)
+	}
+	if brief := h.specs[0].Brief; !strings.Contains(brief, "[1] nit") || !strings.Contains(brief, "[2] blocking") {
+		t.Errorf("brief did not number the nit first and blocker second:\n%s", brief)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != outcomeChanges ||
+		len(reviews[1].Findings) != 1 || reviews[1].Findings[0].Carries != 2 {
+		t.Fatalf("want the new review to carry finding 2, got %+v", reviews)
 	}
 }
 
@@ -590,10 +621,8 @@ func followUpAt(path string, line int, d draft) Finding {
 	return Finding{Location: Location{Path: path, Line: line}, Severity: severityFollowUp, Ground: "none", Body: "worth doing: " + d.Title, Draft: &d}
 }
 
-// nitAt is a nit whose draft is filled in, as a schema that requires every
-// property allows.
-func nitAt(path string, line int, d draft) Finding {
-	return Finding{Location: Location{Path: path, Line: line}, Severity: severityNit, Ground: "none", Body: "nit", Draft: &d}
+func nitAt(path string, line int) Finding {
+	return Finding{Location: Location{Path: path, Line: line}, Severity: severityNit, Body: "nit"}
 }
 
 // followUpReviewFixture is reviewFixture with the limits that filing follow-ups
@@ -607,15 +636,12 @@ func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fi
 	return f, head
 }
 
-// A review with follow-ups and no blocking finding is an approval, and a nit's
-// draft is dropped before the review is recorded. It rejects keeping the
-// reviewer's changes, which costs a fix round for work outside the issue, and
-// recording the draft of a nit, which a later merge could file.
-func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges,
-		followUpAt("a.go", 3, leaseDraft()),
-		nitAt("a.go", 4, tableDraft()),
-	)}}
+// Reject dropping a finding's location or ground, failing to append the
+// follow-up, or losing the blocking verdict when a follow-up is present.
+func TestTemplatedReviewStoresFindingsAndFollowUps(t *testing.T) {
+	d := leaseDraft()
+	blocking, nit := blockingAt("a.go", 2, groundRule, 0), nitAt("a.go", 4)
+	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, blocking, nit, followUpAt("a.go", 3, d))}}
 	f, head := followUpReviewFixture(t, h, false)
 
 	if err := f.runReview(); err != nil {
@@ -623,24 +649,26 @@ func TestReviewWithFollowUpsAndNoBlockingFindingIsAnApproval(t *testing.T) {
 	}
 
 	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove {
-		t.Fatalf("posted reviews %+v, want one approval", reviews)
+	if len(reviews) != 1 || reviews[0].Head != head || reviews[0].Verdict != outcomeChanges || reviews[0].Summary != "s" {
+		t.Fatalf("posted reviews %+v, want one review asking for changes to %s", reviews, head)
 	}
-	if got := reviews[0].Findings; len(got) != 2 || got[0].Draft == nil || got[0].Draft.Key != "lease-parser" || got[1].Draft != nil {
-		t.Errorf("recorded findings %+v, want the follow-up's draft and none on the nit", got)
+	d.Areas, d.After, d.BlockedBy, d.Blocks = []string{}, []int{}, []int{}, []int{}
+	want := []Finding{blocking, nit, {Severity: severityFollowUp, Body: d.Title, Draft: &d}}
+	if got := reviews[0].Findings; !reflect.DeepEqual(got, want) {
+		t.Errorf("recorded findings %s, want %s", mustJSON(got), mustJSON(want))
 	}
-	if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != outcomeApprove {
-		t.Errorf("reviewer ledger entries %+v, want one approve", attempts)
+	if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != outcomeChanges {
+		t.Errorf("reviewer ledger entries %+v, want one changes", attempts)
+	}
+	if len(h.specs) != 1 || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) {
+		t.Error("want one review turn with the template's schema")
 	}
 	var comment string
 	for _, c := range f.state().Comments[70] {
 		comment = c.Body
 	}
-	if !strings.Contains(comment, "**follow-up** `a.go:3`") || !strings.Contains(comment, "Parse the lease file") || strings.Contains(comment, "Render the status table") {
-		t.Errorf("review comment does not show the follow-up and its issue, or shows the nit's:\n%s", comment)
-	}
-	if got := f.next(); got.kind == actImplement {
-		t.Errorf("next = %v (%s) after the approval of %s, want no fix", got.kind, got.reason, head)
+	if !strings.Contains(comment, "**follow-up**: "+d.Title) {
+		t.Errorf("review comment does not show the follow-up title:\n%s", comment)
 	}
 }
 
@@ -708,7 +736,7 @@ func TestReviewFollowUpsRefusedGoBackInTheTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "body") {
+		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "follow_ups:") || !strings.Contains(h.specs[1].Brief, "body") {
 			t.Errorf("%d runs; the repair brief must name the body", len(h.specs))
 		}
 		if reviews := f.postedReviews(); len(reviews) != 1 {
@@ -728,7 +756,7 @@ func TestReviewFollowUpsRefusedGoBackInTheTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, `"lease-parser" reuses the key`) {
+		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, `follow_ups: draft "lease-parser" reuses the key`) {
 			t.Fatalf("%d runs; the repair brief must name the reused key", len(h.specs))
 		}
 		if !strings.Contains(h.specs[0].Brief, "Parse the lease file") {
@@ -738,4 +766,27 @@ func TestReviewFollowUpsRefusedGoBackInTheTurn(t *testing.T) {
 			t.Errorf("posted reviews %+v, want the repaired one", reviews)
 		}
 	})
+}
+
+// A spike reviewer cannot file a follow-up, and its repair path indexes only
+// follow_ups even when a normal finding precedes it.
+func TestSpikeReviewRefusesFollowUpsAtTheirPath(t *testing.T) {
+	nit := nitAt("a.go", 1)
+	h := &scriptedReviewer{results: []string{
+		reviewResultJSON(outcomeApprove, nit, followUpAt("a.go", 2, leaseDraft())),
+		reviewResultJSON(outcomeApprove, nit),
+	}}
+	f, _ := followUpReviewFixture(t, h, false)
+	f.edit(func(st *ghState) {
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.SpikeLabel})
+	})
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "follow_ups[0]: a spike's review") {
+		t.Fatalf("want a repair turn naming follow_ups[0], got %+v", h.specs)
+	}
+	if reviews := f.postedReviews(); len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0] != nit {
+		t.Fatalf("want only the repaired review with a nit, got %+v", reviews)
+	}
 }
