@@ -101,7 +101,7 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 			if tc.writer == "" && writer != nil || tc.writer != "" && (writer == nil || *writer != tc.writer) {
 				t.Errorf("writer = %v, want %q", writer, tc.writer)
 			}
-			if row := fmt.Sprintf("| kindling | `%s` | rebased |  | 0 | No recorded rates | $0.00 |", tc.writer); !strings.Contains(renderLedger(l), row) {
+			if row := fmt.Sprintf("| kindling | `%s` | rebased |  |  | No recorded rates | $0.00 |", tc.writer); !strings.Contains(renderLedger(l), row) {
 				t.Errorf("ledger display is missing %q", row)
 			}
 
