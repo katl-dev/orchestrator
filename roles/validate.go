@@ -18,6 +18,9 @@ import (
 type Context struct {
 	LaterRound      bool
 	EarlierBlocking []int
+	// CallKinds maps each call number of a journey's record to its
+	// position's kind: user, world or setup.
+	CallKinds map[int]string
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -42,7 +45,8 @@ func (e *Invalid) Error() string {
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
-	"reviewer": reviewerProblems,
+	"reviewer":       reviewerProblems,
+	"journey-runner": journeyRunnerProblems,
 }
 
 // Validate checks the document's shape, conditional fields, and role rules.
@@ -204,8 +208,8 @@ func reviewerProblems(doc document, c Context) []Problem {
 			problems = append(problems, Problem{path, "first review findings must be new"})
 		}
 		if carries, ok := finding["carries"].(string); ok && c.LaterRound {
-			number, err := strconv.Atoi(carries)
-			if err != nil || number <= 0 || strings.TrimLeft(carries, "0123456789") != "" || !slices.Contains(c.EarlierBlocking, number) {
+			number, ok := citedNumber(carries)
+			if !ok || !slices.Contains(c.EarlierBlocking, number) {
 				path := fmt.Sprintf("findings[%d].carries", i)
 				problems = append(problems, Problem{path, "must name a blocking finding from the earlier review"})
 			}
@@ -215,4 +219,127 @@ func reviewerProblems(doc document, c Context) []Problem {
 		problems = append(problems, Problem{"verdict", "changes and design require a blocking finding"})
 	}
 	return problems
+}
+
+// citedNumber reads a number a result cites: positive, in decimal digits only.
+func citedNumber(text string) (int, bool) {
+	number, err := strconv.Atoi(text)
+	if err != nil || number <= 0 || strings.TrimLeft(text, "0123456789") != "" {
+		return 0, false
+	}
+	return number, true
+}
+
+// journeyRunnerProblems holds the rules of docs/design/journeys.md#positions
+// and #failure-and-surprises: an outcome that passes or fails rests on at
+// least one call of a user position and cites no call of another kind, and
+// the judge, which answers surprises, receives a blocking one for every
+// outcome that failed or was not reached.
+func journeyRunnerProblems(doc document, c Context) []Problem {
+	var problems []Problem
+	needState := false
+	outcomes, _ := doc["outcomes"].([]any)
+	// status holds each outcome's status by its one-based position.
+	status := make([]string, len(outcomes)+1)
+	for i, item := range outcomes {
+		outcome, ok := item.(document)
+		if !ok {
+			continue
+		}
+		status[i+1], _ = outcome["status"].(string)
+		decided := status[i+1] == "pass" || status[i+1] == "fail"
+		if status[i+1] != "pass" {
+			needState = true
+		}
+		calls, _ := outcome["calls"].([]any)
+		sawUser := false
+		for j, call := range calls {
+			path := fmt.Sprintf("outcomes[%d].calls[%d]", i, j)
+			text, ok := call.(string)
+			if !ok {
+				continue
+			}
+			kind, ok := c.callKind(text)
+			if !ok {
+				problems = append(problems, Problem{path, "must be the number of a call in the record"})
+				continue
+			}
+			sawUser = sawUser || kind == "user"
+			if decided && kind != "user" {
+				problems = append(problems, Problem{path, "a pass or a fail may cite only calls of a user position"})
+			}
+		}
+		if decided && !sawUser {
+			problems = append(problems, Problem{fmt.Sprintf("outcomes[%d].calls", i), "a pass or a fail must cite a call of a user position"})
+		}
+	}
+
+	explained := make([]bool, len(outcomes)+1)
+	surprises, _ := doc["surprises"].([]any)
+	if len(surprises) > 0 {
+		needState = true
+	}
+	for i, item := range surprises {
+		surprise, ok := item.(document)
+		if !ok {
+			continue
+		}
+		blocking := surprise["severity"] == "blocking"
+		allUnreached := true
+		explains, _ := surprise["explains"].([]any)
+		if blocking && len(explains) == 0 {
+			problems = append(problems, Problem{fmt.Sprintf("surprises[%d].explains", i), "a blocking surprise must explain at least one failed or unreached outcome"})
+		}
+		for j, entry := range explains {
+			path := fmt.Sprintf("surprises[%d].explains[%d]", i, j)
+			text, ok := entry.(string)
+			if !ok {
+				continue
+			}
+			number, ok := citedNumber(text)
+			switch {
+			case !ok || number >= len(status):
+				problems = append(problems, Problem{path, "must be the position of an outcome, counting from 1"})
+			case !blocking:
+				problems = append(problems, Problem{path, "only a blocking surprise explains an outcome"})
+			case status[number] == "pass":
+				problems = append(problems, Problem{path, "must name a failed or unreached outcome"})
+			default:
+				explained[number] = true
+				allUnreached = allUnreached && status[number] == "unreached"
+			}
+		}
+		text, ok := surprise["call"].(string)
+		if ok {
+			if _, ok := c.callKind(text); !ok {
+				problems = append(problems, Problem{fmt.Sprintf("surprises[%d].call", i), "must be the number of a call in the record"})
+			}
+		} else if surprise["call"] == nil {
+			// No call means no tool of a user position could attempt the
+			// step: a gap that explains an unreached outcome and that no
+			// repeat could have reproduced.
+			if !blocking || surprise["repeated"] != "no" || len(explains) == 0 || !allUnreached {
+				problems = append(problems, Problem{fmt.Sprintf("surprises[%d].call", i), "may be null only for a blocking surprise that explains unreached outcomes and was not repeated"})
+			}
+		}
+	}
+	for number := 1; number < len(status); number++ {
+		if (status[number] == "fail" || status[number] == "unreached") && !explained[number] {
+			problems = append(problems, Problem{fmt.Sprintf("outcomes[%d]", number-1), "a fail or an unreached outcome must be explained by a blocking surprise"})
+		}
+	}
+	if needState && doc["failed_state"] == nil {
+		problems = append(problems, Problem{"failed_state", "a failed journey must report what was read of its state"})
+	}
+	return problems
+}
+
+// callKind returns the position kind of the call that text cites.
+func (c Context) callKind(text string) (string, bool) {
+	number, ok := citedNumber(text)
+	if !ok {
+		return "", false
+	}
+	kind, ok := c.CallKinds[number]
+	return kind, ok
 }
