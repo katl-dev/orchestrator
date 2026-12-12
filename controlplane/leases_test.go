@@ -57,6 +57,45 @@ func TestLeaseRequiresValidTarget(t *testing.T) {
 	}
 }
 
+func TestLeaseCarriesOnlyRunnerGates(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	const config = `
+[commands]
+check = ["check"]
+timeout = "1m"
+
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+priorities = ["p0"]
+area_prefix = "area/"
+
+[gates.vm]
+command = ["vm"]
+host = true
+timeout = "1h"
+
+[gates.ci]
+checks = [{ base = "*", name = "CI" }]
+timeout = "1h"
+`
+	if err := store.RecordTarget([]byte(config), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	leases := NewLeases(store, LeaseConfig{})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+	grant := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	want := LeaseGate{Name: "vm", Command: []string{"vm"}, Host: true, Timeout: time.Hour}
+	if len(grant.Gates) != 1 {
+		t.Fatalf("grant gates = %+v, want only %+v", grant.Gates, want)
+	}
+	if gate := grant.Gates[0]; gate.Name != want.Name || !slices.Equal(gate.Command, want.Command) ||
+		gate.Host != want.Host || gate.Timeout != want.Timeout {
+		t.Fatalf("grant gate = %+v, want %+v", gate, want)
+	}
+}
+
 func syncRunner(t *testing.T, leases *Leases, name string, report SyncReport) SyncAnswer {
 	t.Helper()
 	answer, err := leases.Sync(t.Context(), name, report)

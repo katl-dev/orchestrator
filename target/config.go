@@ -352,7 +352,7 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		}
 		return gate, validateGlobs(key+".paths", gate.Paths)
 	}
-	for _, field := range []string{"command", "requires"} {
+	for _, field := range []string{"command", "requires", "host"} {
 		if defined(field) {
 			return gate, fmt.Errorf("%s.%s belongs to a runner gate, not a CI gate", key, field)
 		}
