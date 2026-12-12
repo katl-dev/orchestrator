@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -389,7 +390,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				}()
 				defer func() { <-scopeDone }()
 			}
-			workItems, err := controlplane.NewWorkItemController(store, cfg.githubClient)
+			workItems, err := workitem.NewController(store, active, cfg.githubClient, cache, issueAdmitter)
 			if err != nil {
 				log.Error("start WorkItem controller", "error", err)
 			} else {

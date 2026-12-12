@@ -69,6 +69,28 @@ func TestLeaseRequiresValidTarget(t *testing.T) {
 	}
 }
 
+// A reconcile may keep preparing a brief for a generation another Sync
+// already granted. Even after that lease expires, the stale brief is unusable.
+func TestLeaseRejectsStaleBriefGeneration(t *testing.T) {
+	leases, _ := testLeases(t)
+	job := Job{Grant: Grant{WorkItem: "7", Role: "planner"}, Generation: 1}
+	wantJob(t, leases, job)
+	first := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{}))
+	wantJob(t, leases, job)
+	if _, err := leases.store.ExpireAttempt(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+		t.Fatalf("stale demand granted %+v", grants)
+	}
+	job.Generation = 2
+	wantJob(t, leases, job)
+	second := oneGrant(t, syncRunner(t, leases, "worker", SyncReport{}))
+	if second.Generation != 2 {
+		t.Fatalf("generation = %d, want 2", second.Generation)
+	}
+}
+
 func TestLeaseCarriesOnlyRunnerGates(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	const config = `

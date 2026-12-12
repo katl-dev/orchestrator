@@ -36,6 +36,7 @@ type fakeQuery struct {
 		States        []string
 		Input         json.RawMessage
 		Number        int
+		Branch        string
 		Path          string
 	}
 }

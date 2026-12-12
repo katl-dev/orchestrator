@@ -30,8 +30,10 @@ type DecisionView struct {
 }
 
 func (v DecisionView) Answerable(now time.Time) bool {
-	return awaitingAnswer(v.Phase) && now.Before(v.Deadline)
+	return v.Unanswered() && now.Before(v.Deadline)
 }
+
+func (v DecisionView) Unanswered() bool { return awaitingAnswer(v.Phase) }
 
 func (v DecisionView) Escalated() bool { return v.Phase == string(Escalated) }
 

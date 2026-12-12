@@ -1,0 +1,102 @@
+package workitem
+
+import (
+	"testing"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
+)
+
+// This rejects evaluating attempts before a terminal PR state, using records
+// for the wrong head, or advancing to a later rule while an earlier one holds.
+func TestCompute(t *testing.T) {
+	pr := &PRFact{Number: 42, Head: "a"}
+	merged := &PRFact{Number: 42, Head: "a", Merged: true}
+	closed := &PRFact{Number: 42, Head: "a", Closed: true}
+	open := []controlplane.AttemptRecord{{Generation: 1, State: measures.StateOpen}}
+	ended := []controlplane.AttemptRecord{{Generation: 1, State: measures.StateEnded}}
+	approve := []Review{{Head: "a", Generation: 3, Verdict: review.Approve}}
+	changes := []Review{{Head: "a", Generation: 3, Verdict: review.Changes}}
+	design := []Review{{Head: "a", Generation: 3, Verdict: review.Design}}
+	plan := []Plan{{Generation: 1}}
+	for _, tt := range []struct {
+		name  string
+		facts Facts
+		phase Phase
+		rule  int
+	}{
+		{"closed before hold", Facts{IssueClosed: true, Hold: true}, Done, 1},
+		{"hold before live attempt or merge", Facts{Hold: true, Attempts: open, PR: merged}, WaitMaintainer, 2},
+		{"merge before open attempt", Facts{PR: merged, Attempts: open}, Done, 3},
+		{"reopen after merge", Facts{PR: merged, ReopenedAfterMerge: true}, Ready, 3},
+		{"closed PR before ended attempt", Facts{PR: closed, Attempts: ended}, Ready, 4},
+		{"open before answer", Facts{Attempts: open, Unanswered: true}, AtWork, 5},
+		{"ended", Facts{Attempts: ended}, AtWork, 5},
+		{"unacknowledged", Facts{UnackedResult: true}, AtWork, 5},
+		{"answer before replan", Facts{Unanswered: true, ReplanPending: true}, WaitAnswer, 6},
+		{"replan before blockers", Facts{ReplanPending: true, SplitBlocked: true}, ApplyReplan, 7},
+		{"blockers before queue", Facts{PR: pr, SplitBlocked: true, Queued: true}, WaitBlockers, 8},
+		{"replacement plan before queue", Facts{PR: pr, Queued: true, Replan: Replan{Active: true}}, ToPlan, 9},
+		{"first delivery of plan", Facts{PR: pr, Replan: Replan{Active: true, PlanRecorded: true}}, ToImplement, 9},
+		{"queue before removal", Facts{PR: pr, Queued: true, Removal: Removal{Unsettled: true}}, Queued, 10},
+		{"unsettled removal", Facts{PR: pr, Removal: Removal{Unsettled: true}}, SettleRemoval, 11},
+		{"judged real after settlement", Facts{PR: pr, Removal: Removal{Judged: true, Real: true}}, ToFix, 11},
+		{"plan by default", Facts{}, ToPlan, 12},
+		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 12},
+		{"design before failed checks", Facts{PR: pr, Reviews: design, ChecksFailed: true}, ToTriage, 13},
+		{"review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToTriage, 13},
+		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 14},
+		{"failed checks before merge", Facts{PR: pr, Reviews: approve, ChecksFailed: true}, ToFix, 14},
+		{"nit head never to fix", Facts{PR: pr, ChecksFailed: true, NitHead: true}, WaitChecks, 16},
+		{"judged flake", Facts{PR: pr, ChecksFailed: true, JudgedFlake: true}, WaitChecks, 16},
+		{"approved with checks", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
+		{"approval covers own paths", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true, OwnPaths: true, MaintainerApproved: true}, ReadyToMerge, 15},
+		{"pending nits", Facts{PR: pr, Reviews: approve, ChecksPassed: true}, MakeNits, 15},
+		{"own paths without approval", Facts{PR: pr, Reviews: approve, ChecksPassed: true, OwnPaths: true}, WaitChecks, 16},
+		{"waiting for review", Facts{PR: pr, ChecksPassed: true}, WaitChecks, 16},
+		{"foreign head", Facts{PR: pr, Reviews: []Review{{Head: "old", Generation: 5, Verdict: review.Approve}}, ChecksPassed: true}, WaitChecks, 16},
+		{"carried review", Facts{PR: pr, CarriedReview: &Review{Head: "old", Generation: 2, Verdict: review.Approve}, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
+		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 14},
+		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
+		{"current plan", Facts{Plans: plan}, ToImplement, 17},
+		{"designer drafted", Facts{DesignerDrafted: true}, Ready, 17},
+		{"risk outranks designer draft", Facts{DesignerDrafted: true, Risky: true}, ToPlan, 17},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.facts.ReviewRounds == 0 {
+				tt.facts.ReviewRounds = 3
+			}
+			if phase, rule := Compute(tt.facts); phase != tt.phase || rule != tt.rule {
+				t.Errorf("Compute = (%s, %d), want (%s, %d)", phase, rule, tt.phase, tt.rule)
+			}
+		})
+	}
+}
+
+// Only the first rejection and another after an author attempt count, even
+// when an answer leaves the head unchanged. A new plan restarts the count.
+func TestComputeCountsReviewRoundsByAuthorGeneration(t *testing.T) {
+	facts := Facts{
+		PR: &PRFact{Number: 42, Head: "head"}, ReviewRounds: 2,
+		Plans: []Plan{{Generation: 2}},
+		Reviews: []Review{
+			{Generation: 7, Head: "head", Verdict: review.Changes},
+			{Generation: 1, Head: "old", Verdict: review.Changes},
+			{Generation: 3, Head: "head", Verdict: review.Changes},
+			{Generation: 6, Head: "head", Verdict: review.Changes},
+		},
+		Attempts: []controlplane.AttemptRecord{{Generation: 4, Grant: controlplane.Grant{Role: "reviewer"}}},
+	}
+	if _, rule := Compute(facts); rule != 14 {
+		t.Fatalf("rule = %d before an author attempt, want 14", rule)
+	}
+	facts.Attempts = append(facts.Attempts, controlplane.AttemptRecord{Generation: 5, Grant: controlplane.Grant{Role: debugger}})
+	if _, rule := Compute(facts); rule != 13 {
+		t.Fatalf("rule = %d after an author attempt, want 13", rule)
+	}
+	facts.Plans = append(facts.Plans, Plan{Generation: 5, Head: "head"})
+	if _, rule := Compute(facts); rule != 14 {
+		t.Fatalf("rule = %d in a new plan cycle, want 14", rule)
+	}
+}

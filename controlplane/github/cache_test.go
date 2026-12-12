@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,41 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/target"
 )
+
+// Looking up a completed item must not fetch it on a cache miss. An
+// invalidation may refresh it once, and a repository scan can surface a reopen.
+func TestKnownIssueUsesInvalidationAndResync(t *testing.T) {
+	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
+		switch {
+		case strings.HasPrefix(req.Query, "query Issue("):
+			repositoryReply(t, w, "issue", graphIssue{Number: 7, State: "CLOSED"})
+		case strings.HasPrefix(req.Query, "query Issues("):
+			repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{{Number: 7, State: "OPEN"}}})
+		case strings.HasPrefix(req.Query, "query PRs("):
+			repositoryReply(t, w, "pullRequests", map[string]any{})
+		default:
+			t.Errorf("unexpected query: %s", req.Query)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	cache := NewCache(api.Client, nil, nil)
+	ctx := t.Context()
+	if _, err := cache.KnownIssue(ctx, 7); !errors.Is(err, ErrNotFound) || api.calls != 0 {
+		t.Fatalf("cold lookup made %d requests, error %v", api.calls, err)
+	}
+	cache.InvalidateIssue(7)
+	for range 2 {
+		if issue, err := cache.KnownIssue(ctx, 7); err != nil || issue.State != "CLOSED" || api.calls != 1 {
+			t.Fatalf("closed lookup returned %q after %d requests, error %v", issue.State, api.calls, err)
+		}
+	}
+	if err := cache.resync(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if issue, err := cache.KnownIssue(ctx, 7); err != nil || issue.State != "OPEN" || api.calls != 3 {
+		t.Fatalf("reopened lookup returned %q after %d requests, error %v", issue.State, api.calls, err)
+	}
+}
 
 func fakeTargetResync(t *testing.T, targetResponse func(http.ResponseWriter)) *fakeAPI {
 	t.Helper()

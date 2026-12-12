@@ -176,7 +176,7 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		t.Fatal(err)
 	}
 	branch := &fakeBranch{head: p.start}
-	controller, err := controlplane.NewWorkItemController(sys.store, branch)
+	controller, err := controlplane.NewController(sys.store, controlplane.WorkItem, time.Minute, controlplane.NewBranchStep(sys.store, branch))
 	if err != nil {
 		t.Fatal(err)
 	}

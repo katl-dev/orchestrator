@@ -443,7 +443,7 @@ func TestResyncFindsItemsWithPendingPushesBeforeTheyHaveAResource(t *testing.T) 
 
 func TestWorkItemControllerMovesBranchOnRecord(t *testing.T) {
 	f := newPushFixture(t)
-	controller, err := NewWorkItemController(f.leases.store, f.refs)
+	controller, err := NewController(f.leases.store, WorkItem, time.Minute, NewBranchStep(f.leases.store, f.refs))
 	if err != nil {
 		t.Fatal(err)
 	}

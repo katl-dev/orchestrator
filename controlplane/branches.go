@@ -54,15 +54,15 @@ type pushRetry struct {
 	notBefore time.Time
 }
 
-// NewWorkItemController reconciles each WorkItem's recorded pushes: for a
+// NewBranchStep reconciles each WorkItem's recorded pushes: for a
 // passing round that the lease fence still admits, it moves the branch.
 // Every pass reads the branch before it decides anything.
-func NewWorkItemController(store *Store, refs branchRefs) (*Controller, error) {
+func NewBranchStep(store *Store, refs branchRefs) func(context.Context, Key) (time.Duration, error) {
 	mover := &workItemMover{
 		store: store, refs: refs, delay: pushBackoff, now: time.Now,
 		failed: make(map[pushKey]pushRetry),
 	}
-	return NewController(store, WorkItem, time.Minute, mover.reconcile)
+	return mover.reconcile
 }
 
 // pushBackoff is capped exponential backoff with full jitter.
@@ -155,7 +155,7 @@ func (m *workItemMover) step(ctx context.Context, push PendingPush) (time.Durati
 	if err != nil {
 		return 0, fmt.Errorf("read branch: %w", err)
 	}
-	expected := expectedHead(push.Replaces)
+	expected := expectedHead(push.ExpectedHead)
 	if head == push.Commit {
 		return m.resolve(ctx, push, PushMoved)
 	}
@@ -174,7 +174,7 @@ func (m *workItemMover) step(ctx context.Context, push PendingPush) (time.Durati
 
 	// The call's error is not read as an outcome: a repeat of a completed
 	// move and a stale compare both fail the same way. Only the read decides.
-	before := push.Replaces
+	before := expected
 	if expected == "" {
 		before = zeroOID
 	}

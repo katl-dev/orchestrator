@@ -72,6 +72,49 @@ const prsQuery = `query PRs($owner: String!, $repo: String!, $after: String, $st
 	}
 }`
 
+const branchPRsQuery = `query BranchPRs($owner: String!, $repo: String!, $branch: String!, $after: String) {
+	repository(owner: $owner, name: $repo) {
+		pullRequests(first: 50, after: $after, headRefName: $branch, states: [OPEN, CLOSED, MERGED]) {
+			pageInfo { hasNextPage endCursor }
+			nodes { isCrossRepository ` + prFields + ` }
+		}
+	}
+}`
+
+// BranchPullRequests reads pull requests in all states from the repository's
+// named head branch.
+//
+// Deliberate duplication: PRForBranch in kindling/internal/github/github.go
+// also reads a branch's pull requests, then prefers an open one. Share the
+// lookup when both clients can use the same transport and branch scope.
+// Cache.resync in controlplane/github/cache.go pages through repository-wide
+// pull requests. Share that traversal if another reader needs both an exhaustive
+// branch lookup and a scan bounded by an update watermark.
+func (c *Client) BranchPullRequests(ctx context.Context, branch string) ([]PR, error) {
+	var prs []PR
+	var after *string
+	cursors := make(map[string]bool)
+	for {
+		data, err := graphQuery[struct{ PullRequests connection[graphPR] }](ctx, c, branchPRsQuery,
+			map[string]any{"branch": branch, "after": after})
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range data.PullRequests.Nodes {
+			if !node.IsCrossRepository {
+				prs = append(prs, node.snapshot())
+			}
+		}
+		after, err = nextPage(data.PullRequests.PageInfo, cursors)
+		if err != nil {
+			return nil, err
+		}
+		if after == nil {
+			return prs, nil
+		}
+	}
+}
+
 const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $path: String!) {
 	repository(owner: $owner, name: $repo) {
 		defaultBranchRef {
@@ -155,7 +198,7 @@ type graphPR struct {
 	HeadRefName, HeadRefOID, State string
 	Title, Body                    string
 	Author                         graphActor
-	Merged                         bool
+	Merged, IsCrossRepository      bool
 	MergedAt, UpdatedAt            time.Time
 	Labels                         connection[graphLabel]
 }

@@ -1,0 +1,142 @@
+package workitem
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/review"
+)
+
+// The real admission boundary must exclude an outsider's issue comment and
+// unrecorded PR text. Each source's withholding gets its own checkpoint.
+func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
+	f := setup(t)
+	f.repo.prs = []github.PR{{
+		Number: 42, HeadOID: "head", State: "OPEN", Title: "raw title", Body: "raw body",
+		Author: github.Actor{ID: botAccount, Bot: true},
+	}}
+	if err := RecordReview(t.Context(), f.store, issueNumber, 1, "head", review.Changes); err != nil {
+		t.Fatal(err)
+	}
+	client := materialClient(t)
+	f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+	f.pass()
+	f.noGrant()
+	if err := f.store.RecordBranchActivity(t.Context(), []controlplane.ActivityEntry{{
+		ID: 1, ActorID: 7, Ref: "refs/heads/" + Branch(issueNumber), After: "head", Type: controlplane.ActivityPush,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.pass()
+	grant := f.grant(implementer, 1)
+	if grant.StartHead != "head" {
+		t.Errorf("start head = %q", grant.StartHead)
+	}
+	for _, want := range []string{"Issue title", "Issue body", "trusted issue note", "trusted PR note"} {
+		if !strings.Contains(grant.Brief, want) {
+			t.Errorf("brief does not include %q", want)
+		}
+	}
+	for _, withheld := range []string{"outsider note", "raw title", "raw body"} {
+		if strings.Contains(grant.Brief, withheld) {
+			t.Errorf("brief includes withheld text %q", withheld)
+		}
+	}
+	events, err := f.store.Events(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withheldEvents int
+	for _, event := range events {
+		if strings.Contains(event.Cause, "withheld 1 texts") {
+			withheldEvents++
+		}
+	}
+	if withheldEvents != 2 {
+		t.Fatalf("withholding events = %d, want one each for issue and PR: %+v", withheldEvents, events)
+	}
+}
+
+func materialClient(t *testing.T) *github.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/repos/o/r/installation":
+			body = `{"id":123}`
+		case "/app/installations/123/access_tokens":
+			if err := json.NewEncoder(w).Encode(map[string]any{"token": "token", "expires_at": time.Now().Add(time.Hour)}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
+			return
+		case "/app":
+			body = `{"id":42,"slug":"seter"}`
+		case "/users/seter[bot]":
+			body = `{"id":99}`
+		case "/repos/o/r/activity":
+			body = `[]`
+		case "/graphql":
+			var req struct{ Query string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			var data string
+			switch {
+			case strings.HasPrefix(req.Query, "query Issue("):
+				data = `"issue":{"number":7,"state":"OPEN","title":"Issue title","body":"Issue body","author":{"__typename":"User","databaseId":7}}`
+			case strings.HasPrefix(req.Query, "query IssueComments("):
+				data = `"issue":{"comments":{"nodes":[
+					{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"},
+					{"fullDatabaseId":"2","author":{"__typename":"User","databaseId":8},"body":"outsider note"}
+				]}}`
+			case strings.HasPrefix(req.Query, "query PR("):
+				data = `"pullRequest":{"number":42,"state":"OPEN","title":"raw title","body":"raw body","author":{"__typename":"Bot","databaseId":99}}`
+			case strings.HasPrefix(req.Query, "query PRComments("):
+				data = `"pullRequest":{"comments":{"nodes":[
+					{"fullDatabaseId":"3","author":{"__typename":"User","databaseId":7},"body":"trusted PR note"}
+				]}}`
+			case strings.HasPrefix(req.Query, "query Reviews("):
+				data = `"pullRequest":{"reviews":{"nodes":[]}}`
+			default:
+				t.Errorf("unexpected GraphQL query %q", req.Query)
+				http.Error(w, "unexpected query", http.StatusBadRequest)
+				return
+			}
+			body = `{"data":{"repository":{` + data + `}}}`
+		default:
+			t.Errorf("unexpected GitHub path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Errorf("write fake GitHub response for %s: %v", r.URL.Path, err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := github.NewClient(server.URL, "o/r", "42",
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
