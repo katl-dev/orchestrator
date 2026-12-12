@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -421,6 +422,91 @@ func TestCommandUnitsUseTheirProfiles(t *testing.T) {
 	}
 	if _, err := r.commandUnit(lease, sandbox.Agent, []string{"true"}, env); err == nil {
 		t.Error("the agent profile started a command unit")
+	}
+}
+
+func TestHostUnitUsesExactlyTheHostEnvironment(t *testing.T) {
+	// Reject sandbox paths, inherited variables and specs that drop the
+	// operation's input or fall back to the lease's generic command timeout.
+	t.Setenv("HOST_CANARY", "from the runner")
+	const username = "runner-user"
+	root := t.TempDir()
+	r := &Runner{
+		cfg: Config{
+			RuntimeRoot: filepath.Join(root, "runtime"), HostPath: []string{"/host/bin", "/other/bin"},
+			Sandbox: sandbox.Tools{Env: "/runner/bin/env", CABundle: "/runner/ca.crt"},
+			Limits:  UnitLimits{CPUQuota: "200%", MemoryMax: "4G", TasksMax: 1024},
+		},
+		layout:      diskLayout{root: root, cacheRoot: filepath.Join(root, "shared")},
+		currentUser: func() (*user.User, error) { return &user.User{Username: username}, nil },
+	}
+	lease := testLease("attempt", "unused")
+	gate := &apiv1.Gate{Command: &apiv1.Command{Args: []string{"gate"}, Host: true}, TimeoutMillis: (3 * time.Minute).Milliseconds()}
+	lease.Gates = []*apiv1.Gate{gate}
+	lease.JourneyBuild = &apiv1.Command{Args: []string{"build"}, Host: true}
+	lease.JourneyTimeoutMillis = (4 * time.Minute).Milliseconds()
+	env := sandbox.Env{ID: "/nix/store/test-env", Vars: map[string]string{
+		"PATH": "/shell/bin", "SHELL_VAR": "from the shell", "HOME": "/build", "USER": "builder",
+		"XDG_RUNTIME_DIR": "/build/run", "TEST_CACHE": "/build/cache",
+	}}
+	for _, tc := range []struct {
+		name, dir, home, cache string
+		trusted                bool
+		cmd                    *apiv1.Command
+		timeoutMillis          int64
+		wantRuntime            time.Duration
+	}{
+		{"work item", "work/wi-1/src", "work/wi-1/home", "work/wi-1/cache", false, gate.GetCommand(), gate.GetTimeoutMillis(), 3 * time.Minute},
+		{"trusted main", "trusted/main", "trusted/home", "shared/test-env", true, lease.GetJourneyBuild(), lease.GetJourneyTimeoutMillis(), 4 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.cmd.GetArgs()
+			input := filepath.Join(root, "input.json")
+			spec, err := r.hostUnit(lease, cmd, env, tc.trusted, input, time.Duration(tc.timeoutMillis)*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const name = "seter-host-attempt"
+			reports := filepath.Join(root, "work/wi-1/reports/attempt")
+			if spec.Name != name || spec.Slice != "seter-host.slice" || spec.RuntimeDir != name ||
+				spec.Dir != filepath.Join(root, tc.dir) || len(spec.Env) != 0 || spec.Stdin != input ||
+				spec.Stdout != filepath.Join(reports, "host.out") || spec.Stderr != filepath.Join(reports, "host.err") ||
+				spec.Limits != r.cfg.Limits || spec.Runtime != tc.wantRuntime {
+				t.Errorf("unexpected host unit %+v", spec)
+			}
+			home := filepath.Join(root, tc.home)
+			want := wantHostEnvironment("/shell/bin:/host/bin:/other/bin", home, username,
+				"/runner/ca.crt", filepath.Join(root, tc.cache), filepath.Join(root, "runtime", name))
+			argv := append([]string{"/runner/bin/env", "-i"}, want...)
+			argv = append(argv, cmd...)
+			if !slices.Equal(spec.Argv, argv) {
+				t.Errorf("host argv = %q, want %q", spec.Argv, argv)
+			}
+			info, err := os.Stat(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Errorf("host home mode = %v, want a 0700 directory", info.Mode())
+			}
+		})
+	}
+	lease.Environment.CacheVariable = "HOME"
+	if _, err := r.hostUnit(lease, []string{"build"}, env, true, os.DevNull, time.Minute); err == nil || !strings.Contains(err.Error(), "cache_variable") {
+		t.Fatalf("trusted host unit with HOME as its cache variable returned %v", err)
+	}
+	lease.Environment.CacheVariable = "TEST_CACHE"
+	r.cfg.RuntimeRoot = ""
+	if _, err := r.hostUnit(lease, []string{"build"}, env, false, os.DevNull, time.Minute); err == nil {
+		t.Error("host unit succeeded without a runtime root")
+	}
+}
+
+func wantHostEnvironment(path, home, username, ca, cache, runtimeDir string) []string {
+	return []string{
+		"HOME=" + home, "LANG=C.UTF-8", "LOGNAME=" + username, "NIX_BUILD_TOP=/tmp", "NIX_SSL_CERT_FILE=" + ca,
+		"PATH=" + path, "SHELL_VAR=from the shell", "SSL_CERT_FILE=" + ca, "TERM=dumb", "TEST_CACHE=" + cache,
+		"TMPDIR=/tmp", "TZ=UTC", "USER=" + username, "XDG_RUNTIME_DIR=" + runtimeDir,
 	}
 }
 

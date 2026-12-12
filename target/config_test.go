@@ -75,6 +75,23 @@ func TestParseJourneysTimeout(t *testing.T) {
 	}
 }
 
+func TestParseCacheVariable(t *testing.T) {
+	// The cache path may override a shell variable, but must preserve the
+	// runner's fixed paths and the command search path.
+	for _, name := range []string{"BUILD_CACHE", "HOME", "PATH", "XDG_RUNTIME_DIR"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Parse([]byte(labelsTable(validLabels...) + "[environment]\ncache_variable = \"" + name + "\"\n"))
+			if name == "BUILD_CACHE" {
+				if err != nil || cfg.Environment.CacheVariable != name {
+					t.Fatalf("cache variable = %q, error = %v, want %q", cfg.Environment.CacheVariable, err, name)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "environment.cache_variable") {
+				t.Fatalf("error for reserved cache variable %q = %v", name, err)
+			}
+		})
+	}
+}
+
 func TestParseWorkDefaults(t *testing.T) {
 	base := labelsTable(validLabels...)
 	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }

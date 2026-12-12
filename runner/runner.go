@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -43,6 +44,10 @@ type Config struct {
 	// CacheRoot holds the shared caches by environment identity. Empty means
 	// there are none and work items start with empty caches.
 	CacheRoot string
+	// HostPath extends the commit shell's PATH for host units only.
+	HostPath []string
+	// RuntimeRoot is the runtime directory of the runner's systemd user manager.
+	RuntimeRoot string
 	// Remote is the target repository's URL, to which attempt refs are pushed.
 	Remote    string
 	Limits    UnitLimits
@@ -68,6 +73,7 @@ type Runner struct {
 	pushProtocols []string
 	runtimeLimit  time.Duration
 	nix           nixCommand
+	currentUser   func() (*user.User, error)
 
 	servicesMu   sync.Mutex
 	serviceStops map[string]func()
@@ -131,8 +137,8 @@ type attempt struct {
 	prepared  *prepared
 }
 
-// New loads held leases from Root. Execution capacity requires all three
-// sandbox tools.
+// New loads held leases from Root. Sandboxed execution requires bwrap, pasta
+// and the CA bundle.
 func New(cfg Config) (*Runner, error) {
 	if cfg.Root == "" {
 		return nil, errors.New("runner root is required")
@@ -147,6 +153,7 @@ func New(cfg Config) (*Runner, error) {
 	cfg.Slots = maps.Clone(cfg.Slots)
 	cfg.Harnesses = maps.Clone(cfg.Harnesses)
 	cfg.Services = maps.Clone(cfg.Services)
+	cfg.HostPath = slices.Clone(cfg.HostPath)
 	cfg.Limits.CPUQuota = cmp.Or(cfg.Limits.CPUQuota, "400%")
 	cfg.Limits.MemoryMax = cmp.Or(cfg.Limits.MemoryMax, "16G")
 	cfg.Limits.TasksMax = cmp.Or(cfg.Limits.TasksMax, 8192)
@@ -155,7 +162,7 @@ func New(cfg Config) (*Runner, error) {
 	}
 	r := &Runner{
 		cfg: cfg, layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot}, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
-		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
+		nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops: make(map[string]func()),

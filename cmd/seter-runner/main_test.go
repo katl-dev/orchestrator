@@ -149,17 +149,19 @@ func TestConfigure(t *testing.T) {
 	}
 
 	for name, changes := range map[string]map[string]string{
-		"missing address":    {"SETER_ADDRESS": ""},
-		"missing token":      {"SETER_RUNNER_TOKEN": ""},
-		"empty slots":        {"SETER_RUNNER_SLOTS": ""},
-		"slot without count": {"SETER_RUNNER_SLOTS": "agent"},
-		"zero slot":          {"SETER_RUNNER_SLOTS": "agent=0"},
-		"duplicate slot":     {"SETER_RUNNER_SLOTS": "agent=1,agent=2"},
-		"malformed slot":     {"SETER_RUNNER_SLOTS": "agent=1,build"},
-		"non-numeric tasks":  {"SETER_RUNNER_TASKS_MAX": "many"},
-		"non-positive tasks": {"SETER_RUNNER_TASKS_MAX": "0"},
-		"no root derivation": {"XDG_DATA_HOME": ""},
-		"unreadable agent":   {"SETER_RUNNER_AGENT_CONFIG": "/nonexistent/agent.toml"},
+		"missing address":       {"SETER_ADDRESS": ""},
+		"missing token":         {"SETER_RUNNER_TOKEN": ""},
+		"empty slots":           {"SETER_RUNNER_SLOTS": ""},
+		"slot without count":    {"SETER_RUNNER_SLOTS": "agent"},
+		"zero slot":             {"SETER_RUNNER_SLOTS": "agent=0"},
+		"duplicate slot":        {"SETER_RUNNER_SLOTS": "agent=1,agent=2"},
+		"malformed slot":        {"SETER_RUNNER_SLOTS": "agent=1,build"},
+		"non-numeric tasks":     {"SETER_RUNNER_TASKS_MAX": "many"},
+		"non-positive tasks":    {"SETER_RUNNER_TASKS_MAX": "0"},
+		"no root derivation":    {"XDG_DATA_HOME": ""},
+		"unreadable agent":      {"SETER_RUNNER_AGENT_CONFIG": "/nonexistent/agent.toml"},
+		"relative host path":    {"SETER_RUNNER_HOST_PATH": "/host/bin:relative/bin"},
+		"empty host path entry": {"SETER_RUNNER_HOST_PATH": "/host/bin:"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := configure(with(changes), fakeHarnesses)
@@ -189,13 +191,19 @@ func TestConfigure(t *testing.T) {
 			"SETER_RUNNER_BWRAP":     "/tools/bwrap",
 			"SETER_RUNNER_PASTA":     "/tools/pasta",
 			"SETER_RUNNER_CA_BUNDLE": "/tools/ca-bundle.crt",
+			"SETER_RUNNER_ENV":       "/tools/env",
+			"SETER_RUNNER_HOST_PATH": "/run/wrappers/bin:/usr/bin",
+			"XDG_RUNTIME_DIR":        "/run/user/1000",
 		}), fakeHarnesses)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if cfg.Remote != "https://example.test/target.git" || cfg.Sandbox.Bwrap != "/tools/bwrap" ||
-			cfg.Sandbox.Pasta != "/tools/pasta" || cfg.Sandbox.CABundle != "/tools/ca-bundle.crt" {
+			cfg.Sandbox.Pasta != "/tools/pasta" || cfg.Sandbox.CABundle != "/tools/ca-bundle.crt" || cfg.Sandbox.Env != "/tools/env" {
 			t.Fatalf("remote %q, sandbox %+v", cfg.Remote, cfg.Sandbox)
+		}
+		if want := []string{"/run/wrappers/bin", "/usr/bin"}; !reflect.DeepEqual(cfg.HostPath, want) || cfg.RuntimeRoot != "/run/user/1000" {
+			t.Errorf("host path %q, runtime root %q, want %q and /run/user/1000", cfg.HostPath, cfg.RuntimeRoot, want)
 		}
 	})
 

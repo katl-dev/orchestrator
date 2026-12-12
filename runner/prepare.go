@@ -249,8 +249,8 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, args [
 		return unitSpec{}, fmt.Errorf("profile %q is not a command profile", profile)
 	}
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
-	if !attemptIDPattern.MatchString(id) || !pathComponent(item) {
-		return unitSpec{}, fmt.Errorf("lease %q has an invalid identity", id)
+	if err := validateCommandIdentity(id, item); err != nil {
+		return unitSpec{}, err
 	}
 	box := sandbox.Box{
 		Env: env, Tools: r.cfg.Sandbox, Profile: profile,
@@ -268,4 +268,51 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, args [
 		Stdout: filepath.Join(reports, string(profile)+".out"), Stderr: filepath.Join(reports, string(profile)+".err"),
 		Limits: r.cfg.Limits, Runtime: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
 	}, nil
+}
+
+// hostUnit describes a target command in the host's namespaces. The caller
+// supplies the selected operation's timeout and path to its standard input.
+func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, trusted bool, stdin string, timeout time.Duration) (unitSpec, error) {
+	id, item := lease.GetAttemptId(), lease.GetWorkItem()
+	if err := validateCommandIdentity(id, item); err != nil {
+		return unitSpec{}, err
+	}
+	if r.cfg.RuntimeRoot == "" {
+		return unitSpec{}, errors.New("XDG_RUNTIME_DIR is required for a host unit")
+	}
+	account, err := r.currentUser()
+	if err != nil {
+		return unitSpec{}, fmt.Errorf("look up runner user: %w", err)
+	}
+	name := hostPrefix + id
+	dir, home, cache := r.layout.worktree(item), r.layout.homeDir(item), r.layout.cacheDir(item)
+	if trusted {
+		dir, home, cache = r.layout.trustedMain(), r.layout.trustedHome(), r.layout.sharedCache(env.ID)
+	}
+	host := sandbox.Host{
+		Env: env, EnvBin: r.cfg.Sandbox.Env, CABundle: r.cfg.Sandbox.CABundle,
+		Home: home, Runtime: filepath.Join(r.cfg.RuntimeRoot, name), User: account.Username,
+		Cache: cache, CacheVariable: lease.GetEnvironment().GetCacheVariable(), Path: r.cfg.HostPath,
+	}
+	argv, err := host.Argv(args)
+	if err != nil {
+		return unitSpec{}, err
+	}
+	// An existing home belongs to the same work item or trusted checkout.
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return unitSpec{}, err
+	}
+	reports := r.layout.reportsDir(item, id)
+	return unitSpec{
+		Name: name, Slice: hostSlice, Dir: dir, RuntimeDir: name, Argv: argv, Stdin: stdin,
+		Stdout: filepath.Join(reports, "host.out"), Stderr: filepath.Join(reports, "host.err"),
+		Limits: r.cfg.Limits, Runtime: timeout,
+	}, nil
+}
+
+func validateCommandIdentity(id, item string) error {
+	if !attemptIDPattern.MatchString(id) || !pathComponent(item) {
+		return fmt.Errorf("lease %q has an invalid identity", id)
+	}
+	return nil
 }

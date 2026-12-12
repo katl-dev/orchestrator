@@ -99,6 +99,15 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 	if err != nil {
 		return "", runner.Config{}, usageError{err}
 	}
+	var hostPath []string
+	if value := getenv("SETER_RUNNER_HOST_PATH"); value != "" {
+		hostPath = filepath.SplitList(value)
+		for _, dir := range hostPath {
+			if !filepath.IsAbs(dir) {
+				return "", runner.Config{}, usageError{fmt.Errorf("SETER_RUNNER_HOST_PATH entry %q must be an absolute directory", dir)}
+			}
+		}
+	}
 	var tasks int
 	if v := getenv("SETER_RUNNER_TASKS_MAX"); v != "" {
 		if tasks, err = strconv.Atoi(v); err != nil || tasks <= 0 {
@@ -116,19 +125,22 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 		return "", runner.Config{}, usageError{err}
 	}
 	return address, runner.Config{
-		Token:     token,
-		Build:     build(),
-		Labels:    parseLabels(getenv("SETER_RUNNER_LABELS")),
-		Slots:     slots,
-		Harnesses: found,
-		Agent:     agentConfig,
-		Root:      root,
-		CacheRoot: sharedCacheRoot(getenv),
-		Remote:    getenv("SETER_RUNNER_REMOTE"),
+		Token:       token,
+		Build:       build(),
+		Labels:      parseLabels(getenv("SETER_RUNNER_LABELS")),
+		Slots:       slots,
+		Harnesses:   found,
+		Agent:       agentConfig,
+		Root:        root,
+		CacheRoot:   sharedCacheRoot(getenv),
+		HostPath:    hostPath,
+		RuntimeRoot: getenv("XDG_RUNTIME_DIR"),
+		Remote:      getenv("SETER_RUNNER_REMOTE"),
 		Sandbox: sandbox.Tools{
 			Bwrap:    getenv("SETER_RUNNER_BWRAP"),
 			Pasta:    getenv("SETER_RUNNER_PASTA"),
 			CABundle: getenv("SETER_RUNNER_CA_BUNDLE"),
+			Env:      getenv("SETER_RUNNER_ENV"),
 		},
 		Limits: runner.UnitLimits{
 			CPUQuota:  getenv("SETER_RUNNER_CPU_QUOTA"),

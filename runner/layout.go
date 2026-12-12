@@ -38,12 +38,14 @@ func (d *diskLayout) roleDir(harness, role string) string {
 
 func (d *diskLayout) workDir(item string) string  { return filepath.Join(d.root, "work", "wi-"+item) }
 func (d *diskLayout) worktree(item string) string { return filepath.Join(d.workDir(item), "src") }
+func (d *diskLayout) homeDir(item string) string  { return filepath.Join(d.workDir(item), "home") }
 func (d *diskLayout) reportsDir(item, attempt string) string {
 	return filepath.Join(d.workDir(item), "reports", attempt)
 }
 
 func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror", "target.git") }
 func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
+func (d *diskLayout) trustedHome() string { return filepath.Join(d.root, "trusted", "home") }
 func (d *diskLayout) stateDB() string     { return filepath.Join(d.root, "state", "runner.db") }
 func (d *diskLayout) servicesDir(attempt string) string {
 	return filepath.Join(d.root, "services", attempt)

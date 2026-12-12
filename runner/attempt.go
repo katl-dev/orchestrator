@@ -139,9 +139,12 @@ func (r *Runner) adopt(ctx context.Context) error {
 	if r.units == nil {
 		return nil
 	}
+	if err := sweepHostUnits(ctx, r.units); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	names, err := r.units.list(ctx)
+	names, err := r.units.list(ctx, unitPrefix)
 	if err != nil {
 		return err
 	}
@@ -151,7 +154,7 @@ func (r *Runner) adopt(ctx context.Context) error {
 		if a != nil && a.phase == started {
 			continue
 		}
-		// The loaded unit name identifies orphans across interrupted sweeps.
+		// The loaded unit name identifies units left by an interrupted sweep.
 		if err := r.units.stop(ctx, name); err != nil {
 			return err
 		}
