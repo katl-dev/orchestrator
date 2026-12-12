@@ -227,6 +227,10 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	return after, errors.Join(failures...)
 }
 
+// Deliberate duplication: spendSection.collect in controlplane/washup/sections.go
+// totals charges in a reporting window. Budget totals all attempts and compares
+// spend since the last hold release with the cap. Share the sum if budget adds
+// an attempt inclusion rule or a third per-item total needs it.
 func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.AttemptRecord) (map[int]itemSpend, error) {
 	keys, err := b.store.List(ctx, controlplane.Budget)
 	if err != nil {
@@ -243,11 +247,7 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		}
 	}
 	for _, attempt := range attempts {
-		if len(attempt.Charged) == 0 {
-			continue
-		}
-		dollars, _ := measures.Spend(attempt.Measure(), nil)
-		share := dollars / float64(len(attempt.Charged))
+		share := ChargedShare(attempt)
 		for _, issue := range attempt.Charged {
 			totals[issue] += share
 		}
@@ -268,6 +268,15 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		items[issue] = item
 	}
 	return items, nil
+}
+
+// ChargedShare prices the share of an attempt billed to each charged issue.
+func ChargedShare(attempt controlplane.AttemptRecord) float64 {
+	if len(attempt.Charged) == 0 {
+		return 0
+	}
+	dollars, _ := measures.Spend(attempt.Measure(), nil)
+	return dollars / float64(len(attempt.Charged))
 }
 
 func itemKey(issue int) controlplane.Key {
