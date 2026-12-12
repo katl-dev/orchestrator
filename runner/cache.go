@@ -102,11 +102,9 @@ func (d *diskLayout) cloneTree(ctx context.Context, src, dst string) error {
 	if clone == nil {
 		clone = reflink
 	}
-	roots := []string{src}
-	if resolved, err := filepath.EvalSymlinks(src); err != nil {
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
 		return err
-	} else if resolved != src {
-		roots = append(roots, resolved)
 	}
 	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -135,7 +133,7 @@ func (d *diskLayout) cloneTree(ctx context.Context, src, dst string) error {
 			if err != nil {
 				return err
 			}
-			return os.Symlink(rebaseLink(roots, dst, target, link), target)
+			return os.Symlink(rebaseLink(src, resolved, dst, target, link), target)
 		case mode.IsRegular():
 			return cloneRegular(clone, path, target, mode.Perm())
 		}
@@ -145,46 +143,61 @@ func (d *diskLayout) cloneTree(ctx context.Context, src, dst string) error {
 
 // rebaseLink turns an absolute link into the source tree into a relative link
 // to the same place in the copy. The copy is mounted elsewhere in a sandbox and
-// an absolute link would reach the shared cache from the host. roots are the
-// spellings of the source tree, the resolved one included, because a build
-// records whichever path it saw. The part after the root is kept verbatim: the
-// kernel resolves ".." after the links before it, which cleaning would change.
-// A link outside the tree, or one whose ".." leaves it, keeps its target.
-func rebaseLink(roots []string, dst, linkPath, link string) string {
+// an absolute link would reach the shared cache from the host. A build can
+// record either the configured source path or its resolved spelling.
+func rebaseLink(src, resolvedSrc, dst, linkPath, link string) string {
 	if !filepath.IsAbs(link) {
 		return link
 	}
-	for _, root := range roots {
-		rest, ok := strings.CutPrefix(link, root)
-		if !ok || (rest != "" && rest[0] != filepath.Separator) {
-			continue
-		}
-		depth := 0
-		for _, part := range strings.Split(rest, string(filepath.Separator)) {
-			switch part {
-			case "", ".":
-			case "..":
-				if depth--; depth < 0 {
-					return link
-				}
-			default:
-				depth++
-			}
-		}
-		dir, err := filepath.Rel(dst, filepath.Dir(linkPath))
+	rest, ok := cacheLinkSuffix(src, link)
+	if !ok && src != resolvedSrc {
+		rest, ok = cacheLinkSuffix(resolvedSrc, link)
+	}
+	if !ok {
+		return link
+	}
+	if rest == "" {
+		rest = "."
+	}
+	// Preserve the suffix so the kernel follows intermediate symlinks before
+	// resolving "..". If it appears to climb out of the tree, resolve it on the
+	// source side to see whether a symlink actually keeps the target inside.
+	if !filepath.IsLocal(rest) {
+		resolvedLink, err := filepath.EvalSymlinks(link)
 		if err != nil {
 			return link
 		}
-		up := ""
-		if dir != "." {
-			up = strings.Repeat(".."+string(filepath.Separator), strings.Count(dir, string(filepath.Separator))+1)
+		rest, err = filepath.Rel(resolvedSrc, resolvedLink)
+		if err != nil || !filepath.IsLocal(rest) {
+			return link
 		}
-		if relative := up + strings.TrimLeft(rest, string(filepath.Separator)); relative != "" {
-			return relative
-		}
-		return "."
 	}
-	return link
+	dir, err := filepath.Rel(dst, filepath.Dir(linkPath))
+	if err != nil {
+		return link
+	}
+	if dir == "." {
+		return rest
+	}
+	const sep = string(filepath.Separator)
+	return strings.Repeat(".."+sep, strings.Count(dir, sep)+1) + rest
+}
+
+// cacheLinkSuffix compares the root's components, accepting repeated separators
+// in an absolute target without cleaning the path below the root.
+func cacheLinkSuffix(root, link string) (string, bool) {
+	const sep = string(filepath.Separator)
+	if !filepath.IsAbs(root) {
+		return "", false
+	}
+	for part := range strings.SplitSeq(strings.TrimLeft(root, sep), sep) {
+		name, rest, _ := strings.Cut(strings.TrimLeft(link, sep), sep)
+		if name != part {
+			return "", false
+		}
+		link = rest
+	}
+	return strings.TrimLeft(link, sep), true
 }
 
 func cloneRegular(clone func(dst, src *os.File) error, src, dst string, perm fs.FileMode) error {

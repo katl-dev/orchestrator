@@ -138,16 +138,15 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 		return prepareOutcome{err: err}
 	}
 	p.env, err = r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
-	// inspect starts after realisation, so seeding and the closure lookup have their own bound.
-	inspect, cancelInspect := context.WithTimeout(ctx, timeout)
-	defer cancelInspect()
 	if err != nil {
 		var envErr *envError
 		if !errors.As(err, &envErr) {
 			return prepareOutcome{err: err}
 		}
 		// A timed-out realisation still needs to classify the failure by ancestry.
-		onDefault, checkErr := r.isDefaultBranchCommit(inspect, commit)
+		ancestry, cancelAncestry := context.WithTimeout(ctx, timeout)
+		defer cancelAncestry()
+		onDefault, checkErr := r.isDefaultBranchCommit(ancestry, commit)
 		if checkErr != nil {
 			return prepareOutcome{err: checkErr}
 		}
@@ -155,12 +154,15 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	}
 	// Seeding has its own bound so the closure lookup keeps its full timeout.
 	seed, cancelSeed := context.WithTimeout(ctx, timeout)
-	defer cancelSeed()
-	if err := r.layout.seedCache(seed, lease.GetWorkItem(), p.env.ID); err != nil {
+	err = r.layout.seedCache(seed, lease.GetWorkItem(), p.env.ID)
+	cancelSeed()
+	if err != nil {
 		return prepareOutcome{err: err}
 	}
 	// The harness comes from the runner's own closure, never from the commit's.
 	if root := sandbox.StoreRoot(p.launch.Argv[0]); root != "" {
+		inspect, cancelInspect := context.WithTimeout(ctx, timeout)
+		defer cancelInspect()
 		if p.harnessClosure, err = r.closure(inspect, nil, root); err != nil {
 			return prepareOutcome{err: err}
 		}

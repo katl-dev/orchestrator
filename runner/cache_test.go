@@ -5,8 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent/fake"
 )
 
 // copyFile stands in for a reflink on file systems that lack one.
@@ -159,16 +163,38 @@ func TestSeedCacheRejectsAnIdentityOutsideTheStore(t *testing.T) {
 }
 
 func TestPrepareAttemptSeedsTheCacheOfTheRealisedIdentity(t *testing.T) {
-	r, fake, repo := prepareFixture(t)
+	r, nix, repo := prepareFixture(t)
+	lease := testLease("attempt", repo.main)
+	const harnessRoot = "/nix/store/cccccccccccccccccccccccccccccccc-harness"
+	r.cfg.Harnesses["test"] = fake.New(harnessRoot+"/bin/harness", nil)
 	r.layout.cacheRoot = filepath.Join(t.TempDir(), "cache")
-	r.layout.cloneFile = copyFile
-	shared := r.layout.sharedCache(fake.id)
+	shared := r.layout.sharedCache(nix.id)
 	writeTestFile(t, filepath.Join(shared, "dir", "file"), "shared")
 	writeTestFile(t, filepath.Join(r.layout.sharedCache(identityB), "other"), "other")
 
-	out := r.prepareAttempt(t.Context(), testLease("attempt", repo.main))
+	// A deadline started before the clone would leave the closure query less
+	// than its command timeout. Compare the deadline directly to avoid sleeps.
+	var clonedAt time.Time
+	r.layout.cloneFile = func(dst, src *os.File) error {
+		err := copyFile(dst, src)
+		clonedAt = time.Now()
+		return err
+	}
+	r.nix = func(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+		if args[0] == "path-info" && slices.Contains(args[2:], harnessRoot) {
+			timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
+			if deadline, ok := ctx.Deadline(); !ok || clonedAt.IsZero() || deadline.Before(clonedAt.Add(timeout)) {
+				t.Error("the harness closure query did not get a full command timeout after the cache was cloned")
+			}
+		}
+		return nix.run(ctx, args, log)
+	}
+	out := r.prepareAttempt(t.Context(), lease)
 	if out.err != nil {
 		t.Fatal(out.err)
+	}
+	if !slices.Contains(out.prepared.harnessClosure, harnessRoot) {
+		t.Fatal("the harness closure was not looked up")
 	}
 	cache := r.layout.cacheDir("1")
 	if readTestFile(t, filepath.Join(cache, "dir", "file")) != "shared" || exists(filepath.Join(cache, "other")) {
@@ -187,6 +213,10 @@ func TestSeedCacheRebasesAbsoluteLinksIntoThePrivateCopy(t *testing.T) {
 	if err := os.Symlink(filepath.Join(shared, "dir", "file"), filepath.Join(shared, "abs")); err != nil {
 		t.Fatal(err)
 	}
+	writeTestFile(t, filepath.Join(shared, "other"), "shared")
+	if err := os.Symlink(filepath.Dir(shared)+"//"+filepath.Base(shared)+"/other", filepath.Join(shared, "redundant")); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.seedCache(t.Context(), "1", identityA); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +227,10 @@ func TestSeedCacheRebasesAbsoluteLinksIntoThePrivateCopy(t *testing.T) {
 	writeTestFile(t, filepath.Join(cache, "abs"), "private")
 	if readTestFile(t, filepath.Join(cache, "dir", "file")) != "private" || readTestFile(t, filepath.Join(shared, "dir", "file")) != "shared" {
 		t.Fatal("a write through the cloned link did not stay in the private copy")
+	}
+	writeTestFile(t, filepath.Join(cache, "redundant"), "private")
+	if readTestFile(t, filepath.Join(cache, "other")) != "private" || readTestFile(t, filepath.Join(shared, "other")) != "shared" {
+		t.Fatal("a write through the link with a redundant separator did not stay in the private copy")
 	}
 }
 
@@ -297,6 +331,9 @@ func TestSeedCacheKeepsWhatAnAbsoluteLinkNamesAcrossDotDot(t *testing.T) {
 	if err := os.Symlink(shared+"/current/../manifest", filepath.Join(shared, "sub-link")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(shared+"/current/../../manifest", filepath.Join(shared, "top-link")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(shared, "deep", "er"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -310,5 +347,9 @@ func TestSeedCacheKeepsWhatAnAbsoluteLinkNamesAcrossDotDot(t *testing.T) {
 		if got := readTestFile(t, filepath.Join(d.cacheDir("1"), name)); got != "versions" {
 			t.Errorf("%s reads %q, want versions", name, got)
 		}
+	}
+	writeTestFile(t, filepath.Join(d.cacheDir("1"), "top-link"), "private")
+	if readTestFile(t, filepath.Join(d.cacheDir("1"), "manifest")) != "private" || readTestFile(t, filepath.Join(shared, "manifest")) != "top" {
+		t.Fatal("a write through current/../../manifest did not stay in the private copy")
 	}
 }
