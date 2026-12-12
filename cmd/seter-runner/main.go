@@ -45,6 +45,13 @@ func main() {
 
 func run(ctx context.Context, args []string, getenv func(string) string, stderr io.Writer, d deps) int {
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
+	if len(args) == 2 && args[0] == "remove-tree" {
+		if err := runner.RemoveTree(ctx, args[1]); err != nil {
+			_, _ = fmt.Fprintln(stderr, "seter-runner:", err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) > 0 {
 		_, _ = fmt.Fprintln(stderr, "usage: seter-runner (configured by SETER_ADDRESS, SETER_RUNNER_TOKEN, SETER_RUNNER_SLOTS and the other SETER_RUNNER_* variables)")
 		return 2
@@ -108,6 +115,10 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 			}
 		}
 	}
+	unshare := getenv("SETER_RUNNER_UNSHARE")
+	if unshare != "" && !filepath.IsAbs(unshare) {
+		return "", runner.Config{}, usageError{fmt.Errorf("SETER_RUNNER_UNSHARE %q must be an absolute path", unshare)}
+	}
 	var tasks int
 	if v := getenv("SETER_RUNNER_TASKS_MAX"); v != "" {
 		if tasks, err = strconv.Atoi(v); err != nil || tasks <= 0 {
@@ -134,6 +145,7 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 		Root:        root,
 		CacheRoot:   sharedCacheRoot(getenv),
 		HostPath:    hostPath,
+		Unshare:     unshare,
 		RuntimeRoot: getenv("XDG_RUNTIME_DIR"),
 		Remote:      getenv("SETER_RUNNER_REMOTE"),
 		Sandbox: sandbox.Tools{

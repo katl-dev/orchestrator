@@ -215,6 +215,20 @@ func TestRemoveRetriesInPlaceWhenTrashCannotAcceptTree(t *testing.T) {
 	}
 }
 
+func TestSubordinateRangeMatchesRunner(t *testing.T) {
+	// A range may be assigned by login name or numeric UID. Malformed lines
+	// and assignments for other accounts cannot enable the second walk.
+	const unrelated = "other:100000:65536\n10001:200000:65536\nrunner:300000:0\nrunner:bad:65536\n"
+	for _, assignment := range []string{"runner:400000:1\n", "1000:400000:65536\n"} {
+		if !hasSubordinateRange(unrelated+assignment, "1000", "runner") {
+			t.Errorf("did not find runner's assignment %q", assignment)
+		}
+	}
+	if hasSubordinateRange(unrelated, "1000", "runner") {
+		t.Error("malformed or unrelated entries matched the runner")
+	}
+}
+
 func TestRemoveAbandonedStaging(t *testing.T) {
 	d := diskLayout{root: t.TempDir()}
 	keep := filepath.Join(d.envTemp(), "profile")

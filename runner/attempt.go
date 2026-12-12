@@ -134,7 +134,7 @@ func (r *Runner) adopt(ctx context.Context) error {
 	if r.units == nil {
 		return nil
 	}
-	if err := sweepHostUnits(ctx, r.units); err != nil {
+	if err := sweepHostUnits(ctx, r.units, &r.layout); err != nil {
 		return err
 	}
 	r.mu.Lock()

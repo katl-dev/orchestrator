@@ -282,7 +282,7 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	if err := validateCommandIdentity(id, item); err != nil {
 		return unitSpec{}, err
 	}
-	if r.cfg.RuntimeRoot == "" {
+	if r.layout.runtimeRoot == "" {
 		return unitSpec{}, errors.New("XDG_RUNTIME_DIR is required for a host unit")
 	}
 	account, err := r.currentUser()
@@ -296,7 +296,7 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	}
 	host := sandbox.Host{
 		Env: env, EnvBin: r.cfg.Sandbox.Env, CABundle: r.cfg.Sandbox.CABundle,
-		Home: home, Runtime: filepath.Join(r.cfg.RuntimeRoot, name), User: account.Username,
+		Home: home, Runtime: r.layout.hostRuntime(name), User: account.Username,
 		Cache: cache, CacheVariable: lease.GetEnvironment().GetCacheVariable(), Path: r.cfg.HostPath,
 	}
 	argv, err := host.Argv(args)
@@ -307,9 +307,13 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return unitSpec{}, err
 	}
+	// A retry of this unit uses the same runtime directory.
+	if err := os.MkdirAll(host.Runtime, 0o700); err != nil {
+		return unitSpec{}, err
+	}
 	reports := r.layout.reportsDir(item, id)
 	return unitSpec{
-		Name: name, Slice: hostSlice, Dir: dir, RuntimeDir: name, Argv: argv, Stdin: stdin,
+		Name: name, Slice: hostSlice, Dir: dir, Argv: argv, Stdin: stdin,
 		Stdout: filepath.Join(reports, "host.out"), Stderr: filepath.Join(reports, "host.err"),
 		Limits: r.cfg.Limits, Runtime: timeout,
 	}, nil

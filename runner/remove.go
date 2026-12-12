@@ -9,6 +9,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -78,20 +80,30 @@ func (d *diskLayout) lockRemovalSource(path string) func() {
 	}
 }
 
-func (d *diskLayout) trashRoots() [2]string {
-	var cacheTrash string
+func (d *diskLayout) trashRoots() [3]string {
+	var cacheTrash, runtimeTrash string
 	if d.cacheRoot != "" {
 		cacheTrash = filepath.Join(d.cacheRoot, ".trash")
 	}
-	return [2]string{filepath.Join(d.root, "trash"), cacheTrash}
+	if d.runtimeRoot != "" {
+		runtimeTrash = filepath.Join(d.runtimeRoot, "trash")
+	}
+	return [3]string{filepath.Join(d.root, "trash"), cacheTrash, runtimeTrash}
+}
+
+func validateRemovalPath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("refusing to remove %q: not a clean absolute path", path)
+	}
+	return nil
 }
 
 func (d *diskLayout) removalRoot(path string) (root, trash, rel string, err error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", "", "", fmt.Errorf("refusing to remove %q: not a clean absolute path", path)
+	if err := validateRemovalPath(path); err != nil {
+		return "", "", "", err
 	}
 	trashes := d.trashRoots()
-	for i, candidate := range [2]string{d.root, d.cacheRoot} {
+	for i, candidate := range [3]string{d.root, d.cacheRoot, d.runtimeRoot} {
 		if candidate == "" {
 			continue
 		}
@@ -179,11 +191,16 @@ func removalDirectory(root, rel string) (string, fs.FileInfo, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	info, err := removalDirectoryInfo(path)
+	return path, info, err
+}
+
+func removalDirectoryInfo(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err == nil && !info.IsDir() {
 		err = fmt.Errorf("refusing to remove %s: not a directory", path)
 	}
-	return path, info, err
+	return info, err
 }
 
 func moveToTrash(ctx context.Context, path, trash, name string) error {
@@ -486,6 +503,18 @@ func (d *diskLayout) unlinkTree(ctx context.Context, path string, info fs.FileIn
 	err := removePath(ctx, path, info.Sys().(*syscall.Stat_t).Dev, unlink)
 	// The tree could have vanished even if an individual unlink failed.
 	_, statErr := os.Lstat(path)
+	if statErr == nil && ctx.Err() == nil && d.unshare != "" && runnerHasSubordinateIDs() {
+		// Retry only what the first walk left. The parent has already checked
+		// confinement and mounts for this tree.
+		args := append([]string{"--map-auto", "--map-root-user", "--"}, d.walk...)
+		cmd := exec.CommandContext(ctx, d.unshare, append(args, path)...)
+		cmd.Env = []string{"PATH=" + strings.Join(d.hostPath, string(os.PathListSeparator))}
+		cmd.Stderr = os.Stderr
+		if childErr := cmd.Run(); childErr != nil {
+			slog.Warn("subordinate-ID removal walk", "path", path, "error", childErr)
+		}
+		_, statErr = os.Lstat(path)
+	}
 	if errors.Is(statErr, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -496,6 +525,51 @@ func (d *diskLayout) unlinkTree(ctx context.Context, path string, info fs.FileIn
 		}
 	}
 	return leftovers(ctx, path, info, nil), err
+}
+
+// RemoveTree walks a directory whose confinement and mounts the caller has
+// checked. The runner's namespace child uses it to retry the same walk.
+func RemoveTree(ctx context.Context, path string) error {
+	if err := validateRemovalPath(path); err != nil {
+		return err
+	}
+	info, err := removalDirectoryInfo(path)
+	if err != nil {
+		return err
+	}
+	return removePath(ctx, path, info.Sys().(*syscall.Stat_t).Dev, os.Remove)
+}
+
+func runnerHasSubordinateIDs() bool {
+	uid := strconv.Itoa(os.Getuid())
+	var username string
+	if account, err := user.Current(); err == nil {
+		username = account.Username
+	}
+	for _, name := range []string{"/etc/subuid", "/etc/subgid"} {
+		data, err := os.ReadFile(name)
+		if err != nil || !hasSubordinateRange(string(data), uid, username) {
+			return false
+		}
+	}
+	return true
+}
+
+// Deliberate duplication: hasSubordinateIDs in hostunit_runnerhost_test.go
+// requires a 65536-ID fixture range. Share the check if production needs that minimum.
+func hasSubordinateRange(data, uid, username string) bool {
+	for line := range strings.Lines(data) {
+		fields := strings.Split(strings.TrimSpace(line), ":")
+		if len(fields) != 3 || fields[0] == "" || fields[0] != uid && fields[0] != username {
+			continue
+		}
+		_, startErr := strconv.ParseUint(fields[1], 10, 32)
+		length, lengthErr := strconv.ParseUint(fields[2], 10, 32)
+		if startErr == nil && lengthErr == nil && length > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func makeRemovalDirWritable(path string, info fs.FileInfo) error {

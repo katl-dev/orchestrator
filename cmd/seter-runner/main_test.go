@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -162,6 +163,7 @@ func TestConfigure(t *testing.T) {
 		"unreadable agent":      {"SETER_RUNNER_AGENT_CONFIG": "/nonexistent/agent.toml"},
 		"relative host path":    {"SETER_RUNNER_HOST_PATH": "/host/bin:relative/bin"},
 		"empty host path entry": {"SETER_RUNNER_HOST_PATH": "/host/bin:"},
+		"relative unshare path": {"SETER_RUNNER_UNSHARE": "tools/unshare"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := configure(with(changes), fakeHarnesses)
@@ -193,6 +195,7 @@ func TestConfigure(t *testing.T) {
 			"SETER_RUNNER_CA_BUNDLE": "/tools/ca-bundle.crt",
 			"SETER_RUNNER_ENV":       "/tools/env",
 			"SETER_RUNNER_HOST_PATH": "/run/wrappers/bin:/usr/bin",
+			"SETER_RUNNER_UNSHARE":   "/tools/unshare",
 			"XDG_RUNTIME_DIR":        "/run/user/1000",
 		}), fakeHarnesses)
 		if err != nil {
@@ -205,6 +208,9 @@ func TestConfigure(t *testing.T) {
 		if want := []string{"/run/wrappers/bin", "/usr/bin"}; !reflect.DeepEqual(cfg.HostPath, want) || cfg.RuntimeRoot != "/run/user/1000" {
 			t.Errorf("host path %q, runtime root %q, want %q and /run/user/1000", cfg.HostPath, cfg.RuntimeRoot, want)
 		}
+		if cfg.Unshare != "/tools/unshare" {
+			t.Errorf("unshare path = %q, want /tools/unshare", cfg.Unshare)
+		}
 	})
 
 	t.Run("positional argument", func(t *testing.T) {
@@ -213,6 +219,39 @@ func TestConfigure(t *testing.T) {
 			t.Fatalf("exit %d, want 2", code)
 		}
 	})
+}
+
+func TestRunRemoveTree(t *testing.T) {
+	// The namespace child must run without service configuration and reject a symlink root.
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.Mkdir(tree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "file"), []byte("leftover"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(tree, link); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := run(t.Context(), []string{"remove-tree", link}, nil, &stderr, deps{}); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("remove-tree symlink exit = %d, stderr = %q", code, &stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(tree, "file")); err != nil {
+		t.Fatalf("symlink target changed: %v", err)
+	}
+	stderr.Reset()
+	if code := run(t.Context(), []string{"remove-tree", tree}, nil, &stderr, deps{}); code != 0 {
+		t.Fatalf("remove-tree exit = %d, stderr = %q", code, &stderr)
+	}
+	if _, err := os.Lstat(tree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed tree still exists: %v", err)
+	}
+	if code := run(t.Context(), []string{"remove-tree"}, nil, &stderr, deps{}); code != 2 || strings.Contains(stderr.String(), "remove-tree") {
+		t.Fatalf("remove-tree without a path exit = %d, stderr = %q", code, &stderr)
+	}
 }
 
 func asUsage(err error, target *usageError) bool {

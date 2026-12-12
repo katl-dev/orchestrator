@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -44,8 +45,10 @@ type Config struct {
 	// CacheRoot holds the shared caches by environment identity. Empty means
 	// there are none and work items start with empty caches.
 	CacheRoot string
-	// HostPath extends the commit shell's PATH for host units only.
+	// HostPath supplies host tools to host units and the removal namespace.
 	HostPath []string
+	// Unshare is the pinned executable for subordinate-ID removal, if enabled.
+	Unshare string
 	// RuntimeRoot is the runtime directory of the runner's systemd user manager.
 	RuntimeRoot string
 	// Remote is the target repository's URL, to which attempt refs are pushed.
@@ -169,10 +172,26 @@ func New(cfg Config) (*Runner, error) {
 	if cfg.UsageStep <= 0 {
 		cfg.UsageStep = 0.50
 	}
+	var runtimeRoot string
+	if cfg.RuntimeRoot != "" {
+		runtimeRoot = filepath.Join(cfg.RuntimeRoot, "seter-runner")
+	}
+	var walk []string
+	if cfg.Unshare != "" {
+		executable, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("find runner executable for subordinate-ID removal: %w", err)
+		}
+		walk = []string{executable, "remove-tree"}
+	}
 	r := &Runner{
 		cfg: cfg, runtimeLimit: attemptTimeout, poll: time.Second, recheckEvery: time.Minute,
-		layout: diskLayout{root: root, cacheRoot: cfg.CacheRoot, removal: removalState{wake: make(chan struct{}, 1)}},
-		nix:    execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
+		layout: diskLayout{
+			root: root, cacheRoot: cfg.CacheRoot, runtimeRoot: runtimeRoot,
+			unshare: cfg.Unshare, hostPath: cfg.HostPath, walk: walk,
+			removal: removalState{wake: make(chan struct{}, 1)},
+		},
+		nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops: make(map[string]func()),
