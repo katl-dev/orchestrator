@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"os/user"
@@ -25,8 +26,7 @@ func TestHostUnitOnRunner(t *testing.T) {
 	path := os.Getenv("SETER_SANDBOX_TEST_PATH")
 	closurePath := os.Getenv("SETER_SANDBOX_TEST_CLOSURE")
 	ca := os.Getenv("SETER_IMAGE_CA_BUNDLE")
-	runtimeRoot := os.Getenv("XDG_RUNTIME_DIR")
-	if path == "" || closurePath == "" || ca == "" || runtimeRoot == "" {
+	if path == "" || closurePath == "" || ca == "" || os.Getenv("XDG_RUNTIME_DIR") == "" {
 		t.Fatal("run in the development shell with a systemd user manager and XDG_RUNTIME_DIR set")
 	}
 	closure, err := os.ReadFile(closurePath)
@@ -48,6 +48,7 @@ func TestHostUnitOnRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	runtimeRoot := filepath.Join(root, "runtime")
 	cfg := Config{
 		Root: root, RuntimeRoot: runtimeRoot, Sandbox: sandbox.Tools{Env: envBin, CABundle: ca},
 		Limits: UnitLimits{CPUQuota: "100%", MemoryMax: "512M", TasksMax: 128},
@@ -88,7 +89,7 @@ while IFS= read -r line; do
 done </proc/self/status
 stat -c %a "$XDG_RUNTIME_DIR"
 `)
-	runtimeDir := filepath.Join(runtimeRoot, spec.Name)
+	runtimeDir := filepath.Join(runtimeRoot, "seter-runner", "host", spec.Name)
 	split := strings.LastIndexByte(out, 0)
 	if split < 0 {
 		t.Fatalf("host unit did not report its environment: %q", out)
@@ -103,13 +104,11 @@ stat -c %a "$XDG_RUNTIME_DIR"
 	if got := strings.Fields(out[split+1:]); !slices.Equal(got, []string{"NoNewPrivs:", "0", "700"}) {
 		t.Errorf("status and runtime directory mode = %q, want NoNewPrivs: 0 and 700", got)
 	}
-	if _, err := os.Stat(runtimeDir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("runtime directory %s should be removed after stop, stat returned %v", runtimeDir, err)
-	}
+	assertRemovalAbsent(t, runtimeDir)
 
 	t.Run("subordinate IDs", func(t *testing.T) {
 		if newuidmap == "" || !hasSubordinateIDs(t, account) {
-			t.Skip("newuidmap and a subordinate UID range of at least 65536 are required")
+			t.Skip("newuidmap and subordinate UID and GID ranges of at least 65536 are required")
 		}
 		out, _ := runHostUnit(t, r, env, "unshare --map-auto --map-root-user true\nprintf 'mapped\\n'")
 		if out != "mapped\n" {
@@ -134,9 +133,10 @@ func runHostUnit(t *testing.T, r *Runner, env sandbox.Env, script string) (strin
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := errors.Join(u.stop(ctx, spec.Name), u.release(ctx, spec.Name)); err != nil {
+		if err := releaseHostUnit(ctx, u, &r.layout, spec.Name); err != nil {
 			t.Error(err)
 		}
+		r.layout.drain(ctx)
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -158,25 +158,137 @@ func runHostUnit(t *testing.T, r *Runner, env sandbox.Env, script string) (strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := releaseHostUnit(ctx, u, &r.layout, spec.Name); err != nil {
+		t.Fatal(err)
+	}
 	return string(out), spec
 }
 
-func hasSubordinateIDs(t *testing.T, account *user.User) bool {
-	t.Helper()
-	data, err := os.ReadFile("/etc/subuid")
-	if errors.Is(err, os.ErrNotExist) {
-		return false
+func TestRemoveSubordinateTreeOnRunner(t *testing.T) {
+	// Reject stopping after the first walk, running the child without the
+	// mapping, or treating its exit status as proof that the tree is gone.
+	newuidmap, err := exec.LookPath("newuidmap")
+	if err != nil || os.Getuid() == 0 {
+		t.Skip("an unprivileged runner user with newuidmap is required")
 	}
+	newgidmap, err := exec.LookPath("newgidmap")
+	if err != nil {
+		t.Skip("newgidmap is required")
+	}
+	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for line := range strings.Lines(string(data)) {
-		fields := strings.Split(strings.TrimSpace(line), ":")
-		if len(fields) == 3 && (fields[0] == account.Username || fields[0] == account.Uid) {
-			if length, err := strconv.ParseUint(fields[2], 10, 64); err == nil && length >= 65536 {
-				return true
-			}
+	if !hasSubordinateIDs(t, account) {
+		t.Skip("subordinate UID and GID ranges of at least 65536 are required")
+	}
+	testPath := os.Getenv("SETER_SANDBOX_TEST_PATH")
+	var unshare string
+	for _, dir := range filepath.SplitList(testPath) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if unshare, err = exec.LookPath(filepath.Join(dir, "unshare")); err == nil {
+			break
 		}
 	}
-	return false
+	if unshare == "" {
+		t.Skip("unshare must be on SETER_SANDBOX_TEST_PATH")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	hostPath := []string{filepath.Dir(newuidmap), filepath.Dir(newgidmap)}
+	walk := []string{os.Args[0], "-test.run=^TestRemoveTreeChild$", "--"}
+	d := diskLayout{root: t.TempDir()}
+	tree := filepath.Join(d.root, "work", "wi-1")
+	t.Cleanup(func() {
+		d.unshare, d.hostPath, d.walk = unshare, hostPath, walk
+		d.cleanup(tree)
+		failures, _ := d.removalStatus()
+		for _, failure := range failures {
+			makeRemovalDue(&d, failure.GetPath())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		d.drain(ctx)
+	})
+	dir := filepath.Join(tree, "_build", "d")
+	cmd := exec.CommandContext(ctx, unshare, "--map-auto", "--map-root-user", "--", "bash", "--noprofile", "--norc", "-ec", `
+mkdir -p "$1"
+chmod 755 "$1"
+touch "$1/first" "$1/second"
+chown -R 1000:1000 "$1"
+`, "fixture", dir)
+	cmd.Env = []string{"PATH=" + testPath + ":" + strings.Join(hostPath, ":")}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("create subordinate-owned tree: %v\n%s", err, output)
+	}
+
+	// Release moves the tree to trash. The first drain exposes the unlink error.
+	if err := d.remove(tree); err != nil {
+		t.Fatal(err)
+	}
+	assertRemovalAbsent(t, tree)
+	d.drain(ctx)
+	failures, _ := d.removalStatus()
+	if len(failures) != 1 {
+		t.Fatalf("ordinary walk failures = %v, want one subordinate-owned tree", failures)
+	}
+	trashTree := failures[0].GetPath()
+	d.unshare, d.hostPath = unshare, hostPath
+	d.walk = []string{os.Args[0], "-test.run=^$", "--"}
+	makeRemovalDue(&d, trashTree)
+	d.drain(ctx)
+	if failures, _ := d.removalStatus(); len(failures) != 1 || failures[0].GetPath() != trashTree {
+		t.Fatalf("successful child left the tree in place, failures = %v", failures)
+	}
+
+	d.walk = walk
+	makeRemovalDue(&d, trashTree)
+	d.drain(ctx)
+	assertRemovalAbsent(t, trashTree)
+	if entries, err := os.ReadDir(filepath.Join(d.root, "trash")); err != nil || len(entries) != 0 {
+		t.Fatalf("trash after subordinate-ID walk = %v, %v, want empty", entries, err)
+	}
+	if failures, _ := d.removalStatus(); len(failures) != 0 {
+		t.Fatalf("removal failures after subordinate-ID walk = %v", failures)
+	}
+}
+
+func TestRemoveTreeChild(t *testing.T) {
+	if flag.NArg() != 1 {
+		t.Skip("requires the path of a tree to remove")
+	}
+	if err := RemoveTree(t.Context(), flag.Arg(0)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Deliberate duplication: hasSubordinateRange in remove.go accepts any usable
+// range. Share the check if production needs the same minimum as these fixtures.
+func hasSubordinateIDs(t *testing.T, account *user.User) bool {
+	t.Helper()
+	for _, name := range []string{"/etc/subuid", "/etc/subgid"} {
+		data, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for line := range strings.Lines(string(data)) {
+			fields := strings.Split(strings.TrimSpace(line), ":")
+			if len(fields) == 3 && (fields[0] == account.Username || fields[0] == account.Uid) {
+				if length, err := strconv.ParseUint(fields[2], 10, 64); err == nil && length >= 65536 {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,13 +42,45 @@ func TestHostSweepObservesUnitAfterStopTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := &hostSweepUnits{t: t, active: true, stillActive: tc.stillActive}
-			if err := sweepHostUnits(t.Context(), u); err != nil {
+			if err := sweepHostUnits(t.Context(), u, &diskLayout{}); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(u.calls, tc.want) {
 				t.Errorf("manager calls = %v, want %v", u.calls, tc.want)
 			}
 		})
+	}
+}
+
+func TestHostSweepRemovesRuntimeDirectories(t *testing.T) {
+	// Reject relying on systemd or a plain unlink to empty a read-only tree,
+	// and leaving runtime directories for units the manager no longer knows.
+	d := diskLayout{root: t.TempDir(), runtimeRoot: filepath.Join(t.TempDir(), "seter-runner")}
+	listed, gone := d.hostRuntime(orphanHostUnit), d.hostRuntime("seter-host-gone")
+	locked := filepath.Join(listed, "locked")
+	writeTestFile(t, filepath.Join(locked, "file"), "runtime state")
+	writeTestFile(t, filepath.Join(gone, "file"), "orphaned state")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = makeDirsWritable(d.runtimeRoot) })
+
+	u := &hostSweepUnits{t: t, active: true, lost: true}
+	if err := sweepHostUnits(t.Context(), u, &d); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"list", "state", "stop", "release"}; !slices.Equal(u.calls, want) {
+		t.Errorf("manager calls = %v, want %v", u.calls, want)
+	}
+	assertRemovalAbsent(t, listed)
+	assertRemovalAbsent(t, gone)
+	trash := filepath.Join(d.runtimeRoot, "trash")
+	if entries, err := os.ReadDir(trash); err != nil || len(entries) != 2 {
+		t.Fatalf("runtime trash = %v, %v, want two queued trees", entries, err)
+	}
+	d.drain(t.Context())
+	if entries, err := os.ReadDir(trash); err != nil || len(entries) != 0 {
+		t.Errorf("runtime trash after drain = %v, %v, want empty", entries, err)
 	}
 }
 
@@ -287,7 +320,7 @@ func TestSystemdRunArgsForHost(t *testing.T) {
 	// Reject a unit that loses the check limits, leaks manager variables, or
 	// prevents a host tool from using a setuid helper to map subordinate IDs.
 	got := systemdRunArgs(unitSpec{
-		Name: "seter-host-a", Slice: "seter-host.slice", Dir: "/work/wi-1/src", RuntimeDir: "seter-host-a",
+		Name: "seter-host-a", Slice: "seter-host.slice", Dir: "/work/wi-1/src",
 		Argv:  []string{"/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build"},
 		Stdin: os.DevNull, Stdout: "/reports/host.out", Stderr: "/reports/host.err",
 		Limits: UnitLimits{CPUQuota: "200%", MemoryMax: "4G", TasksMax: 1024}, Runtime: time.Minute,
@@ -312,7 +345,6 @@ func TestSystemdRunArgsForHost(t *testing.T) {
 		"-p", "CPUQuota=200%", "-p", "MemoryMax=4G", "-p", "TasksMax=1024", "-p", "RuntimeMaxSec=60",
 		"-p", "KillMode=control-group", "-p", "Delegate=yes",
 		"-p", "StandardInput=file:/dev/null", "-p", "StandardOutput=truncate:/reports/host.out", "-p", "StandardError=append:/reports/host.err",
-		"-p", "RuntimeDirectory=seter-host-a", "-p", "RuntimeDirectoryMode=0700",
 		"--", "/tools/env", "-i", "PATH=/shell/bin:/host/bin", "build",
 	}
 	if !slices.Equal(got, want) {
