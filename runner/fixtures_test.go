@@ -194,6 +194,8 @@ func (f *fakeNix) run(ctx context.Context, args []string, log io.Writer) ([]byte
 	f.calls = append(f.calls, slices.Clone(args))
 	f.mu.Unlock()
 	switch args[0] {
+	case "--version":
+		return []byte("nix (Nix) test\n"), nil
 	case "config":
 		return []byte(f.config), nil
 	case "path-info":

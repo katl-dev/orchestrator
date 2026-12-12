@@ -22,6 +22,15 @@ type AttemptEvent struct {
 	Data     []byte
 }
 
+// CommandResult identifies a target command execution and the machine facts in force.
+type CommandResult struct {
+	Number        int64
+	Name          string
+	Outcome       string
+	ExitStatus    int32
+	MachineDigest string
+}
+
 // UsageSnapshot is cumulative usage observed while an attempt runs.
 type UsageSnapshot struct {
 	Sequence            int64
@@ -159,6 +168,10 @@ func (s *Store) AttemptLog(ctx context.Context, id string) ([]byte, error) {
 
 // RecordRoundFiles stores one round's files. Rounds are contiguous from 1 and a
 // round already held is left as it was.
+//
+// Deliberate duplication: RecordCommandResult applies the same contiguous
+// sequence and replay rules to command results. Share the sequencing logic
+// when another upload stream needs those rules for individual payloads.
 func (l *Leases) RecordRoundFiles(ctx context.Context, runner, id string, generation, round int64, files map[string][]byte) (int64, error) {
 	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
 		var end int64
@@ -185,6 +198,51 @@ func (l *Leases) RecordRoundFiles(ctx context.Context, runner, id string, genera
 		}
 		return round, nil
 	})
+}
+
+// RecordCommandResult appends the next result for an attempt, or acknowledges
+// a result whose number is already held.
+//
+// Deliberate duplication: RecordRoundFiles applies the same contiguous
+// sequence and replay rules to round files. Share the sequencing logic
+// when another upload stream needs those rules for individual payloads.
+func (l *Leases) RecordCommandResult(ctx context.Context, runner, id string, generation int64, result CommandResult) (int64, error) {
+	return l.recordUpload(ctx, runner, id, generation, func(tx *sql.Tx, _ AttemptRecord) (int64, error) {
+		var end int64
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number), 0) FROM attempt_command_results WHERE attempt_id = ?", id).Scan(&end)
+		if err != nil {
+			return 0, err
+		}
+		if result.Number < 1 || result.Number-1 > end {
+			return 0, ErrUploadGap
+		}
+		if result.Number <= end {
+			// The attempt and number detect repeats and keep the first result.
+			return end, nil
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO attempt_command_results VALUES (?, ?, ?, ?, ?, ?, ?)",
+			id, result.Number, result.Name, result.Outcome, result.ExitStatus, result.MachineDigest, l.cfg.Now().UnixNano())
+		return result.Number, err
+	})
+}
+
+// CommandResults reads the target command results in execution order.
+func (s *Store) CommandResults(ctx context.Context, attemptID string) ([]CommandResult, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT number, name, outcome, exit_status, machine_digest
+		FROM attempt_command_results WHERE attempt_id = ? ORDER BY number`, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var results []CommandResult
+	for rows.Next() {
+		var result CommandResult
+		if err := rows.Scan(&result.Number, &result.Name, &result.Outcome, &result.ExitStatus, &result.MachineDigest); err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	return results, rows.Err()
 }
 
 // RecordResult ends the attempt with a result the runner uploaded instead of

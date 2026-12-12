@@ -61,6 +61,11 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 			report.Readings = append(report.Readings, reading)
 		}
 	}
+	for _, record := range req.GetMachineRecords() {
+		report.MachineRecords = append(report.MachineRecords, controlplane.MachineReport{
+			Digest: record.GetDigest(), Record: record.GetRecord(),
+		})
+	}
 	remaining := apitransport.MaxMessageSize
 	if req.GetPushWanted() {
 		remaining -= pushTokenReserve
@@ -126,7 +131,10 @@ func decodePlanUsage(raw *apiv1.PlanUsageReading) (controlplane.PlanUsageReading
 }
 
 func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
-	response := &apiv1.SyncResponse{Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences, ReadPlanUsage: answer.ReadPlanUsage}
+	response := &apiv1.SyncResponse{
+		Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences,
+		ReadPlanUsage: answer.ReadPlanUsage, MachineRecordsAcknowledged: answer.MachineRecordsAcknowledged,
+	}
 	for _, ack := range answer.PushAcks {
 		response.PushesAcknowledged = append(response.PushesAcknowledged, &apiv1.PushAck{
 			AttemptId: ack.AttemptID, Number: ack.Number, Moved: ack.Moved,

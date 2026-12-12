@@ -59,6 +59,7 @@ type SyncReport struct {
 	RemovalFailures   []RemovalFailure
 	DiskBytes         map[string]int64
 	CredentialMatches map[string]int64
+	MachineRecords    []MachineReport
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
 	AdmitGrant func(SyncAnswer, LeaseGrant) bool
@@ -94,13 +95,14 @@ type PushAck struct {
 
 // SyncAnswer gives the runner its lease decisions and committed acknowledgements.
 type SyncAnswer struct {
-	Granted        []LeaseGrant
-	Renewed        []Renewal
-	Stop           []string
-	Acknowledged   []string
-	PushAcks       []PushAck
-	UsageSequences map[string]int64
-	ReadPlanUsage  []string
+	Granted                    []LeaseGrant
+	Renewed                    []Renewal
+	Stop                       []string
+	Acknowledged               []string
+	PushAcks                   []PushAck
+	UsageSequences             map[string]int64
+	ReadPlanUsage              []string
+	MachineRecordsAcknowledged []string
 	// Environment, CommandTimeout and ConfigCommit are the target
 	// configuration's current settings and commit. They are set only for a
 	// runner that reports an environment error, and while one is recorded.
@@ -236,6 +238,17 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	}
 
 	answer := SyncAnswer{UsageSequences: make(map[string]int64)}
+	for _, record := range report.MachineRecords {
+		stored, err := l.store.RecordMachine(ctx, runner, record.Digest, record.Record)
+		if err != nil {
+			return SyncAnswer{}, err
+		}
+		if !stored {
+			slog.Warn("drop invalid machine record", "runner", runner, "digest", record.Digest)
+			continue
+		}
+		answer.MachineRecordsAcknowledged = append(answer.MachineRecordsAcknowledged, record.Digest)
+	}
 	// Pushes come first: a result in the same sync ends its attempt, and a
 	// round pushed before it must be judged while the attempt can still be open.
 	for _, push := range report.Pushes {

@@ -95,6 +95,9 @@ func openState(path string) (*sql.DB, error) {
 	if err == nil {
 		_, err = db.Exec(workItemsTable)
 	}
+	if err == nil {
+		_, err = db.Exec(commandResultsSchema)
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -351,8 +354,15 @@ func (r *Runner) forgetAttempt(id string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?", "DELETE FROM delivery_turns WHERE attempt_id = ?", "DELETE FROM attempt_signins WHERE attempt_id = ?"} {
-		if _, err := tx.Exec(table, id); err != nil {
+	for _, query := range []string{
+		"DELETE FROM attempts WHERE id = ?",
+		"DELETE FROM round_files WHERE attempt_id = ?",
+		"DELETE FROM delivery_turns WHERE attempt_id = ?",
+		"DELETE FROM attempt_signins WHERE attempt_id = ?",
+		"DELETE FROM command_results WHERE attempt_id = ?",
+		"DELETE FROM command_result_cursors WHERE attempt_id = ?",
+	} {
+		if _, err := tx.Exec(query, id); err != nil {
 			return err
 		}
 	}

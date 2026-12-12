@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/machine"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/grpc/status"
@@ -78,12 +79,17 @@ type Runner struct {
 	nix           nixCommand
 	currentUser   func() (*user.User, error)
 
+	observeMachine func(context.Context) machine.Record
+	runnerName     string // Authenticated name, used by the sync loop.
+
 	servicesMu   sync.Mutex
 	serviceStops map[string]func()
 
-	mu        sync.Mutex
-	nixReady  bool
-	nixSystem string
+	mu              sync.Mutex
+	nixReady        bool
+	nixSystem       string
+	machineDigest   string
+	pendingMachines map[string][]byte
 	// hold is the default-branch environment hold. recheckEvery spaces the
 	// rechecks that can clear it.
 	hold        *envHold
@@ -202,7 +208,9 @@ func New(cfg Config) (*Runner, error) {
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops:      make(map[string]func()),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
+		pendingMachines:   make(map[string][]byte),
 	}
+	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}
 	}
@@ -272,6 +280,9 @@ func (r *Runner) apiContext(ctx context.Context) (context.Context, context.Cance
 }
 
 func (r *Runner) sync(ctx context.Context) error {
+	if err := r.refreshMachine(ctx); err != nil {
+		return err
+	}
 	req, err := r.request()
 	if err != nil {
 		return err
@@ -341,6 +352,9 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	}
 	req.WorkItems = items
 	r.addPushes(req)
+	for _, digest := range slices.Sorted(maps.Keys(r.pendingMachines)) {
+		req.MachineRecords = append(req.MachineRecords, &apiv1.MachineRecord{Digest: digest, Record: r.pendingMachines[digest]})
+	}
 	remaining := apitransport.MaxMessageSize - proto.Size(req)
 	for _, reading := range r.readings {
 		remaining -= proto.Size(&apiv1.SyncRequest{PlanUsage: []*apiv1.PlanUsageReading{reading}})
@@ -387,8 +401,8 @@ func (r *Runner) addResults(req *apiv1.SyncRequest) {
 }
 
 // resultReady runs with mu held. Settlement can delete unsent reports and
-// fence branch moves, so the events, log, round files and passing pushes must
-// be acknowledged before the result leaves the runner.
+// fence branch moves, so the events, log, round files, command results and
+// passing pushes must be acknowledged before the result leaves the runner.
 func (r *Runner) resultReady(a *attempt) bool {
 	if a.phase != ended || a.result == nil || a.eventsAcked != a.eventsTotal || a.logAcked != a.logTotal {
 		return false
@@ -396,8 +410,9 @@ func (r *Runner) resultReady(a *attempt) bool {
 	id := a.lease.GetAttemptId()
 	var pending bool
 	err := r.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM round_files WHERE attempt_id = ?)
+		OR EXISTS (SELECT 1 FROM command_results WHERE attempt_id = ?)
 		OR EXISTS (SELECT 1 FROM pushes WHERE attempt_id = ? AND kind = ? AND state IN (?, ?))`,
-		id, id, pushPassing, pushIntent, pushPushed).Scan(&pending)
+		id, id, id, pushPassing, pushIntent, pushPushed).Scan(&pending)
 	return err == nil && !pending
 }
 
@@ -405,6 +420,9 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	for _, digest := range response.GetMachineRecordsAcknowledged() {
+		delete(r.pendingMachines, digest)
+	}
 	if err := r.receivePushes(response); err != nil {
 		return err
 	}
@@ -585,7 +603,9 @@ func (r *Runner) enqueue(a *attempt) {
 // by steps that need one. An attempt that is preparing already holds its slot
 // and claims nothing.
 func (r *Runner) startWaiting(ctx context.Context) error {
-	if ctx.Err() != nil {
+	// An adopted unit can finish before the first sync. Wait for a machine
+	// snapshot before it can cause more target commands to start.
+	if ctx.Err() != nil || r.machineDigest == "" {
 		return nil
 	}
 	slices.SortStableFunc(r.waiting, func(a, b *attempt) int {

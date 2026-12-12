@@ -492,6 +492,10 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		{"NUL name", "a-token", 0, roundFiles(map[string][]byte{"a\x00b": []byte("x")}), codes.InvalidArgument},
 		{"stale round files", "a-token", 1, roundFiles(file), codes.PermissionDenied},
 		{"other runner round files", "b-token", 0, roundFiles(file), codes.PermissionDenied},
+		{"missing command name", "a-token", 0, commandResultBody("", "passed", "digest"), codes.InvalidArgument},
+		{"missing machine digest", "a-token", 0, commandResultBody("prepare", "passed", ""), codes.InvalidArgument},
+		{"invalid command outcome", "a-token", 0, commandResultBody("prepare", "bogus", "digest"), codes.InvalidArgument},
+		{"other runner command result", "b-token", 0, commandResultBody("prepare", "passed", "digest"), codes.PermissionDenied},
 		{"invalid outcome", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: "bogus"}), codes.InvalidArgument},
 		{"invalid body", "a-token", 0, resultBody(&apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Body: []byte("{")}), codes.InvalidArgument},
 		{"missing result", "a-token", 0, &apiv1.UploadRequest{Body: &apiv1.UploadRequest_Result{}}, codes.InvalidArgument},
@@ -506,6 +510,9 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	}
 	if files, err := store.AttemptRoundFiles(ctx, lease.GetAttemptId()); err != nil || len(files) != 0 {
 		t.Fatalf("rejected uploads stored round files %v (error %v)", files, err)
+	}
+	if results, err := store.CommandResults(ctx, lease.GetAttemptId()); err != nil || len(results) != 0 {
+		t.Fatalf("rejected uploads stored command results %v (error %v)", results, err)
 	}
 	if record, err := store.Attempt(ctx, lease.GetAttemptId()); err != nil || record.State != measures.StateOpen {
 		t.Fatalf("rejected results left attempt %+v (error %v)", record, err)
@@ -524,6 +531,12 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 	if record, err := store.Attempt(ctx, lease.GetAttemptId()); err != nil || record.State != measures.StateEnded || string(record.Result) != `{"status":"done"}` {
 		t.Fatalf("uploaded result left attempt %+v (error %v)", record, err)
 	}
+}
+
+func commandResultBody(name, outcome, digest string) *apiv1.UploadRequest {
+	return &apiv1.UploadRequest{Body: &apiv1.UploadRequest_CommandResult{CommandResult: &apiv1.CommandResult{
+		Number: 1, Name: name, Outcome: outcome, MachineDigest: digest,
+	}}}
 }
 
 func roundFiles(files map[string][]byte) *apiv1.UploadRequest {
