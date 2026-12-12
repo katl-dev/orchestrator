@@ -12,8 +12,12 @@ matter. Cite ranges from the head and leave the excerpts to Kindling.
 Return `searched`, a list of the terms you used, and `candidates`, up to fifteen
 candidates. Each candidate has:
 
-- `added`, the range in the added lines, and `does`, its responsibility in one line.
-- `sites`, one to five ranges of existing code outside the added lines. For each
+- `added`, a range that includes at least one added line, and `does`, its
+  responsibility in one line. When the change edits part of an existing function,
+  the range may cover the whole function.
+- `sites`, one to five ranges of existing code. A site includes at least one line
+  the change did not add, so it may be a function the change edits in part, and it
+  does not overlap this candidate's `added` range. For each
   site, give `at`, `does`, `used` (who calls it and for what), `callers` (up to five
   locations), and `differs` (how its inputs, outputs or error cases differ).
   Give each description in one line.

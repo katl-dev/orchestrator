@@ -944,6 +944,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 				// an existing session and does not spend a round.
 				if repairedLegacyNeed || !r.canResume || session == "" {
 					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
+					res.record.Refused = true
 					return res, nil
 				}
 				repairedLegacyNeed = true
@@ -1931,6 +1932,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	if run.session == "" || !s.canResume(rec.Profile) {
 		rec.Outcome, rec.Detail = outcomeFailed, refused+", and the session cannot be resumed to repair it: "+strings.Join(problems, "; ")
+		rec.Refused = true
 		return nil
 	}
 	fix := repairBrief(problems, what)
@@ -1951,6 +1953,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	problems, err = read(repair)
 	if err == nil && len(problems) > 0 {
 		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
+		rec.Refused = true
 	}
 	return err
 }

@@ -371,7 +371,7 @@ request to triage.
 | A `handover` suggests `retry` | Start fresh on the next profile while attempts remain, otherwise triage |
 | Attempt limit, reviews that did not converge, a `prerequisite` or `design` need, or a `handover` that suggests `design` or `split`, or a `met` result with unchecked evidence or an open pull request | Triage it (below) |
 | A `maintainer` need | Action needed with the attempt's statement |
-| Repeated harness failures, or triage cannot help | Action needed (below) |
+| Repeated harness failures or refused results, or triage cannot help | Action needed (below) |
 | Repeated rejected pushes | Action needed with the branch, head and push error |
 
 ### Sub-issues

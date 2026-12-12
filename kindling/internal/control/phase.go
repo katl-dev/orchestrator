@@ -292,8 +292,9 @@ func derive(o observed, limits config.Limits) action {
 	merging := act.kind == actMerge || act.kind == actQueue
 	switch {
 	// A broken harness would stop the triager too, and triage cannot change
-	// GitHub's push refusal. A maintainer need already names the action.
-	case act.kind == actEscalate && act.statement.Cause != causeHarness &&
+	// how kindling validates a result or GitHub's push refusal. A maintainer
+	// need already names the action.
+	case act.kind == actEscalate && act.statement.Cause != causeHarness && act.statement.Cause != causeRefused &&
 		act.statement.Cause != causeDelivery && act.statement.Cause != causeNeed:
 		return action{kind: actTriage, reason: act.reason, final: !triageable(o, limits)}
 	case merging && len(o.own) > 0 && o.maintainerApproved:
@@ -469,6 +470,9 @@ func step(o observed, limits config.Limits) action {
 	}
 	if n := o.ledger.trailingHarnessFailures(); n >= maxHarnessFailures {
 		reason := fmt.Sprintf("%d attempts in a row failed to run: %s", n, o.ledger.last().Detail)
+		if o.ledger.last().Refused {
+			return escalation(causeRefused, reason, reason)
+		}
 		return escalation(causeHarness, reason, reason)
 	}
 	if n := o.ledger.trailingPushFailures(); n >= maxPushFailures {

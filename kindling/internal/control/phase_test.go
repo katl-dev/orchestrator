@@ -830,6 +830,7 @@ func TestDeriveTriage(t *testing.T) {
 	stopped := Attempt{Role: config.RoleTriager, Outcome: outcomeStopped}
 	deferred := Attempt{Role: "kindling", Outcome: outcomeDeferred}
 	failed := Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}
+	refused := Attempt{Role: config.RoleScout, Outcome: outcomeFailed, Refused: true}
 	ledger := func(a ...Attempt) Ledger { return Ledger{Attempts: a} }
 
 	for _, tt := range []struct {
@@ -849,6 +850,7 @@ func TestDeriveTriage(t *testing.T) {
 		{"a release grants triage afresh", observed{issue: openIssue(), ledger: ledger(triaged, deferred, triaged, held, released, blocked)}, actTriage, ""},
 		{"an issue kindling filed gets triage", observed{issue: openIssue(), spawned: true, ledger: ledger(blocked)}, actTriage, ""},
 		{"a broken harness is not triaged", observed{issue: openIssue(), ledger: ledger(failed, failed)}, actEscalate, causeHarness},
+		{"a refused result is not blamed on the harness", observed{issue: openIssue(), ledger: ledger(refused, refused)}, actEscalate, causeRefused},
 		{"a hold is released only once the label is gone", observed{issue: openIssue(), ledger: ledger(blocked, held)}, actRelease, ""},
 		{"a release grants attempts afresh", observed{issue: openIssue(), plan: inForce, ledger: ledger(failed, failed, held, released)}, actImplement, ""},
 	} {

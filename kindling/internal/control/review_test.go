@@ -294,6 +294,11 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 		if len(attempts) != 1 || attempts[0].Outcome != outcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].trigger") {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
+
+		again := observed{issue: openIssue(), ledger: Ledger{Attempts: append(attempts, attempts[0])}}
+		if act := derive(again, testLimits); act.kind != actEscalate || act.statement.Cause != causeRefused {
+			t.Errorf("a second refusal gave %+v, want a hold for the refused result", act)
+		}
 	})
 }
 

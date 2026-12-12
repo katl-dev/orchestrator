@@ -62,7 +62,7 @@ Work on this pull request has stopped until the maintainer acts: it is not rebas
 //
 //   - stopped: the need reported by the attempt
 //   - triage: what blocks the issue
-//   - budget and harness: why kindling stopped
+//   - budget, harness and refused: why kindling stopped
 //   - delivery: the details of the last missed push
 //   - rebuild: the blocker number, merge commit, build commit and rebuild steps
 //   - parent: the sub-issues closed without being done
@@ -89,6 +89,11 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Category = categoryInstallation
 		st.Why = "Another attempt, triage included, would meet the same harness."
 		st.Do = "Read the attempt's stream and stderr files in the issue's reports folder under kindling's state directory, and repair the harness or its sign-in."
+	case causeRefused:
+		st.Summary = "kindling keeps refusing an attempt's result"
+		st.Category = categoryInstallation
+		st.Why = "The harness ran, and triage cannot change the role's instructions or the rule that refused its result."
+		st.Do = "Read the refusal above and the result in the attempt's stream file, in the issue's reports folder under kindling's state directory. If the result was reasonable, correct the rule or the role's instructions. Otherwise say in a comment here what the result should be."
 	case causeDelivery:
 		st.Summary = "GitHub keeps rejecting kindling's push"
 		st.Category = "access"
