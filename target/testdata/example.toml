@@ -75,6 +75,16 @@ strong_floor = 0.40                 # a score at or above it is a strong match
 [scope]
 milestone = "next-release"
 
+# How much work is in flight and what bounds one item (control-plane.md,
+# The work order).
+[work]
+concurrent = 4
+review_rounds = 2
+ready_label = "approved"
+spend_cap = { ordinary = 12.5, risky = 30.0 }
+grace = { top = "3m", other = "50m" }
+session_wait = { top = "1m", other = "20m" }
+
 # Data the Merge controller needs from the repository, defined with #36.
 # There is no queue command.
 [queue]

@@ -51,6 +51,60 @@ func TestParseSchemaExample(t *testing.T) {
 	if intake.RequiredSection != "Acceptance criteria" || intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
 		t.Errorf("intake = %+v, want the example's values", intake)
 	}
+	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
+	want := Work{
+		Concurrent: 4, ReviewRounds: 2, ReadyLabel: "approved",
+		SpendCap:    SpendCap{Ordinary: 12.5, Risky: 30},
+		Grace:       ByPriority{Top: minutes(3), Other: minutes(50)},
+		SessionWait: ByPriority{Top: minutes(1), Other: minutes(20)},
+	}
+	if cfg.Work != want {
+		t.Errorf("work = %+v, want %+v", cfg.Work, want)
+	}
+}
+
+func TestParseJourneysTimeout(t *testing.T) {
+	base := labelsTable(validLabels...)
+	cfg, err := Parse([]byte(base))
+	if err != nil || cfg.Journeys.Timeout.Duration != 0 {
+		t.Fatalf("omitted journeys timeout = %s, %v, want zero and no error", cfg.Journeys.Timeout.Duration, err)
+	}
+	cfg, err = Parse([]byte(base + "[journeys]\ntimeout = \"5m\"\n"))
+	if err != nil || cfg.Journeys.Timeout.Duration != 5*time.Minute {
+		t.Fatalf("journeys timeout = %s, %v, want 5m", cfg.Journeys.Timeout.Duration, err)
+	}
+}
+
+func TestParseWorkDefaults(t *testing.T) {
+	base := labelsTable(validLabels...)
+	minutes := func(n time.Duration) duration { return duration{n * time.Minute} }
+	defaults := Work{
+		Concurrent: 5, ReviewRounds: 3, ReadyLabel: "ready",
+		SpendCap:    SpendCap{Ordinary: 20, Risky: 40},
+		Grace:       ByPriority{Top: minutes(5), Other: minutes(45)},
+		SessionWait: ByPriority{Top: minutes(0), Other: minutes(15)},
+	}
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Work != defaults {
+		t.Errorf("work without a table = %+v, want %+v", cfg.Work, defaults)
+	}
+
+	// A key that is present replaces only itself, and an explicit zero is not
+	// taken for an absent key.
+	cfg, err = Parse([]byte(base + "[work]\ngrace = { top = \"2m\" }\nconcurrent = 0\nsession_wait = { other = \"0s\" }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaults
+	want.Grace.Top = minutes(2)
+	want.Concurrent = 0
+	want.SessionWait.Other = minutes(0)
+	if cfg.Work != want {
+		t.Errorf("partial work = %+v, want %+v", cfg.Work, want)
+	}
 }
 
 const validBase = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
@@ -141,6 +195,7 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 	const validCheck = "check = [\"scripts/check\"]\n"
 	const validTimeout = "timeout = \"30m\"\n"
 	const validGate = "command = [\"unit\"]\n" + validTimeout
+	base := labelsTable(validLabels...)
 	for _, tt := range []struct {
 		name, input, key string
 	}{
@@ -189,6 +244,30 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"a\"\nMilestone = \"b\"\n", "scope.milestone"},
 		{"non-string scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = 7\n", "scope"},
 		{"missing timeout", "[commands]\n" + validCheck, "commands.timeout"},
+		{"unknown work key", base + "[work]\nconcurent = 3\n", "work.concurent"},
+		{"unknown spend cap key", base + "[work]\nspend_cap = { unknown = 1.0 }\n", "work.spend_cap.unknown"},
+		{"negative concurrent", base + "[work]\nconcurrent = -1\n", "work.concurrent"},
+		{"negative review rounds", base + "[work]\nreview_rounds = -1\n", "work.review_rounds"},
+		{"negative ordinary spend cap", base + "[work]\nspend_cap = { ordinary = -1.0 }\n", "work.spend_cap.ordinary"},
+		{"negative risky spend cap", base + "[work]\nspend_cap = { risky = -1.0 }\n", "work.spend_cap.risky"},
+		{"unparsable grace", base + "[work]\ngrace = { other = \"45 minutes\" }\n", "work.grace.other"},
+		{"negative grace", base + "[work]\ngrace = { top = \"-1m\" }\n", "work.grace.top"},
+		{"zero grace", base + "[work]\ngrace = { top = \"0s\" }\n", "work.grace.top"},
+		{"negative session wait", base + "[work]\nsession_wait = { other = \"-1s\" }\n", "work.session_wait.other"},
+		{"zero journeys timeout", base + "[journeys]\ntimeout = \"0s\"\n", "journeys.timeout"},
+		{"capitalized zero journeys timeout", base + "[journeys]\nTimeout = \"0s\"\n", "journeys.Timeout"},
+		{"zero journeys timeout beside positive lower-case key", base + "[journeys]\nTimeout = \"0s\"\ntimeout = \"5m\"\n", "journeys.Timeout"},
+		{"zero journeys timeout beside positive capitalized key", base + "[journeys]\ntimeout = \"0s\"\nTimeout = \"5m\"\n", "journeys.timeout"},
+		{"capitalized journeys table zero timeout", base + "[Journeys]\ntimeout = \"0s\"\n", "Journeys.timeout"},
+		{"inline zero journeys timeout", "journeys = { Timeout = \"0s\" }\n" + base, "journeys.Timeout"},
+		{"negative journeys timeout", base + "[journeys]\ntimeout = \"-1s\"\n", "journeys.timeout"},
+		{"case variant work table", base + "[Work]\nconcurrent = 2\n", "Work"},
+		{"case variant work key", base + "[work]\nConcurrent = 2\n", "work.Concurrent"},
+		{"case variant beside exact key", base + "[work]\nconcurrent = 5\nConcurrent = 2\n", "work.Concurrent"},
+		{"case variant nested key", base + "[work]\ngrace = { Top = \"1m\" }\n", "work.grace.Top"},
+		{"nan spend cap", base + "[work]\nspend_cap = { ordinary = nan }\n", "work.spend_cap.ordinary"},
+		{"infinite spend cap", base + "[work]\nspend_cap = { risky = +inf }\n", "work.spend_cap.risky"},
+		{"empty ready label", base + "[work]\nready_label = \"\"\n", "work.ready_label"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := Parse([]byte(tt.input)); err == nil || !strings.Contains(err.Error(), tt.key) {

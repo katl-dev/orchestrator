@@ -17,10 +17,9 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
-// LeaseConfig sets the heartbeat threshold and lease grace by priority.
+// LeaseConfig sets the heartbeat threshold. The lease grace by priority comes
+// from the target configuration's [work] table.
 type LeaseConfig struct {
-	P0Grace   time.Duration
-	PlanGrace time.Duration
 	LostAfter time.Duration
 	Now       func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
@@ -131,8 +130,6 @@ type Leases struct {
 
 // NewLeases starts a new reconciliation grace for runners with persisted leases.
 func NewLeases(store *Store, cfg LeaseConfig) *Leases {
-	cfg.P0Grace = cmp.Or(cfg.P0Grace, 5*time.Minute)
-	cfg.PlanGrace = cmp.Or(cfg.PlanGrace, 30*time.Minute)
 	cfg.LostAfter = cmp.Or(cfg.LostAfter, time.Minute)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -338,9 +335,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 
 		job.Runner = runner
-		job.Grace = l.cfg.PlanGrace
+		job.Grace = cfg.Work.Grace.Other.Duration
 		if job.P0 {
-			job.Grace = l.cfg.P0Grace
+			job.Grace = cfg.Work.Grace.Top.Duration
 		}
 		if l.cfg.Admit != nil && !l.cfg.Admit(job.Grant) {
 			continue
