@@ -1056,7 +1056,8 @@ func TestMergedSpikeObservation(t *testing.T) {
 }
 
 // These observations distinguish a skipped scout, a wider search and a
-// blocking architectural decision from a head ready for correctness review.
+// blocking architectural decision. An obsolete trigger would scout an approved
+// head whose stored review contains a structure finding.
 func TestDeriveArchitecturalReview(t *testing.T) {
 	const head = "h1"
 	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeScouted, Trigger: scoutAdded, Started: planStarted}
@@ -1065,6 +1066,7 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 		Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure,
 		Instances: []Instance{duplicateInstance()},
 	}
+	storedReview := Review{Head: head, Verdict: outcomeApprove, Findings: []Finding{{Severity: "structure", Body: "a second name resolver"}}}
 	limits := withTriage
 	limits.ArchitectureRounds = 2
 	for _, tt := range []struct {
@@ -1082,10 +1084,11 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 			o.scout, o.arch = &scout, &more
 			o.ledger.Attempts = []Attempt{scout, more}
 		}, actScout, scoutMore},
-		{"rerun for structure", func(o *observed) {
+		{"stored structure finding keeps approval", func(o *observed) {
 			o.scout = &scout
-			o.review = &Review{Head: head, Verdict: outcomeApprove, Findings: []Finding{{Severity: severityStructure, Body: "a second name resolver"}}}
-		}, actScout, scoutStructure},
+			o.scoutReport = &scoutReport{Head: head, Started: scout.Started}
+			o.review = &storedReview
+		}, actMerge, ""},
 		{"no third scout for more", func(o *observed) {
 			wider := scout
 			wider.Trigger, wider.Started = scoutMore, more.Started.Add(time.Minute)
@@ -1128,6 +1131,10 @@ func TestDeriveArchitecturalReview(t *testing.T) {
 	}})}
 	if got := s.scoutProfile(observed{ledger: Ledger{Attempts: []Attempt{scout, more}}}); got != "two/b/low" {
 		t.Errorf("profile after more = %q, want second profile", got)
+	}
+	// Counting stored structure findings as misses would select the second profile.
+	if got := s.scoutProfile(observed{ledger: Ledger{Attempts: []Attempt{scout}}, reviews: []Review{storedReview}}); got != "one/a/low" {
+		t.Errorf("profile with a stored structure finding = %q, want first profile", got)
 	}
 }
 

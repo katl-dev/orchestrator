@@ -8,8 +8,7 @@ const (
 
 	// A follow-up finding does not block: it is worth an issue of its own, filed
 	// when the pull request merges.
-	severityFollowUp  = "follow-up"
-	severityStructure = "structure"
+	severityFollowUp = "follow-up"
 
 	// The grounds a reviewer may give a blocking finding. A reviewer leaves a
 	// nit's ground empty.
@@ -29,24 +28,20 @@ func refusals(findings []Finding, limit int) []string {
 // settle applies the later-round rule to a result. A blocking finding that
 // carries no earlier finding and lies on no line added since the earlier review
 // is recorded as a nit. A follow-up is never demoted, and a draft is kept only
-// on a follow-up. When no blocking finding remains and the result had a
-// follow-up, structural finding or demotion the verdict is approve; otherwise the reviewer's
-// verdict stands. added is nil when the diff
-// could not be read, and then nothing is demoted. The caller sets Head and
-// Profile.
+// on a follow-up. A follow-up or demotion sets the verdict to approve when
+// no blocking finding remains. The original verdict stands in all other
+// cases. A nil added map means the diff was unavailable, so nothing is demoted.
+// The caller sets Head and Profile.
 func settle(result reviewerResult, earlier *Review, added map[string]map[int]bool) Review {
 	review := Review{Verdict: result.Verdict, Summary: result.Summary, Findings: make([]Finding, len(result.Findings))}
 	copy(review.Findings, result.Findings)
 
-	demoted, blocking, nonBlocking := 0, 0, 0
+	demoted, blocking, followUps := 0, 0, 0
 	for i, f := range review.Findings {
 		if f.Severity == severityFollowUp {
-			nonBlocking++
+			followUps++
 		} else {
 			review.Findings[i].Draft = nil
-			if f.Severity == severityStructure {
-				nonBlocking++
-			}
 		}
 		if f.Severity == severityBlocking && earlier != nil && added != nil && f.Carries == 0 && !added[f.Path][f.Line] {
 			review.Findings[i].Severity, review.Findings[i].Demoted = severityNit, true
@@ -56,7 +51,7 @@ func settle(result reviewerResult, earlier *Review, added map[string]map[int]boo
 			blocking++
 		}
 	}
-	if (demoted > 0 || nonBlocking > 0) && blocking == 0 {
+	if (demoted > 0 || followUps > 0) && blocking == 0 {
 		review.Verdict = outcomeApprove
 	}
 	return review
@@ -81,16 +76,4 @@ func countDemoted(findings []Finding) int {
 		}
 	}
 	return n
-}
-
-func countStructure(reviews []Review) int {
-	count := 0
-	for _, review := range reviews {
-		for _, f := range review.Findings {
-			if f.Severity == severityStructure {
-				count++
-			}
-		}
-	}
-	return count
 }

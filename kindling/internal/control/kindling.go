@@ -2150,7 +2150,6 @@ type ArchitectureStats struct {
 	EmptyScoutRuns int `json:"empty_scout_runs"`
 	ScoutedPRs     int `json:"scouted_prs"`
 	More           int `json:"more"`
-	Structure      int `json:"structure"`
 }
 
 func architectureStats(doc issueDocument) ArchitectureStats {
@@ -2176,9 +2175,6 @@ func architectureStats(doc issueDocument) ArchitectureStats {
 			if more[timeKey(r.Value)] {
 				stats.More++
 			}
-		}
-		for _, r := range pr.Reviews {
-			stats.Structure += countStructure([]Review{r.Value})
 		}
 	}
 	return stats
@@ -2217,7 +2213,6 @@ func (s *Kindling) snapshot() Status {
 		st.Architecture.EmptyScoutRuns += is.architecture.EmptyScoutRuns
 		st.Architecture.ScoutedPRs += is.architecture.ScoutedPRs
 		st.Architecture.More += is.architecture.More
-		st.Architecture.Structure += is.architecture.Structure
 	}
 	// Issues with a step to take come first, in the order they take slots; the
 	// rest follow by number.

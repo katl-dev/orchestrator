@@ -843,13 +843,6 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 	if archOnHead && archFollowsScout && o.arch.Outcome == outcomeMore && !o.scoutRan(head, scoutMore) {
 		return scout(scoutMore, o.arch.Detail)
 	}
-	if o.review != nil && o.review.Head == head && !o.scoutRan(head, scoutStructure) {
-		for _, f := range o.review.Findings {
-			if f.Severity == severityStructure {
-				return scout(scoutStructure, located(f.Location)+": "+f.Body)
-			}
-		}
-	}
 	if o.scout != nil && o.scout.Head == head && !archFollowsScout {
 		if o.scout.Candidates > 0 && o.scoutReport == nil {
 			return scout(scoutUnrecorded, "")
@@ -883,7 +876,6 @@ func (s *Kindling) scoutProfile(o observed) string {
 	misses := o.ledger.sincePlan(o.planScope(), func(a Attempt) bool {
 		return a.Role == config.RoleArchitecture && a.Outcome == outcomeMore
 	})
-	misses += countStructure(o.reviews)
 	return escalate(o.ledger, config.RoleScout, s.config().Roles[config.RoleScout].Profiles, misses)
 }
 
