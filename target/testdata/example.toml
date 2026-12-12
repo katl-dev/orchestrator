@@ -29,6 +29,7 @@ paths = ["nodes/**", "image/**"]    # runs when the change touches these; absent
 requires = ["kvm", "mkosi"]         # runner labels, which also bound where it is leased
 host = true                         # runs as a host unit, not in the Check sandbox
 timeout = "90m"
+request = { select = "^Test[A-Za-z0-9_]+$", max = 20 }
 
 [journeys]
 build = ["scripts/orchestrator/journey-build"]   # at the work item's commit
