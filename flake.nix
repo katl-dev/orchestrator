@@ -22,12 +22,13 @@
       packages = forSystems (
         pkgs:
         let
+          src = pkgs.lib.cleanSource ./.;
           goModule =
             attrs:
             pkgs.buildGoModule (
               {
                 version = "0";
-                src = pkgs.lib.cleanSource ./.;
+                inherit src;
                 vendorHash = "sha256-V/sAnG+R75II+IxTta3zWYimSsWH44EyguZqpvGlr7I=";
                 env = {
                   CGO_ENABLED = 0;
@@ -47,6 +48,10 @@
               config.allowUnfreePredicate = pkg: pkgs.lib.getName pkg == "claude-code";
             };
           };
+          # This repository uses SHA-256 Git objects.
+          kindlingSourceTree = pkgs.runCommand "kindling-source-tree" { nativeBuildInputs = [ pkgs.git ]; } ''
+            bash ${src}/kindling/source-tree ${src} sha256 > "$out"
+          '';
         in
         {
           kindling = goModule {
@@ -54,6 +59,7 @@
             subPackages = [ "kindling" ];
             ldflags = [
               "-X github.com/katl-dev/orchestrator/kindling/internal/agent.runtimeManifest=${kindlingRuntime}"
+              "-X github.com/katl-dev/orchestrator/kindling/internal/control.sourceTreeFile=${kindlingSourceTree}"
             ];
           };
           seter-control-plane-image =

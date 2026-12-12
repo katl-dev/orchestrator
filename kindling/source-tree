@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: source-tree <dir> <object-format>
+set -euo pipefail
+
+worktree=$(cd -- "$1" && pwd)
+git_dir=$(mktemp -d)
+trap 'rm -rf -- "$git_dir"' EXIT
+export GIT_DIR="$git_dir" GIT_WORK_TREE="$worktree"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+cd -- "$worktree"
+git init -q --template= --object-format="$2"
+git add -A -- . ':!.jj'
+git write-tree

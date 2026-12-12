@@ -26,7 +26,10 @@ packages.
 
 ## Running it
 
-From a checkout of this repository:
+Install from a checkout of this repository whose contents match the default
+branch, such as an empty jj working copy on top of its tip. The flake package
+records the Git tree of its source, which kindling matches to a commit on the
+default branch.
 
 ```
 nix profile install path:.#kindling
@@ -563,15 +566,19 @@ read through the tracker's `read_issue` tool.
 ### Running a newer build
 
 Kindling stays at stop-and-print: it never rebuilds, re-executes or restarts
-itself, and nothing supervises it to do so. You rebuild it and restart it, as
-[Running it](#running-it) says; the drain on the first signal lets the attempts
-in flight finish first. A merged change to kindling takes effect only then.
+itself, and nothing supervises it to do so. Update your checkout to the default
+branch, run `nix profile upgrade kindling`, and restart kindling as
+[Running it](#running-it) describes. The drain on the first signal lets the
+attempts in flight finish first. A merged change to kindling takes effect only
+then.
 
 The rule kindling applies while its build is behind is the orchestrator's, in
 [How a merged change takes effect](../docs/design/issues.md#how-a-merged-change-takes-effect):
 
-- *Saying so.* The commit the binary was built from is in its build
-  information. On each resync kindling compares it with the default branch
+- *Saying so.* Kindling uses the commit in the binary's Go build information
+  when available. For a flake-built binary it finds the newest commit on the
+  default branch's first-parent history whose tree equals the packaged source
+  tree. On each resync kindling compares the build commit with the default branch
   under the paths the binary is built from, and while they differ it logs once
   per default-branch head that the branch holds changes the running build
   lacks, with both commits and the steps in `self.rebuild`, and `kindling
@@ -579,10 +586,11 @@ The rule kindling applies while its build is behind is the orchestrator's, in
 - *Holding an issue.* An issue whose closed blocker, linked by kindling, merged
   a commit that changes those paths and that the build does not contain, with
   no attempt recorded on the issue since, becomes Action needed, by the fixed
-  `rebuild` statement, before any attempt the blocker grants is spent. Removing the label evaluates the condition again; a
-  build that still lacks the commit raises the statement anew and spends no
-  attempt. A binary whose build information carries no commit logs that once
-  and applies neither part.
+  `rebuild` statement, before any attempt the blocker grants is spent. Removing
+  the label evaluates the condition again. A build that still lacks the commit
+  raises the statement again without spending an attempt. If kindling cannot
+  establish its build commit, it logs a warning once and shows it in
+  `kindling status`. The rebuild rule is off while the identity is unresolved.
 
 The paths the binary is built from are `kindling/` and the top-level packages it
 imports (`agent/`, `issues/`), with `go.mod`, `go.sum` and `flake.nix`, listed

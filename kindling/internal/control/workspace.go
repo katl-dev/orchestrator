@@ -276,6 +276,22 @@ func (w *workspace) differs(ctx context.Context, from, to string, paths []string
 	return len(pathsChanged) > 0, err
 }
 
+// commitWithTree finds the newest commit on ref's first-parent history with
+// the given tree.
+func (w *workspace) commitWithTree(ctx context.Context, ref, tree string) (string, error) {
+	out, err := w.git(ctx, w.mirror(), nil, "log", "--first-parent", "--no-show-signature", "--format=%H %T", ref, "--")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		commit, candidate, _ := strings.Cut(line, " ")
+		if candidate == tree {
+			return commit, nil
+		}
+	}
+	return "", nil
+}
+
 // touches compares a merged commit to its first parent on the receiving branch.
 func (w *workspace) touches(ctx context.Context, commit string, paths []string) (bool, error) {
 	args := append([]string{"diff", "--quiet", commit + "^", commit, "--"}, paths...)

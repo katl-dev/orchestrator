@@ -14,6 +14,9 @@ import (
 // printStatus shows running jobs, started issues and dependency stalls.
 // Verbose mode adds every issue kindling tracks.
 func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) error {
+	if st.Build != "" {
+		_, _ = fmt.Fprintln(out, st.Build)
+	}
 	if st.Behind != "" {
 		_, _ = fmt.Fprintln(out, st.Behind)
 	}
