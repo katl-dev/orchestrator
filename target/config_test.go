@@ -348,6 +348,7 @@ command = ["scripts/orchestrator/gate", "vm-targeted"]
 paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]
 requires = ["kvm", "mkosi"]
 timeout = "90m"
+request = { select = "^Test", max = 5 }
 
 [gates.ci]
 checks = [
@@ -391,6 +392,29 @@ func TestGateCheckResolvesFirstMatchingBase(t *testing.T) {
 	}
 }
 
+func TestParseGateRequest(t *testing.T) {
+	input := labelsTable(validLabels...) + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"
+	for _, tt := range []struct {
+		name, request string
+		want          *GateRequest
+	}{
+		{"explicit", "request = { select = \"^Test\", max = 5 }\n", &GateRequest{Select: "^Test", Max: 5}},
+		{"default max with select", "request = { select = \"^Test\" }\n", &GateRequest{Select: "^Test", Max: 20}},
+		{"empty request", "request = {}\n", &GateRequest{Max: 20}},
+		{"absent request", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(input + tt.request))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Gates["g"].Request; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("gate request = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseRejectsInvalidGateForms(t *testing.T) {
 	const head = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\ntimeout = \"1h\"\n"
 	const checks = "checks = [{ base = \"*\", name = \"CI\" }]\n"
@@ -401,6 +425,11 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 		{"both forms", command + checks, "gates.g"},
 		{"neither form", "", "gates.g"},
 		{"requires on CI gate", checks + "requires = [\"kvm\"]\n", "gates.g.requires"},
+		{"request on CI gate", checks + "request = {}\n", "gates.g.request belongs to a runner gate"},
+		{"invalid request select", command + "request = { select = \"(\" }\n", "gates.g.request.select"},
+		{"empty request select", command + "request = { select = \"\" }\n", "gates.g.request.select must not be empty"},
+		{"zero request max", command + "request = { max = 0 }\n", "gates.g.request.max must be positive"},
+		{"negative request max", command + "request = { max = -1 }\n", "gates.g.request.max must be positive"},
 		{"command on CI gate with empty list", "command = []\n" + checks, "gates.g"},
 		{"label on runner gate", command + "label = { name = \"x\", paths = [] }\n", "gates.g.label"},
 		{"checks on runner gate", command + "checks = []\n", "gates.g"},
@@ -449,7 +478,7 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 	})
 }
 
-func TestCloneDoesNotShareGateChecks(t *testing.T) {
+func TestCloneDoesNotShareGateConfiguration(t *testing.T) {
 	cfg, err := Parse([]byte(katlGates))
 	if err != nil {
 		t.Fatal(err)
@@ -462,6 +491,10 @@ func TestCloneDoesNotShareGateChecks(t *testing.T) {
 	original := cfg.Gates["ci"]
 	if original.Checks[0].Name != "CI (release)" || original.Label.Paths[0] != "nodes/**" || original.Label.Name != "vmtest" {
 		t.Errorf("clone shares state with the original: %+v", original)
+	}
+	clone.Gates["vm-targeted"].Request.Max = 1
+	if got := cfg.Gates["vm-targeted"].Request.Max; got != 5 {
+		t.Errorf("original request max = %d after changing the clone, want 5", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -276,9 +277,10 @@ area_prefix = "area/"
 }
 
 func TestSyncMarksHostOperations(t *testing.T) {
-	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+	base := "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
 		"[gates.b]\ncommand = [\"gate-b\"]\ntimeout = \"2m\"\n" +
 		"[gates.a]\ncommand = [\"gate-a\"]\ntimeout = \"3m\"\nhost = true\n" +
+		"request = { select = \"^TestA\", max = " + strconv.Itoa(math.MaxInt) + " }\n" +
 		"[journeys]\nbuild = [\"build\"]\nup = [\"up\"]\nclean = [\"clean\"]\ntimeout = \"4m\"\n"
 	for _, tc := range []struct {
 		name, config string
@@ -302,7 +304,11 @@ func TestSyncMarksHostOperations(t *testing.T) {
 			}
 			lease := got[0]
 			wantGates := []*apiv1.Gate{
-				{Name: "a", Command: &apiv1.Command{Args: []string{"gate-a"}, Host: true}, TimeoutMillis: (3 * time.Minute).Milliseconds()},
+				{
+					Name: "a", Command: &apiv1.Command{Args: []string{"gate-a"}, Host: true},
+					TimeoutMillis: (3 * time.Minute).Milliseconds(),
+					Request:       &apiv1.GateRequest{Select: "^TestA", Max: math.MaxInt},
+				},
 				{Name: "b", Command: &apiv1.Command{Args: []string{"gate-b"}}, TimeoutMillis: (2 * time.Minute).Milliseconds()},
 			}
 			if len(lease.GetGates()) != len(wantGates) {

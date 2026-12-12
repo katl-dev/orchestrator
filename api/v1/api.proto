@@ -200,6 +200,14 @@ message Gate {
   string name = 1;
   Command command = 2;
   int64 timeout_millis = 3;
+  // Absent when an attempt cannot request the gate.
+  GateRequest request = 4;
+}
+
+message GateRequest {
+  // Empty when the gate takes no selectors.
+  string select = 1;
+  int64 max = 2;
 }
 
 message Environment {

@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,6 +78,14 @@ type Gate struct {
 	Timeout  duration    `toml:"timeout"`
 	// Host runs the gate as a host unit instead of in the Check sandbox.
 	Host bool `toml:"host"`
+	// Request is nil when an attempt cannot request the gate.
+	Request *GateRequest `toml:"request"`
+}
+
+// GateRequest limits the selectors an attempt can pass to a runner gate.
+type GateRequest struct {
+	Select string `toml:"select"` // empty means the gate takes no selectors
+	Max    int    `toml:"max"`
 }
 
 // GateCheck names the check a CI gate waits for on pull requests whose base
@@ -478,9 +487,24 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		if err := validateCommand(key+".command", gate.Command); err != nil {
 			return gate, err
 		}
+		if request := gate.Request; request != nil {
+			if defined("request", "select") {
+				if request.Select == "" {
+					return gate, fmt.Errorf("%s.request.select must not be empty", key)
+				}
+				if _, err := regexp.Compile(request.Select); err != nil {
+					return gate, fmt.Errorf("%s.request.select: %w", key, err)
+				}
+			}
+			if !defined("request", "max") {
+				request.Max = 20
+			} else if request.Max <= 0 {
+				return gate, fmt.Errorf("%s.request.max must be positive", key)
+			}
+		}
 		return gate, validateGlobs(key+".paths", gate.Paths)
 	}
-	for _, field := range []string{"command", "requires", "host"} {
+	for _, field := range []string{"command", "requires", "host", "request"} {
 		if defined(field) {
 			return gate, fmt.Errorf("%s.%s belongs to a runner gate, not a CI gate", key, field)
 		}
@@ -548,7 +572,7 @@ func validateGlobs(key string, globs []string) error {
 	return nil
 }
 
-// Clone returns a snapshot whose slices and maps can be changed independently.
+// Clone returns a snapshot whose fields can be changed independently.
 func (cfg Config) Clone() Config {
 	cfg.Environment.Systems = slices.Clone(cfg.Environment.Systems)
 	cfg.Environment.Paths = slices.Clone(cfg.Environment.Paths)
@@ -571,6 +595,10 @@ func (cfg Config) Clone() Config {
 			label := *gate.Label
 			label.Paths = slices.Clone(label.Paths)
 			gate.Label = &label
+		}
+		if gate.Request != nil {
+			request := *gate.Request
+			gate.Request = &request
 		}
 		cfg.Gates[name] = gate
 	}

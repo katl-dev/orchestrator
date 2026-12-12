@@ -139,6 +139,7 @@ type LeaseGate struct {
 	Command []string
 	Host    bool
 	Timeout time.Duration
+	Request *target.GateRequest
 }
 
 // Renewal reports the remaining grace on a lease.
@@ -462,6 +463,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			}
 			lease.Gates = append(lease.Gates, LeaseGate{
 				Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
+				Request: gate.Request,
 			})
 		}
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {

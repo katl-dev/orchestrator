@@ -87,6 +87,7 @@ area_prefix = "area/"
 command = ["vm"]
 host = true
 timeout = "1h"
+request = { select = "^TestVM", max = 5 }
 
 [gates.ci]
 checks = [{ base = "*", name = "CI" }]
@@ -105,6 +106,9 @@ timeout = "1h"
 	if gate := grant.Gates[0]; gate.Name != want.Name || !slices.Equal(gate.Command, want.Command) ||
 		gate.Host != want.Host || gate.Timeout != want.Timeout {
 		t.Fatalf("grant gate = %+v, want %+v", gate, want)
+	}
+	if request := grant.Gates[0].Request; request == nil || request.Select != "^TestVM" || request.Max != 5 {
+		t.Fatalf("grant gate request = %+v, want select ^TestVM and max 5", request)
 	}
 }
 

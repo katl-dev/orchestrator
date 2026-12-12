@@ -160,9 +160,13 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	}
 	gates := make([]*apiv1.Gate, 0, len(lease.Gates))
 	for _, gate := range lease.Gates {
-		gates = append(gates, &apiv1.Gate{
+		encoded := &apiv1.Gate{
 			Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host), TimeoutMillis: gate.Timeout.Milliseconds(),
-		})
+		}
+		if gate.Request != nil {
+			encoded.Request = &apiv1.GateRequest{Select: gate.Request.Select, Max: int64(gate.Request.Max)}
+		}
+		gates = append(gates, encoded)
 	}
 	journeys := lease.Journeys
 	// This is the one place that decides where an operation runs
