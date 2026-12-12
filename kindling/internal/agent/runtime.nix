@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, claude-code, codex }:
 let
   package = pkg: name: {
     root = "${pkgs.lib.getBin pkg}";
@@ -13,7 +13,7 @@ pkgs.writeText "kindling-runtime.json" (builtins.toJSON {
     pkgs.coreutils
   ];
   harnesses = {
-    claude = package pkgs.claude-code "claude";
-    codex = package pkgs.codex "codex";
+    claude = package claude-code "claude";
+    codex = package codex "codex";
   };
 })
