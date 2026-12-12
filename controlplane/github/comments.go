@@ -104,6 +104,13 @@ func (c *Client) IssueComments(ctx context.Context, n int) ([]Comment, error) {
 	return c.conversation(ctx, n, false)
 }
 
+// CreateComment posts an issue comment and returns its database ID.
+func (c *Client) CreateComment(ctx context.Context, n int, body string) (int64, error) {
+	var result struct{ ID int64 }
+	_, err := c.restJSON(ctx, http.MethodPost, c.issueURL(n)+"/comments", map[string]string{"body": body}, &result)
+	return result.ID, err
+}
+
 // PRComments reads every conversation comment of a pull request.
 func (c *Client) PRComments(ctx context.Context, n int) ([]Comment, error) {
 	return c.conversation(ctx, n, true)
@@ -212,45 +219,33 @@ func nextPage(info pageInfo, seen map[string]bool) (*string, error) {
 // is kept, so a failure leaves the caller with an error and no App text is
 // admitted on that pass.
 func (c *Client) AppAccountID(ctx context.Context) (int64, error) {
+	id, _, err := c.appAccount(ctx)
+	return id, err
+}
+
+func (c *Client) appAccount(ctx context.Context) (int64, string, error) {
 	c.accountMu.Lock()
 	defer c.accountMu.Unlock()
 	if c.accountID != 0 {
-		return c.accountID, nil
+		return c.accountID, c.accountSlug, nil
 	}
 	var app struct{ Slug string }
 	if err := c.auth.readApp(ctx, &app); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if app.Slug == "" {
-		return 0, errors.New("GitHub returned no App slug")
+		return 0, "", errors.New("GitHub returned no App slug")
 	}
 	// The user lookup is not an App endpoint: it takes the installation token,
 	// which the client's transport attaches.
 	var bot struct{ ID int64 }
 	target := c.baseURL + "/users/" + url.PathEscape(app.Slug+"[bot]")
 	if err := c.getJSON(ctx, target, &bot); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if bot.ID <= 0 {
-		return 0, errors.New("GitHub returned no App account ID")
+		return 0, "", errors.New("GitHub returned no App account ID")
 	}
-	c.accountID = bot.ID
-	return bot.ID, nil
-}
-
-func (c *Client) getJSON(ctx context.Context, target string, result any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	response, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if err := c.auth.responseError(response); err != nil {
-		return err
-	}
-	return json.NewDecoder(response.Body).Decode(result)
+	c.accountID, c.accountSlug = bot.ID, app.Slug
+	return bot.ID, app.Slug, nil
 }

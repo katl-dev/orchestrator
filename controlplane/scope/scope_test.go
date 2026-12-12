@@ -30,14 +30,29 @@ exclude = ["excluded"]
 `
 
 type fakeSource struct {
-	open       []github.Issue
-	byNumber   map[int]github.Issue
-	readErrors map[int]error
+	open        []github.Issue
+	byNumber    map[int]github.Issue
+	readErrors  map[int]error
+	reads       []int
+	refreshed   []int
+	invalidated []int
 }
 
 func (f *fakeSource) OpenIssues() []github.Issue { return f.open }
 
 func (f *fakeSource) Issue(_ context.Context, n int) (github.Issue, error) {
+	f.reads = append(f.reads, n)
+	return f.find(n)
+}
+
+func (f *fakeSource) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
+	f.refreshed = append(f.refreshed, n)
+	return f.find(n)
+}
+
+func (f *fakeSource) InvalidateIssue(n int) { f.invalidated = append(f.invalidated, n) }
+
+func (f *fakeSource) find(n int) (github.Issue, error) {
 	if err := f.readErrors[n]; err != nil {
 		return github.Issue{}, err
 	}
@@ -57,6 +72,10 @@ type fakeAdmitter struct {
 	cachedDenied, freshDenied map[int]bool
 	freshErrors               map[int]error
 	freshReads                []int
+}
+
+func (*fakeAdmitter) TrustedAccount(_ context.Context, id int64) (bool, error) {
+	return id == maintainerID || id == appID, nil
 }
 
 func (f *fakeAdmitter) IssueAdmitted(_ context.Context, issue github.Issue, readyLabel string) (bool, error) {
@@ -84,11 +103,32 @@ func openStore(t *testing.T) *controlplane.Store {
 
 func recordedStore(t *testing.T, extra string) *controlplane.Store {
 	t.Helper()
+	store := configuredStore(t, extra)
+	record := controlRecord{Issue: github.KeyedCreate{ObjectID: controlNumber, IntentAt: testNow}}
+	if err := record.save(t.Context(), store, "", "control issue checkpointed"); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func configuredStore(t *testing.T, extra string) *controlplane.Store {
+	t.Helper()
 	store := openStore(t)
 	if err := store.RecordTarget([]byte(testConfig+extra), "config"); err != nil {
 		t.Fatal(err)
 	}
 	return store
+}
+
+func setupScope(store *controlplane.Store, source *fakeSource, admitter *fakeAdmitter) reconciler {
+	if source.byNumber == nil {
+		source.byNumber = make(map[int]github.Issue)
+	}
+	source.byNumber[controlNumber] = markedIssue(controlNumber)
+	return reconciler{
+		store: store, source: source, admitter: admitter,
+		github: &fakeControlGitHub{source: source}, now: func() time.Time { return testNow },
+	}
 }
 
 func pass(t *testing.T, r reconciler) {
@@ -129,7 +169,7 @@ func TestScopeWaitsForEveryBlocker(t *testing.T) {
 			2: {Number: 2, State: "CLOSED", StateReason: "COMPLETED"},
 		},
 	}
-	r := reconciler{store, source, &fakeAdmitter{}}
+	r := setupScope(store, source, &fakeAdmitter{})
 	for _, tc := range []struct{ state, reason string }{
 		{"", ""}, // not found
 		{"OPEN", ""},
@@ -166,7 +206,7 @@ func TestScopeRetriesBlockerReadFailure(t *testing.T) {
 		open:       []github.Issue{{Number: 1}, {Number: 2, BlockedBy: []github.IssueRef{{Number: 3, Repository: repository}}}},
 		readErrors: map[int]error{3: readErr},
 	}
-	r := reconciler{store, source, &fakeAdmitter{}}
+	r := setupScope(store, source, &fakeAdmitter{})
 	if _, err := r.reconcile(t.Context(), controlplane.ScopeKey); !errors.Is(err, readErr) {
 		t.Fatalf("reconcile error = %v, want blocker read failure", err)
 	}
@@ -185,7 +225,7 @@ func TestScopeReadsUpdatedLinks(t *testing.T) {
 			2: {Number: 2, State: "OPEN"},
 		},
 	}
-	pass(t, reconciler{store, source, &fakeAdmitter{}})
+	pass(t, setupScope(store, source, &fakeAdmitter{}))
 	if got := events(t, store); len(got) != 0 {
 		t.Fatalf("admitted an issue with a newly added blocker: %+v", got)
 	}
@@ -198,7 +238,8 @@ func TestScopeAdmitsTopPriorityFirst(t *testing.T) {
 		{Number: 3},
 		{Number: 9, Labels: map[string]github.Attribution{"p0": {}}},
 	}}
-	controller, err := newController(store, source, &fakeAdmitter{})
+	r := setupScope(store, source, &fakeAdmitter{})
+	controller, err := newController(store, source, r.admitter, r.github, r.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +284,7 @@ func TestScopeRequiresBothAdmissionChecks(t *testing.T) {
 	admitter := &fakeAdmitter{
 		cachedDenied: map[int]bool{2: true}, freshDenied: map[int]bool{3: true}, freshErrors: map[int]error{1: refreshErr},
 	}
-	r := reconciler{store, source, admitter}
+	r := setupScope(store, source, admitter)
 	if _, err := r.reconcile(t.Context(), controlplane.ScopeKey); !errors.Is(err, refreshErr) {
 		t.Fatalf("reconcile error = %v, want refresh failure", err)
 	}
@@ -271,7 +312,7 @@ func TestScopeDoesNotAdmitTwice(t *testing.T) {
 		t.Fatalf("seed WorkItem = (%v, %v)", changed, err)
 	}
 	admitter := &fakeAdmitter{}
-	r := reconciler{store, &fakeSource{open: []github.Issue{{Number: 1}, {Number: 2}}}, admitter}
+	r := setupScope(store, &fakeSource{open: []github.Issue{{Number: 1}, {Number: 2}}}, admitter)
 	pass(t, r)
 	pass(t, r)
 	if got := events(t, store); len(got) != 2 || got[0].ResourceID != "2" || got[1].ResourceID != "1" {
@@ -291,7 +332,7 @@ func TestScopeDoesNotAdmitTwice(t *testing.T) {
 // Reject running admission under assumed defaults before a target is recorded.
 func TestScopeAwaitsTarget(t *testing.T) {
 	store := openStore(t)
-	pass(t, reconciler{store, &fakeSource{open: []github.Issue{{Number: 1}}}, &fakeAdmitter{}})
+	pass(t, reconciler{store: store})
 	if got := events(t, store); len(got) != 0 {
 		t.Fatalf("admitted without a target configuration: %+v", got)
 	}

@@ -30,8 +30,7 @@ import (
 	"time"
 )
 
-// Client reads a single repository and moves its branches with its App
-// installation credentials.
+// Client reads and writes a single repository with its App installation credentials.
 // Deliberate duplication: kindling/internal/github/github.go also has a Client.
 // Kindling refreshes earlier, retries a 401 and supplies tokens to workspace
 // git. Revisit sharing the App machinery if a third client needs it.
@@ -40,8 +39,9 @@ type Client struct {
 	http                 *http.Client
 	auth                 *appTransport
 
-	accountMu sync.Mutex
-	accountID int64 // The App's bot account, kept once a read succeeds.
+	accountMu   sync.Mutex
+	accountSlug string
+	accountID   int64 // The App's bot account, kept once a read succeeds.
 
 	idMu   sync.Mutex
 	nodeID string // The repository's GraphQL node ID, read once.

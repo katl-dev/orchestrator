@@ -1,0 +1,165 @@
+package scope
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/workitem"
+)
+
+type openSnapshot struct {
+	*github.Cache
+	open []github.Issue
+}
+
+func (s *openSnapshot) OpenIssues() []github.Issue { return s.open }
+
+// Reject gating the planner's lease on a hold that only pauses admission.
+func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
+	store := recordedStore(t, "")
+	var actor atomic.Int64
+	client := holdClient(t, &actor)
+	cache := github.NewCache(client, nil, nil)
+	admitter := admission.New(cache, client, heads.New(store, client), []int64{maintainerID})
+	source := &openSnapshot{Cache: cache, open: []github.Issue{{Number: 1}}}
+	r := reconciler{store: store, source: source, admitter: admitter, github: client, now: func() time.Time { return testNow }}
+
+	actor.Store(12)
+	pass(t, r)
+	if workItem(t, store, 1).Phase != "admitted" {
+		t.Fatal("the outsider's label prevented initial admission")
+	}
+
+	actor.Store(maintainerID)
+	cache.InvalidateIssue(controlNumber)
+	source.open = append(source.open, github.Issue{Number: 2})
+	pass(t, r)
+	if workItem(t, store, 2).Revision != 0 {
+		t.Fatal("admitted new work during the maintainer's hold")
+	}
+
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	controller, err := workitem.NewController(store, leases, client, cache, admitter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		controller.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		reply, err := leases.Sync(ctx, "runner", controlplane.SyncReport{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reply.Granted) != 0 {
+			grant := reply.Granted[0]
+			if len(reply.Granted) != 1 || grant.Role != "planner" || grant.WorkItem != "1" {
+				t.Fatalf("grants during hold = %+v, want the planner for #1", reply.Granted)
+			}
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("the WorkItem controller did not dispatch the admitted item's planner")
+		}
+	}
+
+	actor.Store(0)
+	cache.InvalidateIssue(controlNumber)
+	pass(t, r)
+	if workItem(t, store, 2).Revision == 0 {
+		t.Fatal("removing the hold did not resume admission")
+	}
+}
+
+func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/repos/o/r/installation":
+			body = `{"id":123}`
+		case "/app/installations/123/access_tokens":
+			body = fmt.Sprintf(`{"token":"token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case "/app":
+			body = `{"id":42,"slug":"seter"}`
+		case "/users/seter[bot]":
+			body = fmt.Sprintf(`{"id":%d}`, appID)
+		case "/graphql":
+			var req struct {
+				Query     string
+				Variables struct{ Number int }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			var data string
+			switch {
+			case strings.HasPrefix(req.Query, "query Issue("):
+				n := req.Variables.Number
+				data = fmt.Sprintf(`"issue":{"number":%d,"state":"OPEN","title":"Work","body":"Work description","author":{"__typename":"User","databaseId":%d}`, n, maintainerID)
+				if id := actor.Load(); n == controlNumber && id != 0 {
+					data += fmt.Sprintf(`,"labels":{"nodes":[{"name":"KINDLING/Action-Needed"}]},
+						"timelineItems":{"nodes":[{"label":{"name":"KINDLING/Action-Needed"},
+						"actor":{"__typename":"User","databaseId":%d},"createdAt":"2026-12-01T01:00:00Z"}]}`, id)
+				}
+				data += "}"
+			case strings.HasPrefix(req.Query, "query IssueComments("):
+				data = `"issue":{"comments":{"nodes":[]}}`
+			case strings.HasPrefix(req.Query, "query BranchPRs("):
+				data = `"pullRequests":{"nodes":[]}`
+			default:
+				t.Errorf("unexpected GraphQL query %s", req.Query)
+				http.Error(w, "unexpected query", http.StatusBadRequest)
+				return
+			}
+			body = `{"data":{"repository":{` + data + `}}}`
+		default:
+			t.Errorf("unexpected GitHub path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Errorf("write fake GitHub response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := github.NewClient(server.URL, repository, "42",
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
