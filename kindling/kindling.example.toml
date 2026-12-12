@@ -116,11 +116,11 @@ cache_variable = "SETER_CACHE"
 # kindling gives attempts their own configuration directory, so the user's hooks,
 # plugins and MCP servers never reach them.
 [harnesses.claude]
-version = "2.1.332"
+version = "2.1.346"
 auth = "~/.claude/.credentials.json"
 
 [harnesses.codex]
-version = "0.172.0"
+version = "0.177.3"
 auth = "~/.codex"
 
 # Prices are dollars per million tokens. Claude prices are the list prices on

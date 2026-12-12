@@ -74,8 +74,7 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	argv = append(argv, authOverrides()...)
 	argv = append(argv,
 		"-c", `web_search="`+search+`"`,
-		// Deliberate duplication: kindling/internal/agent/codex.go pins this for its
-		// own adapter. Share the pin if both use the same launch builder.
+		// Keep explicit web_search settings authoritative on harnesses with this feature.
 		"-c", "features.hosted_search_policy=false",
 		"-c", "features.multi_agent=false",
 		"-c", "features.multi_agent_v2=false",

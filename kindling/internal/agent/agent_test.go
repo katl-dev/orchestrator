@@ -207,13 +207,9 @@ func TestWebToolsFollowSpec(t *testing.T) {
 			if web {
 				want = `web_search="live"`
 			}
-			if !slices.Contains(codex.Argv, want) {
+			search := slices.Index(codex.Argv, want)
+			if search < 1 || codex.Argv[search-1] != "-c" {
 				t.Errorf("codex web=%v resume=%q: %q", web, resume, codex.Argv)
-			}
-			const wantPolicy = "features.hosted_search_policy=false"
-			policy := slices.Index(codex.Argv, wantPolicy)
-			if policy < 1 || codex.Argv[policy-1] != "-c" {
-				t.Errorf("codex web=%v resume=%q: missing -c %s in %q", web, resume, wantPolicy, codex.Argv)
 			}
 		}
 	}

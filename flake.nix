@@ -2,9 +2,10 @@
   description = "seter development shell, control plane image and Kindling";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.llm-agents.url = "github:numtide/llm-agents.nix";
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, llm-agents, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -42,11 +43,10 @@
             pname = "seter-control-plane";
             subPackages = [ "cmd/seter-control-plane" ];
           };
+          harnesses = llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
           kindlingRuntime = import ./kindling/internal/agent/runtime.nix {
-            pkgs = import nixpkgs {
-              inherit (pkgs.stdenv.hostPlatform) system;
-              config.allowUnfreePredicate = pkg: pkgs.lib.getName pkg == "claude-code";
-            };
+            inherit pkgs;
+            inherit (harnesses) claude-code codex;
           };
           # This repository uses SHA-256 Git objects.
           kindlingSourceTree = pkgs.runCommand "kindling-source-tree" { nativeBuildInputs = [ pkgs.git ]; } ''
