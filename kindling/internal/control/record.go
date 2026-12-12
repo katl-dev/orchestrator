@@ -191,6 +191,12 @@ const (
 	needMaintainer   = "maintainer"
 )
 
+// Need records why an attempt stopped.
+//
+// Deliberate duplication: kindling/roles/planner.md and kindling/roles/triager.md
+// also describe the first part and remainder of a split request. Generate the
+// shared field descriptions from one definition if changes to the split fields
+// leave the Go comments and role instructions out of sync.
 type Need struct {
 	Kind     string   `json:"kind"`     // environment, handover, prerequisite, design, split or maintainer
 	Summary  string   `json:"summary"`  // one line, at most 120 characters (split: the first part's title)

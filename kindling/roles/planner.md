@@ -149,6 +149,11 @@ input from outside the trust boundary, wherever that code lives.
   - `refs`: list 1 to 10 references. Each is a lower-case hex commit hash on the default branch (7 to 64 characters) or a repository-relative file path with no line number, whitespace or colon. A path cannot start with a dash or contain a parent-directory component.
   - For any other status, give an empty account and an empty list.
 
+<!-- Deliberate duplication: kindling/internal/control/record.go (Need) and kindling/roles/triager.md
+also describe the first part and remainder of a split request. Generate the
+shared field descriptions from one definition if changes to the split fields
+leave the Go comments and role instructions out of sync. -->
+
 For a split request, return `status: stopped`, an empty `plan` and `risk: []`.
 Set `need.kind` to `split` and fill the fields below.
 

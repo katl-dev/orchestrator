@@ -48,6 +48,11 @@ When the brief calls for final triage, return only `maintainer` and write the st
   For a planner's `split` need, assess the proposed first part and remainder,
   then choose `split` if they can land separately or `retry` with `guidance`
   telling the planner to plan the issue whole.
+
+  <!-- Deliberate duplication: kindling/internal/control/record.go (Need) and kindling/roles/planner.md
+  also describe the first part and remainder of a split request. Generate the
+  shared field descriptions from one definition if changes to the split fields
+  leave the Go comments and role instructions out of sync. -->
 - `close_issue` recommends closing an obsolete issue. Give the reason and cite the evidence in `evidence`. The designer checks the finding and accounts for the remaining work. Choose this only when the brief offers it.
 - `maintainer`: only the maintainer can resolve it, for example by granting
   access, approving spend or changing a stated requirement.
