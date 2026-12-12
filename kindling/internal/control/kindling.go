@@ -1734,7 +1734,7 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	for i := range o.ledger.Attempts {
 		a := &o.ledger.Attempts[i]
 		switch {
-		case a.Role == config.RoleScout && a.Outcome == outcomeScouted:
+		case a.Role == config.RoleScout && a.Outcome == outcomeDone:
 			o.scout = a
 			if a.Head == head && a.PlanStarted.Equal(scope) {
 				pending[timeKey(a.Started)] = true

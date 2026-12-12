@@ -2016,7 +2016,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		case result.Status != "plan" || strings.TrimSpace(result.Plan) == "":
 			rec.Outcome, rec.Detail = outcomeFailed, "returned no plan"
 		default:
-			rec.Outcome = outcomePlanned
+			rec.Outcome = outcomeDone
 		}
 		return nil, nil
 	}
@@ -2030,7 +2030,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	if rec.Outcome != outcomePlanned {
+	if rec.Outcome != outcomeDone {
 		return nil
 	}
 	plan := Plan{Started: started, Profile: profile, Text: result.Plan, Risk: result.Risk}
@@ -2366,13 +2366,13 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 				counts.read(at.Path)
 			}
 		}
-		rec.Outcome = outcomeScouted
+		rec.Outcome = outcomeDone
 		return validateCandidates(counts.counts, added, docs, result.Candidates), counts.err
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return err
 	}
-	if rec.Outcome == outcomeScouted {
+	if rec.Outcome == outcomeDone {
 		rec.Candidates = len(result.Candidates)
 	}
 	// The ledger accounts for the spend before publishing. Observation can
@@ -2380,7 +2380,7 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err
 	}
-	if rec.Outcome == outcomeScouted {
+	if rec.Outcome == outcomeDone {
 		report := scoutReport{Started: rec.Started, Head: head, Searched: result.Searched, Candidates: result.Candidates}
 		return s.recordScout(ctx, n, o.pr.Number, report)
 	}

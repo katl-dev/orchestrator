@@ -560,7 +560,7 @@ func TestKeyAlreadyFiled(t *testing.T) {
 }
 
 func (f *fixture) triaged(started time.Time, action, title, body string) Attempt {
-	return Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Started: started, Triage: &Triage{Action: action, Title: title, Body: body, Reason: "needs it"}}
+	return Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Started: started, Triage: &Triage{Action: action, Title: title, Body: body, Reason: "needs it"}}
 }
 
 var triageStart = time.Date(2026, 12, 5, 1, 2, 3, 456789000, time.UTC)

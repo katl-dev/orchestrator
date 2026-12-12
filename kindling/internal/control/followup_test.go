@@ -323,7 +323,7 @@ func TestUnrecordedMergedHeadFilesItsReviewBeforeAnyHandoff(t *testing.T) {
 			started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 			mergedDesign(f,
 				Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "older", Started: started},
-				Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRedo}},
+				Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRedo}},
 				Attempt{Role: "kindling", Outcome: outcomeReplanned, Replan: &replanCompletion{}},
 			)
 			f.postReview("h1", followUpAt("a.go", 1, tableDraft()))

@@ -75,7 +75,7 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 // diagnosed reports whether the ledger ends with a diagnosis to carry out.
 func (l Ledger) diagnosed() bool {
 	last := l.last()
-	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDiagnosed && last.Triage != nil && last.Statement != nil
+	return last != nil && last.Role == config.RoleDiagnoser && last.Outcome == outcomeDone && last.Triage != nil && last.Statement != nil
 }
 
 // withoutSpentDiagnosis drops a final diagnosis that decided nothing or that
@@ -118,7 +118,7 @@ func (l Ledger) awaitsDiagnosedFix() bool {
 		return false
 	}
 	d, _ := l.lastDiagnosis()
-	return d != nil && d.Outcome == outcomeDiagnosed
+	return d != nil && d.Outcome == outcomeDone
 }
 
 func diagnosed(o observed) action {
@@ -157,7 +157,7 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement) er
 	case err != nil:
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	case t != nil:
-		rec.Outcome, rec.Detail, rec.Triage = outcomeDiagnosed, t.Action+": "+t.Reason, t
+		rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, t
 	}
 	return s.appendAttempt(ctx, n, rec)
 }

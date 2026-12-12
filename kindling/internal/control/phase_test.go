@@ -47,7 +47,7 @@ func reviewedPlan(verdict string) Attempt {
 var planStarted = time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
 func planned() Attempt {
-	return Attempt{Role: config.RolePlanner, Profile: "claude/opus/high", Outcome: outcomePlanned, Started: planStarted}
+	return Attempt{Role: config.RolePlanner, Profile: "claude/opus/high", Outcome: outcomeDone, Started: planStarted}
 }
 
 // inForce is the plan comment planned() wrote.
@@ -824,8 +824,8 @@ func TestDeriveTriage(t *testing.T) {
 	blocked := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "no module", Need: &Need{Kind: needPrerequisite, Summary: "no module", What: "no module"}}
 	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
 	released := Attempt{Role: "kindling", Outcome: outcomeReleased}
-	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageTask}}
-	forMe := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageMaintainer, Reason: "buy it"}}
+	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageTask}}
+	forMe := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageMaintainer, Reason: "buy it"}}
 	broke := Attempt{Role: config.RoleTriager, Outcome: outcomeFailed, Detail: "signed out"}
 	stopped := Attempt{Role: config.RoleTriager, Outcome: outcomeStopped}
 	deferred := Attempt{Role: "kindling", Outcome: outcomeDeferred}
@@ -869,7 +869,7 @@ func TestDeriveTriage(t *testing.T) {
 // whatever else the issue's history calls for.
 func TestActionNeededIsTerminal(t *testing.T) {
 	approve := &Review{Head: "h1", Verdict: outcomeApprove}
-	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry}}
+	triaged := Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}}
 	stuck := Attempt{Role: "kindling", Outcome: outcomeStuck, Detail: "the implementer asks: A?"}
 	held := Attempt{Role: "kindling", Outcome: outcomeEscalated}
 	for name, o := range map[string]observed{
@@ -1062,7 +1062,7 @@ func TestMergedSpikeObservation(t *testing.T) {
 // head whose stored review contains a structure finding.
 func TestDeriveArchitecturalReview(t *testing.T) {
 	const head = "h1"
-	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeScouted, Trigger: scoutAdded, Started: planStarted}
+	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded, Started: planStarted}
 	more := Attempt{Role: config.RoleArchitecture, Head: head, Outcome: outcomeMore, Started: planStarted.Add(time.Minute), Detail: "search for callers"}
 	restructure := Attempt{
 		Role: config.RoleArchitecture, Head: head, Outcome: outcomeRestructure,
@@ -1174,7 +1174,7 @@ func TestTriageableBoundsGenerations(t *testing.T) {
 	} {
 		o := observed{issue: openIssue(), spawned: true, generation: tt.generation}
 		for range tt.triages {
-			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged})
+			o.ledger.Attempts = append(o.ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeDone})
 		}
 		if got := triageable(o, limits); got != tt.want {
 			t.Errorf("%s: triageable = %v, want %v", tt.name, got, tt.want)

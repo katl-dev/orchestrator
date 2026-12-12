@@ -393,7 +393,7 @@ func triageable(o observed, limits config.Limits) bool {
 // and a decision for the maintainer, or no decision, is handed over.
 func triaged(o observed, limits config.Limits) action {
 	last := o.ledger.last()
-	if last.Outcome != outcomeTriaged || last.Triage == nil {
+	if last.Outcome != outcomeDone || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
 		if last.Final {
 			return finalTriageEscalation(o, limits, "The final triage did not finish: "+last.Detail)
@@ -835,7 +835,7 @@ type scoutInput struct {
 
 func (o observed) scoutRan(head, trigger string) bool {
 	return slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
-		return a.Role == config.RoleScout && a.Outcome == outcomeScouted && a.Head == head && a.Trigger == trigger
+		return a.Role == config.RoleScout && a.Outcome == outcomeDone && a.Head == head && a.Trigger == trigger
 	})
 }
 

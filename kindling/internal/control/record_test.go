@@ -267,6 +267,23 @@ func TestMarkerSurvivesHostileText(t *testing.T) {
 	}
 }
 
+// Plans, triage decisions, diagnoses and scout reports already in the store must
+// still be found by readers that look for done.
+func TestStoredSuccessReadsAsDone(t *testing.T) {
+	for role, outcome := range map[string]string{
+		config.RolePlanner: "planned", config.RoleTriager: "triaged",
+		config.RoleDiagnoser: "diagnosed", config.RoleScout: "scouted",
+	} {
+		doc, err := decodeDocument(fmt.Appendf(nil, `{"ledger": {"attempts": [{"role": %q, "outcome": %q}]}}`, role, outcome))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := doc.Ledger.last(); a == nil || a.Outcome != outcomeDone {
+			t.Errorf("stored %s outcome %q = %+v, want done", role, outcome, a)
+		}
+	}
+}
+
 // Validating stored severities against the current template could refuse the
 // issue document or drop the finding from the rendered review.
 func TestStoredStructureFindingRenders(t *testing.T) {
@@ -281,8 +298,8 @@ func TestStoredStructureFindingRenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := doc.Ledger.last(); a == nil || a.Trigger != "structure" {
-		t.Fatalf("stored scout attempt = %+v, want structure trigger", a)
+	if a := doc.Ledger.last(); a == nil || a.Trigger != "structure" || a.Outcome != outcomeDone {
+		t.Fatalf("stored scout attempt = %+v, want done with the structure trigger", a)
 	}
 	review := doc.PullRequests[70].latestReview()
 	if review == nil {

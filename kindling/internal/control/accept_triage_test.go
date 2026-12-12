@@ -43,7 +43,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 				f.edit(func(st *ghState) { st.Issue.Body += "\n\n" + marker })
 			} else {
 				f.seed(func(d *issueDocument) {
-					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged},
+					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: config.RoleTriager, Outcome: outcomeDone},
 						Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: "the named blocker closed"})
 				})
 			}
@@ -125,7 +125,7 @@ func TestTriageBriefOrdersEvidence(t *testing.T) {
 	previous := -1
 	for _, section := range []string{
 		"# Issue #7", "## Why it stopped", "## Last check report\n\nCheck failed: lease expiry is absent.",
-		"## Latest review", priorPlanText, "## History", "planner `" + plannerProfile + "` planned:",
+		"## Latest review", priorPlanText, "## History", "planner `" + plannerProfile + "` done:",
 		"- 2026-12-08 10:30 UTC implementer `two/c/low` stopped: lease is missing its expiry " + padding + "…\n",
 		"Open pull request #70", "## Allowed actions", "## Other open issues\n\n- #9: Lease expiry follow-up",
 	} {
