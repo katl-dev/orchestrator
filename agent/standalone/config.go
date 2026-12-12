@@ -111,6 +111,9 @@ func Load(o Options, getenv func(string) string) (Attempt, error) {
 	if o.Runtime != nil {
 		runtime = *o.Runtime
 	}
+	// Deliberate duplication: roles/format.go (Limits.Override) checks the same
+	// spend and runtime constraints on TOML inputs. Load receives typed options.
+	// Share validation if another caller needs typed limit overrides.
 	if spend < 0 || math.IsNaN(spend) || math.IsInf(spend, 0) || runtime < 0 {
 		return Attempt{}, errors.New("spend and runtime must be finite and nonnegative")
 	}

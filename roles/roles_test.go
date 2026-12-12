@@ -208,6 +208,7 @@ func TestParseRefuses(t *testing.T) {
 		{"unknown key", header + "unknown = true\n" + line, common, "unknown key"},
 		{"unknown entry key", header + line + "unknown = true\n", common, "unknown key"},
 		{"unknown limit", header + "[limits]\nunknown = 1\n" + line, common, "unknown key"},
+		{"unparsable request_runtime", header + "[limits]\nrequest_runtime = \"4\"\n" + line, common, "invalid request_runtime"},
 		{"unknown type", header + strings.Replace(line, "Line", "Text", 1), common, "unknown type"},
 		{"unknown group", header + "[[result]]\nname = \"detail\"\ngroup = \"missing\"\n", common, "unknown group"},
 		{"group cycle", header + "[[group.first]]\nname = \"next\"\ngroup = \"second\"\n" +
@@ -245,6 +246,9 @@ func TestParseRoleSettings(t *testing.T) {
 	if reviewer.Access != agent.ReadOnly || reviewer.Web || !reviewer.DifferFromAuthor {
 		t.Errorf("unexpected reviewer access: %s, web %t, independence %t", reviewer.Access, reviewer.Web, reviewer.DifferFromAuthor)
 	}
+	if reviewer.Limits.RequestRuntime != 0 {
+		t.Errorf("reviewer request runtime = %s, want zero", reviewer.Limits.RequestRuntime)
+	}
 	checker := loadRole(t, "checker")
 	if checker.Access != agent.ReadOnly || checker.Web || !checker.DifferFromAuthor || checker.Limits != reviewer.Limits {
 		t.Errorf("unexpected checker access %s, web %t, independence %t or limits %+v",
@@ -254,9 +258,36 @@ func TestParseRoleSettings(t *testing.T) {
 	if implementer.Access != agent.Write || !implementer.Web || implementer.DifferFromAuthor {
 		t.Errorf("unexpected implementer access: %s, web %t, independence %t", implementer.Access, implementer.Web, implementer.DifferFromAuthor)
 	}
-	want := Limits{TurnRuntime: 30 * time.Minute, HandoverRuntime: 5 * time.Minute, Compactions: 2, Rounds: 3}
+	want := Limits{
+		TurnRuntime: 30 * time.Minute, RequestRuntime: 4 * time.Hour, HandoverRuntime: 5 * time.Minute,
+		Compactions: 2, Rounds: 3,
+	}
 	if implementer.Limits != want {
 		t.Errorf("implementer limits = %+v, want %+v", implementer.Limits, want)
+	}
+}
+
+func TestLimitOverrides(t *testing.T) {
+	limits := loadRole(t, "implementer").Limits
+
+	// A partial override preserves omitted limits. An explicit zero clears a limit.
+	requestRuntime := "1h"
+	want := limits
+	want.RequestRuntime = time.Hour
+	if got, err := limits.Override(LimitOverrides{RequestRuntime: &requestRuntime}); err != nil || got != want {
+		t.Errorf("request runtime override = %+v, %v, want %+v", got, err, want)
+	}
+	rounds := 0
+	want = limits
+	want.Rounds = 0
+	if got, err := limits.Override(LimitOverrides{Rounds: &rounds}); err != nil || got != want {
+		t.Errorf("rounds override = %+v, %v, want %+v", got, err, want)
+	}
+
+	for _, invalid := range []string{"soon", "-1m"} {
+		if _, err := limits.Override(LimitOverrides{RequestRuntime: &invalid}); err == nil || !strings.Contains(err.Error(), "invalid request_runtime") {
+			t.Errorf("request runtime %q: want invalid request_runtime error, got %v", invalid, err)
+		}
 	}
 }
 

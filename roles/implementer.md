@@ -10,6 +10,7 @@ differ_from_author = false
 [limits]
 turn_runtime = "30m"
 handover_runtime = "5m"
+request_runtime = "4h"
 compactions = 2
 rounds = 3
 
