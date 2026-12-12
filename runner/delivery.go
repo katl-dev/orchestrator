@@ -656,7 +656,7 @@ func advanceDeliveryWorktree(ctx context.Context, lease *apiv1.Lease, worktreeGi
 // worker-supplied trailers. This check uses Git on the assembled message.
 // Share a check if field validation can use Git on that same input.
 func verifyDeliveryTrailers(ctx context.Context, gitDir, message, trailer string) error {
-	parsed, err := runGitInput(ctx, nil, strings.NewReader(message), "--git-dir", gitDir, "interpret-trailers", "--parse")
+	parsed, err := runGitInput(ctx, nil, strings.NewReader(message), "--git-dir", gitDir, "interpret-trailers", "--parse", "--no-divider")
 	if err != nil {
 		return err
 	}

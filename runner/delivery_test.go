@@ -724,6 +724,18 @@ func TestDeliveryRefusesWorkerTrailers(t *testing.T) {
 	assertNoPush(t, f.p.r)
 }
 
+// Parsing in patch mode would skip the runner's trailer after either divider.
+func TestVerifyDeliveryTrailersAcceptsDividerInBody(t *testing.T) {
+	const want = "Attempt-Id: abc"
+	dir := testRepo(t).remote
+	for _, divider := range []string{"---", "--- a/file"} {
+		message := "Subject\n\nBody\n\n" + divider + "\nMore body text.\n\n" + want + "\n"
+		if err := verifyDeliveryTrailers(t.Context(), dir, message, want); err != nil {
+			t.Errorf("verify message with body line %q: %v", divider, err)
+		}
+	}
+}
+
 func TestVerifyDeliveryTrailersRejectsExtraTrailer(t *testing.T) {
 	const want = "Attempt-Id: abc"
 	dir := testRepo(t).remote
