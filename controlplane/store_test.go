@@ -38,6 +38,32 @@ func reopenStore(t *testing.T, path, repository string) *Store {
 	return store
 }
 
+// Scope needs a wakeup for each newly accepted commit, even when its contents
+// match the previous commit. Repeats and rejections leave the active commit alone.
+func TestRecordTargetRequeuesScopeOnNewCommit(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	var queued []Key
+	t.Cleanup(store.Subscribe(func(key Key) { queued = append(queued, key) }))
+	for _, tc := range []struct {
+		commit, data string
+		reject       bool
+		want         []Key
+	}{
+		{commit: "c1", data: leaseTestTarget, want: []Key{ScopeKey}},
+		{commit: "c1", data: leaseTestTarget},
+		{commit: "c2", reject: true},
+		{commit: "c2", data: leaseTestTarget, want: []Key{ScopeKey}},
+	} {
+		queued = nil
+		if err := store.RecordTarget([]byte(tc.data), tc.commit); (err != nil) != tc.reject {
+			t.Fatalf("RecordTarget at %s returned %v, want rejection=%t", tc.commit, err, tc.reject)
+		}
+		if !slices.Equal(queued, tc.want) {
+			t.Fatalf("RecordTarget at %s queued %v, want %v", tc.commit, queued, tc.want)
+		}
+	}
+}
+
 func readStoreFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

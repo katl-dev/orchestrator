@@ -36,6 +36,7 @@ type fakeQuery struct {
 		States        []string
 		Input         json.RawMessage
 		Number        int
+		Path          string
 	}
 }
 
@@ -182,7 +183,7 @@ func TestInstallationToken(t *testing.T) {
 			})
 			fetch := func() {
 				t.Helper()
-				if _, err := NewCache(fake.Client, nil).PR(t.Context(), 1); err != nil {
+				if _, err := NewCache(fake.Client, nil, nil).PR(t.Context(), 1); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -274,7 +275,7 @@ func TestResyncBudgetAndAttribution(t *testing.T) {
 	})
 
 	var requeues []int
-	cache := NewCache(fake.Client, func(n int) { requeues = append(requeues, n) })
+	cache := NewCache(fake.Client, func(n int) { requeues = append(requeues, n) }, nil)
 	resync := func(full bool, want int) {
 		t.Helper()
 		before := fake.calls
@@ -351,7 +352,7 @@ func TestDuplicateWebhook(t *testing.T) {
 		repositoryReply(t, w, "issue", map[string]any{"number": req.Variables.Number, "state": "OPEN"})
 	})
 	var queued []int
-	cache := NewCache(fake.Client, func(n int) { queued = append(queued, n) })
+	cache := NewCache(fake.Client, func(n int) { queued = append(queued, n) }, nil)
 	handler := NewWebhook(cache, "secret", nil, nil)
 	fetch := func(wantCalls int) {
 		t.Helper()
@@ -392,7 +393,7 @@ func TestWebhookSignatures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var queued []int
-			cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued = append(queued, n) })
+			cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued = append(queued, n) }, nil)
 			handler := NewWebhook(cache, "secret", nil, nil)
 			if code := webhookRequest(handler, "issues", "G", issueDelivery, signature); code != http.StatusUnauthorized || len(queued) != 0 {
 				t.Fatalf("forged webhook = %d, requeues = %v", code, queued)
@@ -410,7 +411,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 	// capacity, and slots that stay occupied after success or a read error.
 	const deadline = 250 * time.Millisecond
 	queued := make(chan int, 8)
-	cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued <- n })
+	cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued <- n }, nil)
 	server := httptest.NewServer(newWebhook(cache, "secret", nil, nil, deadline, 2))
 	t.Cleanup(server.Close)
 
@@ -499,7 +500,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 
 func TestWebhookAcceptsLargestPayload(t *testing.T) {
 	// Reject a body size cap that excludes a full-size signed GitHub delivery.
-	cache := NewCache(&Client{owner: "o", repo: "r"}, nil)
+	cache := NewCache(&Client{owner: "o", repo: "r"}, nil, nil)
 	server := httptest.NewServer(NewWebhook(cache, "secret", nil, nil))
 	t.Cleanup(server.Close)
 	body := issueDelivery + strings.Repeat(" ", maxWebhookBytes-len(issueDelivery))
@@ -535,7 +536,7 @@ func TestWebhookRoutesRepositoryEvents(t *testing.T) {
 	})
 	var issues []int
 	var changes int
-	cache := NewCache(fake.Client, func(n int) { issues = append(issues, n) })
+	cache := NewCache(fake.Client, func(n int) { issues = append(issues, n) }, nil)
 	var branches []string
 	handler := NewWebhook(cache, "secret", func() { changes++ }, func(branch string) { branches = append(branches, branch) })
 	deliver := func(event, body string) {
@@ -608,7 +609,7 @@ func TestRateLimitStopsResyncAndReads(t *testing.T) {
 					reply(t, w, map[string]any{"errors": []any{map[string]string{"type": "RATE_LIMITED"}}})
 				}
 			})
-			cache := NewCache(fake.Client, nil)
+			cache := NewCache(fake.Client, nil, nil)
 			var limit *rateLimitError
 			if err := cache.resync(t.Context(), true); !errors.As(err, &limit) || !limit.until.Equal(resume) {
 				t.Fatalf("resync error = %v, want rate limit until %s", err, resume)
@@ -638,7 +639,7 @@ func TestPRSnapshotCarriesAuthorAndText(t *testing.T) {
 			"author": map[string]any{"__typename": "Bot", "databaseId": 99},
 		})
 	})
-	pr, err := NewCache(fake.Client, nil).PR(t.Context(), 1)
+	pr, err := NewCache(fake.Client, nil, nil).PR(t.Context(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +667,7 @@ func TestRefreshLeavesTheChangeForResync(t *testing.T) {
 		}
 	})
 	var requeues []int
-	cache := NewCache(fake.Client, func(n int) { requeues = append(requeues, n) })
+	cache := NewCache(fake.Client, func(n int) { requeues = append(requeues, n) }, nil)
 	if err := cache.resync(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +712,7 @@ func TestIssueSnapshotKeepsCloseReasonAndAllBlockers(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	issue, err := NewCache(fake.Client, nil).Issue(t.Context(), 1)
+	issue, err := NewCache(fake.Client, nil, nil).Issue(t.Context(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
