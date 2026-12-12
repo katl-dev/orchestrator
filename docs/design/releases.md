@@ -234,7 +234,9 @@ What the version milestone keeps is what the cut release holds: its closed issue
 
 ### Found work
 
-**Found work** is an issue the App files that no open issue waits on when it is filed: a reviewer's or implementer's follow-up, an architecture review's `issue`, a journey surprise that reproduces without blocking its change, a journey gap, a flake, a Release planner's draft and a washup's draft. An issue filed to unblock another, by triage or by a spike's grooming, is not found work: the triage budget and the follow-up cap already bound it, and its dependant needs it.
+**Found work** is an issue the App files that no open issue waits on when it is filed: a reviewer's or implementer's follow-up, an architecture review's `issue`, a journey surprise that reproduces without blocking its change, a journey gap, a flake, a Release planner's draft and a washup's draft. An issue filed to unblock another, by triage or by a spike's grooming, is not found work: the triage budget and a spike's list of at most five follow-ups already bound it, and its dependant needs it.
+
+A reviewer's follow-ups have no cap ([delivery.md](delivery.md#review-convergence)). What bounds them is that they are filed once per merged pull request, from the last review of the merged head, after the review's checker has removed duplicates within the review and of open work and grouped the findings that one change would fix, and that intake then matches each against open issues. Beyond that, `release.found_filed` bounds the found work filed during one release, as it does for every other source ([Bounds](#bounds)).
 
 Found work is filed through intake ([issues.md](issues.md#filing-an-issue)) and gets, without a model call of its own:
 
@@ -568,7 +570,8 @@ The north star names a weekly review of Decisions, to promote common ones to rul
 | --- | --- | --- |
 | All spend | Each pool's pacing ([budget.md](budget.md)) | New work waits for the pool's reset |
 | Spend on one item | `work.spend_cap` for its risk class | The spend escalation |
-| Issues one result drafts | The result's list caps, five follow-ups and three planner drafts ([delivery.md](delivery.md#what-a-result-may-cause)) | The result is invalid and gets the repair turn |
+| Issues one result drafts | The result's list caps, five follow-ups and three planner drafts ([delivery.md](delivery.md#what-a-result-may-cause)); a review's follow-ups share its list of thirty findings | The result is invalid and gets the repair turn |
+| A review's follow-ups | Filed once per merged pull request, after the checker removes duplicates and groups what one change would fix, then matched by intake ([delivery.md](delivery.md#review-convergence)) | A duplicate files nothing; a group files one issue |
 | Duplicates | Intake's scorer and its duplicate decision ([issues.md](issues.md#filing-an-issue)) | The draft becomes a comment on the issue it duplicates |
 | Chains of raised work | Filed issues are not triaged; a filed spike raises no spike ([issues.md](issues.md#bounds)) | |
 | Found work filed during one release, from its planning to its final or abandonment | `release.found_filed`, thirty to start | The draft is not filed. The release issue's status comment lists it by title and by a link to where it came from, and the next Release planner reads that list and may draft from it within its own three |
