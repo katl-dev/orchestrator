@@ -221,7 +221,7 @@ func TestDerivedFromTemplateText(t *testing.T) {
 	}
 	modified := strings.NewReplacer(
 		"list = 30", "list = 2",
-		`values = ["approve", "changes", "design"]`, `values = ["approve", "changes", "design", "defer"]`,
+		`"other"]`, `"other", "aborted"]`,
 		"max = 2000", "max = 100",
 	).Replace(string(original))
 	role, err := Parse("reviewer", common, []byte(modified))
@@ -237,15 +237,35 @@ func TestDerivedFromTemplateText(t *testing.T) {
 		t.Error("schema ignored the new summary cap")
 	}
 
-	result := reviewResult("defer", nit, nit, nit)
-	if err := loadRole(t, "reviewer").Validate([]byte(reviewResult("approve", nit, nit, nit)), Context{}); err != nil {
+	originalRole := loadRole(t, "reviewer")
+	threeFindings := []byte(reviewResult(defectFinding, defectFinding, defectFinding))
+	if err := originalRole.Validate(threeFindings, Context{}); err != nil {
 		t.Fatalf("unmodified template should accept three findings: %v", err)
 	}
-	assertProblems(t, role.Validate([]byte(result), Context{}), "findings")
-	result = reviewResult("defer", nit, nit)
-	assertProblems(t, loadRole(t, "reviewer").Validate([]byte(result), Context{}), "verdict")
-	if err := role.Validate([]byte(result), Context{}); err != nil {
-		t.Errorf("modified template rejected the new verdict: %v", err)
+	assertProblems(t, role.Validate(threeFindings, Context{}), "findings")
+	newConsequence := []byte(reviewResult(strings.Replace(defectFinding, `"wrong_result"`, `"aborted"`, 1)))
+	assertProblems(t, originalRole.Validate(newConsequence, Context{}), "findings[0].consequence")
+	if err := role.Validate(newConsequence, Context{}); err != nil {
+		t.Errorf("modified template rejected the new consequence: %v", err)
+	}
+}
+
+func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
+	schema := loadRole(t, "reviewer").Schema()
+	for _, name := range []string{"severity", "ground", "verdict"} {
+		if bytes.Contains(schema, []byte(strconv.Quote(name)+":")) {
+			t.Errorf("reviewer schema still declares %q", name)
+		}
+	}
+	keys, root := orderedProperties(t, readSchema(t, schema).Properties)
+	if !slices.Equal(keys, []string{"summary", "findings", "open_decision", "follow_ups"}) {
+		t.Errorf("reviewer result fields = %v", keys)
+	}
+	_, finding := orderedProperties(t, readSchema(t, readSchema(t, root["findings"]).Items).Properties)
+	edit := readSchema(t, finding["edit"])
+	_, fields := orderedProperties(t, readSchema(t, edit.Items).Properties)
+	if replace := readSchema(t, fields["replace"]); string(replace.Type) != `"array"` || string(readSchema(t, replace.Items).Type) != `"string"` {
+		t.Errorf("edit items do not declare replacement lines: %s", fields["replace"])
 	}
 }
 
@@ -258,20 +278,32 @@ name = "report"
 type = "File"
 file = "report.md"
 doc = "The report."
+[[result]]
+name = "details"
+group = "details"
+[[group.details]]
+name = "attachment"
+group = "attachment"
+[[group.attachment]]
+name = "notes"
+type = "File"
+file = "notes.md"
+doc = "The notes."
 +++
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := role.Files()
-	if len(files) != 1 || files[0].File != "report.md" || files[0].Cap() != 30000 {
+	if len(files) != 2 || files[0].File != "report.md" || files[0].Cap() != 30000 ||
+		files[1].File != "notes.md" || files[1].Cap() != 30000 {
 		t.Errorf("unexpected files: %+v", files)
 	}
 	keys, _ := orderedProperties(t, readSchema(t, role.Schema()).Properties)
-	if len(keys) > 0 {
-		t.Errorf("file is represented in the schema: %v", keys)
+	if !slices.Equal(keys, []string{"details"}) {
+		t.Errorf("unexpected result fields: %v", keys)
 	}
-	if err := role.Validate([]byte(`{}`), Context{}); err != nil {
+	if err := role.Validate([]byte(`{"details":{"attachment":{}}}`), Context{}); err != nil {
 		t.Errorf("validation requires a file property: %v", err)
 	}
 }

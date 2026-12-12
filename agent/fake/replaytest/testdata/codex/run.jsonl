@@ -1,4 +1,4 @@
 {"type":"thread.started","thread_id":"01a23cc5-a297-79f2-9993-e9211bc07e1d"}
 {"type":"turn.started"}
-{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\"verdict\":\"approve\",\"summary\":\"Ready to merge.\",\"findings\":[],\"follow_ups\":[]}"}}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\"summary\":\"Ready to merge.\",\"findings\":[],\"open_decision\":null,\"follow_ups\":[]}"}}
 {"type":"turn.completed","usage":{"input_tokens":19185,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":28,"reasoning_output_tokens":0}}

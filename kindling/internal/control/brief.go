@@ -424,14 +424,14 @@ the default branch is in /launch/diff.patch.
 		writeInstances(&b, instances)
 	}
 	if o.review == nil {
-		b.WriteString("\nThis is a full review. Report every blocking finding.\n")
+		b.WriteString("\nThis is a full review. Report every finding and leave carries null.\n")
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "\n## Earlier review\n\nThe review of %s asked for the changes below. This is a later round.\n", shortSHA(o.review.Head))
 	if haveChanges {
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
-	b.WriteString("\nFor an earlier blocking finding the head has not resolved, set `origin` to `unresolved` and `carries` to that finding's number below. A `new` blocking finding must lie on a line the head added since the earlier review, or kindling records it as a nit.\n")
+	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a new finding that would block on a line outside the available diff as a nit.\n")
 	writeReview(&b, o.review)
 	if !o.spike() {
 		writeFollowUps(&b, "Follow-ups of the earlier review", followUpDrafts(o.review.Findings), earlierFollowUpsNote)

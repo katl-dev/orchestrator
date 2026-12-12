@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -101,6 +102,8 @@ var reviewerTemplate = func() *roles.Template {
 	return tmpl
 }()
 
+const reviewEvidence = "The cited line shows the behaviour."
+
 // reviewResultJSON renders findings and their follow-ups in the template's shape.
 func reviewResultJSON(verdict string, findings ...Finding) string {
 	entries := make([]templateFinding, 0, len(findings))
@@ -108,19 +111,35 @@ func reviewResultJSON(verdict string, findings ...Finding) string {
 		if f.Severity == severityFollowUp {
 			continue
 		}
-		entry := templateFinding{At: f.Location, Severity: f.Severity, Origin: "new", Body: f.Body}
-		if f.Ground != "" {
-			entry.Ground = &f.Ground
+		entry := templateFinding{
+			At: f.Location, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Ordinary,
+			Consequence: reviewpolicy.WrongResult, Effect: f.Body, OnMain: "The prior behaviour holds.",
+			Elsewhere: []Location{}, Evidence: reviewEvidence, Title: "Address the finding",
+			DoneWhen: "The cited case works.",
+		}
+		switch {
+		case f.Severity == severityNit:
+			entry.Consequence = reviewpolicy.Cosmetic
+			line := "local := count(items)"
+			entry.Edit = []templateLineEdit{{At: f.Location, Text: &line, Replace: []string{"itemCount := count(items)"}}}
+		case f.Ground == groundDoneWhen:
+			entry.Question = reviewpolicy.DoneWhen
+		case f.Ground == groundRule:
+			entry.Question = reviewpolicy.Rule
 		}
 		if f.Carries != 0 {
-			entry.Origin = "unresolved"
 			carries := strconv.Itoa(f.Carries)
 			entry.Carries = &carries
 		}
 		entries = append(entries, entry)
 	}
+	var openDecision *string
+	if verdict == outcomeDesign {
+		decision := "Choose which behaviour the design requires."
+		openDecision = &decision
+	}
 	return mustJSON(map[string]any{
-		"verdict": verdict, "summary": "s", "findings": entries,
+		"summary": "s", "findings": entries, "open_decision": openDecision,
 		"follow_ups": renderFollowUps(followUpDrafts(findings)),
 	})
 }
@@ -205,17 +224,17 @@ func (f *fixture) reviewerAttempts() []Attempt {
 	return found
 }
 
-// A blocking finding without a ground is refused and the reviewer repairs it in
+// A finding without a trigger is refused and the reviewer repairs it in
 // the same session. It rejects accepting the finding, a repair that starts a
 // fresh session, a repair priced as if it were a full run, and posting a result
 // that is still invalid.
-func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
+func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
+	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 
 	t.Run("repaired", func(t *testing.T) {
 		h := &scriptedReviewer{
-			results: []string{ungrounded, repaired},
+			results: []string{invalid, repaired},
 			usage: [][]agent.Usage{
 				{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
 				{{Input: 5}},
@@ -230,8 +249,8 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 		if len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" {
 			t.Fatalf("runs = %+v, want a fresh run and then s1", h.specs)
 		}
-		if !strings.Contains(h.specs[1].Brief, "findings[0].ground") {
-			t.Errorf("repair brief does not name findings[0].ground:\n%s", h.specs[1].Brief)
+		if !strings.Contains(h.specs[1].Brief, "findings[0].trigger") {
+			t.Errorf("repair brief does not name findings[0].trigger:\n%s", h.specs[1].Brief)
 		}
 		reviews := f.postedReviews()
 		if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Ground != groundRegression {
@@ -259,7 +278,7 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 	})
 
 	t.Run("still invalid", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{ungrounded, ungrounded}}
+		h := &scriptedReviewer{results: []string{invalid, invalid}}
 		f, _ := reviewFixture(t, h, false, "")
 		if err := f.runReview(); err != nil {
 			t.Fatal(err)
@@ -272,7 +291,7 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 			t.Errorf("posted %+v, want no review", reviews)
 		}
 		attempts := f.reviewerAttempts()
-		if len(attempts) != 1 || attempts[0].Outcome != outcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].ground") {
+		if len(attempts) != 1 || attempts[0].Outcome != outcomeFailed || !strings.Contains(attempts[0].Detail, "findings[0].trigger") {
 			t.Fatalf("reviewer ledger entries %+v, want one failed naming the problem", attempts)
 		}
 	})
@@ -281,11 +300,11 @@ func TestUngroundedBlockingFindingGetsTheRepairTurn(t *testing.T) {
 // Replacing an interrupted repair session must supply the original review
 // brief and refused findings as well as the instructions for repairing them.
 func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
-	ungrounded := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, "", 0))
 	repaired := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
+	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
-		results: []string{ungrounded, repaired, repaired},
+		results: []string{invalid, repaired, repaired},
 		scripts: []string{"", fmt.Sprintf(`touch %q
 while :; do sleep 0.05; done`, repairStarted)},
 	}
@@ -342,7 +361,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 	if h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
 		t.Errorf("repair resumed %q and continuation resumed %q, want s1 and a fresh session", h.specs[1].Resume, h.specs[2].Resume)
 	}
-	for _, want := range []string{h.specs[0].Brief, ungrounded, "findings[0].ground"} {
+	for _, want := range []string{h.specs[0].Brief, invalid, "findings[0].trigger"} {
 		if !strings.Contains(h.specs[2].Brief, want) {
 			t.Errorf("fresh repair is missing %q: %s", want, h.specs[2].Brief)
 		}
@@ -416,7 +435,7 @@ func TestFirstRoundBlockingFindingIsNotDemoted(t *testing.T) {
 }
 
 // In a later round a blocking finding stands only if it carries an earlier
-// blocking finding or lies on a line the head added. The earlier review is of
+// finding or lies on a line the head added. The earlier review is of
 // the commit before the head, which changes only a.go line 5. It rejects
 // demoting by file, counting a context or deleted line as changed, approving
 // while a blocking finding remains, and any dependence on the profile.
@@ -532,11 +551,11 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 	}
 }
 
-// Numbering blocking findings alone would accept the nit's number and refuse
-// the blocking finding's number.
+// Reject numbers past the complete earlier findings list and accept the
+// blocker's number in that list, including the nit before it.
 func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
 	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 1)),
+		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3)),
 		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 2)),
 	}}
 	f, head := reviewFixture(t, h, true, "one/a/high")
@@ -699,6 +718,8 @@ func TestTemplatedReviewStoresFindingsAndFollowUps(t *testing.T) {
 		t.Fatalf("posted reviews %+v, want one review asking for changes to %s", reviews, head)
 	}
 	d.Areas, d.After, d.BlockedBy, d.Blocks = []string{}, []int{}, []int{}, []int{}
+	blocking.Body += "\n\n" + reviewEvidence
+	nit.Body += "\n\n" + reviewEvidence
 	want := []Finding{blocking, nit, {Severity: severityFollowUp, Body: d.Title, Draft: &d}}
 	if got := reviews[0].Findings; !reflect.DeepEqual(got, want) {
 		t.Errorf("recorded findings %s, want %s", mustJSON(got), mustJSON(want))
@@ -832,6 +853,7 @@ func TestSpikeReviewRefusesFollowUpsAtTheirPath(t *testing.T) {
 	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "follow_ups[0]: a spike's review") {
 		t.Fatalf("want a repair turn naming follow_ups[0], got %+v", h.specs)
 	}
+	nit.Body += "\n\n" + reviewEvidence
 	if reviews := f.postedReviews(); len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0] != nit {
 		t.Fatalf("want only the repaired review with a nit, got %+v", reviews)
 	}

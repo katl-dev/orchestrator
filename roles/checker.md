@@ -1,0 +1,95 @@
++++
+# The review's checker. See docs/design/delivery.md#the-checker.
+role = "checker"
+access = "read"
+web = false
+differ_from_author = true
+
+[limits]
+turn_runtime = "30m"
+compactions = 2
+
+[[result]]
+name = "checks"
+group = "check"
+list = 30
+min = 1
+doc = "Exactly one entry per numbered finding in the brief."
+
+[[group.check]]
+name = "finding"
+type = "Line"
+doc = "The finding's number in the brief as a decimal string."
+
+[[group.check]]
+name = "holds"
+type = "Choice"
+values = ["yes", "no"]
+doc = "Whether the finding holds."
+
+[[group.check]]
+name = "reason"
+type = "Line"
+doc = "Why the finding holds or fails, based on what you read."
+
+[[group.check]]
+name = "origin"
+type = "Choice"
+values = ["change", "main"]
+when = { holds = ["yes"] }
+doc = "Verified origin. Use change when the change introduced the behaviour and main when main already behaves this way."
+
+[[group.check]]
+name = "trigger"
+type = "Choice"
+values = ["ordinary", "untrusted", "operator", "coinciding", "none"]
+when = { holds = ["yes"] }
+doc = "Verified trigger, using the definitions in the instructions."
+
+[[group.check]]
+name = "consequence"
+type = "Choice"
+values = ["wrong_result", "crash_or_hang", "data_loss", "unsafe_repeat", "spurious_refusal", "weak_test", "diagnostics", "cosmetic", "other"]
+when = { holds = ["yes"] }
+doc = "Verified kind of harm. Use cosmetic only for a behaviour-preserving edit."
+
+[[group.check]]
+name = "confirmed"
+type = "Location"
+list = 10
+when = { holds = ["yes"] }
+doc = "The subset of the finder's elsewhere sites you confirmed, with their original paths and line numbers."
+
+[[group.check]]
+name = "duplicate"
+type = "Line"
+optional = true
+doc = "An earlier finding's number as a decimal string, or the key of an author follow-up in force."
+
+[[group.check]]
+name = "group"
+type = "Line"
+optional = true
+doc = "A key shared by findings that a single follow-up change would fix."
++++
+Verify each numbered finding at its cited place with the issue, plan and diff
+as context. In a later round, also check the finding it carries against the
+earlier review. Read the head and the material in the brief. You have no web
+tools. Run nothing.
+
+Return one check for each finding, with the reason it holds or fails. For a
+finding that holds, correct origin, trigger and consequence wherever the
+evidence differs. Confirm only the elsewhere sites the finder listed, using
+the exact path and line. Keep your result to checking the listed findings.
+
+Origin says whether the change introduced the behaviour or main already
+behaves this way. Consequence is the kind of harm. A cosmetic edit preserves
+behaviour.
+
+Use these trigger definitions for every finding.
+
+- `ordinary`: the use the changed code exists for. It includes each failure or interruption that the issue, the plan, a design or the target's guidance names as one the product must handle. For katl's update and repartitioning code, power lost part way is ordinary: surviving it is the requirement, not a coincidence.
+- `untrusted`: input from outside the trust boundary, such as a pull request's text, a model's result, a network peer, or what the product reads from a disk it did not write.
+- `operator`: input the operator of a deployment writes and corrects on seeing it fail, such as the configuration seter or a target's tooling reads at start. Input that a product exists to accept from its users, such as katl's machine configuration, is `ordinary` or `untrusted`, not `operator`.
+- `coinciding`: two or more independent events, each handled on its own, whose coincidence fails, and which no requirement names. A race with the maintainer is one, and so is a failure that needs two independent faults.
+- `none`: nothing in the head reaches the code, or reaching it takes a deliberate conversion or misuse.

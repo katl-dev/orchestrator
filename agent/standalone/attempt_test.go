@@ -21,7 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-const validReview = `{"verdict":"approve","summary":"Ready to merge.","findings":[],"follow_ups":[]}`
+const validReview = `{"summary":"Ready to merge.","findings":[],"open_decision":null,"follow_ups":[]}`
 
 func reviewer(t *testing.T) *roles.Template {
 	t.Helper()
