@@ -23,9 +23,10 @@ type DecisionView struct {
 	Rule, Kind, Text                   string
 	Options                            []string
 	Default                            string
-	Deadline                           time.Time
+	AskedAt, Deadline                  time.Time
 	Escalation                         Escalation
 	Answer, AnsweredBy, Reason, Choice string
+	AnswerCause                        string
 }
 
 func (v DecisionView) Answerable(now time.Time) bool {
@@ -48,8 +49,9 @@ func decisionView(id, phase string, record decisionRecord) DecisionView {
 	q := record.Question
 	return DecisionView{
 		ID: id, Phase: phase, Target: q.Target, Rule: q.Rule, Kind: q.Kind, Text: q.Text,
-		Options: q.Options, Default: q.Default, Deadline: record.deadline(), Escalation: q.Escalation,
+		Options: q.Options, Default: q.Default, AskedAt: record.AskedAt, Deadline: record.deadline(), Escalation: q.Escalation,
 		Answer: record.Answer, AnsweredBy: record.AnsweredBy, Reason: record.Reason, Choice: record.Choice,
+		AnswerCause: record.AnswerCause,
 	}
 }
 
@@ -72,6 +74,37 @@ func ListDecisions(ctx context.Context, store *controlplane.Store) ([]DecisionVi
 	slices.SortFunc(views, func(a, b DecisionView) int {
 		return cmp.Or(a.Deadline.Compare(b.Deadline), cmp.Compare(a.ID, b.ID))
 	})
+	return views, nil
+}
+
+type HoldView struct {
+	ID, Phase  string
+	Number, PR int
+	Category   HoldCategory
+	Cause      string
+}
+
+// ListHolds reads the current holds without consulting GitHub.
+func ListHolds(ctx context.Context, store *controlplane.Store) ([]HoldView, error) {
+	keys, err := store.List(ctx, controlplane.Decision)
+	if err != nil {
+		return nil, err
+	}
+	var views []HoldView
+	for _, key := range keys {
+		if !strings.HasPrefix(key.ID, holdPrefix) {
+			continue
+		}
+		var hold holdRecord
+		row, err := load(ctx, store, key, &hold)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, HoldView{
+			ID: key.ID, Phase: row.Phase, Number: hold.Request.Number, PR: hold.PR,
+			Category: hold.Request.Category, Cause: hold.Request.Cause,
+		})
+	}
 	return views, nil
 }
 
@@ -128,11 +161,16 @@ func AnswerDecision(ctx context.Context, store *controlplane.Store, id, choice s
 	record.AnswerCause = "maintainer"
 	record.Reason = ""
 	const phase = "answering"
-	if err := write(ctx, store, key, row, phase, "maintainer answer", "", &record); err != nil {
+	if err := write(ctx, store, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: phase, Cause: "maintainer answer",
+	}, &record); err != nil {
 		return DecisionView{}, err
 	}
 	return decisionView(id, phase, record), nil
 }
+
+// MaintainerChoiceCause identifies the event that ends an escalation's wait.
+const MaintainerChoiceCause = "maintainer choice"
 
 // ChooseDecision records the first maintainer choice for Settle to publish.
 // A replay of that choice leaves the escalation unchanged.
@@ -157,7 +195,9 @@ func ChooseDecision(ctx context.Context, store *controlplane.Store, id, choice s
 	}
 
 	record.Choice = choice
-	if err := write(ctx, store, key, row, row.Phase, "maintainer choice", "", &record); err != nil {
+	if err := write(ctx, store, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: row.Phase, Cause: MaintainerChoiceCause, RecordEvent: true,
+	}, &record); err != nil {
 		return DecisionView{}, err
 	}
 	return decisionView(id, row.Phase, record), nil

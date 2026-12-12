@@ -243,11 +243,7 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		}
 	}
 	for _, attempt := range attempts {
-		if len(attempt.Charged) == 0 {
-			continue
-		}
-		dollars, _ := measures.Spend(attempt.Measure(), nil)
-		share := dollars / float64(len(attempt.Charged))
+		share := ChargedShare(attempt)
 		for _, issue := range attempt.Charged {
 			totals[issue] += share
 		}
@@ -268,6 +264,15 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		items[issue] = item
 	}
 	return items, nil
+}
+
+// ChargedShare prices the share of an attempt billed to each charged issue.
+func ChargedShare(attempt controlplane.AttemptRecord) float64 {
+	if len(attempt.Charged) == 0 {
+		return 0
+	}
+	dollars, _ := measures.Spend(attempt.Measure(), nil)
+	return dollars / float64(len(attempt.Charged))
 }
 
 func itemKey(issue int) controlplane.Key {

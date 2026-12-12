@@ -71,13 +71,15 @@ type Resource struct {
 
 // Change replaces a snapshot at ExpectedRevision. Step, when set, identifies
 // the logical step within the resource, including any inputs that distinguish
-// successive runs of that step.
+// successive runs of that step. RecordEvent records the cause of a committed
+// change even when the phase stays the same.
 type Change struct {
 	ExpectedRevision int64
 	Phase            string
 	Data             json.RawMessage
 	Cause            string
 	Step             string
+	RecordEvent      bool
 }
 
 // ErrConflict means the caller must read the current snapshot and decide again.
@@ -587,6 +589,9 @@ func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Ch
 	if phaseChanged && change.Cause == "" {
 		return false, errors.New("phase change requires a cause")
 	}
+	if change.RecordEvent && change.Cause == "" {
+		return false, errors.New("recorded change requires a cause")
+	}
 
 	// The revision fences stale snapshots, and a committed step key fences
 	// retries even after a later write has advanced the revision.
@@ -601,7 +606,7 @@ func (s *Store) commitChange(ctx context.Context, tx *sql.Tx, key Key, change Ch
 			return false, err
 		}
 	}
-	if phaseChanged {
+	if phaseChanged || change.RecordEvent {
 		if err := appendPhaseEvent(ctx, tx, key, current.Phase, change.Phase, change.Cause); err != nil {
 			return false, err
 		}

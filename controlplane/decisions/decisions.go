@@ -275,16 +275,17 @@ func load(ctx context.Context, store *controlplane.Store, key controlplane.Key, 
 }
 
 func (d *Decisions) write(ctx context.Context, key controlplane.Key, row controlplane.Resource, phase, cause, step string, data any) error {
-	return write(ctx, d.store, key, row, phase, cause, step, data)
+	return write(ctx, d.store, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: phase, Cause: cause, Step: step,
+	}, data)
 }
 
-func write(ctx context.Context, store *controlplane.Store, key controlplane.Key, row controlplane.Resource, phase, cause, step string, data any) error {
+func write(ctx context.Context, store *controlplane.Store, key controlplane.Key, change controlplane.Change, data any) error {
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	_, err = store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Cause: cause, Step: step, Data: payload,
-	})
+	change.Data = payload
+	_, err = store.Write(ctx, key, change)
 	return err
 }
