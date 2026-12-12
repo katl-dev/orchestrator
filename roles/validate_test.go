@@ -191,6 +191,7 @@ func TestValidateJourneyRunner(t *testing.T) {
 		{name: "unreached without a surprise", result: one(unreached), paths: []string{"outcomes[0]"}},
 		{name: "fail with only a nonblocking surprise", result: one(fail, warning), paths: []string{"outcomes[0]"}},
 		{name: "pass with a nonblocking surprise", result: one(pass, warning)},
+		{name: "blocking surprise without an affected outcome", result: one(pass, journeySurprise(`"1"`, "blocking", ``, "no", `null`)), paths: []string{"surprises[0].explains"}},
 		{name: "citation absent from the record", result: one(journeyOutcome("unreached", `"9"`), gap), paths: []string{"outcomes[0].calls[0]"}},
 		{name: "citation not decimal", result: journeyResult([]string{journeyOutcome("pass", `"1","1.0"`)}, nil, "null"), paths: []string{"outcomes[0].calls[1]"}},
 		{name: "fail without failed state", result: journeyResult([]string{fail}, []string{gap}, "null"), paths: []string{"failed_state"}},
@@ -223,7 +224,7 @@ func TestValidateJourneyRunner(t *testing.T) {
 		{name: "null call on a nonblocking surprise", result: one(pass, journeySurprise(`null`, "nonblocking", ``, "no", `null`)), paths: []string{"surprises[0].call"}},
 		{name: "null call that was reproduced", result: one(unreached, journeySurprise(`null`, "blocking", `"1"`, "yes", `"yes"`)), paths: []string{"surprises[0].call"}},
 		{name: "null call that explains a failed outcome", result: one(fail, noCall), paths: []string{"surprises[0].call"}},
-		{name: "null call that explains nothing", result: one(pass, journeySurprise(`null`, "blocking", ``, "no", `null`)), paths: []string{"surprises[0].call"}},
+		{name: "null call that explains nothing", result: one(pass, journeySurprise(`null`, "blocking", ``, "no", `null`)), paths: []string{"surprises[0].call", "surprises[0].explains"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

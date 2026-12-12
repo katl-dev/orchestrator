@@ -98,8 +98,7 @@ aside without an answer.
   have provided. A failed `user` call is classified by its evidenced cause,
   not by its position: a CLI killed because the host ran out of memory or
   disk, or cut off by a network the world's tooling should have provided, is
-  `environment`. A failure that the evidence does not trace to the host or
-  the world's tooling is `real`.
+  `environment`.
 
 A surprise you cannot tell from a flake with the evidence you have is `real`.
 Cite in `reason` the recorded calls by number, and list in `calls` the ones you

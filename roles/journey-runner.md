@@ -82,7 +82,7 @@ doc = "blocking: it kept the user from reaching an expected outcome, or made tha
 name = "explains"
 type = "Line"
 list = 30
-doc = "For a blocking surprise, the positions of the outcomes it explains, counting from 1 in the order of outcomes, each a fail or an unreached outcome. One surprise may explain several that share a cause; every fail or unreached outcome is explained by some blocking surprise. Empty for a nonblocking surprise."
+doc = "For a blocking surprise, list at least one outcome it explains. Give each outcome's position, counting from 1 in the order of outcomes. Each must be a fail or an unreached outcome. One surprise may explain several that share a cause. Every fail or unreached outcome is explained by some blocking surprise. Empty for a nonblocking surprise."
 
 [[group.surprise]]
 name = "repeated"

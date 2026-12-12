@@ -287,6 +287,9 @@ func journeyRunnerProblems(doc document, c Context) []Problem {
 		blocking := surprise["severity"] == "blocking"
 		allUnreached := true
 		explains, _ := surprise["explains"].([]any)
+		if blocking && len(explains) == 0 {
+			problems = append(problems, Problem{fmt.Sprintf("surprises[%d].explains", i), "a blocking surprise must explain at least one failed or unreached outcome"})
+		}
 		for j, entry := range explains {
 			path := fmt.Sprintf("surprises[%d].explains[%d]", i, j)
 			text, ok := entry.(string)
