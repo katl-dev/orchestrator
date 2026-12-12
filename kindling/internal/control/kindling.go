@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -71,9 +70,12 @@ type Kindling struct {
 	claims   []*claim // running jobs waiting for a slot
 	idle     string   // the idle summary last logged, or "" while there is work
 
-	built        string // commit of the running binary, or empty when the rebuild rule is off
-	behind       string // warning for the current default-branch head
-	behindLogged string // default-branch head last warned about
+	buildMu      sync.Mutex // serializes resolution without blocking status reads
+	built        string     // build commit, guarded by buildMu
+	builtTree    string     // packaged source tree, fixed at startup
+	buildWarning string     // identity problem shown in status, guarded by mu
+	behind       string     // warning for the current default-branch head
+	behindLogged string     // default-branch head last warned about
 
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is
@@ -178,19 +180,10 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 	}
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
-	var built string
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
-				built = setting.Value
-				break
-			}
-		}
+	s.built, s.builtTree = readBuildIdentity()
+	if s.built == "" && s.builtTree == "" {
+		s.setBuildWarning(noBuildIdentity)
 	}
-	if built == "" {
-		log.Info("build carries no commit; the rebuild rule is off")
-	}
-	s.built = built
 	return s
 }
 
@@ -244,32 +237,16 @@ func (s *Kindling) Reload() error {
 	return nil
 }
 
-func (s *Kindling) buildCommit() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.built
-}
-
 // checkBuild runs in resync order so a head is compared and reported once per
 // observation even when several refreshes arrive together.
 func (s *Kindling) checkBuild(ctx context.Context) error {
-	built := s.buildCommit()
 	cfg := s.config()
-	if built == "" || len(cfg.Self.Sources) == 0 {
+	if len(cfg.Self.Sources) == 0 {
 		return nil
 	}
-	if err := s.ws.sync(ctx); err != nil {
+	built, err := s.syncBuild(ctx)
+	if err != nil || built == "" {
 		return err
-	}
-	if !s.ws.hasCommit(ctx, built) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		s.mu.Lock()
-		s.built, s.behind = "", ""
-		s.mu.Unlock()
-		s.log.Warn("mirror lacks the build commit; the rebuild rule is off", "build", built)
-		return nil
 	}
 	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", "origin/"+s.defaultBranch)
 	if err != nil {
@@ -1695,9 +1672,9 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 }
 
 func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed, error) {
-	built, grant := s.buildCommit(), o.ledger.lastGrant()
+	grant := o.ledger.lastGrant()
 	self := s.config().Self
-	if built == "" || len(self.Sources) == 0 || grant == nil {
+	if len(self.Sources) == 0 || grant == nil {
 		return nil, nil
 	}
 	blockers := slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
@@ -1706,7 +1683,8 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 	if len(blockers) == 0 {
 		return nil, nil
 	}
-	if err := s.ws.sync(ctx); err != nil {
+	built, err := s.syncBuild(ctx)
+	if err != nil || built == "" {
 		return nil, err
 	}
 	for _, blocker := range blockers {
@@ -2153,6 +2131,7 @@ type Status struct {
 	Measures     Measures          `json:"measures"`
 	Architecture ArchitectureStats `json:"architecture"`
 	Repo         string            `json:"repo"`
+	Build        string            `json:"build,omitempty"`
 	Behind       string            `json:"behind,omitempty"`
 	Slots        int               `json:"slots"`
 	SlotsUsed    int               `json:"slots_used"`
@@ -2208,7 +2187,11 @@ func architectureStats(doc issueDocument) ArchitectureStats {
 func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Repo: s.config().Repo, Behind: s.behind, Slots: s.config().Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	cfg := s.config()
+	st := Status{Repo: cfg.Repo, Behind: s.behind, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	if len(cfg.Self.Sources) != 0 {
+		st.Build = s.buildWarning
+	}
 	st.Measures = measure(s.merged)
 	st.Epics, st.Reports = slices.Clone(s.epics), slices.Clone(s.reports)
 	st.Stalled = s.stalls.stalled(len(s.running))

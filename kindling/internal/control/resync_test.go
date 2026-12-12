@@ -15,8 +15,8 @@ import (
 )
 
 func (s *Kindling) setBuildCommit(commit string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
 	s.built = commit
 }
 
@@ -170,64 +170,74 @@ func TestResyncRemembersLegacyFilingAccount(t *testing.T) {
 	}
 }
 
-// A source change warns once for each default-branch head. A build without
-// revision information can never report that it is behind.
+// Reject comparison only against the current tree and repeated warnings
+// for the same default-branch head.
 func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
-	f := priorityFixture(t, labelTask)
-	var logs bytes.Buffer
-	f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	f.s.config().Self.Sources = []string{"kindling/"}
-	f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
-	built := f.repo.run(f.repo.origin, "rev-parse", "main")
-	first := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
-	ctx := context.Background()
-	const warning = "holds changes under self.sources"
+	for _, identity := range []string{"revision", "tree"} {
+		t.Run(identity, func(t *testing.T) {
+			f := priorityFixture(t, labelTask)
+			var logs bytes.Buffer
+			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			f.s.config().Self.Sources = []string{"kindling/"}
+			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
+			f.repo.run(f.repo.origin, "commit", "--allow-empty", "-qm", "same build tree")
+			built := f.repo.run(f.repo.origin, "rev-parse", "main")
+			if identity == "tree" {
+				f.s.setBuildCommit("")
+				f.s.builtTree = f.repo.run(f.repo.origin, "rev-parse", "main^{tree}")
+			} else {
+				f.s.setBuildCommit(built)
+			}
+			first := f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
+			ctx := context.Background()
+			const warning = "holds changes under self.sources"
 
-	f.s.resync(ctx)
-	if logs.Len() != 0 || f.s.snapshot().Behind != "" {
-		t.Fatalf("a build without a revision reported a rebuild: %s", &logs)
-	}
+			f.s.resync(ctx)
+			f.s.resync(ctx)
+			if got := strings.Count(logs.String(), warning); got != 1 {
+				t.Errorf("warnings at the first head = %d, want 1, logs %s", got, &logs)
+			}
+			want := "default branch " + shortSHA(first) + " holds changes under self.sources that this build (" + shortSHA(built) + ") lacks; to run them:\n    build kindling\n    restart kindling"
+			if st := f.s.snapshot(); st.Behind != want || st.Build != "" {
+				t.Errorf("behind = %q, want %q, build warning = %q", st.Behind, want, st.Build)
+			}
 
-	f.s.setBuildCommit(built)
-	f.s.resync(ctx)
-	f.s.resync(ctx)
-	if got := strings.Count(logs.String(), warning); got != 1 {
-		t.Errorf("warnings at the first head = %d, want 1, logs %s", got, &logs)
-	}
-	want := "default branch " + shortSHA(first) + " holds changes under self.sources that this build (" + shortSHA(built) + ") lacks; to run them:\n    build kindling\n    restart kindling"
-	if got := f.s.snapshot().Behind; got != want {
-		t.Errorf("behind = %q, want %q", got, want)
-	}
+			second := f.repo.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
+			f.s.resync(ctx)
+			if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, shortSHA(second)) {
+				t.Errorf("new head was not reported once: %s", &logs)
+			}
 
-	second := f.repo.commit("main", map[string]string{"docs/x.md": "Notes\n"}, "update docs")
-	f.s.resync(ctx)
-	if got := strings.Count(logs.String(), warning); got != 2 || !strings.Contains(f.s.snapshot().Behind, shortSHA(second)) {
-		t.Errorf("new head was not reported once: %s", &logs)
-	}
-
-	f.s.setBuildCommit(second)
-	f.s.resync(ctx)
-	if got := f.s.snapshot().Behind; got != "" || strings.Count(logs.String(), warning) != 2 {
-		t.Errorf("up-to-date build reported behind = %q, logs %s", got, &logs)
+			f.s.setBuildCommit(second)
+			f.s.resync(ctx)
+			if got := f.s.snapshot().Behind; got != "" || strings.Count(logs.String(), warning) != 2 {
+				t.Errorf("up-to-date build reported behind = %q, logs %s", got, &logs)
+			}
+		})
 	}
 }
 
 // A hold requires a source change introduced by the blocker's merge. A
-// release alone must never spend another attempt against the same build.
+// release alone must never spend another attempt against the same build, and
+// a packaged tree must work even when this check runs before resync.
 func TestClosedBlockerRebuildHold(t *testing.T) {
 	for _, tc := range []struct {
-		name, path           string
-		noRevision, disabled bool
-		wantHold             bool
+		name, path, identity, warning string
+		disabled, wantHold            bool
 	}{
-		{"docs merge", "docs/x.md", false, false, false},
-		{"source merge", "kindling/x.go", false, false, true},
-		{"source merge without a build revision", "kindling/x.go", true, false, false},
-		{"source merge with the rule disabled", "kindling/x.go", false, true, false},
+		{name: "docs merge", path: "docs/x.md", identity: "revision"},
+		{name: "source merge", path: "kindling/x.go", identity: "revision", wantHold: true},
+		{name: "source merge with a build tree", path: "kindling/x.go", identity: "tree", wantHold: true},
+		{name: "source merge without identity", path: "kindling/x.go", warning: "build carries no identity; the rebuild rule is off"},
+		{name: "source merge with an unmatched tree", path: "kindling/x.go", identity: "unmatched", warning: "build tree aaaaaaaaaaaa matches no commit on origin/main; the rebuild rule is off"},
+		{name: "source merge with a missing commit", path: "kindling/x.go", identity: "missing", warning: "mirror lacks the build commit aaaaaaaaaaaa; the rebuild rule is off"},
+		{name: "source merge with the rule disabled", path: "kindling/x.go", disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := Triage{Action: triageExisting, Issue: 9, Reason: "The blocker fixes lease expiry."}
 			f, h := replanFixture(t, []string{marshal(t, decision), replanDelivery}, "", "printf delivered > lease.txt")
+			var logs bytes.Buffer
+			f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
 			f.s.config().Self.Sources = []string{"kindling/"}
 			f.s.config().Self.Rebuild = []string{"build kindling", "restart kindling"}
 			f.seedReplan("", Attempt{
@@ -236,8 +246,20 @@ func TestClosedBlockerRebuildHold(t *testing.T) {
 			})
 			f.add(github.Issue{Number: 9, Title: "Fix expiry"})
 			built := f.repo.run(f.repo.origin, "rev-parse", "main")
-			if !tc.noRevision {
+			absent := strings.Repeat("a", len(built))
+			switch tc.identity {
+			case "revision":
 				f.s.setBuildCommit(built)
+			case "tree":
+				f.s.setBuildCommit("")
+				f.s.builtTree = f.repo.run(f.repo.origin, "rev-parse", "main^{tree}")
+			case "unmatched":
+				f.s.setBuildCommit("")
+				f.s.builtTree = absent
+			case "missing":
+				f.s.setBuildCommit(absent)
+			default:
+				f.s.setBuildCommit("")
 			}
 
 			f.replanStep(actTriage)
@@ -278,6 +300,19 @@ func TestClosedBlockerRebuildHold(t *testing.T) {
 			f.replanStep(actImplement)
 			if len(h.specs) != 2 || f.state().PR == nil || f.state().Issue.HasLabel(labelActionNeeded) {
 				t.Errorf("author did not deliver after the blocker closed: ledger %q, labels %q, model calls %d", f.outcomes(), f.labels(), len(h.specs))
+			}
+			if err := f.s.checkBuild(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.s.snapshot().Build; got != tc.warning {
+				t.Errorf("build status = %q, want %q", got, tc.warning)
+			}
+			if tc.warning != "" {
+				if strings.Count(logs.String(), tc.warning) != 1 || !strings.Contains(logs.String(), `level=WARN msg="`+tc.warning+`"`) {
+					t.Errorf("want one warning %q, logs %s", tc.warning, &logs)
+				}
+			} else if strings.Contains(logs.String(), "the rebuild rule is off") {
+				t.Errorf("unexpected build warning: %s", &logs)
 			}
 		})
 	}

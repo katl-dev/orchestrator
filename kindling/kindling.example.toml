@@ -92,7 +92,7 @@ paths = ["kindling/"]
 # Paths the running binary is built from.
 sources = ["kindling/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
 # Steps printed for the maintainer when a newer build is needed.
-rebuild = ["jj git fetch && jj new main", "nix develop path:. -c go build -o ~/.local/bin/kindling ./kindling", "systemctl --user restart kindling"]
+rebuild = ["jj git fetch && jj new main", "nix profile upgrade kindling", "systemctl --user restart kindling"]
 
 [merge]
 # See "Merging through GitHub's merge queue" in the README for the switching order.
