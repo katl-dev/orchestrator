@@ -1,0 +1,311 @@
+package runner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	workItemOwner       = "work_item"
+	reviewOwner         = "review"
+	diskMeasureInterval = 15 * time.Minute
+)
+
+func (r *Runner) reconcileDiskLoop(ctx context.Context) {
+	passes := time.NewTicker(drainInterval)
+	defer passes.Stop()
+	measurements := time.NewTicker(diskMeasureInterval)
+	defer measurements.Stop()
+
+	r.reconcileDisk(ctx)
+	r.measureDisk(ctx)
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-passes.C:
+			r.reconcileDisk(ctx)
+		case <-measurements.C:
+			r.measureDisk(ctx)
+		}
+	}
+}
+
+func (r *Runner) reconcileDisk(ctx context.Context) {
+	r.reconcileWorkItems(ctx)
+	r.reconcileReviews(ctx)
+	r.reconcileEnvironments(ctx)
+}
+
+func (r *Runner) reconcileWorkItems(ctx context.Context) {
+	dir := r.layout.workRoot()
+	entries, err := readOwnerDirectory(dir)
+	if err != nil {
+		slog.Warn("list work directories", "path", dir, "error", err)
+		return
+	}
+	r.mu.Lock()
+	items, err := r.heldWorkItems()
+	r.mu.Unlock()
+	if err != nil {
+		slog.Warn("list work items for disk reconcile", "error", err)
+		return
+	}
+
+	paths := make(map[string]string)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		item, ok := strings.CutPrefix(entry.Name(), workItemPrefix)
+		if !ok || !pathComponent(item) {
+			item = ""
+		}
+		paths[filepath.Join(dir, entry.Name())] = item
+	}
+	for _, item := range items {
+		if pathComponent(item) {
+			paths[r.layout.workDir(item)] = item
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := r.reconcileWorkItem(ctx, path, paths[path]); err != nil {
+			slog.Warn("reconcile work directory", "path", path, "error", err)
+		}
+	}
+}
+
+func (r *Runner) reconcileWorkItem(ctx context.Context, path, item string) error {
+	r.mu.Lock()
+	claimed, err := r.claimWorkRelease(ctx, path, item)
+	r.mu.Unlock()
+	if err != nil || !claimed {
+		return err
+	}
+
+	err = r.layout.remove(path)
+	if item != "" {
+		r.mu.Lock()
+		delete(r.releasing, item)
+		// A lease may have arrived while we removed the directory, and a
+		// later answer may already have marked its work item released again.
+		if err == nil && !r.hasWorkAttempt(item) {
+			err = r.forgetWorkItemLocked(item)
+		}
+		if startErr := r.startWaiting(ctx); startErr != nil {
+			select {
+			case r.failures <- fmt.Errorf("resume waiting attempts after work item %s release: %w", item, startErr):
+			default:
+			}
+		}
+		r.mu.Unlock()
+	}
+	r.layout.pruneReleasedWorktrees(ctx)
+	return err
+}
+
+// claimWorkRelease checks ownership with mu held. The mark queues a new lease
+// until the remover is done, without holding mu across the disk operation.
+func (r *Runner) claimWorkRelease(ctx context.Context, path, item string) (bool, error) {
+	if r.layout.removalPending(path) {
+		return false, nil
+	}
+	if item != "" {
+		if r.releasing[item] || r.hasWorkAttempt(item) {
+			return false, nil
+		}
+		var released bool
+		err := r.db.QueryRowContext(ctx, "SELECT released FROM work_items WHERE work_item = ?", item).Scan(&released)
+		switch {
+		case err == nil:
+			if !released {
+				return false, nil
+			}
+			r.releasing[item] = true
+			return true, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return false, err
+		}
+	}
+	claimed, err := r.claimDiskOrphan(path, workItemOwner)
+	if claimed && item != "" {
+		r.releasing[item] = true
+	}
+	return claimed, err
+}
+
+// hasWorkAttempt includes ended attempts still held for acknowledgement. It
+// runs under mu, as do the corresponding changes to the map and attempt rows.
+func (r *Runner) hasWorkAttempt(item string) bool {
+	for _, a := range r.attempts {
+		if a.lease.GetWorkItem() == item {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) reconcileReviews(ctx context.Context) {
+	dir := r.layout.reviewRoot()
+	entries, err := readOwnerDirectory(dir)
+	if err != nil {
+		slog.Warn("list review directories", "path", dir, "error", err)
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		path := filepath.Join(dir, entry.Name())
+		if !entry.IsDir() || r.layout.removalPending(path) {
+			continue
+		}
+		// The writer of review directories must also record which PR heads own them.
+		r.mu.Lock()
+		claimed, err := r.claimDiskOrphan(path, reviewOwner)
+		r.mu.Unlock()
+		if claimed {
+			err = r.layout.remove(path)
+			r.layout.pruneReleasedWorktrees(ctx)
+		}
+		if err != nil {
+			slog.Warn("reconcile review directory", "path", path, "error", err)
+		}
+	}
+}
+
+// claimDiskOrphan runs with mu held. The drain may have finished an in-place
+// retry since the listing, so count only a directory that is still there.
+func (r *Runner) claimDiskOrphan(path, owner string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !info.IsDir() {
+		return false, err
+	}
+	r.diskOrphans[owner]++
+	slog.Info("runner disk orphan", "path", path, "owner", owner)
+	return true, nil
+}
+
+func readOwnerDirectory(path string) ([]fs.DirEntry, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", path)
+	}
+	return os.ReadDir(path)
+}
+
+func (r *Runner) reconcileEnvironments(ctx context.Context) {
+	dir := r.layout.envTemp()
+	entries, err := readOwnerDirectory(dir)
+	if err != nil {
+		slog.Warn("list runner environment profiles", "path", dir, "error", err)
+		return
+	}
+	trees := make(map[string][]string)
+	for _, entry := range entries {
+		if tree := environmentLinkTree(entry.Name()); tree != "" && entry.Type()&fs.ModeSymlink != 0 {
+			trees[tree] = append(trees[tree], entry.Name())
+		}
+	}
+	if err := r.addStoredEnvironmentTrees(ctx, trees); err != nil {
+		slog.Warn("list stored environments for disk reconcile", "error", err)
+		return
+	}
+	for _, tree := range slices.Sorted(maps.Keys(trees)) {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := r.reconcileEnvironment(ctx, tree, trees[tree]); err != nil {
+			slog.Warn("reconcile environment profile", "tree", tree, "error", err)
+		}
+	}
+}
+
+func (r *Runner) addStoredEnvironmentTrees(ctx context.Context, trees map[string][]string) error {
+	rows, err := r.db.QueryContext(ctx, "SELECT tree FROM environments")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tree string
+		if err := rows.Scan(&tree); err != nil {
+			return err
+		}
+		if _, listed := trees[tree]; !listed && commitPattern.MatchString(tree) {
+			trees[tree] = nil
+		}
+	}
+	return rows.Err()
+}
+
+func (r *Runner) reconcileEnvironment(ctx context.Context, tree string, links []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.realising[tree] != nil {
+		return nil
+	}
+	var used, newest bool
+	var id string
+	err := r.db.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM environment_uses WHERE tree = ?),
+		COALESCE((SELECT tree FROM environments ORDER BY rowid DESC LIMIT 1) = ?, 0),
+		COALESCE((SELECT id FROM environments WHERE tree = ?), '')`, tree, tree, tree).Scan(&used, &newest, &id)
+	if err != nil || used || newest {
+		return err
+	}
+	if cache := r.layout.sharedCache(id); cache != "" {
+		if _, err := os.Lstat(cache); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	// Unlink the profile first, then its generations, then forget the row.
+	// A repeat after interruption sees only the remaining links and row.
+	if err := r.layout.removeEnvironmentLink(tree); err != nil {
+		return err
+	}
+	for _, name := range links {
+		if name != tree {
+			if err := r.layout.removeEnvironmentLink(name); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = r.db.ExecContext(ctx, "DELETE FROM environments WHERE tree = ?", tree)
+	return err
+}
+
+func (r *Runner) measureDisk(ctx context.Context) {
+	bytes, err := r.layout.measureOwnedDisk(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("measure runner disk usage", "error", err)
+		}
+		return
+	}
+	r.mu.Lock()
+	r.diskBytes = bytes
+	r.mu.Unlock()
+}

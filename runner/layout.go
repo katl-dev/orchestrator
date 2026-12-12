@@ -46,7 +46,15 @@ func (d *diskLayout) roleDir(harness, role string) string {
 	return filepath.Join(d.root, "roles", harness, role)
 }
 
-func (d *diskLayout) workDir(item string) string  { return filepath.Join(d.root, "work", "wi-"+item) }
+const workItemPrefix = "wi-"
+
+func (d *diskLayout) workRoot() string   { return filepath.Join(d.root, "work") }
+func (d *diskLayout) reviewRoot() string { return filepath.Join(d.root, "review") }
+
+func (d *diskLayout) workDir(item string) string {
+	return filepath.Join(d.workRoot(), workItemPrefix+item)
+}
+
 func (d *diskLayout) worktree(item string) string { return filepath.Join(d.workDir(item), "src") }
 func (d *diskLayout) homeDir(item string) string  { return filepath.Join(d.workDir(item), "home") }
 func (d *diskLayout) reportsDir(item, attempt string) string {

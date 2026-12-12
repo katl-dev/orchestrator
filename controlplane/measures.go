@@ -90,7 +90,7 @@ func (m *MeasuresLoop) recompute(ctx context.Context) error {
 		}
 		records.Runners = append(records.Runners, measures.Runner{
 			Name: key.ID, RemovalFailures: len(runner.RemovalFailures), DiskBytes: runner.DiskBytes,
-			CredentialMatches: runner.CredentialMatches,
+			CredentialMatches: runner.CredentialMatches, DiskOrphans: runner.DiskOrphans,
 		})
 	}
 	if m.github != nil {

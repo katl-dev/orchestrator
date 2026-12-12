@@ -330,7 +330,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	}
 	// A fix can change the shell too. Realise and seed from the tree the
 	// authoritative check will see.
-	env, err = r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
+	env, err = r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 	if err != nil {
 		return reloadFailed(err)
 	}

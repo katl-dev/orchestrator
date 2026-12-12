@@ -61,6 +61,8 @@ message SyncRequest {
   repeated string work_items = 13;
   // Records stay pending until the control plane acknowledges their digests.
   repeated MachineRecord machine_records = 14;
+  // Orphaned directories claimed by the runner, by owner kind, since startup.
+  map<string, int64> disk_orphans = 15;
 }
 
 message MachineRecord {

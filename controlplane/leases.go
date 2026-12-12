@@ -58,6 +58,7 @@ type SyncReport struct {
 	EnvironmentError  string
 	RemovalFailures   []RemovalFailure
 	DiskBytes         map[string]int64
+	DiskOrphans       map[string]int64
 	CredentialMatches map[string]int64
 	MachineRecords    []MachineReport
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
@@ -232,6 +233,7 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 		EnvironmentError:  report.EnvironmentError,
 		RemovalFailures:   report.RemovalFailures,
 		DiskBytes:         report.DiskBytes,
+		DiskOrphans:       report.DiskOrphans,
 		CredentialMatches: report.CredentialMatches,
 	}); err != nil {
 		return SyncAnswer{}, err

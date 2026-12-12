@@ -137,6 +137,7 @@ func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 
 	const failures = "katl_orchestrator_runner_removal_failures{runner=\"a\"}"
 	const trash = "katl_orchestrator_runner_disk_bytes{owner=\"trash\",runner=\"a\"}"
+	const orphans = "katl_orchestrator_runner_disk_orphans{owner=\"work_item\",runner=\"a\"}"
 	const matches = "katl_orchestrator_runner_credential_matches{runner=\"a\",where=\"result\"}"
 	syncRunner(t, leases, "a", SyncReport{})
 	waitForMeasures(t, handler, failures+" 0\n", "")
@@ -144,15 +145,21 @@ func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 	syncRunner(t, leases, "a", SyncReport{
 		RemovalFailures:   []RemovalFailure{{Path: "/runner/trash/work-123", Reason: "permission denied"}},
 		DiskBytes:         map[string]int64{"trash": 4096},
+		DiskOrphans:       map[string]int64{"work_item": 3},
 		CredentialMatches: map[string]int64{"result": 2},
 	})
 	waitForMeasures(t, handler, failures+" 1\n", "")
 	waitForMeasures(t, handler, trash+" 4096\n", "")
+	waitForMeasures(t, handler, orphans+" 3\n", "")
+	waitForMeasures(t, handler, "# TYPE katl_orchestrator_runner_disk_orphans counter\n", "")
 	waitForMeasures(t, handler, matches+" 2\n", "")
 	waitForMeasures(t, handler, "# TYPE katl_orchestrator_runner_credential_matches counter\n", "")
 
-	syncRunner(t, leases, "a", SyncReport{CredentialMatches: map[string]int64{"result": 0}})
+	syncRunner(t, leases, "a", SyncReport{
+		CredentialMatches: map[string]int64{"result": 0}, DiskOrphans: map[string]int64{"work_item": 0},
+	})
 	waitForMeasures(t, handler, matches+" 0\n", "")
+	waitForMeasures(t, handler, orphans+" 0\n", "")
 
 	syncRunner(t, leases, "a", SyncReport{})
 	waitForMeasures(t, handler, failures+" 0\n", trash)

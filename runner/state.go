@@ -43,6 +43,13 @@ const workItemsTable = `CREATE TABLE IF NOT EXISTS work_items (
 	released INTEGER NOT NULL
 )`
 
+// The uses record every tree realised for an item until the item is forgotten.
+const environmentUsesTable = `CREATE TABLE IF NOT EXISTS environment_uses (
+	tree TEXT NOT NULL,
+	work_item TEXT NOT NULL,
+	PRIMARY KEY (tree, work_item)
+)`
+
 func openState(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -97,6 +104,9 @@ func openState(path string) (*sql.DB, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(commandResultsSchema)
+	}
+	if err == nil {
+		_, err = db.Exec(environmentUsesTable)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -286,7 +296,7 @@ func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byt
 	if size := proto.Size(request); size > apitransport.MaxMessageSize {
 		return fmt.Errorf("round %d files of attempt %s encode to %d bytes, over the %d byte upload limit", round, id, size, apitransport.MaxMessageSize)
 	}
-	// Deliberate duplication: takeInLeases in runner/runner.go and forgetAttempt
+	// Deliberate duplication: takeInLeases in runner/runner.go, forgetAttempt and forgetWorkItemLocked
 	// also manage their own transactions. Share the wrapper if runner.db
 	// transactions need a common cancellation or retry policy.
 	tx, err := r.db.Begin()
@@ -346,7 +356,7 @@ func (r *Runner) dropRoundFiles(id string, through int64) error {
 // forgetAttempt deletes the attempt and its outbox in one commit, so a restart
 // cannot leave rows that no attempt can load. Repeating it deletes nothing more.
 func (r *Runner) forgetAttempt(id string) error {
-	// Deliberate duplication: takeInLeases in runner/runner.go and recordRoundFiles
+	// Deliberate duplication: takeInLeases in runner/runner.go, recordRoundFiles and forgetWorkItemLocked
 	// also manage their own transactions. Share the wrapper if runner.db
 	// transactions need a common cancellation or retry policy.
 	tx, err := r.db.Begin()
@@ -425,6 +435,30 @@ func (r *Runner) heldWorkItems() ([]string, error) {
 func (r *Runner) forgetWorkItem(item string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, err := r.db.Exec("DELETE FROM work_items WHERE work_item = ? AND released = 1", item)
-	return err
+	return r.forgetWorkItemLocked(item)
+}
+
+// forgetWorkItemLocked releases the item's environment uses in the same commit.
+func (r *Runner) forgetWorkItemLocked(item string) error {
+	// Deliberate duplication: recordRoundFiles, forgetAttempt and takeInLeases
+	// own their transactions. Share the wrapper if they need a common policy.
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.Exec("DELETE FROM work_items WHERE work_item = ? AND released = 1", item)
+	if err != nil {
+		return err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if deleted != 0 {
+		if _, err := tx.Exec("DELETE FROM environment_uses WHERE work_item = ?", item); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

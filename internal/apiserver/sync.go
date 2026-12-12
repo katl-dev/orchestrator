@@ -35,7 +35,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 	report := controlplane.SyncReport{
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
 		FreeSlots: make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
-		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(),
+		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
 	}
 	for _, failure := range req.GetRemovalFailures() {
 		report.RemovalFailures = append(report.RemovalFailures, controlplane.RemovalFailure{

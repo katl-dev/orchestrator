@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,8 @@ type prepared struct {
 type prepareOutcome struct {
 	prepared *prepared
 	err      error
+	// The old directory belongs to the remover, including its report paths.
+	blockedWorkDir bool
 	// defaultBranch is set with an *envError whose commit the default branch holds.
 	defaultBranch bool
 	// tree is the tree of that commit.
@@ -101,6 +104,10 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 		}
 		return nil
 	}
+	if outcome.blockedWorkDir {
+		slog.Warn("prepare could not release the work directory", "attempt", a.lease.GetAttemptId(), "error", outcome.err)
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
 	// Every failure leaves its cause in the attempt log, which the upload
 	// cursor sends to the control plane.
 	var envErr *envError
@@ -150,6 +157,14 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	// Finish any in-place release before the reopened item writes anything.
+	// The remover serializes this with the drain and clears the old retry.
+	work := r.layout.workDir(lease.GetWorkItem())
+	if r.layout.removalPending(work) {
+		if err := r.layout.remove(work); err != nil {
+			return prepareOutcome{err: err, blockedWorkDir: true}
+		}
+	}
 	p.brief = lease.GetBrief()
 	// A scratch folder left by an interrupted start holds nothing the next
 	// unit may see. Release it here so an in-place fallback runs outside mu.
@@ -196,7 +211,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	p.env, err = r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
+	p.env, err = r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 	if err != nil {
 		var envErr *envError
 		if !errors.As(err, &envErr) {
@@ -405,7 +420,7 @@ func (r *Runner) reload(ctx context.Context, lease *apiv1.Lease, worktreeGit []s
 	if err != nil {
 		return sandbox.Env{}, err
 	}
-	return r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
+	return r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 }
 
 func (r *Runner) targetCommand(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, command *apiv1.Command, input []byte, env sandbox.Env) (unitState, unitSpec, error) {

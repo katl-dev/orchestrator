@@ -84,6 +84,7 @@ type Runner struct {
 	Name              string
 	RemovalFailures   int
 	DiskBytes         map[string]int64
+	DiskOrphans       map[string]int64
 	CredentialMatches map[string]int64
 }
 

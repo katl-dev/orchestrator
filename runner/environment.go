@@ -178,7 +178,7 @@ func (r *Runner) isDefaultBranchCommit(ctx context.Context, commit string) (bool
 // answered from runner.db and calls no Nix. Otherwise it exports the tree,
 // evaluates the shell once and records the answer, so a repeat finds it.
 // The caller holds the build slot.
-func (r *Runner) realise(ctx context.Context, tree, shell string, timeout time.Duration) (sandbox.Env, error) {
+func (r *Runner) realise(ctx context.Context, item, tree, shell string, timeout time.Duration) (sandbox.Env, error) {
 	if !shellPattern.MatchString(shell) {
 		return sandbox.Env{}, fmt.Errorf("invalid shell name %q", shell)
 	}
@@ -190,6 +190,13 @@ func (r *Runner) realise(ctx context.Context, tree, shell string, timeout time.D
 		return sandbox.Env{}, err
 	}
 	defer release()
+	if item != "" {
+		// A repeat of this round keeps one use for the item and tree. Record
+		// it before answering from the cache or realising a fresh profile.
+		if _, err := r.db.ExecContext(ctx, "INSERT OR IGNORE INTO environment_uses (tree, work_item) VALUES (?, ?)", tree, item); err != nil {
+			return sandbox.Env{}, err
+		}
+	}
 	if env, ok, err := r.cachedEnvironment(ctx, tree, shell); err != nil || ok {
 		return env, err
 	}
@@ -377,7 +384,7 @@ func (r *Runner) cachedEnvironment(ctx context.Context, tree, shell string) (san
 	return env, ok, nil
 }
 
-// newestEnvironment returns the environment stored last environment whose profile
+// newestEnvironment returns the environment stored last whose profile
 // still roots its result, for a unit that has no commit of its own. It reports
 // false when the runner holds none.
 func (r *Runner) newestEnvironment(ctx context.Context) (sandbox.Env, bool, error) {
@@ -714,7 +721,7 @@ func (r *Runner) recheckDefaultBranch(ctx context.Context, hold *envHold, want e
 	if remaining <= 0 {
 		return recheckOutcome{}, fmt.Errorf("syncing trusted/main used the command timeout of %s", want.timeout)
 	}
-	_, err = r.realise(ctx, tree, want.shell, remaining)
+	_, err = r.realise(ctx, "", tree, want.shell, remaining)
 	var envErr *envError
 	switch {
 	case err == nil:

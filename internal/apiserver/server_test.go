@@ -694,8 +694,9 @@ func TestSyncReplacesRunnerRemovalStatus(t *testing.T) {
 	sync(&apiv1.SyncRequest{
 		RemovalFailures: []*apiv1.RemovalFailure{failure},
 		DiskBytes:       map[string]int64{"trash": 4096},
+		DiskOrphans:     map[string]int64{"work_item": 3, "review": 0},
 	})
-	read := func() ([]controlplane.RemovalFailure, map[string]int64) {
+	read := func() ([]controlplane.RemovalFailure, map[string]int64, map[string]int64) {
 		t.Helper()
 		resource, err := store.Get(t.Context(), controlplane.Key{Kind: controlplane.Runner, ID: "a"})
 		if err != nil {
@@ -704,20 +705,22 @@ func TestSyncReplacesRunnerRemovalStatus(t *testing.T) {
 		var status struct {
 			RemovalFailures []controlplane.RemovalFailure `json:"removal_failures"`
 			DiskBytes       map[string]int64              `json:"disk_bytes"`
+			DiskOrphans     map[string]int64              `json:"disk_orphans"`
 		}
 		if err := json.Unmarshal(resource.Data, &status); err != nil {
 			t.Fatal(err)
 		}
-		return status.RemovalFailures, status.DiskBytes
+		return status.RemovalFailures, status.DiskBytes, status.DiskOrphans
 	}
-	failures, bytes := read()
+	failures, bytes, orphans := read()
 	if len(failures) != 1 || failures[0].Path != failure.Path || failures[0].Reason != failure.Reason ||
-		!slices.Equal(failures[0].Leftovers, failure.Leftovers) || bytes["trash"] != 4096 {
-		t.Fatalf("runner status = %v, %v", failures, bytes)
+		!slices.Equal(failures[0].Leftovers, failure.Leftovers) || bytes["trash"] != 4096 ||
+		len(orphans) != 2 || orphans["work_item"] != 3 || orphans["review"] != 0 {
+		t.Fatalf("runner status = %v, %v, %v", failures, bytes, orphans)
 	}
 	sync(&apiv1.SyncRequest{})
-	if failures, bytes := read(); len(failures) != 0 || len(bytes) != 0 {
-		t.Fatalf("runner status after a clean sync = %v, %v", failures, bytes)
+	if failures, bytes, orphans := read(); len(failures) != 0 || len(bytes) != 0 || len(orphans) != 0 {
+		t.Fatalf("runner status after a clean sync = %v, %v, %v", failures, bytes, orphans)
 	}
 }
 
