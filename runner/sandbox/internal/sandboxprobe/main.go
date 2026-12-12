@@ -7,13 +7,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -29,6 +33,36 @@ func run(args []string) error {
 	switch args[0] {
 	case "env":
 		return json.NewEncoder(os.Stdout).Encode(os.Environ())
+	case "caps":
+		status, err := os.ReadFile("/proc/self/status")
+		if err != nil {
+			return err
+		}
+		for line := range strings.SplitSeq(string(status), "\n") {
+			name, _, _ := strings.Cut(line, ":")
+			switch name {
+			case "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb":
+				fmt.Println(line)
+			}
+		}
+	case "readonly":
+		for _, path := range args[1:] {
+			// Ask for a read-write remount first: a plain write fails on a
+			// read-only bind even for a process that could remount it.
+			if err := unix.Mount("", path, "", unix.MS_REMOUNT|unix.MS_BIND, ""); !errors.Is(err, unix.EPERM) {
+				return fmt.Errorf("readonly %s: remount read-write returned %v, want EPERM", path, err)
+			}
+			// Use an exclusive create so a repeat cannot overwrite a canary.
+			file, err := os.OpenFile(filepath.Join(path, "sandboxprobe-canary"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err == nil {
+				_ = file.Close()
+				return fmt.Errorf("readonly %s: create unexpectedly succeeded", path)
+			}
+			if !errors.Is(err, unix.EROFS) {
+				return fmt.Errorf("readonly %s: create returned %w, want EROFS", path, err)
+			}
+			fmt.Printf("readonly %s\n", path)
+		}
 	case "stat":
 		for _, path := range args[1:] {
 			_, err := os.Stat(path)
