@@ -181,7 +181,7 @@ func validateInstances(v instanceCheck, res archResult) []string {
 			if in.Decision != decisionConsolidate || !slices.ContainsFunc(v.earlier, func(old Instance) bool {
 				return old.Decision == decisionConsolidate && old.Added.Path == in.Added.Path
 			}) {
-				problems = append(problems, field+".added: cite a line added since the earlier judgment or repeat its consolidation on the same path")
+				problems = append(problems, field+".added: omit an entry whose earlier decision still stands. For a new instance, cite the changed responsibility on a line added since the earlier judgment. Repeat a consolidation on the same path only if it still needs to be carried out. If no entries remain, return `status: judged` with `instances: []`.")
 			}
 		}
 	}

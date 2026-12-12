@@ -42,8 +42,23 @@ third badly, costs every reader, and is harder to undo than a copy.
 Both `consolidate` and `issue` require latent or present risk. A recorded
 duplication is settled until its revisit condition holds or a new instance
 appears. A third instance reopens the question and may still warrant `leave`.
-When a site carries a duplication record, name what reopened the question or
-decide `leave`.
+For a new instance at a site that carries a duplication record, name what
+reopened the question or decide `leave`.
+
+<!--
+Deliberate duplication: The recorded-duplication and Later heads rules here,
+archBrief in kindling/internal/control/brief.go, and the refusal in
+validateInstances in kindling/internal/control/architecture.go present the
+settled-decision rule at different points in the review. Update them together
+when validation changes. Share the brief and refusal wording if they keep drifting.
+-->
+
+**Later heads.** Omit entries whose decisions are already settled on this pull
+request, including earlier `leave` entries. Revisit a consolidation only to
+check whether it was carried out. When the brief provides `/launch/changes.patch`,
+cite in `added` the line of that patch where the changed responsibility lives
+for each new instance. If there are no new instances to judge and no
+consolidation to repeat, return `status: judged` with `instances: []`.
 
 Use `more` only to ask the scout to search for sites missing from the report.
 When you can name a place, read it directly. If the brief offers a wider

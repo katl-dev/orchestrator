@@ -331,6 +331,10 @@ func (w *workspace) diff(ctx context.Context, dir, base string) (string, error) 
 // changesSince diffs prev and dir's HEAD with zero context, whatever their
 // ancestry. After a rebase the diff also includes what the base gained.
 // It fails when prev is no longer in the mirror.
+//
+// Deliberate duplication: reviewJob, scoutJob and archReviewJob in delivery.go
+// each launch changes.patch with their own ancestry and error handling. Share
+// that launch setup if a fourth job needs the patch or its name or format changes.
 func (w *workspace) changesSince(ctx context.Context, dir, prev string) (string, error) {
 	return w.git(ctx, dir, nil, "diff", "-U0", prev, "HEAD")
 }
