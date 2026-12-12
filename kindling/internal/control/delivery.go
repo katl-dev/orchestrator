@@ -2401,10 +2401,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return err
 	}
 	moreAllowed := !o.scoutRan(head, scoutMore)
-	brief, err := s.archBrief(ctx, o, marks, moreAllowed)
-	if err != nil {
-		return err
-	}
+	files := map[string]string{"diff.patch": diff}
 	added, err := s.ws.changeAdded(ctx, work, "origin/"+s.defaultBranch)
 	if err != nil {
 		return err
@@ -2424,8 +2421,14 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 			if err != nil {
 				return err
 			}
+			files["changes.patch"] = changes
 			check.since = addedLines(changes)
 		}
+	}
+	_, haveChanges := files["changes.patch"]
+	brief, err := s.archBrief(ctx, o, marks, moreAllowed, haveChanges)
+	if err != nil {
+		return err
 	}
 
 	var result archResult
@@ -2446,7 +2449,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		check.lines = counts.counts
 		return validateInstances(check, result), counts.err
 	}
-	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, map[string]string{"diff.patch": diff}, read); err != nil {
+	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
 		return err
 	}
 	if rec.Outcome != "" {

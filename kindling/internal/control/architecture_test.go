@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -371,6 +373,111 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 			}
 			if tt.found && !strings.Contains(brief, "Excerpt of c.go:3") {
 				t.Error("reviewer's brief is missing the second scout's site")
+			}
+		})
+	}
+}
+
+// A repeated scout candidate needs no new judgment, but an empty judgment
+// still requires the records from the earlier decision.
+func TestArchitecturalReviewOnLaterHead(t *testing.T) {
+	const marker = "Deliberate duplication:"
+	const added = "func projectName() string { return \"repo\" }\n"
+	const existing = "func repoName() string { return \"repo\" }\n"
+	const addedRecord = "// " + marker + " See a.go. Revisit when a third resolver appears.\n"
+	const existingRecord = "// " + marker + " See b.go. Revisit when a third resolver appears.\n"
+	const pkg = "package example\n"
+
+	for _, tt := range []struct {
+		name    string
+		records bool
+		want    actionKind
+	}{
+		{"records present", true, actReview},
+		{"records missing", false, actImplement},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := duplicateInstance()
+			in.Decision, in.Revisit = decisionLeave, "A third resolver appears."
+			h := &scriptedReviewer{results: []string{
+				mustJSON(archResult{Status: "judged", Summary: "The earlier decision still stands.", Instances: []Instance{in}}),
+				mustJSON(archResult{Status: "judged", Summary: "No new instance needs a decision.", Instances: []Instance{}}),
+			}}
+			f := newFixture(t)
+			f.fakeDelivery(h)
+			f.configure(func(c *config.Config) {
+				c.Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1, Marker: marker}
+				c.Limits.ArchitectureRounds = 2
+				c.Models = map[string]config.Model{"two/c": {ID: "review", Family: "review"}}
+			})
+			const branch = "kindling/issue-7"
+			f.repo.commit("main", map[string]string{"a.go": pkg + "\n" + existing}, "existing resolver")
+			earlier := f.repo.commit(branch, map[string]string{"b.go": pkg + "\n" + added}, "add duplicate resolver")
+			files := map[string]string{"c.go": pkg + "\nconst maxResults = 10\n"}
+			if tt.records {
+				files["a.go"] = pkg + existingRecord + existing
+				files["b.go"] = pkg + addedRecord + added
+			}
+			head := f.repo.commit(branch, files, "revise the change after architectural review")
+			f.edit(func(st *ghState) {
+				st.PR = openPR(head, true)
+				st.PR.Head.Ref = branch
+			})
+
+			prior := Attempt{Role: config.RoleArchitecture, Head: earlier, Started: planStarted, Outcome: outcomeRestructure, Instances: []Instance{in}}
+			scout := Attempt{Role: config.RoleScout, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+			f.record(prior, scout)
+			ctx := context.Background()
+			report := scoutReport{Head: head, Started: scout.Started, Searched: []string{"repo name"}, Candidates: []Candidate{duplicateCandidate()}}
+			if err := f.s.recordScout(ctx, 7, 70, report); err != nil {
+				t.Fatal(err)
+			}
+			o, err := f.s.observe(ctx, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if act := derive(o, f.s.config().Limits); act.kind != actArchReview {
+				t.Fatalf("next action = %s, want architecture review", act.kind)
+			}
+			if err := f.s.archReviewJob(ctx, o, "two/c/low"); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(h.specs) != 2 {
+				t.Fatalf("reviewer ran %d times, want an initial turn and a repair", len(h.specs))
+			}
+			spec := h.specs[0]
+			if !strings.Contains(spec.Brief, "/launch/changes.patch") {
+				t.Error("reviewer's brief is missing /launch/changes.patch")
+			}
+			patch, err := os.ReadFile(filepath.Join(spec.LaunchHostDir, "changes.patch"))
+			if err != nil {
+				t.Error(err)
+			} else if diff := string(patch); strings.Contains(diff, added) || strings.Contains(diff, "\n+"+addedRecord) != tt.records {
+				t.Errorf("changes.patch should show changes since the earlier judgment, got:\n%s", diff)
+			}
+			if brief := h.specs[1].Brief; !strings.Contains(brief, "omit") {
+				t.Errorf("repair does not say to omit the settled entry: %s", brief)
+			}
+			latest := f.document().Ledger.last()
+			if latest == nil || latest.Outcome != outcomeStructured || len(latest.Instances) != 0 {
+				t.Fatalf("architectural review = %+v, want an accepted empty judgment", latest)
+			}
+			act := f.next()
+			if act.kind != tt.want {
+				t.Fatalf("next action = %s, want %s", act.kind, tt.want)
+			}
+			if !tt.records {
+				if act.fix == nil || act.fix.arch == nil {
+					t.Fatal("implement action lacks the architectural findings")
+				}
+				for _, path := range []string{"a.go", "b.go"} {
+					if !slices.ContainsFunc(act.fix.arch.Findings, func(f Finding) bool {
+						return f.Path == path && f.Severity == severityBlocking && strings.Contains(f.Body, marker)
+					}) {
+						t.Errorf("missing blocking duplication record finding for %s", path)
+					}
+				}
 			}
 		})
 	}

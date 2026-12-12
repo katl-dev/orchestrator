@@ -38,8 +38,15 @@ third badly, costs every reader, and is harder to undo than a copy.
 Both `consolidate` and `issue` require latent or present risk. A recorded
 duplication is settled until its revisit condition holds or a new instance
 appears. A third instance reopens the question and may still warrant `leave`.
-When a site carries a duplication record, name what reopened the question or
-decide `leave`.
+For a new instance at a site that carries a duplication record, name what
+reopened the question or decide `leave`.
+
+**Later heads.** Omit entries whose decisions are already settled on this pull
+request, including earlier `leave` entries. Revisit a consolidation only to
+check whether it was carried out. When the brief provides `/launch/changes.patch`,
+cite in `added` the line of that patch where the changed responsibility lives
+for each new instance. If there are no new instances to judge and no
+consolidation to repeat, return `status: judged` with `instances: []`.
 
 If the brief offers a wider search and the report is insufficient to decide,
 return `status: more`, one specific search instruction in `more`, an empty

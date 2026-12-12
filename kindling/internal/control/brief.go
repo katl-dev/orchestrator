@@ -471,7 +471,7 @@ func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput,
 	return b.String(), nil
 }
 
-func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed bool) (string, error) {
+func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, moreAllowed, haveChanges bool) (string, error) {
 	text, err := s.issueText(ctx, o)
 	if err != nil {
 		return "", err
@@ -487,7 +487,11 @@ func (s *Kindling) archBrief(ctx context.Context, o observed, marks []Mark, more
 			b.WriteString("Judge the newly reported candidates. Earlier decisions at the locations below are settled.\n")
 			writeInstances(&b, o.judgedOnHead)
 		} else {
-			b.WriteString("Judge lines added since that head. Revisit a consolidation only to check whether it was carried out. Earlier leave and issue decisions are settled.\n")
+			if haveChanges {
+				b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier judged head to this head. After a rebase, the diff also includes what the default branch gained.\n")
+				b.WriteString("For a new instance, cite in `added` the line of changes.patch where the changed responsibility lives.\n")
+			}
+			b.WriteString("Omit earlier decisions that still stand, including earlier `leave` entries. Revisit a consolidation only to check whether it was carried out. If nothing added since warrants a new judgment and no consolidation needs repeating, return `status: judged` with `instances: []`.\n")
 			writeInstances(&b, earlier.Instances)
 		}
 	}
