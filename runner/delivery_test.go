@@ -92,6 +92,10 @@ func (h *deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	return h.Harness.Prepare(spec)
 }
 
+func (h *deliveryHarness) SignInSecrets(path string, data []byte) ([]string, error) {
+	return h.Harness.(agent.SignInReader).SignInSecrets(path, data)
+}
+
 type deliveryFixture struct {
 	p       *pushRepo
 	sys     *leaseTestSystem
@@ -108,6 +112,9 @@ type deliveryTestOptions struct {
 	fix         string
 	refresh     string
 	advanceHead bool
+	baseFiles   map[string]string
+	configure   func(*Config)
+	afterGrant  func(*Runner)
 }
 
 func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flakes string, options ...deliveryTestOptions) deliveryFixture {
@@ -120,6 +127,9 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 	h := &deliveryHarness{Harness: harness}
 	p := newPushRepo(t, func(cfg *Config) {
 		*cfg = runnerConfig(t, sys.client, "a-token", h)
+		if settings.configure != nil {
+			settings.configure(cfg)
+		}
 		if flakes != "" {
 			repo := testRepo(t)
 			_ = repo.commit(t, "main", map[string]string{"flakes.txt": flakes})
@@ -127,6 +137,9 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 	})
 	if settings.advanceHead {
 		_ = testRepo(t).commit(t, "main", map[string]string{"intervening": "other runner\n"})
+	}
+	if len(settings.baseFiles) != 0 {
+		_ = testRepo(t).commit(t, "main", settings.baseFiles)
 	}
 	h.worktree = p.worktree
 	p.start = strings.TrimSpace(fixtureGit(t, p.remote, "rev-parse", "main"))
@@ -187,6 +200,9 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		t.Fatal(err)
 	}
 	p.lease = p.r.attempts[onlyReport(t, p.r).GetAttemptId()].lease
+	if settings.afterGrant != nil {
+		settings.afterGrant(p.r)
+	}
 	waitForAttempts(t, p.r)
 	return deliveryFixture{p, sys, branch, h}
 }
@@ -591,7 +607,7 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome := r.checkRound(t.Context(), lease, p.prepared, 1, message)
+	outcome := r.checkRound(t.Context(), &attempt{lease: lease, prepared: p.prepared}, 1, message)
 	if outcome.failed || outcome.commit == "" || outcome.env.ID != next.id {
 		t.Fatalf("check with reloaded cache = %+v", outcome)
 	}

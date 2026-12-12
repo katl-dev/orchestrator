@@ -55,6 +55,8 @@ message SyncRequest {
   repeated RemovalFailure removal_failures = 10;
   // Bytes allocated to each kind of disk owner.
   map<string, int64> disk_bytes = 11;
+  // Model sign-in matches by boundary (push or result), since runner startup.
+  map<string, int64> credential_matches = 12;
 }
 
 message RemovalFailure {

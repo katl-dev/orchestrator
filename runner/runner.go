@@ -106,6 +106,9 @@ type Runner struct {
 	probing      map[string]bool
 	readings     []*apiv1.PlanUsageReading
 
+	// Counts are cumulative for this process and reset when it restarts.
+	credentialMatches map[string]int64
+
 	// The runner token lives here only: never on disk, in git's configuration
 	// or in a sandbox.
 	pushToken        string
@@ -125,6 +128,7 @@ type attempt struct {
 	usageHeld                int64
 	pending                  []*apiv1.AttemptEvent
 	result                   *apiv1.AttemptResult
+	signIn                   attemptSignIn
 	// resultDeferred marks a result the last sync left out for size. The
 	// upload pass sends it. resultUploaded stops later passes resending it.
 	// Neither is persisted: a restart repeats the upload once, which is a no-op.
@@ -196,7 +200,8 @@ func New(cfg Config) (*Runner, error) {
 		nix: execNix, currentUser: user.Current, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
-		serviceStops: make(map[string]func()),
+		serviceStops:      make(map[string]func()),
+		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 	}
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}
@@ -306,6 +311,7 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
+	req.CredentialMatches = maps.Clone(r.credentialMatches)
 	for _, a := range r.waiting {
 		if a.phase == ended || a.waitsForEvents() {
 			continue

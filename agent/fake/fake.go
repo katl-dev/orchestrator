@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -22,12 +23,14 @@ type Harness struct {
 	resumes    map[agent.Session][]byte
 	pauseAfter int
 	release    string
+	signIn     string
 }
 
 var (
-	_ agent.Harness    = (*Harness)(nil)
-	_ agent.Harness    = (*usageHarness)(nil)
-	_ agent.UsageProbe = (*usageHarness)(nil)
+	_ agent.Harness      = (*Harness)(nil)
+	_ agent.Harness      = (*usageHarness)(nil)
+	_ agent.UsageProbe   = (*usageHarness)(nil)
+	_ agent.SignInReader = (*Harness)(nil)
 )
 
 type usageHarness struct {
@@ -51,6 +54,23 @@ func (h *Harness) WithPause(n int, release string) *Harness {
 	copy := *h
 	copy.pauseAfter, copy.release = n, release
 	return &copy
+}
+
+// WithSignIn declares a fake credential file with one value per line.
+func (h *Harness) WithSignIn(path string) *Harness {
+	copy := *h
+	copy.signIn = path
+	return &copy
+}
+
+func (*Harness) SignInSecrets(_ string, contents []byte) ([]string, error) {
+	var values []string
+	for line := range strings.SplitSeq(string(contents), "\n") {
+		if value := strings.TrimSpace(line); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values, nil
 }
 
 // WithResume returns a harness that plays script when resuming session.
@@ -128,7 +148,11 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 		}
 		argv = append(argv, "-resume", string(*spec.Resume))
 	}
-	return agent.Launch{Argv: argv, Stdin: bytes.Clone(script)}, nil
+	launch := agent.Launch{Argv: argv, Stdin: bytes.Clone(script)}
+	if h.signIn != "" {
+		launch.Needs.CredentialPaths = []string{h.signIn}
+	}
+	return launch, nil
 }
 
 type scriptEvent struct {

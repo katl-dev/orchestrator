@@ -105,6 +105,12 @@ type UsageProbe interface {
 	DecodeUsage(stdout io.Reader) (PlanUsage, error)
 }
 
+// SignInReader extracts the secret values from a declared credential file.
+// It uses only the path and contents supplied by its caller.
+type SignInReader interface {
+	SignInSecrets(path string, contents []byte) ([]string, error)
+}
+
 // Window classifies a limit by the period it covers.
 type Window string
 

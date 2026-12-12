@@ -335,6 +335,12 @@ func runGitEnv(ctx context.Context, env []string, args ...string) (string, error
 }
 
 func runGitInput(ctx context.Context, env []string, input io.Reader, args ...string) (string, error) {
+	out, err := runGitRawInput(ctx, env, input, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// runGitRawInput preserves binary output and protocol delimiters.
+func runGitRawInput(ctx context.Context, env []string, input io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Stdin = input
 	cmd.Env = env
@@ -345,9 +351,9 @@ func runGitInput(ctx context.Context, env []string, input io.Reader, args ...str
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(string(out)), nil
+	return out, nil
 }
 
 func (d *diskLayout) cacheDir(item string) string { return filepath.Join(d.workDir(item), "cache") }

@@ -51,9 +51,10 @@ type SyncReport struct {
 	Pushes      []PushReport
 	Readings    []PlanUsageReading
 	// EnvironmentError is set while the runner's default-branch shell does not realise.
-	EnvironmentError string
-	RemovalFailures  []RemovalFailure
-	DiskBytes        map[string]int64
+	EnvironmentError  string
+	RemovalFailures   []RemovalFailure
+	DiskBytes         map[string]int64
+	CredentialMatches map[string]int64
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
 	AdmitGrant func(SyncAnswer, LeaseGrant) bool
@@ -222,8 +223,10 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	if err := l.register(ctx, runnerRecord{
 		Name: runner, Build: report.Build, Labels: report.Labels,
 		FreeSlots: report.FreeSlots, BuildQueued: report.BuildQueued, LastSync: now.UTC(),
-		EnvironmentError: report.EnvironmentError,
-		RemovalFailures:  report.RemovalFailures, DiskBytes: report.DiskBytes,
+		EnvironmentError:  report.EnvironmentError,
+		RemovalFailures:   report.RemovalFailures,
+		DiskBytes:         report.DiskBytes,
+		CredentialMatches: report.CredentialMatches,
 	}); err != nil {
 		return SyncAnswer{}, err
 	}
