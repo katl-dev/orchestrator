@@ -1,0 +1,701 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/agent/fake"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/target"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	deliveryBrief  = "Change the tested file."
+	deliveryCommit = "Update the tested file"
+	deliveryBody   = "Exercise the complete delivery loop."
+)
+
+var passingCheck = `{"status":"pass","summary":"green","failures":[]}` + "\n"
+
+func failureReport(omitted int, names ...string) string {
+	var failures []map[string]string
+	for _, name := range names {
+		failures = append(failures, map[string]string{"name": name, "message": "failed"})
+	}
+	data, _ := json.Marshal(map[string]any{"status": "fail", "summary": "red", "omitted": omitted, "failures": failures})
+	return string(data) + "\n"
+}
+
+func workerScript(body, report string, passed bool, session string, input int) []byte {
+	var script bytes.Buffer
+	enc := json.NewEncoder(&script)
+	write := func(path, contents string) {
+		_ = enc.Encode(map[string]any{
+			"Kind": "file", "File": map[string]any{"Dir": 0, "Path": path, "Contents": contents},
+		})
+	}
+	write("check-data", report)
+	if passed {
+		write("passed", "yes\n")
+	}
+	_ = enc.Encode(map[string]any{"Kind": "usage", "UsageDelta": map[string]int{"Input": input}})
+	_ = enc.Encode(map[string]any{"Kind": "result", "Result": map[string]any{
+		"status": "done", "summary": "Update the tested file.",
+		"commit": map[string]string{"subject": deliveryCommit, "body": body},
+		"risks":  []string{}, "follow_ups": []any{}, "need": nil, "met": nil,
+	}})
+	end := map[string]any{"Kind": "end", "End": "done"}
+	if session != "" {
+		end["Resume"] = session
+	}
+	_ = enc.Encode(end)
+	return script.Bytes()
+}
+
+// deliveryHarness maps the sandbox work mount for the fake executable because
+// processUnits runs it without namespaces. It records the original briefs.
+type deliveryHarness struct {
+	agent.Harness
+	worktree string
+	briefs   []string
+	decoded  []agent.Session
+}
+
+func (h *deliveryHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
+	if resume != nil {
+		h.decoded = append(h.decoded, *resume)
+	}
+	return h.Harness.Decode(resume, stream, emit)
+}
+
+func (h *deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	h.briefs = append(h.briefs, spec.Brief)
+	spec.Dirs = slices.Clone(spec.Dirs)
+	spec.Dirs[0].Path = h.worktree
+	return h.Harness.Prepare(spec)
+}
+
+type deliveryFixture struct {
+	p       *pushRepo
+	sys     *leaseTestSystem
+	branch  *fakeBranch
+	harness *deliveryHarness
+}
+
+const checkEditedFile = `printf 'check stderr\n' >&2
+cat check-data
+test -f passed`
+
+type deliveryTestOptions struct {
+	fix         string
+	refresh     string
+	advanceHead bool
+}
+
+func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flakes string, options ...deliveryTestOptions) deliveryFixture {
+	t.Helper()
+	var settings deliveryTestOptions
+	if len(options) != 0 {
+		settings = options[0]
+	}
+	sys := startLeaseSystem(t)
+	h := &deliveryHarness{Harness: harness}
+	p := newPushRepo(t, func(cfg *Config) {
+		*cfg = runnerConfig(t, sys.client, "a-token", h)
+		if flakes != "" {
+			repo := testRepo(t)
+			_ = repo.commit(t, "main", map[string]string{"flakes.txt": flakes})
+		}
+	})
+	if settings.advanceHead {
+		_ = testRepo(t).commit(t, "main", map[string]string{"intervening": "other runner\n"})
+	}
+	h.worktree = p.worktree
+	p.start = strings.TrimSpace(fixtureGit(t, p.remote, "rev-parse", "main"))
+	fix := `printf 'fix\n' >> ignored/order; ` + settings.fix + `; exit 1`
+	if settings.fix == "" {
+		fix = `printf 'fix\n' >> ignored/order; exit 1`
+	}
+	cfg := fmt.Sprintf(`
+[commands]
+prepare = ["/bin/sh", "-c", %q]
+context = ["/bin/sh", "-c", %q]
+refresh = ["/bin/sh", "-c", %q]
+fix = [["/bin/sh", "-c", %q]]
+focused = ["./dev/focused check", "--label", "two words"]
+check = ["/bin/sh", "-c", %q]
+timeout = "10s"
+[environment]
+shell = "default"
+[labels]
+design = ["design"]
+spike = ["spike"]
+bug = ["bug"]
+priorities = ["p0"]
+area_prefix = "area/"
+[check]
+flakes = "flakes.txt"
+`,
+		`printf 'prepare\n' > ignored-order; mkdir -p ignored; mv ignored-order ignored/order`,
+		`IFS= read -r request || :; test "$request" = '{"paths":[]}' || exit 2
+printf 'context\n' >> ignored/order
+printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"absent","reason":"test"},{"path":"ignored/order","reason":"test"}]}'`,
+		"printf 'refresh\\n' >> ignored/order\n"+settings.refresh, fix, check)
+	if err := sys.store.RecordTarget([]byte(cfg), p.start); err != nil {
+		t.Fatal(err)
+	}
+	branch := &fakeBranch{head: p.start}
+	controller, err := controlplane.NewWorkItemController(sys.store, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		controller.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		waitFor(t, done)
+	})
+	if err := sys.leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
+		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, P0: true, Rounds: rounds,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.r.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.lease = p.r.attempts[onlyReport(t, p.r).GetAttemptId()].lease
+	waitForAttempts(t, p.r)
+	return deliveryFixture{p, sys, branch, h}
+}
+
+func (f deliveryFixture) round(t *testing.T) {
+	t.Helper()
+	uploadOnce(t, f.p.r)
+	waitForAttempts(t, f.p.r)
+	select {
+	case err := <-f.p.r.failures:
+		t.Fatal(err)
+	default:
+	}
+}
+
+func assertNoPush(t *testing.T, r *Runner) {
+	t.Helper()
+	var count int
+	if err := r.db.QueryRow("SELECT count(*) FROM pushes").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("push intents = %d (error %v), want none", count, err)
+	}
+}
+
+// An off-by-one runs a third check, or stops after the first matching report.
+// Comparing only the names misses changes to omitted failures.
+func TestDeliveryStopsAfterTwoFailures(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	var names []string
+	for i := range 50 {
+		names = append(names, fmt.Sprintf("test%02d", i))
+	}
+	for _, tc := range []struct {
+		name, first, second, want string
+		limit                     int
+	}{
+		{"same", failureReport(0, "unit-a"), failureReport(0, "unit-a"), "no_progress", 3},
+		{"different", failureReport(0, "unit-a"), failureReport(0, "unit-b"), "round_limit", 2},
+		{"omitted", failureReport(2, names...), failureReport(3, names...), "round_limit", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := workerScript(deliveryBody, tc.first, false, "second", 7)
+			second := workerScript(deliveryBody, tc.second, false, "", 11)
+			f := startDelivery(t, fake.New(bin, first).WithResume("second", second), tc.limit, checkEditedFile, "")
+			units := f.p.r.units.(*processUnits)
+			id := f.p.lease.GetAttemptId()
+			if count := units.startCount(unitPrefix + id); count != 1 {
+				t.Fatalf("started %d turns before acknowledging events, want one", count)
+			}
+			f.round(t)
+			f.round(t)
+			result := onlyReport(t, f.p.r).GetResult()
+			if result.GetNeed() != tc.want || result.GetOutcome() != "stopped" {
+				t.Fatalf("result = %v, want stopped for %s", result, tc.want)
+			}
+			if count := units.startCount(unitPrefix + id); count != 2 {
+				t.Fatalf("started %d turns, want two", count)
+			}
+			rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), id)
+			if err != nil || len(rounds) != 2 || len(rounds[1]["report.md"]) == 0 || len(rounds[2]["report.md"]) == 0 {
+				t.Fatalf("stored rounds = %v, %v, want reports for rounds 1 and 2", rounds, err)
+			}
+			// The Check unit name is shared with the context operation.
+			if count := units.startCount(checkPrefix + id); count != 5 {
+				t.Fatalf("started %d Check units, want context and two fix/check pairs", count)
+			}
+			assertNoPush(t, f.p.r)
+		})
+	}
+}
+
+// Starting a fresh session plays the failing script again, so no commit can
+// pass. The passing commit must contain the second turn's work and both turns
+// must contribute to usage.
+func TestDeliveryResumesAndPushesOneCommit(t *testing.T) {
+	first := workerScript(deliveryBody, failureReport(0, "unit-a"), false, "fix", 7)
+	second := workerScript(deliveryBody, passingCheck, true, "", 11)
+	const check = checkEditedFile + `
+test ! -e ignored/order || exit 2
+test -f passed || exit 1
+printf 'mutated by the check\n' > passed`
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("fix", second), 3, check, "", deliveryTestOptions{advanceHead: true})
+	f.round(t)
+	// The second turn ended, but its events never made it through upload.
+	// Replay must use both the persisted base and the original resume reference.
+	restarted := testRunner(t, f.p.r.cfg)
+	restarted.pushProtocols = f.p.r.pushProtocols
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, restarted)
+	if !slices.Equal(f.harness.decoded, []agent.Session{"fix", "fix"}) {
+		t.Fatalf("decode resume references = %v, want fix at launch and replay", f.harness.decoded)
+	}
+	f.p.r = restarted
+	f.round(t)
+	if want := "prepare\ncontext\nrefresh\nfix\nrefresh\nfix\n"; readDeliveryFile(t, f.p.worktree, "ignored/order") != want {
+		t.Fatalf("operation order = %q, want %q", readDeliveryFile(t, f.p.worktree, "ignored/order"), want)
+	}
+	if len(f.harness.briefs) != 2 ||
+		!strings.Contains(f.harness.briefs[0], "flake.nix (dependency)") ||
+		!strings.Contains(f.harness.briefs[0], `"./dev/focused check"`) || !strings.Contains(f.harness.briefs[0], `"two words"`) ||
+		strings.Contains(f.harness.briefs[0], "absent") || strings.Contains(f.harness.briefs[0], "ignored/order") ||
+		!strings.Contains(f.harness.briefs[1], "unit-a") ||
+		!strings.Contains(f.harness.briefs[1], "/out/check-1.log") || strings.Contains(f.harness.briefs[1], "check stderr") {
+		t.Errorf("worker briefs = %q", f.harness.briefs)
+	}
+	if got := readDeliveryFile(t, f.p.r.layout.outDir("1", f.p.lease.GetAttemptId()), "check-1.log"); got != "check stderr\n" {
+		t.Errorf("full log = %q", got)
+	}
+
+	f.finishPush(t)
+	id := f.p.lease.GetAttemptId()
+	ref := f.p.ref()
+	commit := f.p.remoteRefs(t)[ref]
+	if parent := strings.TrimSpace(fixtureGit(t, f.p.remote, "rev-parse", ref+"^")); parent != f.p.start {
+		t.Errorf("parent = %s, want start head %s", parent, f.p.start)
+	}
+	if message := strings.TrimSpace(fixtureGit(t, f.p.remote, "show", "-s", "--format=%B", ref)); message != deliveryCommit+"\n\n"+deliveryBody+"\n\nAttempt-Id: "+id {
+		t.Errorf("commit message = %q", message)
+	}
+	if got := strings.TrimSpace(fixtureGit(t, f.p.remote, "show", "-s", "--format=%an <%ae>%n%cn <%ce>", ref)); got != "seter-runner <seter-runner@localhost>\nseter-runner <seter-runner@localhost>" {
+		t.Errorf("commit identities = %q", got)
+	}
+	if got := fixtureGit(t, f.p.remote, "show", commit+":passed"); got != "yes\n" {
+		t.Errorf("second turn's committed edit = %q", got)
+	}
+	if got := fixtureGit(t, f.p.remote, "show", commit+":intervening"); got != "other runner\n" {
+		t.Errorf("intervening change = %q", got)
+	}
+	if got := fixtureGit(t, f.p.worktree, "ls-files", "--", "passed"); got != "passed\n" {
+		t.Errorf("passing file missing from the worktree index: %q", got)
+	}
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" || !result.GetUsageFinal() || result.GetUsage()["model-a"].GetInput() != 18 {
+		t.Fatalf("delivery result = %v, want done with both turns' final usage", result)
+	}
+	events, err := f.sys.store.AttemptEvents(t.Context(), id)
+	if err != nil || len(events) != 6 || events[3].Sequence != 4 || events[3].Kind != agent.EventUsage {
+		t.Errorf("event stream = %+v, %v, want both turns in one stream", events, err)
+	}
+}
+
+// A fresh turn needs both the original brief and the reports it missed.
+func TestDeliveryFreshTurnsReceiveMechanicalHandover(t *testing.T) {
+	const fix = `failure=first
+if [ -f ignored/first ]; then failure=second; fi
+if [ -f ignored/second ]; then failure=third; fi
+: > "ignored/$failure"
+printf '%s\n' "$failure" > phase`
+	const check = `IFS= read -r failure < phase
+printf '{"status":"fail","summary":"red","failures":[{"name":"%s","message":"failed"}]}\n' "$failure"
+exit 1`
+	script := workerScript(deliveryBody, "", false, "", 7)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 3, check, "", deliveryTestOptions{fix: fix})
+	f.round(t)
+	f.round(t)
+	f.round(t)
+	if len(f.harness.briefs) != 3 {
+		t.Fatalf("briefs = %q, want three fresh turns", f.harness.briefs)
+	}
+	brief := f.harness.briefs[2]
+	for _, want := range []string{deliveryBrief, "./dev/focused check", "Mechanical handover", "Round 1", "first", "Round 2", "second"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("last brief misses %q: %s", want, brief)
+		}
+	}
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != "round_limit" {
+		t.Fatalf("result = %v, want it to reach the round limit", result)
+	}
+}
+
+// A status-only failure key would stop after two different refresh errors.
+func TestDeliveryComparesMechanicalDiagnostics(t *testing.T) {
+	const refresh = `if [ ! -e ignored/tried ]; then
+  : > ignored/tried
+  printf 'missing dependency\n' >&2
+else
+  printf 'unsupported dependency version\n' >&2
+fi
+exit 1`
+	script := workerScript(deliveryBody, passingCheck, true, "", 7)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 4, checkEditedFile, "", deliveryTestOptions{refresh: refresh})
+	f.round(t)
+	f.round(t)
+	f.round(t)
+	id := f.p.lease.GetAttemptId()
+	rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), id)
+	if err != nil || len(rounds) != 3 || !bytes.Contains(rounds[1]["report.md"], []byte("missing dependency")) ||
+		!bytes.Contains(rounds[2]["report.md"], []byte("unsupported dependency version")) {
+		t.Fatalf("rounds = %v, %v, want three rounds with distinct first and second diagnostics", rounds, err)
+	}
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != "no_progress" {
+		t.Fatalf("result = %v, want no progress after the same diagnostic in rounds 2 and 3", result)
+	}
+}
+
+// A successful SQLite insert of the intent must roll back if saving the
+// finished attempt fails. Otherwise restarting could push a stopped attempt.
+func TestDeliveryPersistsPassingResultAndPushTogether(t *testing.T) {
+	r := testRunner(t, Config{Root: t.TempDir()})
+	lease := testLease("atomic", strings.Repeat("a", 64))
+	a := &attempt{lease: lease, phase: started}
+	if err := r.saveAttempt(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(`CREATE TRIGGER refuse_result BEFORE UPDATE ON attempts
+		WHEN NEW.phase = 'ended' BEGIN SELECT RAISE(ABORT, 'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	result := &apiv1.AttemptResult{Outcome: "done", UsageSequence: 1}
+	commit := strings.Repeat("b", 64)
+	if err := r.finishPassingPush(a, commit, result); err == nil || a.phase != started {
+		t.Fatalf("finishing a refused result changed the attempt: %s, %v", a.phase, err)
+	}
+	assertNoPush(t, r)
+	if _, err := r.db.Exec("DROP TRIGGER refuse_result"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finishPassingPush(a, commit, result); err != nil {
+		t.Fatal(err)
+	}
+	restarted := testRunner(t, r.cfg)
+	if held := restarted.attempts[lease.GetAttemptId()]; held.phase != ended || !proto.Equal(held.result, result) {
+		t.Fatalf("restarted attempt = %s, %v, want the passing result", held.phase, held.result)
+	}
+	var recorded string
+	if err := restarted.db.QueryRow("SELECT commit_hash FROM pushes WHERE attempt_id = ?", lease.GetAttemptId()).Scan(&recorded); err != nil || recorded != commit {
+		t.Fatalf("durable push = %q, %v, want %s", recorded, err, commit)
+	}
+}
+
+// A restart after recording the passing result can leave committed additions
+// untracked locally. Aligning the index with that exact recorded commit must
+// keep those files, even when Git would refuse an ordinary checkout.
+func TestDeliveryRecoversIndexForRecordedPassingHead(t *testing.T) {
+	p := newPushRepo(t, nil)
+	r := p.r
+	lease := testLease("atomic", p.start)
+	a := &attempt{lease: lease, phase: started}
+	path := filepath.Join(p.worktree, "addition")
+	if err := os.WriteFile(path, []byte("checked content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := r.worktreeGitArgs(t.Context(), p.worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := r.worktreeTree(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := field.NewCommitMessage(deliveryCommit, deliveryBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := r.commitDelivery(t.Context(), lease, tree, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finishPassingPush(a, commit, &apiv1.AttemptResult{Outcome: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	next := testLease("next", commit)
+	if err := r.checkoutDeliveryHead(t.Context(), next, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureGit(t, p.worktree, "ls-files", "--", "addition"); got != "addition\n" {
+		t.Fatalf("index after restart = %q, want addition", got)
+	}
+	if got := readDeliveryFile(t, p.worktree, "addition"); got != "checked content\n" {
+		t.Fatalf("worktree file after restart = %q", got)
+	}
+}
+
+type delayedPrepareStop struct {
+	units
+	entered, allowStop chan struct{}
+}
+
+func (u delayedPrepareStop) stop(ctx context.Context, name string) error {
+	if strings.HasPrefix(name, fetchPrefix) {
+		close(u.entered)
+		select {
+		case <-u.allowStop:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return u.units.stop(ctx, name)
+}
+
+// A stop cannot publish a result or start context until the manager has
+// confirmed that the preparation command lost its writable mount.
+func TestDeliveryStopsPrepareBeforeEnding(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	u := delayedPrepareStop{r.units, make(chan struct{}), make(chan struct{})}
+	r.units = u
+	lease := testLease("preparing", repo.main)
+	lease.Role, lease.RoundLimit = "implementer", 1
+	lease.Prepare = &apiv1.Command{Args: []string{"/bin/sh", "-c", "exec sleep 60"}}
+	lease.Context = &apiv1.Command{Args: []string{"/bin/sh", "-c", "exit 0"}}
+	lease.Check = lease.Context
+	id := lease.GetAttemptId()
+	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+	waitUntil(t, "prepare command to start", func() bool {
+		return u.units.(*processUnits).startCount(fetchPrefix+id) == 1
+	})
+	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{id}, Acknowledged: []string{id}})
+	waitFor(t, u.entered)
+	a := onlyReport(t, r)
+	close(u.allowStop)
+	if a.GetResult() != nil || a.GetAttemptId() != id {
+		t.Fatalf("report during command shutdown = %v", a)
+	}
+	waitForAttempts(t, r)
+	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != "stopped" {
+		t.Fatalf("result = %v, want stopped after cleanup", result)
+	}
+	if names, err := u.list(t.Context(), ""); err != nil || len(names) != 0 ||
+		u.units.(*processUnits).startCount(checkPrefix+id) != 0 {
+		t.Fatalf("units after stop = %v, %v, want no live unit or context launch", names, err)
+	}
+}
+
+// Reload must discard the previous environment's private build artifacts
+// before a Fetch command can see them.
+func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
+	r, original, repo := prepareFixture(t)
+	lease := testLease("cache", repo.main)
+	lease.Role, lease.RoundLimit = "implementer", 1
+	lease.Check = &apiv1.Command{Args: []string{"/bin/sh", "-c", `printf '%s' "$1"`, "check", passingCheck}}
+	cache := r.layout.cacheDir("1")
+	stale := filepath.Join(cache, "old")
+	lease.Refresh = &apiv1.Command{Args: []string{
+		"/bin/sh", "-c",
+		`test ! -e "$1" || { printf 'old cache entry\n' >&2; exit 1; }`, "refresh", stale,
+	}}
+	p := r.prepareAttempt(t.Context(), lease)
+	if p.err != nil {
+		t.Fatal(p.err)
+	}
+	next := newFakeNix(t)
+	for _, id := range next.closure {
+		if id != original.id {
+			next.id = id
+			break
+		}
+	}
+	if next.id == original.id {
+		t.Fatal("fixture requires two environment store paths")
+	}
+	r.nix = next.run
+	for path, data := range map[string]string{stale: "old artifact", filepath.Join(p.prepared.worktree, "shell-input"): "changed"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(r.layout.outDir("1", lease.GetAttemptId()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	message, err := field.NewCommitMessage(deliveryCommit, deliveryBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome := r.checkRound(t.Context(), lease, p.prepared, 1, message)
+	if outcome.failed || outcome.commit == "" || outcome.env.ID != next.id {
+		t.Fatalf("check with reloaded cache = %+v", outcome)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old cache entry survives reload: %v", err)
+	}
+}
+
+func TestDeliveryDistinguishesMissingFlakesFromMissingCommit(t *testing.T) {
+	r, _, repo := prepareFixture(t)
+	lease := testLease("flakes", repo.main)
+	lease.Flakes = "missing.txt"
+	lease.CommandTimeoutMillis = 250
+	failures := []target.Failure{{Name: "flake"}}
+	if only, err := r.flakeInput(t.Context(), lease, failures); err != nil || len(only) != 0 {
+		t.Fatalf("missing flake file = %v, %v, want an empty list", only, err)
+	}
+	lease.ConfigCommit = strings.Repeat("f", len(repo.main))
+	if only, err := r.flakeInput(t.Context(), lease, failures); err == nil {
+		t.Fatalf("unavailable configuration commit = %v, want an error", only)
+	}
+}
+
+func (f deliveryFixture) finishPush(t *testing.T) {
+	t.Helper()
+	if result := onlyReport(t, f.p.r).GetResult(); result != nil {
+		t.Fatalf("result became reportable before the push was acknowledged: %v", result)
+	}
+	syncOnce(t, f.p.r)
+	f.p.pushPending(t)
+	syncOnce(t, f.p.r)
+	waitUntil(t, "passing push acknowledgement", func() bool {
+		pushes, err := f.sys.store.Pushes(t.Context(), f.p.lease.GetAttemptId())
+		return err == nil && len(pushes) == 1 && pushes[0].Outcome == controlplane.PushMoved
+	})
+	syncOnce(t, f.p.r)
+	if _, updates := f.branch.state(); updates != 1 {
+		t.Fatalf("branch was updated %d times, want one", updates)
+	}
+}
+
+func readDeliveryFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A model-provided trailer cannot become a push even when the edited files pass.
+func TestDeliveryRefusesWorkerTrailers(t *testing.T) {
+	script := workerScript(deliveryBody+"\n\nFixes: x", passingCheck, true, "", 7)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, checkEditedFile, "")
+	f.round(t)
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "failed" {
+		t.Fatalf("result = %v, want failed", result)
+	}
+	assertNoPush(t, f.p.r)
+}
+
+func TestVerifyDeliveryTrailersRejectsExtraTrailer(t *testing.T) {
+	const want = "Attempt-Id: abc"
+	dir := testRepo(t).remote
+	if err := verifyDeliveryTrailers(t.Context(), dir, "Subject\n\nBody\n\n"+want+"\n", want); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyDeliveryTrailers(t.Context(), dir, "Subject\n\nBody\n\nExtra: x\n"+want+"\n", want); err == nil {
+		t.Fatal("git parsed an extra trailer, but the message was allowed")
+	}
+}
+
+// A rerun that ran everything (or retried a non-flake) would receive the
+// wrong input. A successful but unrelated rerun must not hide a real failure.
+func TestDeliveryRerunsOnlyKnownFlakes(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		name   string
+		names  []string
+		passes bool
+	}{
+		{"known only", []string{"flake"}, true},
+		{"known and real", []string{"flake", "real"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const check = `input=
+IFS= read -r input || :
+if [ -z "$input" ]; then
+  cat check-data
+  exit 1
+fi
+test "$input" = '{"only":["flake"]}' || exit 2
+printf '%s\n' '{"status":"pass","summary":"green","failures":[]}'`
+			script := workerScript(deliveryBody, failureReport(0, tc.names...), false, "", 7)
+			f := startDelivery(t, fake.New(bin, script), 1, check, "flake\n")
+			f.round(t)
+			reports := f.p.r.layout.reportsDir("1", f.p.lease.GetAttemptId())
+			if got := readDeliveryFile(t, reports, "check-1-rerun.in"); got != "{\"only\":[\"flake\"]}" {
+				t.Fatalf("rerun input = %q", got)
+			}
+			if tc.passes {
+				f.finishPush(t)
+				f.repeatUploads(t)
+			} else {
+				if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != "round_limit" || result.GetOutcome() != "stopped" {
+					t.Fatalf("result = %v, want a stopped attempt still failing the real check", result)
+				}
+				assertNoPush(t, f.p.r)
+			}
+		})
+	}
+}
+
+// Reset the runner's cursors and replay the same results through the actual
+// upload RPC. Attempt and sequence keys must retain the original evidence.
+func (f deliveryFixture) repeatUploads(t *testing.T) {
+	t.Helper()
+	r, id := f.p.r, f.p.lease.GetAttemptId()
+	a := r.attempts[id]
+	result := onlyReport(t, r).GetResult()
+	if result.GetOutcome() != "done" || !result.GetUsageFinal() {
+		t.Fatalf("passing rerun result = %v", result)
+	}
+	a.resultDeferred = true
+	uploadOnce(t, r)
+	before := f.sys.check(t, id, measures.StateEnded)
+	files, err := f.sys.store.AttemptRoundFiles(t.Context(), id)
+	if err != nil || len(files) != 1 || !strings.Contains(string(files[1]["report.md"]), "green") {
+		t.Fatalf("stored round files = %v, %v", files, err)
+	}
+	resetUploadCursors(t, r, id)
+	restarted := testRunner(t, r.cfg)
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttempts(t, restarted)
+	if err := restarted.recordRoundFiles(id, 1, files[1]); err != nil {
+		t.Fatal(err)
+	}
+	restarted.attempts[id].resultDeferred = true
+	uploadOnce(t, restarted)
+	if after := f.sys.check(t, id, measures.StateEnded); !reflect.DeepEqual(after, before) {
+		t.Fatalf("repeated upload changed result from %+v to %+v", before, after)
+	}
+	if again, err := f.sys.store.AttemptRoundFiles(t.Context(), id); err != nil || !reflect.DeepEqual(again, files) {
+		t.Fatalf("repeated upload changed rounds from %v to %v, %v", files, again, err)
+	}
+	if !proto.Equal(restarted.attempts[id].result, result) || !restarted.attempts[id].resultUploaded {
+		t.Fatal("restart did not replay the recorded result")
+	}
+}

@@ -95,7 +95,7 @@ func startPushedRound(t *testing.T) *pushedRound {
 
 	err = sys.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{
-			WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start,
+			WorkItem: "1", Role: "checker", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start,
 		},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
 	})
@@ -218,7 +218,7 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 		t.Fatal("the runner does not hold the token the launch below must not see")
 	}
 	err := e.sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "2", Role: "implementer", Profile: testProfile, StartHead: p.start},
+		Grant: controlplane.Grant{WorkItem: "2", Role: "checker", Profile: testProfile, StartHead: p.start},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "second attempt", P0: true,
 	})
 	if err != nil {

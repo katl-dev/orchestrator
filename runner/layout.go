@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -310,7 +311,12 @@ func runGit(ctx context.Context, args ...string) (string, error) {
 // Git runs in its own process group so that the end of ctx takes down the
 // transport helpers it started, which would otherwise keep the pipes open.
 func runGitEnv(ctx context.Context, env []string, args ...string) (string, error) {
+	return runGitInput(ctx, env, nil, args...)
+}
+
+func runGitInput(ctx context.Context, env []string, input io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stdin = input
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

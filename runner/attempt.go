@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
@@ -43,6 +44,11 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
 
 	files := r.layout.reports(item, id)
+	var turn *deliveryTurn
+	if a.delivery != nil {
+		turn = &deliveryTurn{eventsBase: a.eventsTotal, resume: p.resume, usageBase: a.usageLatest}
+		files.stream = turn.streamPath(files.stream)
+	}
 	scratch := r.layout.scratchDir(item, id)
 	out := r.layout.outDir(item, id)
 	defer func() {
@@ -86,6 +92,13 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	}
 	// Once this row is durable, only adoption can recover it. A failed
 	// or interrupted start cannot leave a row eligible for a second start.
+	if turn != nil {
+		if err := r.saveDeliveryTurn(id, turn); err != nil {
+			return err
+		}
+		a.turn = turn
+		a.delivery.step = runningTurn
+	}
 	a.phase = started
 	if err := r.saveAttempt(a); err != nil {
 		r.removeServices(id)
@@ -120,10 +133,13 @@ func (r *Runner) signInBinds(harness string, needs agent.SandboxNeeds) ([]sandbo
 }
 
 func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {
+	if a.delivery != nil && a.delivery.result != nil {
+		return r.endAttempt(a, deliveryResult(a.delivery.result, outcome, ""))
+	}
 	return r.endAttempt(a, &apiv1.AttemptResult{Outcome: string(outcome), UsageSequence: 1})
 }
 
-// endAttempt records the result of an attempt that ends before its unit starts.
+// endAttempt records the result under the attempt's existing durable identity.
 func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
 	a.phase = ended
 	a.result = result
@@ -137,6 +153,11 @@ func (r *Runner) adopt(ctx context.Context) error {
 	if err := sweepHostUnits(ctx, r.units); err != nil {
 		return err
 	}
+	for _, prefix := range []string{fetchPrefix, checkPrefix} {
+		if err := sweepCommandUnits(ctx, r.units, prefix); err != nil {
+			return err
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	names, err := r.units.list(ctx, unitPrefix)
@@ -144,9 +165,9 @@ func (r *Runner) adopt(ctx context.Context) error {
 		return err
 	}
 	for _, name := range names {
-		id := name[len(unitPrefix):]
+		id, isTurn := strings.CutPrefix(name, unitPrefix)
 		a := r.attempts[id]
-		if a != nil && a.phase == started {
+		if isTurn && a != nil && a.phase == started {
 			continue
 		}
 		// The loaded unit name identifies units left by an interrupted sweep.
@@ -156,21 +177,26 @@ func (r *Runner) adopt(ctx context.Context) error {
 		if err := r.units.release(ctx, name); err != nil {
 			return err
 		}
-		if a == nil {
+		if isTurn && a == nil {
 			r.removeServices(id)
 		}
 	}
 
 	for _, a := range r.attempts {
 		services := ""
-		if a.phase == started && len(r.cfg.Services) != 0 {
+		if a.phase == started {
 			role, err := roles.Load(a.lease.GetRole())
 			if err != nil {
 				return err
 			}
-			services, err = r.startServices(ctx, a.lease, role)
-			if err != nil {
-				return err
+			if role.Access == agent.Write && a.turn == nil {
+				a.turn = &deliveryTurn{}
+			}
+			if len(r.cfg.Services) != 0 {
+				services, err = r.startServices(ctx, a.lease, role)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if services == "" {
@@ -202,9 +228,9 @@ func (r *Runner) adopt(ctx context.Context) error {
 
 // watch starts with mu held. Decoding and file polling run outside it.
 func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, model string, replay bool) {
-	latest := a.usageLatest
+	latest, turn := a.usageLatest, a.turn
 	r.running.Go(func() {
-		if err := r.decodeAttempt(ctx, a, harness, model, latest, replay); err != nil && ctx.Err() == nil {
+		if err := r.decodeAttempt(ctx, a, harness, model, latest, turn, replay); err != nil && ctx.Err() == nil {
 			select {
 			case r.failures <- fmt.Errorf("watch attempt %s: %w", a.lease.GetAttemptId(), err):
 			default:
@@ -213,9 +239,15 @@ func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, m
 	})
 }
 
-func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, replay bool) error {
+func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, turn *deliveryTurn, replay bool) error {
 	id := a.lease.GetAttemptId()
 	files := r.layout.reports(a.lease.GetWorkItem(), id)
+	var sequence int64
+	var resume *agent.Session
+	if turn != nil {
+		sequence, resume = turn.eventsBase, turn.resume
+		files.stream = turn.streamPath(files.stream)
+	}
 	follow := &followReader{ctx: ctx, units: r.units, name: unitPrefix + id, path: files.stream, poll: r.poll, stopped: replay}
 	defer func() {
 		if follow.file != nil {
@@ -232,9 +264,9 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	lastCost := agent.Cost(prices, previous)
 	result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeFailed)}
 	var end agent.EndReason
-	var sequence int64
+	var session *agent.Session
 	var writeErr error
-	decodeErr := harness.Decode(nil, follow, func(event agent.Event) error {
+	decodeErr := harness.Decode(resume, follow, func(event agent.Event) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -251,7 +283,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		case agent.EventResult:
 			result.Body = bytes.Clone(event.Result)
 		case agent.EventEnd:
-			end = event.End
+			end, session = event.End, event.Resume
 		}
 
 		r.mu.Lock()
@@ -263,10 +295,14 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			a.pending = append(a.pending, &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
 		}
 		if !replay && event.Kind == agent.EventUsage {
-			cost := agent.Cost(prices, usage.Tokens)
+			total := usage
+			if turn != nil {
+				total = turn.totalUsage(usage)
+			}
+			cost := agent.Cost(prices, total.Tokens)
 			if cost-lastCost >= r.cfg.UsageStep {
 				lastCost = cost
-				a.usageLatest = encodeUsage(usage, max(a.usageLatest.GetSequence(), a.usageHeld)+1)
+				a.usageLatest = encodeUsage(total, max(a.usageLatest.GetSequence(), a.usageHeld)+1)
 				writeErr = r.saveAttempt(a)
 				return writeErr
 			}
@@ -316,8 +352,6 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		return nil
 	}
 	if r.attempts[id] == a {
-		result.Usage = encodeTokens(usage.Tokens)
-		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
 		if decodeErr == nil {
 			switch end {
 			case agent.EndDone:
@@ -334,9 +368,20 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			result.Outcome = string(measures.OutcomeStopped)
 			result.UsageFinal = false
 		}
-		a.phase, a.result = ended, result
 		a.eventsTotal, a.logTotal = sequence, logSize
-		if err := r.saveAttempt(a); err != nil {
+		total := usage
+		if turn != nil {
+			total = turn.totalUsage(usage)
+		}
+		result.Usage = encodeTokens(total.Tokens)
+		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
+		var err error
+		if turn == nil {
+			err = r.endAttempt(a, result)
+		} else {
+			err = r.deliveryTurnEnded(a, result, session, total)
+		}
+		if err != nil {
 			return err
 		}
 	}

@@ -38,16 +38,22 @@ const testPushToken = "sentinel-runner-token-77ac"
 
 func buildHarness(t *testing.T) *fake.Harness {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "fake-harness")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../agent/fake/cmd/fake-harness")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fake harness: %v\n%s", err, output)
-	}
+	bin := buildHarnessExecutable(t)
 	script, err := os.ReadFile("../agent/fake/testdata/done.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return fake.New(bin, script)
+}
+
+func buildHarnessExecutable(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "fake-harness")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../agent/fake/cmd/fake-harness")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake harness: %v\n%s", err, output)
+	}
+	return bin
 }
 
 func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness agent.Harness) Config {
@@ -194,7 +200,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 func (sys *leaseTestSystem) want(t *testing.T, key controlplane.Key) {
 	t.Helper()
 	err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: key.ID, Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-" + key.ID, StartHead: testRepo(t).main},
+		Grant: controlplane.Grant{WorkItem: key.ID, Role: "checker", Profile: testProfile, WritesBranch: true, Branch: "wi-" + key.ID, StartHead: testRepo(t).main},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
 	})
 	if err != nil {
@@ -608,7 +614,7 @@ func TestAdoptionStopsOrphanUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{unitPrefix + "orphan", hostPrefix + "x"} {
+	for _, name := range []string{unitPrefix + "orphan", hostPrefix + "x", fetchPrefix + "x", checkPrefix + "x"} {
 		if err := r.units.start(t.Context(), unitSpec{
 			Name: name, Dir: dir, Argv: []string{bash, "-c", `exec "$1" 60`, "fixture", sleep}, Runtime: time.Minute,
 			Stdin: stdin, Stdout: filepath.Join(dir, name+".out"), Stderr: filepath.Join(dir, name+".err"),

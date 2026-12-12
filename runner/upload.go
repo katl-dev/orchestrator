@@ -35,7 +35,9 @@ func (r *Runner) upload(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.startWaiting(ctx)
 }
 
 // reportable reports whether the lease's identity can name the attempt's

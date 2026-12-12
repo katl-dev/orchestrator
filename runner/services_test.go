@@ -149,11 +149,11 @@ func TestServiceRemovalDoesNotBlockStartOrHeartbeat(t *testing.T) {
 	assertRemovalAbsent(t, dir)
 }
 
-func implementerService(role *roles.Template) bool { return role.Role == "implementer" }
+func checkerService(role *roles.Template) bool { return role.Role == "checker" }
 
 func echoService(callers chan<- Caller) Service {
 	return Service{
-		Uses: implementerService,
+		Uses: checkerService,
 		Serve: func(ctx context.Context, caller Caller, conn net.Conn) {
 			defer func() { _ = conn.Close() }()
 			select {
@@ -226,7 +226,7 @@ func TestAttemptServices(t *testing.T) {
 		"echo":   echo,
 		longName: echo,
 		"review": review,
-		"waiting": {Uses: implementerService, Serve: func(ctx context.Context, _ Caller, conn net.Conn) {
+		"waiting": {Uses: checkerService, Serve: func(ctx context.Context, _ Caller, conn net.Conn) {
 			defer func() { _ = conn.Close() }()
 			close(entered)
 			<-ctx.Done()
@@ -301,7 +301,7 @@ func TestAttemptWithoutServices(t *testing.T) {
 		services   map[string]Service
 	}{
 		{"role excluded", "reviewer", map[string]Service{"echo": echoService(make(chan Caller, 1))}},
-		{"no registrations", "implementer", nil},
+		{"no registrations", "checker", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gate, release := gateDecode(t, harness)
@@ -378,8 +378,8 @@ func TestAttemptServicesAfterRestart(t *testing.T) {
 		t.Fatalf("adoption replaced the mounted directory: %v", err)
 	}
 	assertServiceEcho(t, path, "adopted")
-	if caller := waitFor(t, callers); caller.Attempt != id || caller.Role != "implementer" {
-		t.Errorf("adopted service caller = %+v, want implementer attempt %s", caller, id)
+	if caller := waitFor(t, callers); caller.Attempt != id || caller.Role != "checker" {
+		t.Errorf("adopted service caller = %+v, want checker attempt %s", caller, id)
 	}
 	if starts := units.startCount(unitPrefix + id); starts != 1 {
 		t.Errorf("unit started %d times after adoption, want 1", starts)

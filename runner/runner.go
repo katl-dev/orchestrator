@@ -136,8 +136,10 @@ type attempt struct {
 
 	// Preparation is kept in memory. After a restart, a waiting attempt
 	// prepares again using the evaluation cache.
-	preparing bool
-	prepared  *prepared
+	cancelPrepare context.CancelFunc
+	prepared      *prepared
+	delivery      *deliveryJob  // Present only in the process driving the loop.
+	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
 }
 
 // New loads held leases from Root. Sandboxed execution requires bwrap, pasta
@@ -286,13 +288,14 @@ func (r *Runner) request() *apiv1.SyncRequest {
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
 	for _, a := range r.waiting {
-		if a.phase != waiting {
+		if a.phase == ended || a.waitsForEvents() {
 			continue
 		}
-		for slot, count := range a.lease.GetSlots() {
+		slots := a.waitingSlots()
+		for slot, count := range slots {
 			free[slot] = max(0, free[slot]-int(count))
 		}
-		req.BuildQueued = req.BuildQueued || a.prepared == nil && !a.preparing || a.lease.GetSlots()["build"] > 0
+		req.BuildQueued = req.BuildQueued || a.prepared == nil && a.cancelPrepare == nil || slots["build"] > 0
 	}
 	req.FreeSlots = make(map[string]int32, len(free))
 	for slot, count := range free {
@@ -422,6 +425,11 @@ func (r *Runner) receive(ctx context.Context, response *apiv1.SyncResponse) erro
 		if err := r.stop(ctx, id); err != nil {
 			return err
 		}
+		if a := r.attempts[id]; a != nil && a.runningCommandStep() {
+			// The acknowledgement repeats while we report the attempt.
+			// Keep it held until the operation releases its writable mounts.
+			continue
+		}
 		// Repeating an acknowledgement deletes no additional rows.
 		if err := r.forgetAttempt(id); err != nil {
 			return err
@@ -437,6 +445,16 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 		return nil
 	}
 	if a.phase == waiting {
+		if a.cancelPrepare != nil {
+			if !a.stopRequested {
+				a.stopRequested = true
+				if err := r.saveAttempt(a); err != nil {
+					return err
+				}
+			}
+			a.cancelPrepare()
+			return nil
+		}
 		return r.finishAttempt(a, measures.OutcomeStopped)
 	}
 	if a.stopRequested {
@@ -448,6 +466,13 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 	a.stopRequested = true
 	if err := r.saveAttempt(a); err != nil {
 		return err
+	}
+	if job := a.delivery; job != nil && job.step != runningTurn {
+		if job.cancelCheck != nil {
+			job.cancelCheck()
+			return nil
+		}
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, ""))
 	}
 	// The persisted stop is repeated on adoption. Stopping an absent unit is a no-op.
 	return r.units.stop(ctx, unitPrefix+id)
@@ -486,9 +511,30 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 		return cmp.Or(cmp.Compare(pa, pb), cmp.Compare(a.arrival, b.arrival))
 	})
 	claimed := make(map[string]bool)
+	busy := make(map[string]*attempt)
+	for _, a := range r.attempts {
+		if a.runningCommandStep() {
+			busy[a.lease.GetWorkItem()] = a
+		}
+	}
 	queued := r.waiting[:0]
 	for _, a := range r.waiting {
-		if a.phase != waiting {
+		if a.phase == ended {
+			continue
+		}
+		item := a.lease.GetWorkItem()
+		if other := busy[item]; other != nil && other != a {
+			queued = append(queued, a)
+			continue
+		}
+		if a.phase == waiting && a.stopRequested && a.cancelPrepare == nil {
+			if err := r.finishAttempt(a, measures.OutcomeStopped); err != nil {
+				return err
+			}
+			continue
+		}
+		if a.waitsForEvents() {
+			queued = append(queued, a)
 			continue
 		}
 		if a.serviceRelease != nil {
@@ -521,19 +567,23 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 				continue
 			}
 			queued = append(queued, a)
-			if a.preparing {
+			if a.cancelPrepare != nil {
 				continue
 			}
 			if !claimed["build"] && r.nixReady && r.fits(map[string]int32{"build": 1}) {
 				r.prepare(ctx, a)
+				busy[item] = a
 			} else {
 				claimed["build"] = true
 			}
 			continue
 		}
-		slots := a.lease.GetSlots()
+		slots := a.waitingSlots()
 		if r.fits(slots) && !anyClaimed(claimed, slots) {
-			if err := r.startAttempt(ctx, a); err != nil {
+			if a.phase == started && a.delivery.step == nextCheck {
+				r.startCheck(ctx, a)
+				busy[item] = a
+			} else if err := r.startAttempt(ctx, a); err != nil {
 				return err
 			}
 			continue
@@ -546,6 +596,21 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 	clear(r.waiting[len(queued):])
 	r.waiting = queued
 	return nil
+}
+
+func (a *attempt) runningCommandStep() bool {
+	return a.cancelPrepare != nil || a.delivery != nil && a.delivery.cancelCheck != nil
+}
+
+func (a *attempt) waitingSlots() map[string]int32 {
+	if a.phase == started && a.delivery.step == nextCheck {
+		return map[string]int32{"build": 1}
+	}
+	return a.lease.GetSlots()
+}
+
+func (a *attempt) waitsForEvents() bool {
+	return a.phase == started && a.delivery.step == nextTurn && a.eventsAcked < a.eventsTotal
 }
 
 // anyClaimed counts only the kinds a step needs; a zero entry needs nothing.
@@ -577,4 +642,22 @@ func (r *Runner) fits(slots map[string]int32) bool {
 // retry in step.
 func jitter(d time.Duration) time.Duration {
 	return d/2 + rand.N(d/2)
+}
+
+// retryObservation repeats a read whose outcome is unknown until the caller's
+// deadline. A confirmed absence is a successful observation.
+func retryObservation(ctx context.Context, observe func() error) error {
+	delay := 100 * time.Millisecond
+	var err error
+	for ctx.Err() == nil {
+		if err = observe(); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(jitter(delay)):
+		}
+		delay = min(2*delay, time.Second)
+	}
+	return errors.Join(err, ctx.Err())
 }

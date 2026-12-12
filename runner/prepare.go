@@ -6,18 +6,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 // prepared holds what an attempt's unit is started from.
 type prepared struct {
+	profile        agent.Profile
 	harness        agent.Harness
 	harnessName    string
 	model          string
@@ -25,8 +31,11 @@ type prepared struct {
 	launch         agent.Launch
 	launchDir      string
 	worktree       string
+	worktreeGit    []string
 	env            sandbox.Env
 	harnessClosure []string
+	brief          string
+	resume         *agent.Session
 }
 
 // prepareOutcome is how the preparing step of an attempt ended.
@@ -43,18 +52,33 @@ type prepareOutcome struct {
 // runs with mu held. The step finishes by starting what is waiting again, so
 // the slot is free before the attempt waits for its own.
 func (r *Runner) prepare(ctx context.Context, a *attempt) {
-	a.preparing = true
+	step, cancel := context.WithCancel(ctx)
+	a.cancelPrepare = cancel
 	r.held["build"]++
 	r.running.Go(func() {
-		outcome := r.prepareAttempt(ctx, a.lease)
+		defer cancel()
+		outcome := r.prepareAttempt(step, a.lease)
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.held["build"]--
-		a.preparing = false
+		var stopErr *commandStopError
+		uncertain := errors.As(outcome.err, &stopErr)
+		if !uncertain {
+			r.held["build"]--
+			a.cancelPrepare = nil
+		}
 		// An attempt interrupted by shutdown is prepared again after a restart.
 		if ctx.Err() == nil && a.phase == waiting && r.attempts[a.lease.GetAttemptId()] == a {
-			err := r.finishPrepare(a, outcome)
+			var err error
+			switch {
+			case uncertain:
+				// Adoption must sweep this command before the checkout is reused.
+				err = outcome.err
+			case a.stopRequested:
+				err = r.finishAttempt(a, measures.OutcomeStopped)
+			default:
+				err = r.finishPrepare(a, outcome)
+			}
 			if err == nil {
 				err = r.startWaiting(ctx)
 			}
@@ -72,6 +96,9 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 	if outcome.err == nil {
 		a.prepared = outcome.prepared
+		if a.prepared.role.Access == agent.Write {
+			a.delivery = &deliveryJob{round: 1, usageFinal: true}
+		}
 		return nil
 	}
 	// Every failure leaves its cause in the attempt log, which the upload
@@ -119,13 +146,21 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 // prepareAttempt makes the work item's worktree, realises the shell of the
 // start head and finds what the harness needs from the store. It runs outside mu.
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
-	p, err := r.prepareLaunch(lease)
+	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	p.brief = lease.GetBrief()
 	// A scratch folder left by an interrupted start holds nothing the next
 	// unit may see. Release it here so an in-place fallback runs outside mu.
 	if err := r.layout.remove(r.layout.scratchDir(lease.GetWorkItem(), lease.GetAttemptId())); err != nil {
+		return prepareOutcome{err: err}
+	}
+	if p.role.Access == agent.Write {
+		if err := validateDeliveryLease(lease); err != nil {
+			return prepareOutcome{err: err}
+		}
+	} else if err := r.prepareLaunch(p, p.brief, nil); err != nil {
 		return prepareOutcome{err: err}
 	}
 	// A log left by an interrupted run of this step is not this run's. Nothing
@@ -148,6 +183,14 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	}
 	if p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit); err != nil {
 		return prepareOutcome{err: err}
+	}
+	if p.role.Access == agent.Write {
+		if p.worktreeGit, err = r.worktreeGitArgs(setup, p.worktree); err != nil {
+			return prepareOutcome{err: err}
+		}
+		if err := r.checkoutDeliveryHead(setup, lease, p.worktreeGit); err != nil {
+			return prepareOutcome{err: err}
+		}
 	}
 	tree, err := r.commitTree(setup, commit)
 	if err != nil {
@@ -175,6 +218,14 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	if p.role.Access == agent.Write {
+		if err := r.prepareDelivery(ctx, lease, p); err != nil {
+			return prepareOutcome{err: err}
+		}
+		if err := r.prepareLaunch(p, p.brief, nil); err != nil {
+			return prepareOutcome{err: err}
+		}
+	}
 	// The harness comes from the runner's own closure, never from the commit's.
 	if root := sandbox.StoreRoot(p.launch.Argv[0]); root != "" {
 		inspect, cancelInspect := context.WithTimeout(ctx, timeout)
@@ -186,8 +237,8 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	return prepareOutcome{prepared: p}
 }
 
-// prepareLaunch validates the lease and asks the adapter for the launch.
-func (r *Runner) prepareLaunch(lease *apiv1.Lease) (*prepared, error) {
+// prepareRole resolves the lease's launch inputs before preparing its brief.
+func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 	id, item, role := lease.GetAttemptId(), lease.GetWorkItem(), lease.GetRole()
 	profile, harness, model, err := r.attemptHarness(lease)
 	if err != nil {
@@ -206,44 +257,189 @@ func (r *Runner) prepareLaunch(lease *apiv1.Lease) (*prepared, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	launch, err := harness.Prepare(agent.Spec{
-		Profile: profile, ModelID: model, Brief: lease.GetBrief(), LaunchDir: dir, LaunchPath: sandboxlayout.LaunchDir,
-		Dirs:   []agent.Dir{{Path: sandboxlayout.WorkDir, Access: tmpl.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
-		Access: tmpl.Access, ResultSchema: []byte(`{"type":"object"}`),
-	})
+	return &prepared{profile: profile, harness: harness, harnessName: profile.Harness, model: model, role: tmpl, launchDir: dir}, nil
+}
+
+func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session) error {
+	spec := agent.Spec{
+		Profile: p.profile, ModelID: p.model, Brief: brief, LaunchDir: p.launchDir, LaunchPath: sandboxlayout.LaunchDir,
+		Dirs:   []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
+		Access: p.role.Access, ResultSchema: []byte(`{"type":"object"}`), Resume: resume,
+	}
+	if p.role.Access == agent.Write {
+		spec.Instructions, spec.Web, spec.ResultSchema = p.role.SandboxInstructions(), p.role.Web, p.role.Schema()
+	}
+	launch, err := p.harness.Prepare(spec)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(launch.Argv) == 0 {
-		return nil, errors.New("the adapter returned no command")
+		return errors.New("the adapter returned no command")
 	}
-	return &prepared{
-		harness: harness, harnessName: profile.Harness, model: model, role: tmpl,
-		launch: launch, launchDir: dir,
-	}, nil
+	p.launch, p.resume = launch, resume
+	return nil
+}
+
+func validateDeliveryLease(lease *apiv1.Lease) error {
+	if lease.GetRoundLimit() <= 0 {
+		return errors.New("the delivery lease carries no positive round limit")
+	}
+	if len(lease.GetCheck().GetArgs()) == 0 {
+		return errors.New("the delivery lease carries no check command")
+	}
+	for _, command := range append([]*apiv1.Command{
+		lease.GetPrepare(), lease.GetContext(), lease.GetRefresh(), lease.GetFocused(), lease.GetCheck(),
+	}, lease.GetFix()...) {
+		if command.GetHost() {
+			return errors.New("delivery commands must run in a sandbox")
+		}
+	}
+	return nil
+}
+
+func (r *Runner) prepareDelivery(ctx context.Context, lease *apiv1.Lease, p *prepared) error {
+	if args := lease.GetFocused().GetArgs(); len(args) != 0 {
+		var brief strings.Builder
+		brief.WriteString("\n\n## Focused check\n\nRun this argument list in the worktree and append any test selectors needed:\n")
+		for _, arg := range args {
+			fmt.Fprintf(&brief, "\n    %s", field.Neutralise(strconv.Quote(arg)))
+		}
+		p.brief += brief.String() + "\n"
+	}
+	if command := lease.GetPrepare(); len(command.GetArgs()) != 0 {
+		state, spec, err := r.targetCommand(ctx, lease, sandbox.Fetch, "prepare", command, nil, p.env)
+		if err != nil {
+			return err
+		}
+		if state.Failed || state.ExitStatus != 0 {
+			return fmt.Errorf("prepare command failed: %s", commandLogTail(spec.Stderr))
+		}
+	}
+	command := lease.GetContext()
+	if len(command.GetArgs()) == 0 {
+		return nil
+	}
+	state, spec, err := r.targetCommand(ctx, lease, sandbox.Check, "context", command, []byte(`{"paths":[]}`), p.env)
+	if err != nil {
+		return err
+	}
+	if state.Failed || state.ExitStatus != 0 {
+		return fmt.Errorf("context command failed: %s", commandLogTail(spec.Stderr))
+	}
+	output, err := os.ReadFile(spec.Stdout)
+	if err != nil {
+		return err
+	}
+	tree, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	listing, err := runGit(tree, "--git-dir", r.layout.mirror(), "ls-tree", "-rz", lease.GetStartHead())
+	if err != nil {
+		return err
+	}
+	paths := make(map[string]bool)
+	for entry := range strings.SplitSeq(listing, "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		if ok && strings.HasPrefix(meta, "100") {
+			paths[path] = true
+		}
+	}
+	files, err := target.ParseContextFiles(output, func(path string) bool { return paths[path] })
+	if err != nil {
+		return fmt.Errorf("context files: %w", err)
+	}
+	if len(files) != 0 {
+		var pack strings.Builder
+		pack.WriteString("\n\n## Context pack\n\n")
+		for _, file := range files {
+			fmt.Fprintf(&pack, "- %s (%s)\n", field.Neutralise(file.Path), file.Reason)
+		}
+		p.brief += pack.String()
+	}
+	return nil
+}
+
+// checkoutDeliveryHead preserves compatible local edits and refuses to
+// overwrite conflicting work. A checkout already at the lease head is a no-op.
+func (r *Runner) checkoutDeliveryHead(ctx context.Context, lease *apiv1.Lease, worktreeGit []string) error {
+	commit := lease.GetStartHead()
+	head, err := runGit(ctx, append(slices.Clone(worktreeGit), "rev-parse", "--verify", "HEAD")...)
+	if err != nil || head == commit {
+		return err
+	}
+	var recorded bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pushes
+		WHERE work_item = ? AND start_head = ? AND commit_hash = ? AND kind = ?)`,
+		lease.GetWorkItem(), head, commit, pushPassing).Scan(&recorded); err != nil {
+		return err
+	}
+	if recorded {
+		// A previous delivery published this exact tree but may have stopped
+		// before updating the local index. Verify the files are still here.
+		heldTree, err := r.worktreeTree(ctx, worktreeGit)
+		if err != nil {
+			return err
+		}
+		tree, err := r.commitTree(ctx, commit)
+		if err != nil {
+			return err
+		}
+		if heldTree == tree {
+			return advanceDeliveryWorktree(ctx, lease, worktreeGit, commit)
+		}
+	}
+	_, err = runGit(ctx, append(slices.Clone(worktreeGit), "checkout", "--detach", "--no-overwrite-ignore", commit)...)
+	return err
 }
 
 // reload realises the shell of the tree that the worktree would commit, for the
 // reload after a turn. A tree that equals the last one evaluated calls no Nix.
 // The caller holds the build slot.
-func (r *Runner) reload(ctx context.Context, lease *apiv1.Lease, worktree string) (sandbox.Env, error) {
+func (r *Runner) reload(ctx context.Context, lease *apiv1.Lease, worktreeGit []string) (sandbox.Env, error) {
 	timeout := time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond
 	if timeout <= 0 {
 		return sandbox.Env{}, errors.New("the lease carries no command timeout")
 	}
 	setup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	tree, err := r.worktreeTree(setup, worktree)
+	tree, err := r.worktreeTree(setup, worktreeGit)
 	if err != nil {
 		return sandbox.Env{}, err
 	}
 	return r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
 }
 
+func (r *Runner) targetCommand(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, command *apiv1.Command, input []byte, env sandbox.Env) (unitState, unitSpec, error) {
+	return r.targetCommandIn(ctx, lease, profile, op, command, input, env, r.layout.worktree(lease.GetWorkItem()))
+}
+
+func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, command *apiv1.Command, input []byte, env sandbox.Env, worktree string) (unitState, unitSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return unitState{}, unitSpec{}, err
+	}
+	scratch := r.layout.scratchDir(lease.GetWorkItem(), string(profile)+"-"+lease.GetAttemptId())
+	if err := removeScratch(scratch); err != nil {
+		return unitState{}, unitSpec{}, err
+	}
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		return unitState{}, unitSpec{}, err
+	}
+	spec, err := r.commandUnit(lease, profile, op, command.GetArgs(), input, env, worktree)
+	if err != nil {
+		_ = removeScratch(scratch)
+		return unitState{}, unitSpec{}, err
+	}
+	state, err := r.runCommand(ctx, spec)
+	var stop *commandStopError
+	if !errors.As(err, &stop) {
+		_ = removeScratch(scratch)
+	}
+	return state, spec, err
+}
+
 // commandUnit describes the unit of one target command in the Fetch or Check
 // profile, run in env with the work item's worktree and cache writable. The
 // caller creates the scratch folder the box names and removes it when the unit ends.
-func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, args []string, env sandbox.Env) (unitSpec, error) {
+func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string) (unitSpec, error) {
 	var prefix, slice string
 	switch profile {
 	case sandbox.Fetch:
@@ -259,7 +455,7 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, args [
 	}
 	box := sandbox.Box{
 		Env: env, Tools: r.cfg.Sandbox, Profile: profile,
-		Work: r.layout.worktree(item), WorkWrite: true,
+		Work: worktree, WorkWrite: true,
 		Cache: r.layout.cacheDir(item), Scratch: r.layout.scratchDir(item, string(profile)+"-"+id), Etc: r.layout.etcDir(),
 		Mirror: r.layout.mirror(), CacheVariable: lease.GetEnvironment().GetCacheVariable(),
 	}
@@ -268,9 +464,22 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, args [
 		return unitSpec{}, err
 	}
 	reports := r.layout.reportsDir(item, id)
+	if err := os.MkdirAll(reports, 0o700); err != nil {
+		return unitSpec{}, err
+	}
+	stdin := filepath.Join(reports, op+".in")
+	stderr := filepath.Join(reports, op+".err")
+	// Repeating the operation replaces its input and log. The supervisor
+	// truncates stdout when starting the unit.
+	if err := os.WriteFile(stdin, input, 0o600); err != nil {
+		return unitSpec{}, err
+	}
+	if err := os.WriteFile(stderr, nil, 0o600); err != nil {
+		return unitSpec{}, err
+	}
 	return unitSpec{
-		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv, Stdin: os.DevNull,
-		Stdout: filepath.Join(reports, string(profile)+".out"), Stderr: filepath.Join(reports, string(profile)+".err"),
+		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv, Stdin: stdin,
+		Stdout: filepath.Join(reports, op+".out"), Stderr: stderr,
 		Limits: r.cfg.Limits, Runtime: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
 	}, nil
 }
