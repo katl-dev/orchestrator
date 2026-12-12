@@ -70,6 +70,11 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
+	a.signIn.declared = true
+	a.signIn.harness, a.signIn.needs, a.signIn.binds = p.harness, p.launch.Needs, signIns
+	if err := a.signIn.read(); err != nil {
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
 	services, err := r.startServices(ctx, lease, p.role)
 	if err != nil {
 		slog.Warn("start attempt services", "attempt", id, "err", err)
@@ -92,6 +97,9 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	}
 	// Once this row is durable, only adoption can recover it. A failed
 	// or interrupted start cannot leave a row eligible for a second start.
+	if err := r.saveSignInPaths(a); err != nil {
+		return err
+	}
 	if turn != nil {
 		if err := r.saveDeliveryTurn(id, turn); err != nil {
 			return err
@@ -141,6 +149,11 @@ func (r *Runner) finishAttempt(a *attempt, outcome measures.Outcome) error {
 
 // endAttempt records the result under the attempt's existing durable identity.
 func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
+	result, _ = r.screenResult(a, result)
+	return r.saveEndedAttempt(a, result)
+}
+
+func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error {
 	a.phase = ended
 	a.result = result
 	return r.saveAttempt(a)
@@ -210,10 +223,11 @@ func (r *Runner) adopt(ctx context.Context) error {
 		if a.phase != started && !replay {
 			continue
 		}
-		_, harness, model, err := r.attemptHarness(a.lease)
+		profile, harness, model, err := r.attemptHarness(a.lease)
 		if err != nil {
 			return err
 		}
+		r.restoreSignIn(a, profile, harness)
 		if !replay {
 			r.reserve(a, 1)
 			if a.stopRequested {
@@ -275,9 +289,6 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		if err != nil {
 			return err
 		}
-		if len(data) > maxEventData {
-			data = fmt.Appendf(nil, `{"Kind":%q,"Truncated":true}`, event.Kind)
-		}
 		sequence++
 		usage.Add(event)
 		switch event.Kind {
@@ -293,6 +304,10 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			return nil
 		}
 		if sequence > a.eventsAcked {
+			data = r.screenEvent(a, event.Kind, data)
+			if len(data) > maxEventData {
+				data = fmt.Appendf(nil, `{"Kind":%q,"Truncated":true}`, event.Kind)
+			}
 			a.pending = append(a.pending, &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
 		}
 		if !replay && event.Kind == agent.EventUsage {

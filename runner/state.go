@@ -2,6 +2,7 @@ package runner
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -73,6 +74,14 @@ func openState(path string) (*sql.DB, error) {
 		)`)
 	}
 	if err == nil {
+		// Only the launch's declared paths survive a restart. The values
+		// and the history of refreshes live in memory.
+		_, err = db.Exec(`CREATE TABLE IF NOT EXISTS attempt_signins (
+			attempt_id TEXT PRIMARY KEY NOT NULL,
+			paths BLOB NOT NULL
+		)`)
+	}
+	if err == nil {
 		_, err = db.Exec(environmentsSchema)
 	}
 	if err != nil {
@@ -103,21 +112,22 @@ func openState(path string) (*sql.DB, error) {
 
 func (r *Runner) loadAttempts() error {
 	rows, err := r.db.Query(`SELECT id, lease, phase, stop_requested, result, events_total, events_acked,
-		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base
-		FROM attempts LEFT JOIN delivery_turns ON id = attempt_id ORDER BY id`)
+		log_total, log_acked, usage_latest, usage_held, events_base, resume, usage_base, paths
+		FROM attempts LEFT JOIN delivery_turns ON id = delivery_turns.attempt_id
+		LEFT JOIN attempt_signins ON id = attempt_signins.attempt_id ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id string
-		var lease, result, usage, baseUsage []byte
+		var lease, result, usage, baseUsage, paths []byte
 		var base sql.NullInt64
 		var resume sql.NullString
 		a := &attempt{lease: &apiv1.Lease{}}
 		if err := rows.Scan(&id, &lease, &a.phase, &a.stopRequested, &result,
 			&a.eventsTotal, &a.eventsAcked, &a.logTotal, &a.logAcked, &usage, &a.usageHeld,
-			&base, &resume, &baseUsage); err != nil {
+			&base, &resume, &baseUsage, &paths); err != nil {
 			return err
 		}
 		if err := proto.Unmarshal(lease, a.lease); err != nil {
@@ -125,6 +135,12 @@ func (r *Runner) loadAttempts() error {
 		}
 		if a.lease.GetAttemptId() != id {
 			return fmt.Errorf("attempt %q has a different lease identity", id)
+		}
+		if paths != nil {
+			if err := json.Unmarshal(paths, &a.signIn.needs.CredentialPaths); err != nil {
+				return err
+			}
+			a.signIn.declared = true
 		}
 		if a.phase == ended {
 			a.result = &apiv1.AttemptResult{}
@@ -157,6 +173,18 @@ func (r *Runner) loadAttempts() error {
 		}
 	}
 	return rows.Err()
+}
+
+// saveSignInPaths records only the paths. Repeating it replaces the
+// declaration at the same attempt identity before its next turn starts.
+func (r *Runner) saveSignInPaths(a *attempt) error {
+	paths, err := json.Marshal(a.signIn.needs.CredentialPaths)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(`INSERT INTO attempt_signins VALUES (?, ?)
+		ON CONFLICT(attempt_id) DO UPDATE SET paths=excluded.paths`, a.lease.GetAttemptId(), paths)
+	return err
 }
 
 // saveDeliveryTurn runs under mu before starting the unit. Repeating the
@@ -306,7 +334,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?", "DELETE FROM delivery_turns WHERE attempt_id = ?"} {
+	for _, table := range []string{"DELETE FROM attempts WHERE id = ?", "DELETE FROM round_files WHERE attempt_id = ?", "DELETE FROM delivery_turns WHERE attempt_id = ?", "DELETE FROM attempt_signins WHERE attempt_id = ?"} {
 		if _, err := tx.Exec(table, id); err != nil {
 			return err
 		}

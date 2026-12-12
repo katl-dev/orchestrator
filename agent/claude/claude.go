@@ -18,7 +18,24 @@ type Harness struct {
 	configDir  string
 }
 
-var _ agent.Harness = (*Harness)(nil)
+var (
+	_ agent.Harness      = (*Harness)(nil)
+	_ agent.SignInReader = (*Harness)(nil)
+)
+
+func (*Harness) SignInSecrets(_ string, contents []byte) ([]string, error) {
+	var credentials struct {
+		OAuth struct {
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+		} `json:"claudeAiOauth"`
+	}
+	if err := json.Unmarshal(contents, &credentials); err != nil {
+		return nil, err
+	}
+	values := []string{credentials.OAuth.AccessToken, credentials.OAuth.RefreshToken}
+	return slices.DeleteFunc(values, func(value string) bool { return value == "" }), nil
+}
 
 // New takes the absolute sandbox paths to the CLI and its persistent configuration directory.
 func New(executable, configDir string) *Harness {

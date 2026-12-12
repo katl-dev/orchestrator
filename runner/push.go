@@ -117,6 +117,10 @@ func writePush(db stateWriter, lease *apiv1.Lease, commit, kind string) error {
 // together. Recovery can publish that same push and replay the ended attempt.
 // The caller holds mu and writePush detects a repeat of the same commit.
 func (r *Runner) finishPassingPush(a *attempt, commit string, result *apiv1.AttemptResult) error {
+	result, valid := r.screenResult(a, result)
+	if !valid {
+		return r.saveEndedAttempt(a, result)
+	}
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err

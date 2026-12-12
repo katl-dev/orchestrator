@@ -18,33 +18,35 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
-	prDollarsDesc             = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
-	mergedPRsDesc             = desc("merged_prs", "PRs merged in the window.", "window")
-	mergedPRDollarsDesc       = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
-	spendDollarsDesc          = desc("spend_dollars", "Spend of the attempts that ended in the window.", "window", "role", "class")
-	attemptsDesc              = desc("attempts", "Attempts that ended in the window.", "window", "role", "profile", "class")
-	chargedDollarsDesc        = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "charge")
-	cacheReadDesc             = desc("cache_read_tokens", "Cache-read tokens.", "window", "role", "profile")
-	cacheWriteDesc            = desc("cache_write_tokens", "Cache-write tokens of every retention.", "window", "role", "profile")
-	compactionsDesc           = desc("compactions", "Compactions of attempts whose compactions were observed.", "window", "role", "profile")
-	compactionObservedDesc    = desc("compaction_observed_attempts", "Attempts whose compactions were observed.", "window", "role", "profile")
-	startupDollarsDesc        = desc("startup_dollars", "Startup dollars of the startup cohort.", "window", "role")
-	startupCohortDollarsDesc  = desc("startup_cohort_dollars", "Spend of the startup cohort.", "window", "role")
-	reloadDollarsDesc         = desc("reload_dollars", "Reload dollars of the reload cohort.", "window", "role", "kind")
-	reloadCohortDollarsDesc   = desc("reload_cohort_dollars", "Spend of the reload cohort.", "window", "role")
-	inexactDesc               = desc("inexact_attempts", "Inexact attempts among those the figure summed.", "figure", "window", "pr", "reason")
-	runnerRemovalFailuresDesc = desc("runner_removal_failures", "Trees the runner could not remove.", "runner")
-	runnerDiskBytesDesc       = desc("runner_disk_bytes", "Allocated bytes reported by the runner, by owner kind.", "runner", "owner")
+	prDollarsDesc            = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
+	mergedPRsDesc            = desc("merged_prs", "PRs merged in the window.", "window")
+	mergedPRDollarsDesc      = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
+	spendDollarsDesc         = desc("spend_dollars", "Spend of the attempts that ended in the window.", "window", "role", "class")
+	attemptsDesc             = desc("attempts", "Attempts that ended in the window.", "window", "role", "profile", "class")
+	chargedDollarsDesc       = desc("charged_dollars", "Spend in the window by what it was spent toward.", "window", "charge")
+	cacheReadDesc            = desc("cache_read_tokens", "Cache-read tokens.", "window", "role", "profile")
+	cacheWriteDesc           = desc("cache_write_tokens", "Cache-write tokens of every retention.", "window", "role", "profile")
+	compactionsDesc          = desc("compactions", "Compactions of attempts whose compactions were observed.", "window", "role", "profile")
+	compactionObservedDesc   = desc("compaction_observed_attempts", "Attempts whose compactions were observed.", "window", "role", "profile")
+	startupDollarsDesc       = desc("startup_dollars", "Startup dollars of the startup cohort.", "window", "role")
+	startupCohortDollarsDesc = desc("startup_cohort_dollars", "Spend of the startup cohort.", "window", "role")
+	reloadDollarsDesc        = desc("reload_dollars", "Reload dollars of the reload cohort.", "window", "role", "kind")
+	reloadCohortDollarsDesc  = desc("reload_cohort_dollars", "Spend of the reload cohort.", "window", "role")
+	inexactDesc              = desc("inexact_attempts", "Inexact attempts among those the figure summed.", "figure", "window", "pr", "reason")
+
+	runnerRemovalFailuresDesc   = desc("runner_removal_failures", "Trees the runner could not remove.", "runner")
+	runnerDiskBytesDesc         = desc("runner_disk_bytes", "Allocated bytes reported by the runner, by owner kind.", "runner", "owner")
+	runnerCredentialMatchesDesc = desc("runner_credential_matches", "Model sign-in matches reported by the runner, by boundary.", "runner", "where")
 
 	descs = []*prometheus.Desc{
 		prDollarsDesc, mergedPRsDesc, mergedPRDollarsDesc, spendDollarsDesc, attemptsDesc,
 		chargedDollarsDesc, cacheReadDesc, cacheWriteDesc, compactionsDesc, compactionObservedDesc,
 		startupDollarsDesc, startupCohortDollarsDesc, reloadDollarsDesc, reloadCohortDollarsDesc, inexactDesc,
-		runnerRemovalFailuresDesc, runnerDiskBytesDesc,
+		runnerRemovalFailuresDesc, runnerDiskBytesDesc, runnerCredentialMatchesDesc,
 	}
 )
 
-// Exporter serves the figures last computed as gauges. A series that is no
+// Exporter serves the last computed figures. A series that is no
 // longer computed disappears.
 type Exporter struct {
 	registry *prometheus.Registry
@@ -70,6 +72,7 @@ func (e *Exporter) Update(r Records, now time.Time) error {
 	runners := make([]Runner, 0, len(r.Runners))
 	for _, runner := range r.Runners {
 		runner.DiskBytes = maps.Clone(runner.DiskBytes)
+		runner.CredentialMatches = maps.Clone(runner.CredentialMatches)
 		runners = append(runners, runner)
 	}
 	e.mu.Lock()
@@ -79,7 +82,7 @@ func (e *Exporter) Update(r Records, now time.Time) error {
 	return nil
 }
 
-// Handler serves the gauges and the dashboard written against them, for a
+// Handler serves the metrics and the dashboard written against them, for a
 // listener of their own.
 func (e *Exporter) Handler() http.Handler {
 	metrics := promhttp.HandlerFor(e.registry, promhttp.HandlerOpts{})
@@ -116,6 +119,9 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 		gauge(runnerRemovalFailuresDesc, float64(runner.RemovalFailures), runner.Name)
 		for owner, bytes := range runner.DiskBytes {
 			gauge(runnerDiskBytesDesc, float64(bytes), runner.Name, owner)
+		}
+		for where, count := range runner.CredentialMatches {
+			ch <- prometheus.MustNewConstMetric(runnerCredentialMatchesDesc, prometheus.CounterValue, float64(count), runner.Name, where)
 		}
 	}
 	for k, v := range f.PRDollars {

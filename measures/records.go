@@ -79,11 +79,12 @@ type MergedPR struct {
 	Merged time.Time
 }
 
-// Runner holds the disk status from a runner's last sync.
+// Runner holds the runner measurements from its last sync.
 type Runner struct {
-	Name            string
-	RemovalFailures int
-	DiskBytes       map[string]int64
+	Name              string
+	RemovalFailures   int
+	DiskBytes         map[string]int64
+	CredentialMatches map[string]int64
 }
 
 // Records are the inputs of the exporter.

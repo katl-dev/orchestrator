@@ -117,7 +117,7 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		return r.endAttempt(a, result)
 	}
 	if err := a.prepared.role.Validate(result.Body, roles.Context{}); err != nil {
-		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId(), "error", err)
+		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId())
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
 	var worker struct {
@@ -172,7 +172,7 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 	r.held["build"]++
 	r.running.Go(func() {
 		defer cancel()
-		outcome := r.checkRound(check, a.lease, a.prepared, job.round, job.commit)
+		outcome := r.checkRound(check, a, job.round, job.commit)
 		err := outcome.unitErr
 		if err == nil && check.Err() == nil {
 			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{"report.md": []byte(outcome.report)})
@@ -217,6 +217,9 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 		if err := r.finishPassingPush(a, outcome.commit, job.result); err != nil {
 			return err
 		}
+		if a.result.GetOutcome() != string(measures.OutcomeDone) {
+			return nil
+		}
 		// Keep mu until the checkout follows the recorded push. If the
 		// runner stops here, the next Prepare still has the edits on disk
 		// and aligns the checkout with the head its lease names.
@@ -256,7 +259,8 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 	return nil
 }
 
-func (r *Runner) checkRound(ctx context.Context, lease *apiv1.Lease, p *prepared, round int64, message field.CommitMessage) checkOutcome {
+func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, message field.CommitMessage) checkOutcome {
+	lease, p := a.lease, a.prepared
 	outcome := checkOutcome{env: p.env}
 	couldNotRun := func(operation, detail, log string) checkOutcome {
 		outcome.failed = true
@@ -336,6 +340,15 @@ func (r *Runner) checkRound(ctx context.Context, lease *apiv1.Lease, p *prepared
 		outcome.commitErr = err
 		outcome.report = target.RenderError("create candidate commit", err.Error())
 		return outcome
+	}
+	scan, cancelScan := context.WithTimeout(ctx, timeout)
+	listing, err := r.scanCandidate(scan, a, candidate)
+	cancelScan()
+	if err != nil {
+		return couldNotRun("credential scan", "scan failed", err.Error())
+	}
+	if listing != "" {
+		return couldNotRun("credential scan", "model sign-in value in change", listing)
 	}
 	op := "check" + suffix
 	report, spec, checkErr := r.runCheck(ctx, lease, op, nil, env, candidate)

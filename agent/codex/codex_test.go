@@ -204,3 +204,30 @@ func TestPrepareNamesLaunchFilesWhereTheProcessSeesThem(t *testing.T) {
 		t.Errorf("--cd = %q, want %q", got, spec.LaunchDir)
 	}
 }
+
+func TestSignInSecrets(t *testing.T) {
+	h := codex.New("/harness/bin/codex", "/state/codex")
+	for _, test := range []struct {
+		key  string
+		want []string
+	}{
+		{`"sample-api-key"`, []string{"sample-access-token", "sample-refresh-token", "sample-id-token", "sample-api-key"}},
+		{`null`, []string{"sample-access-token", "sample-refresh-token", "sample-id-token"}},
+		{`""`, []string{"sample-access-token", "sample-refresh-token", "sample-id-token"}},
+	} {
+		got, err := h.SignInSecrets("/state/codex/auth.json", []byte(`{
+			"OPENAI_API_KEY": `+test.key+`,
+			"tokens": {
+				"access_token": "sample-access-token", "refresh_token": "sample-refresh-token",
+				"id_token": "sample-id-token", "account_id": "sample-account"
+			},
+			"last_refresh": "2026-12-12T00:00:00Z"
+		}`))
+		if err != nil || !slices.Equal(got, test.want) {
+			t.Fatalf("secrets for key %s = %q, %v, want %q", test.key, got, err, test.want)
+		}
+	}
+	if _, err := h.SignInSecrets("", []byte(`{"tokens":`)); err == nil {
+		t.Fatal("accepted malformed credentials")
+	}
+}

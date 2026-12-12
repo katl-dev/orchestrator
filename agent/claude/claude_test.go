@@ -215,3 +215,23 @@ func TestPrepareReadOnlyResume(t *testing.T) {
 		t.Errorf("network destinations = %q", launch.Needs.NetworkDestinations)
 	}
 }
+
+func TestSignInSecrets(t *testing.T) {
+	h := claude.New(executable, "/state/claude")
+	got, err := h.SignInSecrets("/state/claude/.credentials.json", []byte(`{
+		"claudeAiOauth": {
+			"accessToken": "sample-access-token", "refreshToken": "sample-refresh-token",
+			"subscriptionType": "sample-subscription", "expiresAt": 12345
+		},
+		"other": "ignored"
+	}`))
+	if want := []string{"sample-access-token", "sample-refresh-token"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("secrets = %q, %v, want %q", got, err, want)
+	}
+	if got, err := h.SignInSecrets("", []byte(`{"claudeAiOauth": {"accessToken": ""}}`)); err != nil || len(got) != 0 {
+		t.Fatalf("empty credentials = %q, %v", got, err)
+	}
+	if _, err := h.SignInSecrets("", []byte(`{"claudeAiOauth":`)); err == nil {
+		t.Fatal("accepted malformed credentials")
+	}
+}

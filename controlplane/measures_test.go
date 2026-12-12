@@ -121,9 +121,9 @@ func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 	waitForMeasures(t, handler, useful28d, useful7dSeries)
 }
 
-// The gauges change on runner updates alone, including a sync that clears
-// a failure and stops reporting any disk usage.
-func TestMeasuresRecomputeRunnerRemovalAndDiskGauges(t *testing.T) {
+// Runner measurements update on sync, including after a runner restart
+// resets its cumulative count and a later sync clears its disk status.
+func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	exporter := measures.NewExporter()
 	loop, err := NewMeasuresLoop(store, exporter, nil)
@@ -137,15 +137,22 @@ func TestMeasuresRecomputeRunnerRemovalAndDiskGauges(t *testing.T) {
 
 	const failures = "katl_orchestrator_runner_removal_failures{runner=\"a\"}"
 	const trash = "katl_orchestrator_runner_disk_bytes{owner=\"trash\",runner=\"a\"}"
+	const matches = "katl_orchestrator_runner_credential_matches{runner=\"a\",where=\"result\"}"
 	syncRunner(t, leases, "a", SyncReport{})
 	waitForMeasures(t, handler, failures+" 0\n", "")
 
 	syncRunner(t, leases, "a", SyncReport{
-		RemovalFailures: []RemovalFailure{{Path: "/runner/trash/work-123", Reason: "permission denied"}},
-		DiskBytes:       map[string]int64{"trash": 4096},
+		RemovalFailures:   []RemovalFailure{{Path: "/runner/trash/work-123", Reason: "permission denied"}},
+		DiskBytes:         map[string]int64{"trash": 4096},
+		CredentialMatches: map[string]int64{"result": 2},
 	})
 	waitForMeasures(t, handler, failures+" 1\n", "")
 	waitForMeasures(t, handler, trash+" 4096\n", "")
+	waitForMeasures(t, handler, matches+" 2\n", "")
+	waitForMeasures(t, handler, "# TYPE katl_orchestrator_runner_credential_matches counter\n", "")
+
+	syncRunner(t, leases, "a", SyncReport{CredentialMatches: map[string]int64{"result": 0}})
+	waitForMeasures(t, handler, matches+" 0\n", "")
 
 	syncRunner(t, leases, "a", SyncReport{})
 	waitForMeasures(t, handler, failures+" 0\n", trash)

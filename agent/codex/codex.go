@@ -21,7 +21,26 @@ type Harness struct {
 	home       string
 }
 
-var _ agent.Harness = (*Harness)(nil)
+var (
+	_ agent.Harness      = (*Harness)(nil)
+	_ agent.SignInReader = (*Harness)(nil)
+)
+
+func (*Harness) SignInSecrets(_ string, contents []byte) ([]string, error) {
+	var auth struct {
+		APIKey string `json:"OPENAI_API_KEY"`
+		Tokens struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			IDToken      string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(contents, &auth); err != nil {
+		return nil, err
+	}
+	values := []string{auth.Tokens.AccessToken, auth.Tokens.RefreshToken, auth.Tokens.IDToken, auth.APIKey}
+	return slices.DeleteFunc(values, func(value string) bool { return value == "" }), nil
+}
 
 // New takes the sandbox-visible paths to the CLI and its runner-managed home.
 func New(executable, home string) *Harness {
