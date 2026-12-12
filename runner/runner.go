@@ -50,6 +50,8 @@ type Config struct {
 	// Sandbox names the tools of the runner's pinned closure. The runner
 	// executes attempts only when all three are set.
 	Sandbox sandbox.Tools
+	// Services are named handlers available to the roles selected by Uses.
+	Services map[string]Service
 }
 
 // Runner supervises leased attempts and persists their state across restarts.
@@ -66,6 +68,9 @@ type Runner struct {
 	pushProtocols []string
 	runtimeLimit  time.Duration
 	nix           nixCommand
+
+	servicesMu   sync.Mutex
+	serviceStops map[string]func()
 
 	mu        sync.Mutex
 	nixReady  bool
@@ -141,6 +146,7 @@ func New(cfg Config) (*Runner, error) {
 	cfg.Labels = slices.Compact(cfg.Labels)
 	cfg.Slots = maps.Clone(cfg.Slots)
 	cfg.Harnesses = maps.Clone(cfg.Harnesses)
+	cfg.Services = maps.Clone(cfg.Services)
 	cfg.Limits.CPUQuota = cmp.Or(cfg.Limits.CPUQuota, "400%")
 	cfg.Limits.MemoryMax = cmp.Or(cfg.Limits.MemoryMax, "16G")
 	cfg.Limits.TasksMax = cmp.Or(cfg.Limits.TasksMax, 8192)
@@ -152,6 +158,7 @@ func New(cfg Config) (*Runner, error) {
 		nix: execNix, realising: make(map[string]chan struct{}), probing: make(map[string]bool),
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
+		serviceStops: make(map[string]func()),
 	}
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}

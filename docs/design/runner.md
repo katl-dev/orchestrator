@@ -74,6 +74,7 @@ The 15 minutes come from what a resume saves and how long a slot takes to free. 
 ├── trusted/main/                    # read-only worktree at origin/main; the target's trusted commands run here
 ├── roles/<harness>/<role>/          # launch folder per harness and role; contents written by the adapter
 ├── sandbox-etc/                     # generated /etc files every sandbox mounts read-only
+├── services/<attempt>/              # per-attempt services socket, bound at /run/seter while the unit runs
 ├── signin/<harness>/                # a harness's sign-in directory, shared by its attempts; bound only where the launch needs it
 ├── work/wi-<n>/                     # one per work item
 │   ├── src/                         # git worktree on the branch

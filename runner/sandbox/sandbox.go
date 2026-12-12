@@ -87,6 +87,7 @@ type Box struct {
 	Mirror        string
 	Launch        string
 	Out           string
+	Services      string
 	Harness       []string
 	SignIns       []Bind
 	Devices       []string
@@ -182,6 +183,9 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if b.Out != "" {
 		args = append(args, "--bind", b.Out, sandboxlayout.OutDir)
 	}
+	if b.Services != "" {
+		args = append(args, "--bind", b.Services, sandboxlayout.ServicesDir)
+	}
 	for _, signIn := range b.SignIns {
 		args = append(args, "--bind", signIn.Host, signIn.Sandbox)
 	}
@@ -200,7 +204,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 }
 
 func (b Box) validate(p permissions) error {
-	if !p.attempt && (b.Launch != "" || b.Out != "" || len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
+	if !p.attempt && (b.Launch != "" || b.Out != "" || b.Services != "" || len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
 		return fmt.Errorf("%s profile does not allow attempt mounts or adapter environment variables", b.Profile)
 	}
 	if !p.devices && len(b.Devices) != 0 {
@@ -229,6 +233,7 @@ func (b Box) validate(p permissions) error {
 		{"cache", b.Cache, false},
 		{"launch", b.Launch, false},
 		{"out", b.Out, false},
+		{"services", b.Services, false},
 	} {
 		if (field.required || field.path != "") && !absolutePath(field.path) {
 			return fmt.Errorf("%s path must be clean and absolute: %q", field.name, field.path)

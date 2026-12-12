@@ -15,6 +15,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 )
 
@@ -36,8 +37,7 @@ func (r *Runner) attemptHarness(lease *apiv1.Lease) (agent.Profile, agent.Harnes
 	return profile, harness, model, nil
 }
 
-// startAttempt launches the prepared attempt in a sandbox. It runs with mu held
-// and does file system work only.
+// startAttempt launches the prepared attempt in a sandbox with mu held.
 func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	lease, p := a.lease, a.prepared
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
@@ -53,6 +53,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	defer func() {
 		if a.phase != started {
 			_ = removeScratch(scratch)
+			r.removeServices(id)
 		}
 	}()
 	for _, dir := range []string{out, scratch, r.layout.cacheDir(item)} {
@@ -68,11 +69,16 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	if err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
 	}
+	services, err := r.startServices(ctx, lease, p.role)
+	if err != nil {
+		slog.Warn("start attempt services", "attempt", id, "err", err)
+		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
 	box := sandbox.Box{
 		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
 		Work: p.worktree, WorkWrite: p.role.Access == agent.Write,
 		Cache: r.layout.cacheDir(item), Scratch: scratch, Etc: r.layout.etcDir(),
-		Mirror: r.layout.mirror(), Launch: p.launchDir, Out: out,
+		Mirror: r.layout.mirror(), Launch: p.launchDir, Out: out, Services: services,
 		Harness: p.harnessClosure, SignIns: signIns,
 		ExtraEnv: p.launch.Env, CacheVariable: lease.GetEnvironment().GetCacheVariable(),
 	}
@@ -87,6 +93,7 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	// or interrupted start cannot leave a row eligible for a second start.
 	a.phase = started
 	if err := r.saveAttempt(a); err != nil {
+		r.removeServices(id)
 		return err
 	}
 	r.reserve(a, 1)
@@ -139,7 +146,8 @@ func (r *Runner) adopt(ctx context.Context) error {
 		return err
 	}
 	for _, name := range names {
-		a := r.attempts[name[len(unitPrefix):]]
+		id := name[len(unitPrefix):]
+		a := r.attempts[id]
 		if a != nil && a.phase == started {
 			continue
 		}
@@ -150,9 +158,26 @@ func (r *Runner) adopt(ctx context.Context) error {
 		if err := r.units.release(ctx, name); err != nil {
 			return err
 		}
+		if a == nil {
+			r.removeServices(id)
+		}
 	}
 
 	for _, a := range r.attempts {
+		services := ""
+		if a.phase == started && len(r.cfg.Services) != 0 {
+			role, err := roles.Load(a.lease.GetRole())
+			if err != nil {
+				return err
+			}
+			services, err = r.startServices(ctx, a.lease, role)
+			if err != nil {
+				return err
+			}
+		}
+		if services == "" {
+			r.removeServices(a.lease.GetAttemptId())
+		}
 		replay := a.phase == ended && a.eventsAcked < a.eventsTotal
 		if a.phase != started && !replay {
 			continue
@@ -270,6 +295,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	if ctx.Err() != nil {
 		return nil
 	}
+	r.removeServices(id)
 	// The unit has exited, so its scratch folder is no one's. A leftover must
 	// not keep the result from being recorded; the disk reconcile owns it.
 	if err := removeScratch(r.layout.scratchDir(a.lease.GetWorkItem(), id)); err != nil {
