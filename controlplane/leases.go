@@ -428,8 +428,12 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			Timeout: cfg.Commands.Timeout.Duration, Flakes: cfg.Check.Flakes, Environment: cfg.Environment,
 			ConfigCommit: commit, Rounds: job.Rounds, Journeys: cfg.Journeys,
 		}
+		// Only runner gates go on the lease because the runner never runs CI gates.
 		for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 			gate := cfg.Gates[name]
+			if len(gate.Command) == 0 {
+				continue
+			}
 			lease.Gates = append(lease.Gates, LeaseGate{
 				Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
 			})

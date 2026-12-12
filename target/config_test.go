@@ -397,6 +397,20 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 			}
 		})
 	}
+	for _, tt := range []struct {
+		name, gate string
+	}{
+		{"host on CI gate", checks + "host = true\n"},
+		{"host false on CI gate", checks + "host = false\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const want = "gates.g.host belongs to a runner gate"
+			input := head + tt.gate + "[labels]\n" + strings.Join(validLabels, "\n")
+			if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Parse error = %v, want an error containing %q", err, want)
+			}
+		})
+	}
 	t.Run("missing CI timeout", func(t *testing.T) {
 		const input = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\n" + checks
 		if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "gates.g.timeout") {
