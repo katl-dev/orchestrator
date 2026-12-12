@@ -234,6 +234,9 @@ func decodeFrontMatter(data []byte, dst any) (string, error) {
 
 // Override returns the limits with each supplied value validated and replaced.
 func (l Limits) Override(o LimitOverrides) (Limits, error) {
+	// Deliberate duplication: agent/standalone/config.go (Load) checks the same
+	// spend and runtime constraints on typed options. Override accepts TOML inputs.
+	// Share validation if another caller needs typed limit overrides.
 	for _, runtime := range []struct {
 		name string
 		text *string
