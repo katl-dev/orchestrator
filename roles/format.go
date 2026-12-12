@@ -32,6 +32,7 @@ type Template struct {
 // Limits holds starting limits for a role. Zero means no limit.
 type Limits struct {
 	TurnRuntime     time.Duration
+	RequestRuntime  time.Duration
 	HandoverRuntime time.Duration
 	TurnSpend       float64
 	AttemptSpend    float64
@@ -94,13 +95,15 @@ type entryDeclaration struct {
 	Min  *int
 }
 
-type limitDeclaration struct {
-	TurnRuntime     *string `toml:"turn_runtime"`
-	HandoverRuntime *string `toml:"handover_runtime"`
-	TurnSpend       float64 `toml:"turn_spend"`
-	AttemptSpend    float64 `toml:"attempt_spend"`
-	Compactions     int
-	Rounds          int
+// LimitOverrides is a template's [limits] table or a configuration's per-role override of it.
+type LimitOverrides struct {
+	TurnRuntime     *string  `toml:"turn_runtime"`
+	RequestRuntime  *string  `toml:"request_runtime"`
+	HandoverRuntime *string  `toml:"handover_runtime"`
+	TurnSpend       *float64 `toml:"turn_spend"`
+	AttemptSpend    *float64 `toml:"attempt_spend"`
+	Compactions     *int
+	Rounds          *int
 }
 
 // Parse derives a role's contract from its Markdown template and common.md.
@@ -120,7 +123,7 @@ func Parse(role string, common, body []byte) (*Template, error) {
 		DifferFromAuthor bool `toml:"differ_from_author"`
 		Paths            []string
 		Credentials      []string
-		Limits           limitDeclaration
+		Limits           LimitOverrides
 		Result           []entryDeclaration
 		Group            map[string][]entryDeclaration
 	}
@@ -151,7 +154,7 @@ func Parse(role string, common, body []byte) (*Template, error) {
 		return nil, fmt.Errorf("%s.md: differ_from_author requires web to be false", role)
 	}
 
-	t.Limits, err = declared.Limits.parse()
+	t.Limits, err = Limits{}.Override(declared.Limits)
 	if err != nil {
 		return nil, fmt.Errorf("%s.md: %w", role, err)
 	}
@@ -229,18 +232,16 @@ func decodeFrontMatter(data []byte, dst any) (string, error) {
 	return "", fmt.Errorf("missing closing +++ line")
 }
 
-func (d limitDeclaration) parse() (Limits, error) {
-	limits := Limits{
-		TurnSpend: d.TurnSpend, AttemptSpend: d.AttemptSpend,
-		Compactions: d.Compactions, Rounds: d.Rounds,
-	}
+// Override returns the limits with each supplied value validated and replaced.
+func (l Limits) Override(o LimitOverrides) (Limits, error) {
 	for _, runtime := range []struct {
 		name string
 		text *string
 		set  *time.Duration
 	}{
-		{"turn_runtime", d.TurnRuntime, &limits.TurnRuntime},
-		{"handover_runtime", d.HandoverRuntime, &limits.HandoverRuntime},
+		{"turn_runtime", o.TurnRuntime, &l.TurnRuntime},
+		{"handover_runtime", o.HandoverRuntime, &l.HandoverRuntime},
+		{"request_runtime", o.RequestRuntime, &l.RequestRuntime},
 	} {
 		if runtime.text == nil {
 			continue
@@ -251,15 +252,32 @@ func (d limitDeclaration) parse() (Limits, error) {
 		}
 		*runtime.set = duration
 	}
-	for _, spend := range []float64{d.TurnSpend, d.AttemptSpend} {
-		if spend < 0 || math.IsNaN(spend) || math.IsInf(spend, 0) {
+	for _, spend := range []struct{ value, set *float64 }{
+		{o.TurnSpend, &l.TurnSpend},
+		{o.AttemptSpend, &l.AttemptSpend},
+	} {
+		if spend.value == nil {
+			continue
+		}
+		value := *spend.value
+		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 			return Limits{}, fmt.Errorf("spend limits must be finite and nonnegative")
 		}
+		*spend.set = value
 	}
-	if d.Compactions < 0 || d.Rounds < 0 {
-		return Limits{}, fmt.Errorf("compactions and rounds must be nonnegative")
+	for _, count := range []struct{ value, set *int }{
+		{o.Compactions, &l.Compactions},
+		{o.Rounds, &l.Rounds},
+	} {
+		if count.value == nil {
+			continue
+		}
+		if *count.value < 0 {
+			return Limits{}, fmt.Errorf("compactions and rounds must be nonnegative")
+		}
+		*count.set = *count.value
 	}
-	return limits, nil
+	return l, nil
 }
 
 func parseEntries(declarations []entryDeclaration, resolveGroup func(string) error, files map[string]bool) ([]Entry, error) {
