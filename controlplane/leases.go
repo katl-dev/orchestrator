@@ -101,6 +101,16 @@ type LeaseGrant struct {
 	Environment  target.Environment
 	ConfigCommit string
 	Rounds       int
+	Gates        []LeaseGate
+	Journeys     target.Journeys
+}
+
+// LeaseGate is a gate resolved from the target configuration.
+type LeaseGate struct {
+	Name    string
+	Command []string
+	Host    bool
+	Timeout time.Duration
 }
 
 // Renewal reports the remaining grace on a lease.
@@ -341,7 +351,13 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Fix: cfg.Commands.Fix,
 			Context: cfg.Commands.Context, Focused: cfg.Commands.Focused, Check: cfg.Commands.Check,
 			Timeout: cfg.Commands.Timeout.Duration, Flakes: cfg.Check.Flakes, Environment: cfg.Environment,
-			ConfigCommit: commit, Rounds: job.Rounds,
+			ConfigCommit: commit, Rounds: job.Rounds, Journeys: cfg.Journeys,
+		}
+		for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
+			gate := cfg.Gates[name]
+			lease.Gates = append(lease.Gates, LeaseGate{
+				Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
+			})
 		}
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation

@@ -43,6 +43,10 @@ func TestParseSchemaExample(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Labels, wantLabels) {
 		t.Errorf("labels = %+v, want %+v", cfg.Labels, wantLabels)
 	}
+	if !cfg.Gates["vmtest"].Host || cfg.Gates["unit"].Host || !cfg.Journeys.BuildHost {
+		t.Errorf("host markers = vmtest %v, unit %v, build_host %v; want true, false, true",
+			cfg.Gates["vmtest"].Host, cfg.Gates["unit"].Host, cfg.Journeys.BuildHost)
+	}
 	intake := cfg.Intake
 	if intake.RequiredSection != "Acceptance criteria" || intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
 		t.Errorf("intake = %+v, want the example's values", intake)
@@ -121,9 +125,22 @@ func TestParseRejectsInvalidLabels(t *testing.T) {
 	}
 }
 
+func TestParseWithoutHostKeysKeepsSandbox(t *testing.T) {
+	cfg, err := Parse([]byte("[commands]\ncheck = [\"c\"]\ntimeout = \"1m\"\n" +
+		"[gates.a]\ncommand = [\"a\"]\ntimeout = \"1m\"\n[gates.b]\ncommand = [\"b\"]\ntimeout = \"1m\"\n" +
+		"[journeys]\nbuild = [\"build\"]\n[labels]\n" + strings.Join(validLabels, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Gates["a"].Host || cfg.Gates["b"].Host || cfg.Journeys.BuildHost {
+		t.Fatalf("gates and journeys.build must default to the sandbox: %+v", cfg)
+	}
+}
+
 func TestParseRejectsInvalidConfig(t *testing.T) {
 	const validCheck = "check = [\"scripts/check\"]\n"
 	const validTimeout = "timeout = \"30m\"\n"
+	const validGate = "command = [\"unit\"]\n" + validTimeout
 	for _, tt := range []struct {
 		name, input, key string
 	}{
@@ -145,6 +162,23 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"empty passed label", "[commands]\n" + validCheck + validTimeout + "[journeys]\npassed_label = \"\"\n", "journeys.passed_label"},
 		{"empty passed label, mixed-case key", "[commands]\n" + validCheck + validTimeout + "[journeys]\nPASSED_LABEL = \"\"\n", "journeys.passed_label"},
 		{"empty passed label, mixed-case table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nPassed_Label = \"\"\n", "journeys.passed_label"},
+		{"host on journeys", "[commands]\n" + validCheck + validTimeout + "[journeys]\nhost = true\n", "journeys.host"},
+		{"host on commands", "[commands]\n" + validCheck + validTimeout + "host = true\n", "commands.host"},
+		{"non-boolean gate host", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = \"yes\"\n", "gates.unit.host"},
+		{"capitalized gate host", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "HOST = true\n", "gates.unit.HOST"},
+		{"conflicting gate host", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = false\nHOST = true\n", "gates.unit.HOST"},
+		{"capitalized build host", "[commands]\n" + validCheck + validTimeout + "[journeys]\nBuild_Host = true\n", "journeys.Build_Host"},
+		{"conflicting build host", "[commands]\n" + validCheck + validTimeout + "[journeys]\nbuild_host = false\nBUILD_HOST = true\n", "journeys.BUILD_HOST"},
+		{"conflicting gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[GATES.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = false\nHOST = true\n", "GATES.unit.HOST"},
+		{"conflicting build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nbuild_host = false\nBUILD_HOST = true\n", "Journeys.BUILD_HOST"},
+		{"capitalized gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "HOST = true\n", "Gates.unit.HOST"},
+		{"capitalized build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[JOURNEYS]\nBuild_Host = true\n", "JOURNEYS.Build_Host"},
+		{"conflicting build host across tables", "[commands]\n" + validCheck + validTimeout +
+			"[journeys]\nbuild_host = false\n[Journeys]\nbuild_host = true\n", "journeys.build_host"},
+		{"conflicting gate host across tables", "[commands]\n" + validCheck + validTimeout +
+			"[gates.unit]\n" + validGate + "host = false\n[Gates.unit]\n" + validGate + "host = true\n", "gates.unit.host"},
+		{"gate table without host can overwrite marked gate", "[commands]\n" + validCheck + validTimeout +
+			"[gates.unit]\n" + validGate + "[Gates.unit]\n" + validGate + "host = true\n", "gates.unit.host"},
 		{"invalid timeout", "[commands]\n" + validCheck + "timeout = \"30 minutes\"\n", "commands.timeout"},
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
@@ -161,6 +195,19 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 				t.Fatalf("Parse error = %v, want an error for %s", err, tt.key)
 			}
 		})
+	}
+}
+
+func TestParseHostMarkersPreserveDistinctGateNames(t *testing.T) {
+	cfg, err := Parse([]byte("[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+		"[gates.unit]\ncommand = [\"unit\"]\ntimeout = \"1m\"\nhost = true\n" +
+		"[Gates.Unit]\ncommand = [\"Unit\"]\ntimeout = \"1m\"\nhost = false\n" +
+		"[Journeys]\nbuild_host = true\n[labels]\n" + strings.Join(validLabels, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Gates) != 2 || !cfg.Gates["unit"].Host || cfg.Gates["Unit"].Host || !cfg.Journeys.BuildHost {
+		t.Fatalf("unexpected host markers: gates = %+v, journeys.build_host = %v", cfg.Gates, cfg.Journeys.BuildHost)
 	}
 }
 

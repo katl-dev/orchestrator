@@ -121,10 +121,23 @@ message Lease {
   // lower number ranks higher. Zero means no place and ranks after every placed
   // lease. Each sync refreshes it through Renewal.
   int64 work_order = 21;
+  repeated Gate gates = 22;
+  Command journey_build = 23;
+  Command journey_up = 24;
+  Command journey_clean = 25;
+  int64 journey_timeout_millis = 26;
 }
 
 message Command {
   repeated string args = 1;
+  // host runs the operation as a host unit rather than in a sandbox.
+  bool host = 2;
+}
+
+message Gate {
+  string name = 1;
+  Command command = 2;
+  int64 timeout_millis = 3;
 }
 
 message Environment {

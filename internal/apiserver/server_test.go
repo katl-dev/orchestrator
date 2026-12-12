@@ -272,6 +272,65 @@ area_prefix = "area/"
 	}
 }
 
+func TestSyncMarksHostOperations(t *testing.T) {
+	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+		"[gates.b]\ncommand = [\"gate-b\"]\ntimeout = \"2m\"\n" +
+		"[gates.a]\ncommand = [\"gate-a\"]\ntimeout = \"3m\"\nhost = true\n" +
+		"[journeys]\nbuild = [\"build\"]\nup = [\"up\"]\nclean = [\"clean\"]\ntimeout = \"4m\"\n"
+	for _, tc := range []struct {
+		name, config string
+		buildHost    bool
+	}{
+		{"marked build", base + "build_host = true\n", true},
+		{"unmarked build", base, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testSyncStore(t)
+			if err := store.RecordTarget([]byte(tc.config+"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config-head"); err != nil {
+				t.Fatal(err)
+			}
+			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+			if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "1", Role: "author"}}); err != nil {
+				t.Fatal(err)
+			}
+			got := syncWithLeases(t, leases)(&apiv1.SyncRequest{}).GetGranted()
+			if len(got) != 1 {
+				t.Fatalf("granted %d leases, want 1", len(got))
+			}
+			lease := got[0]
+			wantGates := []*apiv1.Gate{
+				{Name: "a", Command: &apiv1.Command{Args: []string{"gate-a"}, Host: true}, TimeoutMillis: (3 * time.Minute).Milliseconds()},
+				{Name: "b", Command: &apiv1.Command{Args: []string{"gate-b"}}, TimeoutMillis: (2 * time.Minute).Milliseconds()},
+			}
+			if len(lease.GetGates()) != len(wantGates) {
+				t.Fatalf("gates = %v, want %v", lease.GetGates(), wantGates)
+			}
+			for i, want := range wantGates {
+				if !proto.Equal(lease.GetGates()[i], want) {
+					t.Errorf("gate %d = %v, want %v", i, lease.GetGates()[i], want)
+				}
+			}
+			for name, want := range map[string]*apiv1.Command{
+				"build": {Args: []string{"build"}, Host: tc.buildHost},
+				"up":    {Args: []string{"up"}, Host: true},
+				"clean": {Args: []string{"clean"}, Host: true},
+				"check": {Args: []string{"check"}},
+			} {
+				got := map[string]*apiv1.Command{
+					"build": lease.GetJourneyBuild(), "up": lease.GetJourneyUp(),
+					"clean": lease.GetJourneyClean(), "check": lease.GetCheck(),
+				}[name]
+				if !proto.Equal(got, want) {
+					t.Errorf("%s = %v, want %v", name, got, want)
+				}
+			}
+			if lease.GetJourneyTimeoutMillis() != (4 * time.Minute).Milliseconds() {
+				t.Errorf("journey timeout = %d", lease.GetJourneyTimeoutMillis())
+			}
+		})
+	}
+}
+
 func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
 	store := testSyncStore(t)
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
@@ -374,7 +433,8 @@ func TestUploadValidatesHolderAndPayload(t *testing.T) {
 		t.Fatalf("grant start head = %q, want start-head", lease.GetStartHead())
 	}
 	if lease.GetPrepare() != nil || lease.GetRefresh() != nil || len(lease.GetFix()) != 0 ||
-		lease.GetContext() != nil || lease.GetFocused() != nil {
+		lease.GetContext() != nil || lease.GetFocused() != nil ||
+		len(lease.GetGates()) != 0 || lease.GetJourneyBuild() != nil || lease.GetJourneyUp() != nil || lease.GetJourneyClean() != nil {
 		t.Fatalf("omitted operations should have no command on the lease: %v", lease)
 	}
 
