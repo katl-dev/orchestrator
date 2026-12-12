@@ -68,7 +68,7 @@ func TestArgvProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{box.Tools.Bwrap, "--unshare-all"}
+			want := []string{box.Tools.Bwrap, "--unshare-all", "--cap-drop", "ALL"}
 			if profile != Check {
 				want = append([]string{
 					box.Tools.Pasta, "--config-net", "-t", "none", "-u", "none",

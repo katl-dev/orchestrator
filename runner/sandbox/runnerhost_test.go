@@ -105,6 +105,42 @@ func expectProbeFailure(t *testing.T, box Box, reason string, command ...string)
 	}
 }
 
+func TestNetworkedBoxPrivileges(t *testing.T) {
+	for _, profile := range []Profile{Agent, Fetch} {
+		t.Run(string(profile), func(t *testing.T) {
+			box, probe := hostBox(t, profile)
+			box.Mirror = mirrorDir(t)
+			if profile == Agent {
+				box.WorkWrite = false
+				box.Launch = t.TempDir()
+			}
+
+			// Reject a launcher that lets bwrap, running as uid 0 inside pasta's
+			// namespace, pass its capabilities on as ambient, and one that
+			// clears only the effective set while leaving permitted or ambient caps.
+			const wantCaps = "CapInh:\t0000000000000000\n" +
+				"CapPrm:\t0000000000000000\n" +
+				"CapEff:\t0000000000000000\n" +
+				"CapBnd:\t0000000000000000\n" +
+				"CapAmb:\t0000000000000000"
+			if got := boxOutput(t, box, probe, "caps"); got != wantCaps {
+				t.Fatalf("sandbox capability sets =\n%s\nwant\n%s", got, wantCaps)
+			}
+
+			// Reject a launcher that leaves the command able to remount these binds
+			// read-write; a failed write alone passes even with CAP_SYS_ADMIN.
+			paths := []string{box.Mirror}
+			if profile == Agent {
+				paths = []string{sandboxlayout.WorkDir, sandboxlayout.LaunchDir, box.Mirror}
+			}
+			want := "readonly " + strings.Join(paths, "\nreadonly ")
+			if got := boxOutput(t, box, append([]string{probe, "readonly"}, paths...)...); got != want {
+				t.Fatalf("sandbox read-only binds =\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 func TestAgentNetwork(t *testing.T) {
 	// Reject sharing the host namespace, forwarding the gateway to host
 	// loopback, or breaking outbound connectivity or DNS.
@@ -378,4 +414,17 @@ func TestCheckKVM(t *testing.T) {
 	if out != want {
 		t.Fatalf("KVM probe output %q, want %q", out, want)
 	}
+}
+
+// mirrorDir returns a directory under /tmp. The mirror binds at its host path,
+// and t.TempDir follows TMPDIR, which can sit under /run, a path the launcher
+// reserves.
+func mirrorDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "sandbox-mirror-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
