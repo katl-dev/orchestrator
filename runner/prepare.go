@@ -138,6 +138,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 		return prepareOutcome{err: err}
 	}
 	p.env, err = r.realise(ctx, tree, lease.GetEnvironment().GetShell(), timeout)
+	// inspect starts after realisation, so seeding and the closure lookup have their own bound.
 	inspect, cancelInspect := context.WithTimeout(ctx, timeout)
 	defer cancelInspect()
 	if err != nil {
@@ -151,6 +152,12 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 			return prepareOutcome{err: checkErr}
 		}
 		return prepareOutcome{err: err, defaultBranch: onDefault}
+	}
+	// Seeding has its own bound so the closure lookup keeps its full timeout.
+	seed, cancelSeed := context.WithTimeout(ctx, timeout)
+	defer cancelSeed()
+	if err := r.layout.seedCache(seed, lease.GetWorkItem(), p.env.ID); err != nil {
+		return prepareOutcome{err: err}
 	}
 	// The harness comes from the runner's own closure, never from the commit's.
 	if root := sandbox.StoreRoot(p.launch.Argv[0]); root != "" {

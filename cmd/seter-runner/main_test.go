@@ -230,3 +230,18 @@ func connect(t *testing.T, server *grpc.Server) *grpc.ClientConn {
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
 }
+
+func TestSharedCacheRoot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"xdg":     {map[string]string{"XDG_CACHE_HOME": "/xdg", "HOME": "/home/u"}, "/xdg/seter-runner"},
+		"home":    {map[string]string{"HOME": "/home/u"}, "/home/u/.cache/seter-runner"},
+		"neither": {map[string]string{}, ""},
+	} {
+		if got := sharedCacheRoot(func(k string) string { return tc.env[k] }); got != tc.want {
+			t.Errorf("%s: cache root = %q, want %q", name, got, tc.want)
+		}
+	}
+}

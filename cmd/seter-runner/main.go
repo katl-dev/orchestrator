@@ -123,6 +123,7 @@ func configure(getenv func(string) string, harnesses func(func(string) string) (
 		Harnesses: found,
 		Agent:     agentConfig,
 		Root:      root,
+		CacheRoot: sharedCacheRoot(getenv),
 		Remote:    getenv("SETER_RUNNER_REMOTE"),
 		Sandbox: sandbox.Tools{
 			Bwrap:    getenv("SETER_RUNNER_BWRAP"),
@@ -180,6 +181,18 @@ func runnerRoot(getenv func(string) string) (string, error) {
 		return filepath.Join(home, ".local", "share", "seter-runner"), nil
 	}
 	return "", errors.New("SETER_RUNNER_ROOT, XDG_DATA_HOME or HOME must be set")
+}
+
+// sharedCacheRoot is where the shared caches by environment identity live. It
+// is "" when no home is known, which leaves every work item an empty cache.
+func sharedCacheRoot(getenv func(string) string) string {
+	if cache := getenv("XDG_CACHE_HOME"); cache != "" {
+		return filepath.Join(cache, "seter-runner")
+	}
+	if home := getenv("HOME"); home != "" {
+		return filepath.Join(home, ".cache", "seter-runner")
+	}
+	return ""
 }
 
 // build identifies the binary to the control plane.
