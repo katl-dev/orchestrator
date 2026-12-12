@@ -122,6 +122,18 @@ func TestAreas(t *testing.T) {
 	}
 }
 
+func TestLabelMatching(t *testing.T) {
+	if !SameLabel("deſign", "design") {
+		t.Error(`SameLabel("deſign", "design") = false, want true`)
+	}
+	if !HasLabelPrefix("ſ/hold", "s/") {
+		t.Error(`HasLabelPrefix("ſ/hold", "s/") = false, want true`)
+	}
+	if HasLabelPrefix("s", "s/") {
+		t.Error(`HasLabelPrefix("s", "s/") = true, want false`)
+	}
+}
+
 func TestAreaPrefixFoldsRunesOfDifferentWidths(t *testing.T) {
 	config := testLabels
 	config.AreaPrefix = "katl/"

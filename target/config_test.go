@@ -147,6 +147,13 @@ func TestParseLabelsOptionalLists(t *testing.T) {
 	}
 }
 
+func TestParseExcludedLabelsWithoutAreaPrefix(t *testing.T) {
+	input := withLabels("area_prefix", `area_prefix = "s/"`, `exclude = ["hold", "needs/hold"]`)
+	if _, err := Parse([]byte(input)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestParseRejectsInvalidLabels(t *testing.T) {
 	for _, tt := range []struct {
 		name, input, want string
@@ -162,7 +169,9 @@ func TestParseRejectsInvalidLabels(t *testing.T) {
 		{"label twice in one list", withLabels("priorities", "priorities = [\"p0\", \"p0\"]"), "labels.priorities"},
 		{"excluded kind label", withLabels("bug", "bug = [\"bug\"]", "exclude = [\"kind/spike\"]"), "labels.exclude"},
 		{"label in two lists by case", withLabels("bug", "bug = [\"bug\"]", "task = [\"Bug\"]"), "labels.bug"},
+		{"kind in two lists by Unicode fold", withLabels("design", `design = ["kind/design"]`, `task = ["kind/deſign"]`), "labels.design"},
 		{"label with the area prefix by case", withLabels("bug", "bug = [\"bug\", \"AREA/ci\"]"), "labels.bug"},
+		{"excluded label with the area prefix by Unicode fold", withLabels("area_prefix", `area_prefix = "s/"`, `exclude = ["ſ/hold"]`), "labels.exclude"},
 		{"label with the area prefix", withLabels("bug", "bug = [\"bug\", \"area/ci\"]"), "labels.bug"},
 		{"empty label", withLabels("bug", "bug = [\"bug\", \"\"]"), "labels.bug"},
 		{"intake kinds", labelsTable(validLabels...) + "[intake]\nkinds = [\"task\"]\n", "intake.kinds"},
