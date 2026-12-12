@@ -24,7 +24,7 @@ A **development world** is the same world opened for an implementer or a debugge
 | Record every call, its position and its output | Runner, at the world command: the evidence record |
 | Read a failed world, and judge every surprise | Journey judge role, in the kept world |
 | Post the record on the pull request | Control plane, through the App |
-| Tear down | Runner, with the target's `journeys.clean` from `trusted/main` |
+| Tear down | Runner, with the target's `journeys.clean` from `trusted/main`, then its one remover for the world's state ([runner.md](runner.md#removing-a-tree)) |
 
 **Journey spec**, written in the plan or in the implementer's result for user-facing work: the goal in user terms; the setup (how many nodes, the starting configuration); the state to reach before the user acts, if any, such as a node that lost power; the steps as actions, not commands; what the user should see; and two or three things to try that could go wrong, including a repeat, a reboot and a recovery path where they apply. A full spec lets the cheap profile carry it out; "check it works" goes to the stronger one or back for a proper spec.
 
