@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,8 @@ import (
 // ConfigPath is the target configuration's path in the repository.
 const ConfigPath = ".seter/target.toml"
 
-// Config is the validated contents of .seter/target.toml.
+// Config is the validated contents of .seter/target.toml. Its TOML tags define
+// the exact spelling of schema keys. Names within maps are chosen by the target.
 type Config struct {
 	Environment Environment         `toml:"environment"`
 	Commands    Commands            `toml:"commands"`
@@ -217,41 +219,33 @@ func (d *positiveDuration) UnmarshalTOML(value any) error {
 	return nil
 }
 
-// Parse decodes and validates the entire target file.
+// Parse checks key spelling before decoding and validating configuration values.
 func Parse(data []byte) (Config, error) {
+	input := string(data)
+	var root map[string]any
+	if _, err := toml.Decode(input, &root); err != nil {
+		return Config{}, err
+	}
+	if err := checkSpelling(root); err != nil {
+		return Config{}, err
+	}
+
 	// The decoder leaves a key the file omits as it finds it, so decoding into
 	// the starting values gives an absent key its starting value.
 	cfg := Config{Release: defaultRelease(), Work: defaultWork()}
-	metadata, err := toml.Decode(string(data), &cfg)
+	metadata, err := toml.Decode(input, &cfg)
 	if err != nil {
 		return Config{}, err
 	}
-	if !releaseTablePresent(metadata) {
+	if !metadata.IsDefined("release") {
 		cfg.Release = nil
-	} else if err := checkReleaseKeyCases(string(data)); err != nil {
-		return Config{}, err
 	}
-	if keys := metadata.Undecoded(); len(keys) != 0 {
-		return Config{}, fmt.Errorf("unknown target configuration key %s", keys[0])
-	}
-	// A present, empty title is a mistake, not the absence of a milestone, so
-	// the decoded value alone cannot tell the two apart. The decoder matches
-	// keys without regard to case, so presence does too, and spellings that
-	// differ only in case would write the same field in an arbitrary order.
-	switch spellings := scopeMilestoneKeys(metadata); {
-	case spellings > 1:
-		return Config{}, fmt.Errorf("scope.milestone is set more than once")
-	case spellings == 1 && cfg.Scope.Milestone == "":
+	// Explicit empty values for these optional fields are invalid.
+	if cfg.Scope.Milestone == "" && metadata.IsDefined("scope", "milestone") {
 		return Config{}, fmt.Errorf("scope.milestone must be a milestone title")
 	}
-	if cfg.Journeys.PassedLabel == "" && definesPassedLabel(metadata) {
+	if cfg.Journeys.PassedLabel == "" && metadata.IsDefined("journeys", "passed_label") {
 		return Config{}, fmt.Errorf("journeys.passed_label must be a non-empty label")
-	}
-	if err := validateHostMarkers(metadata); err != nil {
-		return Config{}, err
-	}
-	if err := validateWorkSpelling(metadata.Keys()); err != nil {
-		return Config{}, err
 	}
 	if err := cfg.validate(metadata); err != nil {
 		return Config{}, err
@@ -259,47 +253,65 @@ func Parse(data []byte) (Config, error) {
 	return cfg, nil
 }
 
-// scopeMilestoneKeys counts the keys the decoder resolves to scope.milestone.
-func scopeMilestoneKeys(metadata toml.MetaData) int {
-	n := 0
-	for _, key := range metadata.Keys() {
-		if len(key) == 2 && strings.EqualFold(key[0], "scope") && strings.EqualFold(key[1], "milestone") {
-			n++
+// checkSpelling compares the keys in the untyped TOML tree to the schema tags
+// so every struct field can be assigned by only one spelling.
+func checkSpelling(root map[string]any) error {
+	return checkSpellingAt(root, reflect.TypeFor[Config](), "")
+}
+
+func checkSpellingAt(value any, schema reflect.Type, prefix string) error {
+	for schema.Kind() == reflect.Pointer {
+		schema = schema.Elem()
+	}
+	switch schema.Kind() {
+	case reflect.Struct, reflect.Map:
+		table, ok := value.(map[string]any)
+		// Custom decoders such as duration own their values, including type errors.
+		if !ok || reflect.PointerTo(schema).Implements(reflect.TypeFor[toml.Unmarshaler]()) {
+			return nil
+		}
+		for _, key := range slices.Sorted(maps.Keys(table)) {
+			keyPath := toml.Key{key}.String()
+			if prefix != "" {
+				keyPath = prefix + "." + keyPath
+			}
+			child := configKeyType(schema, key)
+			if child == nil {
+				return fmt.Errorf("unknown target configuration key %s", keyPath)
+			}
+			if err := checkSpellingAt(table[key], child, keyPath); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		// Arrays of tables and arrays of inline tables have different shapes.
+		switch entries := value.(type) {
+		case []map[string]any:
+			for i, entry := range entries {
+				if err := checkSpellingAt(entry, schema.Elem(), fmt.Sprintf("%s[%d]", prefix, i)); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for i, element := range entries {
+				if entry, ok := element.(map[string]any); ok {
+					if err := checkSpellingAt(entry, schema.Elem(), fmt.Sprintf("%s[%d]", prefix, i)); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
-	return n
+	return nil
 }
 
-// definesPassedLabel reports whether the file sets journeys.passed_label under
-// any spelling the decoder assigns to the field: it matches keys without regard
-// to case, which IsDefined does not.
-func definesPassedLabel(metadata toml.MetaData) bool {
-	for _, key := range metadata.Keys() {
-		if len(key) == 2 && strings.EqualFold(key[0], "journeys") && strings.EqualFold(key[1], "passed_label") {
-			return true
-		}
+func configKeyType(schema reflect.Type, key string) reflect.Type {
+	if schema.Kind() == reflect.Map {
+		return schema.Elem()
 	}
-	return false
-}
-
-// workKeys is every key the [work] table accepts, spelled as in the file.
-var workKeys = map[string]bool{
-	"work": true, "work.concurrent": true, "work.review_rounds": true, "work.ready_label": true,
-	"work.spend_cap": true, "work.spend_cap.ordinary": true, "work.spend_cap.risky": true,
-	"work.grace": true, "work.grace.top": true, "work.grace.other": true,
-	"work.session_wait": true, "work.session_wait.top": true, "work.session_wait.other": true,
-}
-
-// validateWorkSpelling rejects a work key whose case differs from the schema's.
-// The decoder matches field names case-insensitively, so two spellings of one
-// key would write the same field in an unspecified order.
-func validateWorkSpelling(keys []toml.Key) error {
-	for _, key := range keys {
-		if len(key) == 0 || !strings.EqualFold(key[0], "work") {
-			continue
-		}
-		if !workKeys[key.String()] {
-			return fmt.Errorf("unknown target configuration key %s", key)
+	for field := range schema.Fields() {
+		if tag, ok := field.Tag.Lookup("toml"); ok && tag == key {
+			return field.Type
 		}
 	}
 	return nil
@@ -439,7 +451,9 @@ func (w Work) validate() error {
 // with its defaults applied.
 func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) {
 	key := "gates." + name
-	defined := func(field ...string) bool { return keyDefined(metadata, name, field...) }
+	defined := func(field ...string) bool {
+		return metadata.IsDefined(append([]string{"gates", name}, field...)...)
+	}
 	hasCommand, hasChecks := defined("command"), defined("checks")
 	if hasCommand == hasChecks {
 		return gate, fmt.Errorf("%s must have exactly one of command and checks", key)
@@ -497,30 +511,6 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		gate.App = defaultGateApp
 	}
 	return gate, nil
-}
-
-// keyDefined reports whether the file defines gates.<gate>.<field...>, as a
-// key or as the table a dotted key such as label.name implies. The decoder
-// matches the gates table and struct fields case-insensitively, so presence
-// does too; the gate's own name is a map key and matches exactly.
-// MetaData.IsDefined is case-sensitive and would disagree with what was decoded.
-func keyDefined(metadata toml.MetaData, gate string, field ...string) bool {
-	want := append([]string{"gates", gate}, field...)
-	for _, key := range metadata.Keys() {
-		if len(key) < len(want) || key[1] != gate {
-			continue
-		}
-		match := true
-		for i := range want {
-			if i != 1 {
-				match = match && strings.EqualFold(key[i], want[i])
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
 }
 
 func validDollars(v float64) bool {
@@ -594,36 +584,4 @@ func (cfg Config) Clone() Config {
 	cfg.Labels.Exclude = slices.Clone(cfg.Labels.Exclude)
 	cfg.Release = cfg.Release.clone()
 	return cfg
-}
-
-// validateHostMarkers requires exact marker names and rejects table aliases
-// that could change host placement in decode order. Table names match struct
-// fields case-insensitively, while gate names are exact map keys. Decoding
-// another table for the same gate replaces its entire value, including Host.
-func validateHostMarkers(metadata toml.MetaData) error {
-	gateTables := make(map[string]string)
-	buildHostDefined := false
-	for _, key := range metadata.Keys() {
-		switch {
-		case len(key) >= 2 && strings.EqualFold(key[0], "gates"):
-			table, name := key[0], key[1]
-			if len(key) == 3 && strings.EqualFold(key[2], "host") && key[2] != "host" {
-				return fmt.Errorf("unknown target configuration key %s", key)
-			}
-			if previous, ok := gateTables[name]; !ok {
-				gateTables[name] = table
-			} else if previous != table && (metadata.IsDefined(previous, name, "host") || metadata.IsDefined(table, name, "host")) {
-				return fmt.Errorf("%s is ambiguous across table spellings", toml.Key{"gates", name, "host"})
-			}
-		case len(key) == 2 && strings.EqualFold(key[0], "journeys") && strings.EqualFold(key[1], "build_host"):
-			if key[1] != "build_host" {
-				return fmt.Errorf("unknown target configuration key %s", key)
-			}
-			if buildHostDefined {
-				return fmt.Errorf("journeys.build_host is set more than once")
-			}
-			buildHostDefined = true
-		}
-	}
-	return nil
 }

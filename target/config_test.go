@@ -215,8 +215,8 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"missing gate timeout", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n", "gates.unit.timeout"},
 		{"empty journey command", "[commands]\n" + validCheck + validTimeout + "[journeys]\nup = []\n", "journeys.up"},
 		{"empty passed label", "[commands]\n" + validCheck + validTimeout + "[journeys]\npassed_label = \"\"\n", "journeys.passed_label"},
-		{"empty passed label, mixed-case key", "[commands]\n" + validCheck + validTimeout + "[journeys]\nPASSED_LABEL = \"\"\n", "journeys.passed_label"},
-		{"empty passed label, mixed-case table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nPassed_Label = \"\"\n", "journeys.passed_label"},
+		{"empty passed label, mixed-case key", "[commands]\n" + validCheck + validTimeout + "[journeys]\nPASSED_LABEL = \"\"\n", "journeys.PASSED_LABEL"},
+		{"empty passed label, mixed-case table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nPassed_Label = \"\"\n", "Journeys"},
 		{"host on journeys", "[commands]\n" + validCheck + validTimeout + "[journeys]\nhost = true\n", "journeys.host"},
 		{"host on commands", "[commands]\n" + validCheck + validTimeout + "host = true\n", "commands.host"},
 		{"non-boolean gate host", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = \"yes\"\n", "gates.unit.host"},
@@ -224,24 +224,24 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"conflicting gate host", "[commands]\n" + validCheck + validTimeout + "[gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = false\nHOST = true\n", "gates.unit.HOST"},
 		{"capitalized build host", "[commands]\n" + validCheck + validTimeout + "[journeys]\nBuild_Host = true\n", "journeys.Build_Host"},
 		{"conflicting build host", "[commands]\n" + validCheck + validTimeout + "[journeys]\nbuild_host = false\nBUILD_HOST = true\n", "journeys.BUILD_HOST"},
-		{"conflicting gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[GATES.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = false\nHOST = true\n", "GATES.unit.HOST"},
-		{"conflicting build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nbuild_host = false\nBUILD_HOST = true\n", "Journeys.BUILD_HOST"},
-		{"capitalized gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "HOST = true\n", "Gates.unit.HOST"},
-		{"capitalized build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[JOURNEYS]\nBuild_Host = true\n", "JOURNEYS.Build_Host"},
+		{"conflicting gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[GATES.unit]\ncommand = [\"unit\"]\n" + validTimeout + "host = false\nHOST = true\n", "GATES"},
+		{"conflicting build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Journeys]\nbuild_host = false\nBUILD_HOST = true\n", "Journeys"},
+		{"capitalized gate host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[Gates.unit]\ncommand = [\"unit\"]\n" + validTimeout + "HOST = true\n", "Gates"},
+		{"capitalized build host in capitalized table", "[commands]\n" + validCheck + validTimeout + "[JOURNEYS]\nBuild_Host = true\n", "JOURNEYS"},
 		{"conflicting build host across tables", "[commands]\n" + validCheck + validTimeout +
-			"[journeys]\nbuild_host = false\n[Journeys]\nbuild_host = true\n", "journeys.build_host"},
+			"[journeys]\nbuild_host = false\n[Journeys]\nbuild_host = true\n", "Journeys"},
 		{"conflicting gate host across tables", "[commands]\n" + validCheck + validTimeout +
-			"[gates.unit]\n" + validGate + "host = false\n[Gates.unit]\n" + validGate + "host = true\n", "gates.unit.host"},
+			"[gates.unit]\n" + validGate + "host = false\n[Gates.unit]\n" + validGate + "host = true\n", "Gates"},
 		{"gate table without host can overwrite marked gate", "[commands]\n" + validCheck + validTimeout +
-			"[gates.unit]\n" + validGate + "[Gates.unit]\n" + validGate + "host = true\n", "gates.unit.host"},
+			"[gates.unit]\n" + validGate + "[Gates.unit]\n" + validGate + "host = true\n", "Gates"},
 		{"invalid timeout", "[commands]\n" + validCheck + "timeout = \"30 minutes\"\n", "commands.timeout"},
 		{"integer timeout", "[commands]\n" + validCheck + "timeout = 30\n", "commands.timeout"},
 		{"nonpositive timeout", "[commands]\n" + validCheck + "timeout = \"0s\"\n", "commands.timeout"},
 		{"empty scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\n", "scope.milestone"},
-		{"empty scope milestone in another case", "[commands]\n" + validCheck + validTimeout + "[scope]\nMilestone = \"\"\n", "scope.milestone"},
-		{"empty scope milestone in a table of another case", "[commands]\n" + validCheck + validTimeout + "[Scope]\nmilestone = \"\"\n", "scope.milestone"},
-		{"empty and set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\nMilestone = \"next-release\"\n", "scope.milestone"},
-		{"set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"a\"\nMilestone = \"b\"\n", "scope.milestone"},
+		{"empty scope milestone in another case", "[commands]\n" + validCheck + validTimeout + "[scope]\nMilestone = \"\"\n", "scope.Milestone"},
+		{"empty scope milestone in a table of another case", "[commands]\n" + validCheck + validTimeout + "[Scope]\nmilestone = \"\"\n", "Scope"},
+		{"empty and set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"\"\nMilestone = \"next-release\"\n", "scope.Milestone"},
+		{"set scope milestone in two cases", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = \"a\"\nMilestone = \"b\"\n", "scope.Milestone"},
 		{"non-string scope milestone", "[commands]\n" + validCheck + validTimeout + "[scope]\nmilestone = 7\n", "scope"},
 		{"missing timeout", "[commands]\n" + validCheck, "commands.timeout"},
 		{"unknown work key", base + "[work]\nconcurent = 3\n", "work.concurent"},
@@ -257,8 +257,8 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		{"zero journeys timeout", base + "[journeys]\ntimeout = \"0s\"\n", "journeys.timeout"},
 		{"capitalized zero journeys timeout", base + "[journeys]\nTimeout = \"0s\"\n", "journeys.Timeout"},
 		{"zero journeys timeout beside positive lower-case key", base + "[journeys]\nTimeout = \"0s\"\ntimeout = \"5m\"\n", "journeys.Timeout"},
-		{"zero journeys timeout beside positive capitalized key", base + "[journeys]\ntimeout = \"0s\"\nTimeout = \"5m\"\n", "journeys.timeout"},
-		{"capitalized journeys table zero timeout", base + "[Journeys]\ntimeout = \"0s\"\n", "Journeys.timeout"},
+		{"zero journeys timeout beside positive capitalized key", base + "[journeys]\ntimeout = \"0s\"\nTimeout = \"5m\"\n", "journeys.Timeout"},
+		{"capitalized journeys table zero timeout", base + "[Journeys]\ntimeout = \"0s\"\n", "Journeys"},
 		{"inline zero journeys timeout", "journeys = { Timeout = \"0s\" }\n" + base, "journeys.Timeout"},
 		{"negative journeys timeout", base + "[journeys]\ntimeout = \"-1s\"\n", "journeys.timeout"},
 		{"case variant work table", base + "[Work]\nconcurrent = 2\n", "Work"},
@@ -277,16 +277,20 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestParseHostMarkersPreserveDistinctGateNames(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+func TestParsePreservesMapKeyCase(t *testing.T) {
+	cfg, err := Parse([]byte(labelsTable(validLabels...) +
 		"[gates.unit]\ncommand = [\"unit\"]\ntimeout = \"1m\"\nhost = true\n" +
-		"[Gates.Unit]\ncommand = [\"Unit\"]\ntimeout = \"1m\"\nhost = false\n" +
-		"[Journeys]\nbuild_host = true\n[labels]\n" + strings.Join(validLabels, "\n")))
+		"[gates.Unit]\ncommand = [\"Unit\"]\ntimeout = \"1m\"\nhost = false\n" +
+		"[journeys]\nbuild_host = true\n[paths]\nDocs = [\"docs/**\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Gates) != 2 || !cfg.Gates["unit"].Host || cfg.Gates["Unit"].Host || !cfg.Journeys.BuildHost {
+	upper, ok := cfg.Gates["Unit"]
+	if len(cfg.Gates) != 2 || !ok || !cfg.Gates["unit"].Host || upper.Host || !cfg.Journeys.BuildHost {
 		t.Fatalf("unexpected host markers: gates = %+v, journeys.build_host = %v", cfg.Gates, cfg.Journeys.BuildHost)
+	}
+	if got := cfg.Paths["Docs"]; !slices.Equal(got, []string{"docs/**"}) {
+		t.Errorf("paths.Docs = %q, want [docs/**]", got)
 	}
 }
 
@@ -385,11 +389,11 @@ func TestParseRejectsInvalidGateForms(t *testing.T) {
 		{"bad label glob", checks + "label = { name = \"vmtest\", paths = [\"nodes/[\"] }\n", "gates.g.label.paths"},
 		{"bad CI paths glob", checks + "paths = [\"nodes/[\"]\n", "gates.g.paths"},
 		{"label without paths", checks + "label = { name = \"vmtest\" }\n", "gates.g.label.paths"},
-		{"capitalised checks beside command", command + "Checks = []\n", "gates.g"},
-		{"capitalised checks beside command list", command + "Checks = [{ base = \"*\", name = \"CI\" }]\n", "gates.g"},
-		{"capitalised Command beside checks", "Command = [\"gate\"]\n" + checks, "gates.g"},
-		{"capitalised Label on runner gate", command + "Label = { name = \"x\", paths = [] }\n", "gates.g.label"},
-		{"capitalised Requires on CI gate", checks + "Requires = [\"kvm\"]\n", "gates.g.requires"},
+		{"capitalised checks beside command", command + "Checks = []\n", "gates.g.Checks"},
+		{"capitalised checks beside command list", command + "Checks = [{ base = \"*\", name = \"CI\" }]\n", "gates.g.Checks"},
+		{"capitalised Command beside checks", "Command = [\"gate\"]\n" + checks, "gates.g.Command"},
+		{"capitalised Label on runner gate", command + "Label = { name = \"x\", paths = [] }\n", "gates.g.Label"},
+		{"capitalised Requires on CI gate", checks + "Requires = [\"kvm\"]\n", "gates.g.Requires"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := Parse([]byte(head + tt.gate)); err == nil || !strings.Contains(err.Error(), tt.key) {
@@ -453,32 +457,70 @@ timeout = "1h"
 	}
 }
 
-func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
-	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Gates["g"].Command; !slices.Equal(got, []string{"gate"}) {
-		t.Errorf("command = %q, want [gate]", got)
+func TestParseRejectsCaseVariants(t *testing.T) {
+	base := labelsTable(validLabels...)
+	for _, tt := range []struct{ input, key string }{
+		{base + "[Environment]\nshell = \"default\"\n", "Environment"},
+		{base + "[environment]\nShell = \"default\"\n", "environment.Shell"},
+		{strings.Replace(base, "[commands]", "[Commands]", 1), "Commands"},
+		{strings.Replace(base, "timeout =", "Timeout =", 1), "commands.Timeout"},
+		{base + "[Check]\nflakes = \"dev/flakes.txt\"\n", "Check"},
+		{base + "[check]\nFlakes = \"dev/flakes.txt\"\n", "check.Flakes"},
+		{base + "[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n", "Gates"},
+		{base + "[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n", "gates.g.Command"},
+		{base + "[gates.g]\nchecks = [{ Base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\n", "gates.g.checks[0].Base"},
+		{base + "[Journeys]\ntimeout = \"5m\"\n", "Journeys"},
+		{base + "[journeys]\nTimeout = \"5m\"\n", "journeys.Timeout"},
+		{base + "[Agents]\nguidance = \"AGENTS.md\"\n", "Agents"},
+		{base + "[agents]\nGuidance = \"AGENTS.md\"\n", "agents.Guidance"},
+		{base + "[Risk]\nlabel = \"risk\"\n", "Risk"},
+		{base + "[risk]\nLabel = \"risk\"\n", "risk.Label"},
+		{base + "[Intake]\nmatch_floor = 0.2\n", "Intake"},
+		{base + "[intake]\nMatch_Floor = 0.2\n", "intake.Match_Floor"},
+		{base + "[Work]\nconcurrent = 2\n", "Work"},
+		{base + "[work]\nConcurrent = 2\n", "work.Concurrent"},
+		{base + "[Paths]\nDocs = [\"docs/**\"]\n", "Paths"},
+		{strings.Replace(base, "[labels]", "[Labels]", 1), "Labels"},
+		{strings.Replace(base, "design =", "Design =", 1), "labels.Design"},
+		{base + "[Scope]\nmilestone = \"next-release\"\n", "Scope"},
+		{base + "[scope]\nMilestone = \"next-release\"\n", "scope.Milestone"},
+		{base + strings.Replace(validReleaseTable, "[release]", "[Release]", 1), "Release"},
+		{base + strings.Replace(validReleaseTable, "scheme =", "Scheme =", 1), "release.Scheme"},
+		{base + validReleaseTable + "[[release.credential]]\nWorkflow = \".github/workflows/a.yml\"\n", "release.credential[0].Workflow"},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			want := "unknown target configuration key " + tt.key
+			if _, err := Parse([]byte(tt.input)); err == nil || err.Error() != want {
+				t.Fatalf("Parse error = %v, want %q", err, want)
+			}
+		})
 	}
 }
 
-func TestParseAcceptsCapitalisedGatesTable(t *testing.T) {
-	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Gates["g"].Command; !slices.Equal(got, []string{"gate"}) {
-		t.Errorf("command = %q, want [gate]", got)
+func TestParseConsistentlyRejectsTimeoutCaseVariants(t *testing.T) {
+	base := labelsTable(validLabels...)
+	for _, tt := range []struct{ input, key string }{
+		{strings.Replace(base, "timeout = \"30m\"", "timeout = \"30m\"\nTimeout = \"1h\"", 1), "commands.Timeout"},
+		{base + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"30m\"\nTimeout = \"1h\"\n", "gates.g.Timeout"},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			input := []byte(tt.input)
+			want := "unknown target configuration key " + tt.key
+			for range 50 {
+				if _, err := Parse(input); err == nil || err.Error() != want {
+					t.Fatalf("Parse error = %v, want %q", err, want)
+				}
+			}
+		})
 	}
 }
 
-func TestParseRejectsMixedGateKeysInAnySpelling(t *testing.T) {
+func TestParseRejectsMixedGateKeys(t *testing.T) {
 	const head = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
 	for name, input := range map[string]struct{ text, key string }{
 		"dotted label on runner gate": {head + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\nlabel.name = \"vmtest\"\nlabel.paths = [\"nodes/**\"]\n", "gates.g.label"},
 		"label table on runner gate":  {head + "[gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n[gates.g.label]\nname = \"vmtest\"\npaths = []\n", "gates.g.label"},
-		"capitalised table with both": {head + "[Gates.g]\ncommand = [\"gate\"]\nchecks = [{ base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\n", "gates.g"},
+		"table with both forms":       {head + "[gates.g]\ncommand = [\"gate\"]\nchecks = [{ base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\n", "gates.g"},
 		"dotted label without paths":  {head + "[gates.g]\nchecks = [{ base = \"*\", name = \"CI\" }]\ntimeout = \"1h\"\nlabel.name = \"vmtest\"\n", "gates.g.label.paths"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -652,28 +694,31 @@ func TestTemplateFill(t *testing.T) {
 
 func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
 	base := labelsTable(validLabels...)
-	for _, tt := range []struct{ name, old, new string }{
-		{"scheme", `scheme = "calendar"`, "scheme = \"semver\"\nScheme = \"calendar\""},
-		{"cut workflow", `workflow = ".github/workflows/cut.yml"`, "workflow = \"scripts/cut.yml\"\nWorkflow = \".github/workflows/cut.yml\""},
-		{"table", `[release.cut]`, "[release.Cut]\nworkflow = \"x\"\n[release.cut]"},
+	for _, tt := range []struct{ name, old, new, key string }{
+		{"scheme", `scheme = "calendar"`, "scheme = \"semver\"\nScheme = \"calendar\"", "release.Scheme"},
+		{"cut workflow", `workflow = ".github/workflows/cut.yml"`, "workflow = \"scripts/cut.yml\"\nWorkflow = \".github/workflows/cut.yml\"", "release.cut.Workflow"},
+		{"table", `[release.cut]`, "[release.Cut]\nworkflow = \"x\"\n[release.cut]", "release.Cut"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if !strings.Contains(validReleaseTable, tt.old) {
 				t.Fatalf("fixture lacks %q", tt.old)
 			}
 			input := base + strings.Replace(validReleaseTable, tt.old, tt.new, 1)
-			// The decoder's choice between the spellings varies from read to read.
 			for range 50 {
-				if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "more than once") {
-					t.Fatalf("Parse error = %v, want a key set more than once", err)
+				if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), tt.key) {
+					t.Fatalf("Parse error = %v, want an error for %s", err, tt.key)
 				}
 			}
 		})
 	}
 	// Cut inputs are map keys, so names that differ in case are distinct inputs.
 	input := base + strings.Replace(validReleaseTable, `{ version = "{version}" }`, `{ version = "{version}", Version = "{revision}" }`, 1)
-	if _, err := Parse([]byte(input)); err != nil {
-		t.Errorf("inputs differing in case: %v", err)
+	cfg, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Release.Cut.Inputs; !reflect.DeepEqual(got, map[string]Template{"version": "{version}", "Version": "{revision}"}) {
+		t.Errorf("release.cut.inputs = %v, want both spellings with their respective templates", got)
 	}
 }
 
@@ -693,7 +738,7 @@ func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
 	}
 }
 
-func TestParseReleaseKeyCollisionsFollowTheDecoder(t *testing.T) {
+func TestParseRejectsReleaseKeyVariants(t *testing.T) {
 	base := labelsTable(validLabels...)
 	const credential = "\n[[release.credential]]\nworkflow = \".github/workflows/a.yml\"\n"
 	reject := []struct{ name, old, new string }{
@@ -717,13 +762,9 @@ func TestParseReleaseKeyCollisionsFollowTheDecoder(t *testing.T) {
 			}
 		})
 	}
-	// Successive entries are separate tables, so each may spell its key differently.
 	input := base + validReleaseTable + credential + "\n[[release.credential]]\nWorkflow = \".github/workflows/b.yml\"\n"
-	cfg, err := Parse([]byte(input))
-	if err != nil {
-		t.Fatalf("credentials spelled differently in successive entries: %v", err)
-	}
-	if got := cfg.Release.Credential; len(got) != 2 || got[0].Workflow != ".github/workflows/a.yml" || got[1].Workflow != ".github/workflows/b.yml" {
-		t.Errorf("credential = %+v, want both workflows", got)
+	const want = "unknown target configuration key release.credential[1].Workflow"
+	if _, err := Parse([]byte(input)); err == nil || err.Error() != want {
+		t.Fatalf("Parse error = %v, want %q", err, want)
 	}
 }
