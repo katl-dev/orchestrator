@@ -555,6 +555,9 @@ var hunkRE = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 // addedLines reads the new-side lines a -U0 diff adds. Context and deleted
 // lines are not added, an omitted count is 1, and a count of 0, a pure
 // deletion, adds none.
+//
+// Deliberate duplication: review/nits.go parses the same diff file headers.
+// Share header parsing when kindling imports the nit parser in #573.
 func addedLines(diff string) map[string]map[int]bool {
 	added := map[string]map[int]bool{}
 	path, inHunk := "", false

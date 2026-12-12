@@ -91,6 +91,53 @@ func TestRunFake(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cosmetic edit repair", func(t *testing.T) {
+		testCosmeticEditRepair(t, bin)
+	})
+}
+
+// A reviewer result must go through repair if its quote differs from the
+// head, its location escapes the checkout or its insertion has no anchor.
+func testCosmeticEditRepair(t *testing.T, bin string) {
+	parent := t.TempDir()
+	head := filepath.Join(parent, "head")
+	if err := os.Mkdir(head, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const content = "n := count(items)\n\treturn n  \n"
+	replaytest.Write(t, filepath.Join(head, "main.go"), []byte(content), 0o600)
+	replaytest.Write(t, filepath.Join(parent, "outside.go"), []byte(content), 0o600)
+	if err := os.Symlink("../outside.go", filepath.Join(head, "escape.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	const valid = `{"summary":"One naming nit.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"none","consequence":"cosmetic","effect":"The comment is vague.","on_main":"The code has a clearer comment.","elsewhere":[],"evidence":"The return line lacks context.","edit":[{"at":{"path":"main.go","line":2},"text":"return n","replace":["return n // total items"]}],"title":"Clarify the return value","done_when":"The comment names the total.","carries":null}],"open_decision":null,"follow_ups":[]}`
+	const validEdit = `"edit":[{"at":{"path":"main.go","line":2},"text":"return n"`
+	const resume = agent.Session("repair")
+	for _, tc := range []struct {
+		name, badEdit string
+	}{
+		{"wrong quote", strings.Replace(validEdit, `"return n"`, `"return m"`, 1)},
+		{"traversal", strings.Replace(validEdit, "main.go", "../outside.go", 1)},
+		{"escaping symlink", strings.Replace(validEdit, "main.go", "escape.go", 1)},
+		{"insertion past trailing newline", `"edit":[{"at":{"path":"main.go","line":3},"text":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := strings.Replace(valid, validEdit, tc.badEdit, 1)
+			fresh := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\",\"Resume\":%q}\n", invalid, resume)
+			repaired := fmt.Appendf(nil, "{\"Kind\":\"result\",\"Result\":%s}\n{\"Kind\":\"end\",\"End\":\"done\"}\n", valid)
+			report, err := standalone.Run(t.Context(), standalone.Attempt{
+				Harness: fake.New(bin, fresh).WithResume(resume, repaired), ModelID: "model",
+				Template: reviewer(t), Dir: head, LaunchDir: t.TempDir(), Runtime: 5 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.End != agent.EndDone || report.Turns != 2 || string(report.Result) != valid {
+				t.Fatalf("report = %+v, want the corrected result on turn two", report)
+			}
+		})
+	}
 }
 
 // An oversized Prose value has the schema's JSON type. The constructor must

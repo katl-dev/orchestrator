@@ -67,6 +67,21 @@ func TestFinderAndCheckerInstructions(t *testing.T) {
 	}
 }
 
+func TestReviewerNitDefinition(t *testing.T) {
+	design, err := os.ReadFile("../docs/design/delivery.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nits, found := strings.Cut(string(design), "\n## Nits\n")
+	_, definition, hasDefinition := strings.Cut(nits, "A nit is ")
+	definition, _, hasExamples := strings.Cut(definition, ":")
+	definition = strings.Join(strings.Fields(definition), " ")
+	body := strings.Join(strings.Fields(loadRole(t, "reviewer").Body), " ")
+	if !found || !hasDefinition || !hasExamples || !strings.Contains(body, "A nit is "+definition+".") {
+		t.Error("reviewer body omits the design's nit definition")
+	}
+}
+
 func TestDesignTableNamesTemplates(t *testing.T) {
 	const path = "../docs/design/roles.md"
 	doc, err := os.ReadFile(path)

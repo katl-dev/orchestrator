@@ -14,7 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 )
 
-// Context supplies facts from the brief needed to check a role's result.
+// Context supplies facts needed to check a role's result.
 type Context struct {
 	LaterRound      bool
 	EarlierFindings int
@@ -25,6 +25,9 @@ type Context struct {
 	// CallKinds maps each call number of a journey's record to its
 	// position's kind: user, world or setup.
 	CallKinds map[int]string
+	// HeadLine returns the text without the newline at a one-based line of the
+	// reviewed head. It returns false when the file or line does not exist.
+	HeadLine func(path string, line int) (string, bool)
 }
 
 // Problem reports an invalid value at its path in the result.
@@ -202,6 +205,9 @@ func reviewerProblems(doc document, c Context) []Problem {
 		if !ok {
 			continue
 		}
+		if c.HeadLine != nil && finding["consequence"] == "cosmetic" {
+			problems = append(problems, cosmeticEditProblems(finding, i, c.HeadLine)...)
+		}
 		carries, ok := finding["carries"].(string)
 		if !ok {
 			continue
@@ -213,6 +219,36 @@ func reviewerProblems(doc document, c Context) []Problem {
 			problems = append(problems, Problem{path, "must be null in a first review"})
 		case !valid || number > c.EarlierFindings:
 			problems = append(problems, Problem{path, "must name a finding from the earlier review"})
+		}
+	}
+	return problems
+}
+
+func cosmeticEditProblems(finding document, i int, headLine func(string, int) (string, bool)) []Problem {
+	var problems []Problem
+	edits, _ := finding["edit"].([]any)
+	for j, item := range edits {
+		edit, _ := item.(document)
+		at, _ := edit["at"].(document)
+		path, pathOK := at["path"].(string)
+		number, lineOK := at["line"].(json.Number)
+		if !pathOK || !lineOK {
+			continue // The shape check reports malformed locations.
+		}
+
+		site := fmt.Sprintf("findings[%d].edit[%d]", i, j)
+		n, err := strconv.Atoi(string(number))
+		head, found := "", false
+		if err == nil && n > 0 {
+			head, found = headLine(path, n)
+		}
+		if !found {
+			problems = append(problems, Problem{site + ".at", "must name a line of the reviewed head"})
+			continue
+		}
+		if quoted, ok := edit["text"].(string); ok && strings.TrimSpace(quoted) != strings.TrimSpace(head) {
+			message := fmt.Sprintf("must be the text of line %d of %s on the reviewed head", n, path)
+			problems = append(problems, Problem{site + ".text", message})
 		}
 	}
 	return problems
