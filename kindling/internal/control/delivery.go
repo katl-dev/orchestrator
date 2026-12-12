@@ -881,8 +881,8 @@ type rounds struct {
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
 	giveUp func() string
-	// refusalRound grants one round beyond max when validate refuses a result, so
-	// a result that only needs its drafts corrected does not lose its work.
+	// refusalRound grants one round beyond max for a refused result, so its
+	// author can correct it and keep the work.
 	refusalRound bool
 	// decode, when set, reads the agent's result in place of json.Unmarshal. A
 	// problem it returns refuses the result: the agent is asked for the whole
@@ -927,7 +927,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 
 	var prevReport, lastReload string
 	var usedReloads int
-	var repaired bool
+	var repairedLegacyNeed bool
 	// refused says whether the report of the current round came from refusing the
 	// result rather than from the checks.
 	var refused, prevRefused bool
@@ -945,9 +945,8 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		res.raw = run.result
 		res.result = implementerResult{}
 		var refusal []string
-		// A result refused by the template's validation, by translation or by
-		// validate gets one repair, whatever rounds remain: a second refusal in
-		// a row ends the attempt, whichever stage refuses it.
+		// A template result gets one repair, whatever rounds remain. A second
+		// refusal in a row ends the attempt, whichever stage refuses it.
 		repairing := prevRefused
 		prevRefused = false
 		if r.decode != nil {
@@ -968,16 +967,21 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			return agentTurn{text: fresh}
 		}
 		if len(refusal) == 0 && res.result.Status == outcomeStopped {
-			need := res.result.Need
-			if problems := validateNeed(r.role, need); len(problems) > 0 {
-				if repaired || !r.canResume || session == "" {
-					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(problems, "; ")
+			refusal = validateNeed(r.role, res.result.Need)
+			if len(refusal) > 0 && r.decode == nil {
+				// For roles using the legacy result shape, need repair only resumes
+				// an existing session and does not spend a round.
+				if repairedLegacyNeed || !r.canResume || session == "" {
+					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
 					return res, nil
 				}
-				repaired = true
-				turn = nextTurn(repairBrief(problems, "result"), "Result to repair")
+				repairedLegacyNeed = true
+				turn = nextTurn(repairBrief(refusal, "result"), "Result to repair")
 				continue
 			}
+		}
+		if len(refusal) == 0 && res.result.Status == outcomeStopped {
+			need := res.result.Need
 			if need.Kind != needEnvironment {
 				res.record.stop(need)
 				return res, nil

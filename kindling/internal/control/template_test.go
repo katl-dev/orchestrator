@@ -594,3 +594,41 @@ func TestRefusalsAcrossStagesEndTheAttempt(t *testing.T) {
 		t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
 	}
 }
+
+// An invalid need shares the implementer's one repair with template validation.
+// A separate retry for the need lets the resumable session start a third turn.
+func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
+	need := Need{Kind: needEnvironment, Summary: "Tool is missing", Tools: []string{"go test"}}
+	invalidName := templated(t, implementerResult{Status: outcomeStopped, Need: need})
+	emptyCommands := strings.Replace(invalidName, `"commands":["go test"]`, `"commands":[]`, 1)
+	for _, tc := range []struct {
+		name, first, second, firstProblem, secondProblem string
+	}{
+		{"template then need", emptyCommands, invalidName, "need.commands:", `"go test" is not a command name`},
+		{"need then template", invalidName, emptyCommands, `"go test" is not a command name`, "need.commands:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, turns := refusingRounds(t, tc.first, tc.second, doneJSON(t))
+			r.max, r.reloads = 3, 1
+			r.reload = func([]string) (string, error) {
+				t.Fatal("reloaded the shell for an invalid need")
+				return "", nil
+			}
+			attempt := r.attempt
+			r.attempt = func(rec *Attempt, turn agentTurn) (agentRun, error) {
+				if *turns == 1 && (turn.resume != "s1" || !strings.Contains(turn.text, tc.firstProblem)) {
+					t.Fatalf("repair turn = %+v", turn)
+				}
+				return attempt(rec, turn)
+			}
+
+			res, err := r.run(Attempt{}, "brief", "")
+
+			if err != nil || *turns != 2 || res.record.Outcome != outcomeChecksFailed ||
+				!strings.HasPrefix(res.record.Detail, "result validation refused the result after 2 rounds: ") ||
+				!strings.Contains(res.record.Detail, tc.secondProblem) {
+				t.Errorf("attempt %+v, err %v, turns %d", res.record, err, *turns)
+			}
+		})
+	}
+}
