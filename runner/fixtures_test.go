@@ -280,7 +280,7 @@ func (f *fakeNix) devEnv(ctx context.Context, args []string, log io.Writer) ([]b
 // testLease is a lease for the work item whose worktree starts at commit.
 func testLease(id, commit string) *apiv1.Lease {
 	return &apiv1.Lease{
-		AttemptId: id, Generation: 1, WorkItem: "1", Role: "implementer", Profile: testProfile,
+		AttemptId: id, Generation: 1, WorkItem: "1", Role: "checker", Profile: testProfile,
 		Slots: map[string]int32{"agent": 1}, StartHead: commit, CommandTimeoutMillis: 60_000, ConfigCommit: commit,
 		Environment: &apiv1.Environment{Shell: "default", CacheVariable: "TEST_CACHE"},
 	}

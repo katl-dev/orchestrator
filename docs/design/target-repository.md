@@ -164,17 +164,19 @@ These rules hold for every operation, so the runner has one way to run a configu
 
 | Operation | When | Runs from | Profile | Input | Output | If absent |
 | --- | --- | --- | --- | --- | --- | --- |
-| `prepare` | Before an attempt's first turn, and after a rebase | Work item's commit | Fetch | None | Exit status | Nothing is fetched |
-| `refresh` | After each turn of a role that writes a change | Worktree | Fetch | None | Exit status | Nothing is fetched |
+| `prepare` | Before an attempt's first turn, and after a rebase, and again in the candidate checkout before each check and each flake rerun | Work item's commit | Fetch | None | Exit status | Nothing is fetched |
+| `refresh` | After each turn of a role that writes a change, and again in the candidate checkout before each check and each flake rerun | Worktree | Fetch | None | Exit status | Nothing is fetched |
 | `fix` | Before each check, each in order | Worktree | Check | None | Exit status; a failure is left for the check to report | Nothing is rewritten |
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
-| `check` | After `fix`, each round | Worktree | Check | Optionally the failures to run again | Check report | Required |
+| `check` | After `fix`, each round | A fresh checkout of the candidate commit (the worktree's tree, committed after `fix`); a flake rerun runs in another fresh checkout of the same commit | Check | Optionally the failures to run again | Check report | Required |
 | Runner gate | On a head whose checks passed, when its `paths` match the change and no earlier pass carries forward ([Gates](#gates)); and, for a gate with `request`, when an attempt requests it ([Requests](#requests)) | Head commit, or for a request the worktree as it stands | Check, with `environment.paths`; a host unit when `host` is true | The changed paths, the evidence folder, and a request's selectors | Check report, and the command's own record in the evidence folder | Required whenever its `paths` match |
 | CI gate | Not run: the control plane waits for the named check on every head whose change its `paths` match | The target's CI, on the head | None in the orchestrator | None | Check report built from the check ([Gates](#gates)) | Required whenever its `paths` match |
 | `journeys.build` | A journey step, a development world's `world open`, or an attempt's `request build` | Head commit, or for a development world and a request the worktree as it stands | Check, with `environment.paths`; a host unit when `build_host` is true | The world's identifier | Artifacts | No journeys and no development worlds |
 | `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, purpose, artifacts, setup, and a development world's source | Positions and docs | No journeys and no development worlds |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
+
+Before each check and flake rerun, the runner makes a fresh checkout of the candidate commit and runs `prepare` and then `refresh` there. It restores tracked files to the candidate so only ignored outputs from setup carry over. If the checkout's source still differs from the candidate tree, the check could not report and the report names the differing paths. This gives the check only the committed source and the dependencies fetched by the commit's own commands ([delivery.md](delivery.md#delivery-loop)).
 
 ### Context files
 

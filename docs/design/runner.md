@@ -294,6 +294,7 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 | A host unit's runtime directory | The unit | The unit stops |
 | `env/<tree>` and its profile links | The work items and caches of its environment | None of them uses it |
 | `env/.index-*`, `env/.src-*`, `env/.archive-*` and `mirror/target.git.partial` | The step that made it | The step ends, and any found while no such step runs |
+| `env/.candidate-*/` | One delivery check or flake rerun | The step ends, or startup has stopped its Fetch and Check units. Git prunes the registration after the checkout is released |
 | `~/.cache/seter-runner/<identity>/` | Its environment identity | Least recent use over the cache limit, or the identity is no longer in use |
 | `mirror/target.git`, `trusted/main/`, `trusted/home/`, `roles/<harness>/<role>/`, `sandbox-etc/` | The runner | Rebuilt in place when its source changes or it is found damaged; a role folder whose role or harness is gone |
 | `signin/<harness>/`, `state/` | The operator | Never by the runner |
