@@ -357,8 +357,9 @@ func TestReportWithoutResultIsAcknowledgedOnlyOnceSettled(t *testing.T) {
 
 func TestInvalidReleaseKeepsLastValidConfiguration(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
-	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n[release]\nscheme = \"calendar\"\n" +
-		"branch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
+	const base = "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
+		"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n" +
+		"[release]\nscheme = \"calendar\"\nbranch = \"release/{version}\"\nenvironment = \"release\"\nsoak = \"12h\"\n" +
 		"[release.cut]\nworkflow = \".github/workflows/cut.yml\"\nref = \"main\"\ninputs = { version = \"{version}\" }\n" +
 		"[release.publish]\nworkflow = \".github/workflows/release.yml\"\nretry_input = \"retry\"\ndecide_job = \"Decide\"\n"
 	if err := store.RecordTarget([]byte(base), "c1"); err != nil {

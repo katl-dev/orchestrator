@@ -3,6 +3,7 @@ package target
 import (
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +175,7 @@ func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
 }
 
 func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[journeys]\n"
+	base := labelsTable(validLabels...) + "[journeys]\n"
 	cfg, err := Parse([]byte(base))
 	if err != nil || cfg.Journeys.PassedLabel != "" {
 		t.Fatalf("absent label: cfg = %q, err = %v", cfg.Journeys.PassedLabel, err)
@@ -185,10 +186,7 @@ func TestParseJourneysPassedLabelIsOptional(t *testing.T) {
 	}
 }
 
-const katlGates = `[commands]
-check = ["scripts/check"]
-timeout = "30m"
-
+var katlGates = labelsTable(validLabels...) + `
 [gates.vm-targeted]
 command = ["scripts/orchestrator/gate", "vm-targeted"]
 paths = ["boot/**", "install/**", "update/**", "internal/vmtest/**"]
@@ -298,9 +296,7 @@ func TestCloneDoesNotShareGateChecks(t *testing.T) {
 }
 
 func TestGateCheckPrefersFirstOverlappingEntry(t *testing.T) {
-	cfg, err := Parse([]byte(`[commands]
-check = ["scripts/check"]
-timeout = "30m"
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + `
 [gates.ci]
 checks = [
   { base = "release/*", name = "first" },
@@ -318,7 +314,7 @@ timeout = "1h"
 }
 
 func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[gates.g]\nCommand = [\"gate\"]\ntimeout = \"1h\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +324,7 @@ func TestParseAcceptsCapitalisedGateKeys(t *testing.T) {
 }
 
 func TestParseAcceptsCapitalisedGatesTable(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...) + "[Gates.g]\ncommand = [\"gate\"]\ntimeout = \"1h\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +409,7 @@ decide_job = "Decide"
 `
 
 func TestParseReleaseDefaultsAndOff(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	cfg, err := Parse([]byte(base))
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +469,7 @@ func TestParseRejectsInvalidRelease(t *testing.T) {
 }
 
 func TestParseRejectsInvalidAfterFinal(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	for _, tt := range []struct{ name, entry string }{
 		{"neither form", ""},
 		{"write without content", `write = "a.txt"`},
@@ -515,7 +511,7 @@ func TestTemplateFill(t *testing.T) {
 }
 
 func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	for _, tt := range []struct{ name, old, new string }{
 		{"scheme", `scheme = "calendar"`, "scheme = \"semver\"\nScheme = \"calendar\""},
 		{"cut workflow", `workflow = ".github/workflows/cut.yml"`, "workflow = \"scripts/cut.yml\"\nWorkflow = \".github/workflows/cut.yml\""},
@@ -542,7 +538,7 @@ func TestParseRejectsReleaseKeysDifferingInCase(t *testing.T) {
 }
 
 func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	limits := "cadence = \"3d\"\nsize = 11\nsoak = \"5h\"\napproval_window = \"7h\"\nreplans = 12\n" +
 		"admit_priority = 13\nfound_admitted = 14\nfound_filed = 15\npost_cut_admitted = 16\n"
 	cfg, err := Parse([]byte(base + strings.Replace(validReleaseTable, "[release.cut]", limits+"[release.cut]", 1)))
@@ -558,7 +554,7 @@ func TestParseReleaseLimitsKeepTheirKeys(t *testing.T) {
 }
 
 func TestParseReleaseKeyCollisionsFollowTheDecoder(t *testing.T) {
-	const base = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+	base := labelsTable(validLabels...)
 	const credential = "\n[[release.credential]]\nworkflow = \".github/workflows/a.yml\"\n"
 	reject := []struct{ name, old, new string }{
 		// U+017F folds to s under strings.EqualFold, which the decoder uses.
