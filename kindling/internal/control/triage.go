@@ -54,7 +54,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 		if err := json.Unmarshal(run.result, &t); err != nil {
 			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
 		} else {
-			rec.Outcome, rec.Detail, rec.Triage = outcomeTriaged, t.Action+": "+t.Reason, &t
+			rec.Outcome, rec.Detail, rec.Triage = outcomeDone, t.Action+": "+t.Reason, &t
 			switch {
 			case !act.final && t.Action == triageClose && act.followClosure:
 				rec.Outcome, rec.Detail, rec.Triage = outcomeFailed, "closure is unavailable after the designer found that the issue stands", nil

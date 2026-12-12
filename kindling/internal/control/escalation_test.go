@@ -1275,11 +1275,11 @@ func TestRefusedDecisionReturnsToTriage(t *testing.T) {
 					Role: config.RoleImplementer, Outcome: outcomeStopped, Detail: "cannot finish linking leases",
 					Need: &Need{Kind: needPrerequisite, Summary: "cannot finish linking leases"},
 				},
-				Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: 9, Reason: "another issue settles it"}},
+				Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, Issue: 9, Reason: "another issue settles it"}},
 			)
 			f.must()
 
-			if f.outcomes() != "stopped triaged refused" || len(f.statements()) != 0 || len(f.labels()) != 0 || len(f.state().Edges[7]) != 0 {
+			if f.outcomes() != "stopped done refused" || len(f.statements()) != 0 || len(f.labels()) != 0 || len(f.state().Edges[7]) != 0 {
 				t.Fatalf("ledger %q, labels %q, statements %q, edges %v", f.outcomes(), f.labels(), f.statements(), f.state().Edges)
 			}
 			next := f.next()

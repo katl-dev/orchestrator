@@ -163,7 +163,7 @@ func TestDiagnosedFilingWaitsForItsFix(t *testing.T) {
 
 func TestDiagnosable(t *testing.T) {
 	f, _ := diagnosisFixture(t)
-	diagnosis := Attempt{Role: config.RoleDiagnoser, Outcome: outcomeDiagnosed, Triage: &Triage{Action: triageRetry}}
+	diagnosis := Attempt{Role: config.RoleDiagnoser, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}}
 	stopped := Attempt{Role: config.RoleDiagnoser, Outcome: outcomeStopped}
 	released := Attempt{Role: roleKindling, Outcome: outcomeReleased}
 	for _, tt := range []struct {
@@ -184,7 +184,7 @@ func TestDiagnosable(t *testing.T) {
 		{"the end of a chain of filings", causeBudget, func(o *observed) { o.generation = maxTriageGeneration }, false},
 		{"a closed issue", causeDrafts, func(o *observed) { o.issue.State = "closed" }, false},
 		{"a closure under way", causeTriage, func(o *observed) {
-			o.ledger.Attempts = []Attempt{{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageClose}}}
+			o.ledger.Attempts = []Attempt{{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageClose}}}
 		}, false},
 	} {
 		o := observed{issue: openIssue()}

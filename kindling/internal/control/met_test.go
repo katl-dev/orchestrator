@@ -144,7 +144,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 			if i == 5 || i == 7 {
 				blocker := blockers[(i-5)/2].Number
 				d.Ledger.Attempts = append(d.Ledger.Attempts,
-					Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageExisting, Issue: blocker}},
+					Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, Issue: blocker}},
 					Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: blocker})
 			}
 			d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{

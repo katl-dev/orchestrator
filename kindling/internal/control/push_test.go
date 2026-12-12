@@ -97,8 +97,10 @@ func TestRejectedRebasePush(t *testing.T) {
 
 func TestTrailingPushFailures(t *testing.T) {
 	missed := Attempt{Outcome: outcomePushFailed, Head: "missed"}
-	delivered := Attempt{Outcome: outcomeDone, Head: "delivered"}
-	unchanged := Attempt{Outcome: outcomeDone, Head: "unchanged", Unchanged: true}
+	delivered := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "delivered"}
+	unchanged := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "unchanged", Unchanged: true}
+	rebased := Attempt{Role: roleKindling, Outcome: outcomeRebased, From: "old", Head: "rebased"}
+	scouted := Attempt{Role: config.RoleScout, Outcome: outcomeDone, Head: "read"}
 	for _, tc := range []struct {
 		name     string
 		attempts []Attempt
@@ -108,7 +110,9 @@ func TestTrailingPushFailures(t *testing.T) {
 			missed, reviewed(outcomeApprove), {Outcome: outcomeFailed}, {Outcome: outcomeStopped}, missed,
 		}, 2},
 		{"delivered head resets the streak", []Attempt{missed, delivered, missed}, 1},
+		{"rebased head resets the streak", []Attempt{missed, rebased, missed}, 1},
 		{"unchanged head preserves the streak", []Attempt{missed, unchanged, missed}, 2},
+		{"a head a scout only read preserves the streak", []Attempt{missed, scouted, missed}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := Ledger{Attempts: tc.attempts}
@@ -126,8 +130,8 @@ func TestMissedPushClearsOtherBatchHeads(t *testing.T) {
 	f.seed(func(d *issueDocument) {
 		d.Ledger.Attempts = []Attempt{
 			{Outcome: outcomePushFailed, Head: "first-missed"},
-			{Outcome: outcomeRebased, From: "old", Head: "rebased"},
-			{Outcome: outcomeDone, Head: "fixed"},
+			{Role: roleKindling, Outcome: outcomeRebased, From: "old", Head: "rebased"},
+			{Role: config.RoleFixer, Outcome: outcomeDone, Head: "fixed"},
 			{Outcome: outcomePushing, Head: "second-missed"},
 		}
 		d.Push = &pendingPush{Start: 1, End: 4, Attempt: 3, Outcome: outcomeDone}

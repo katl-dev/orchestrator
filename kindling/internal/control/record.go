@@ -147,11 +147,14 @@ func findMarker[T any](comments []github.Comment, trusted func(login string) boo
 // Outcomes of an attempt. An escalated entry is not an attempt: it records that
 // the issue is Action needed, and the released entry after it that the
 // maintainer removed the label. Limits count only what follows a release. A
-// stuck entry is the retired form of a hold, read for old ledgers.
+// stuck entry is the retired form of a hold, read for old ledgers. An attempt
+// that finished its role's work is done, whatever the role, unless its result is
+// a verdict, which the outcome then names. Done alone therefore does not say
+// that a head was delivered.
 const (
 	outcomePushing       = "pushing"        // checked head awaiting push settlement
 	outcomeRaised        = "raised"         // hold awaiting its statement comment and label
-	outcomeDone          = "done"           // author: checked delivery, including application to an unchanged head
+	outcomeDone          = "done"           // the role finished its work; author: checked delivery, including application to an unchanged head
 	outcomeNoChanges     = "no_changes"     // author: reported done but changed nothing
 	outcomeChecksFailed  = "checks_failed"  // author: round limit reached with failing checks
 	outcomeNoProgress    = "no_progress"    // author: the same failure twice in a row
@@ -166,15 +169,12 @@ const (
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
-	outcomePlanned       = "planned"        // planner: wrote a plan
 	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
 	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
 	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
 	outcomeStuck         = "stuck"          // not an attempt; see above
 	outcomeEscalated     = "escalated"      // not an attempt; see above
 	outcomeReleased      = "released"       // not an attempt; see above
-	outcomeTriaged       = "triaged"        // triager: decided what unblocks the issue; not yet carried out
-	outcomeDiagnosed     = "diagnosed"      // diagnoser: decided what follows from the cause; not yet carried out
 	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
 	outcomeRefused       = "refused"        // not an attempt: kindling could not carry out a triage decision
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
@@ -206,7 +206,6 @@ type Need struct {
 const (
 	kindScout          = "scout"
 	kindArchitecture   = "architecture"
-	outcomeScouted     = "scouted"
 	outcomeStructured  = "structured"
 	outcomeRestructure = "restructure"
 	outcomeMore        = "more"
@@ -267,8 +266,11 @@ func (a *Attempt) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, (*entry)(a)); err != nil {
 		return err
 	}
-	if a.Outcome == "blocked" {
+	switch a.Outcome {
+	case "blocked":
 		a.stop(Need{Kind: needPrerequisite, Summary: oneLine(a.Detail, 120), What: a.Detail})
+	case "planned", "triaged", "diagnosed", "scouted": // names stored ledgers give done
+		a.Outcome = outcomeDone
 	}
 	return nil
 }
@@ -448,7 +450,7 @@ func (l Ledger) replan() (decision, planned *Attempt) {
 			}
 			return nil, nil
 		}
-		if planned == nil && authored(*a, config.RolePlanner) && a.Outcome == outcomePlanned {
+		if planned == nil && authored(*a, config.RolePlanner) && a.Outcome == outcomeDone {
 			planned = a
 		}
 	}
@@ -684,7 +686,8 @@ func (l Ledger) trailingPushFailures() int {
 		case outcomePushFailed:
 			n++
 		case outcomeDone, outcomeRebased:
-			if a.Head != "" && !a.Unchanged {
+			// A scout is done on a head it only read.
+			if a.Head != "" && !a.Unchanged && (writes(a.Role) || a.Outcome == outcomeRebased) {
 				return n
 			}
 		}
@@ -799,7 +802,7 @@ func (l Ledger) resolverGaveUp(head string) bool {
 // lastPlanned returns the planner attempt that wrote the latest plan.
 func (l Ledger) lastPlanned() *Attempt {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		if a := &l.Attempts[i]; authored(*a, config.RolePlanner) && a.Outcome == outcomePlanned {
+		if a := &l.Attempts[i]; authored(*a, config.RolePlanner) && a.Outcome == outcomeDone {
 			return a
 		}
 	}

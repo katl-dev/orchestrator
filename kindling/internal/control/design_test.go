@@ -172,7 +172,7 @@ func TestDesignCIFailureOnBehindHeadRebases(t *testing.T) {
 		{name: "after a failed fixer attempt", attempts: []Attempt{fixed(outcomeChecksFailed, "h1", "")}},
 		{name: "after a triage retry", attempts: []Attempt{
 			fixed(outcomeChecksFailed, "h1", ""),
-			{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{Action: triageRetry}},
+			{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry}},
 			{Role: roleKindling, Outcome: outcomeDeferred},
 		}},
 	} {

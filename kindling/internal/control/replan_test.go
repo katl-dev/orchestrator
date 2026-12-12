@@ -229,7 +229,7 @@ func TestTriageRefusesPartiallyValidPrerequisites(t *testing.T) {
 	f := newFiling(t)
 	f.add(github.Issue{Number: 32})
 	f.add(github.Issue{Number: 39, State: "closed"})
-	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeTriaged, Triage: &Triage{
+	f.record(Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
 		Action: triageExisting, BlockedBy: []int{32, 39},
 	}})
 	f.replanStep(actUnblock)

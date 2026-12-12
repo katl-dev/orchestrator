@@ -255,7 +255,7 @@ func TestObserveArchitectureKeepsScoutedChange(t *testing.T) {
 	rebased := f.repo.commit("rebased", map[string]string{
 		"a.go": "package example\n", "docs/fix.md": "notes\n",
 	}, "preserve the change on the new base")
-	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeScouted, Trigger: scoutAdded}
+	scout := Attempt{Role: config.RoleScout, Head: head, Outcome: outcomeDone, Trigger: scoutAdded}
 	f.repo.fetch()
 	for _, tt := range []struct {
 		head     string
@@ -331,7 +331,7 @@ func TestArchitecturalReviewAfterScoutRerun(t *testing.T) {
 				st.PR.Head.Ref = "kindling/issue-7"
 			})
 
-			initial := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeScouted, Trigger: scoutAdded, Candidates: 1}
+			initial := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
 			prior := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeMore, Detail: "Search for display name resolvers."}
 			f.record(initial, prior)
 			ctx := context.Background()
