@@ -211,33 +211,6 @@ var (
     "need": ` + needSchema + `
   }
 }`)
-	reviewerSchema = json.RawMessage(strings.ReplaceAll(`{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["verdict", "summary", "findings"],
-  "properties": {
-    "verdict": {"type": "string", "enum": ["approve", "changes", "design"]},
-    "summary": {"type": "string"},
-    "findings": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["path", "line", "severity", "ground", "carries", "body", "draft"],
-        "properties": {
-          "path": {"type": "string"},
-          "line": {"type": "integer"},
-          "severity": {"type": "string", "enum": ["blocking", "nit", "follow-up", "structure"]},
-          "ground": {"type": "string", "enum": ["done_when", "regression", "rule", "none"]},
-          "carries": {"type": "integer"},
-          "body": {"type": "string"},
-          "draft": DRAFT_ITEM
-        }
-      }
-    }
-  }
-}`, "DRAFT_ITEM", draftItem(`"task", "design", "spike", ""`)))
-
 	plannerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
@@ -445,9 +418,9 @@ func followupDraft(f Followup, areas []string, blocks []int) draft {
 }
 
 type reviewerResult struct {
-	Verdict  string    `json:"verdict"`
-	Summary  string    `json:"summary"`
-	Findings []Finding `json:"findings"`
+	Verdict  string
+	Summary  string
+	Findings []Finding
 }
 
 // agentRun is one harness process, already classified.
@@ -591,20 +564,18 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 
 	schema := map[string]json.RawMessage{
-		config.RoleReviewer:      reviewerSchema,
-		config.RoleRiskyReviewer: reviewerSchema,
-		config.RoleScout:         scoutSchema,
-		config.RoleArchitecture:  architectureSchema,
-		config.RolePlanner:       plannerSchema,
-		config.RoleResolver:      resolverSchema,
-		config.RoleFixer:         draftingSchema,
-		config.RoleRechecker:     recheckerSchema,
-		config.RoleDesigner:      draftingSchema,
-		config.RoleInvestigator:  investigatorSchema,
-		config.RoleTriager:       triagerSchema,
+		config.RoleScout:        scoutSchema,
+		config.RoleArchitecture: architectureSchema,
+		config.RolePlanner:      plannerSchema,
+		config.RoleResolver:     resolverSchema,
+		config.RoleFixer:        draftingSchema,
+		config.RoleRechecker:    recheckerSchema,
+		config.RoleDesigner:     draftingSchema,
+		config.RoleInvestigator: investigatorSchema,
+		config.RoleTriager:      triagerSchema,
 	}[role]
-	if role == config.RoleImplementer {
-		schema = cfg.Templates[role].Schema()
+	if template := cfg.Templates[role]; template != nil {
+		schema = template.Schema()
 	}
 	writable := writes(role)
 
@@ -1916,10 +1887,10 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			rec.Outcome, rec.Detail = run.outcome, run.detail
 			return nil, nil
 		}
-		result = reviewerResult{}
-		if err := json.Unmarshal(run.result, &result); err != nil {
-			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-			return nil, nil
+		var problems []string
+		result, problems = decodeReviewer(s.config().Templates[o.reviewRole()], run.result, o.review)
+		if len(problems) > 0 {
+			return problems, nil
 		}
 		rec.Outcome = result.Verdict
 		return s.reviewRefusals(ctx, o, result.Findings)
@@ -2295,29 +2266,23 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	return errors.Join(err, s.appendAttempt(ctx, n, rec))
 }
 
-// draftItem is draftItemSchema with the kinds a draft may have. A finding's
-// draft also allows the empty kind, because every property of a result is
-// required, so a finding that files nothing returns an empty draft.
+// draftItem is draftItemSchema with the kinds a draft may have.
 func draftItem(kinds string) string {
 	return strings.ReplaceAll(draftItemSchema, "KINDS", kinds)
 }
 
-// reviewRefusals lists what makes a reviewer's findings unusable: the grounds
-// and carries refusals lists, and a follow-up draft that cannot be filed or
-// reuses the key of an author's follow-up in force. The drafts are checked
-// alone and in order, as they are filed.
+// reviewRefusals checks the follow-up limit, whether the drafts can be filed
+// in order, and whether a draft reuses the key of an author's follow-up.
 func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Finding) ([]string, error) {
 	limit := s.config().Limits.ReviewFollowUps
-	problems := refusals(findings, o.review, limit)
+	problems := refusals(findings, limit)
+	drafts := followUpDrafts(findings)
 	if o.spike() {
-		for i, finding := range findings {
-			if finding.Severity == severityFollowUp {
-				problems = append(problems, fmt.Sprintf("finding %d: a spike's review asks for a missing follow-up as a blocking finding; it files nothing itself", i+1))
-			}
+		for i := range drafts {
+			problems = append(problems, fmt.Sprintf("follow_ups[%d]: a spike's review asks for a missing follow-up as a blocking finding; it files nothing itself", i))
 		}
 		return problems, nil
 	}
-	drafts := followUpDrafts(findings)
 	if len(drafts) == 0 || len(drafts) > limit {
 		return problems, nil
 	}
@@ -2326,10 +2291,10 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Fi
 		if !errors.As(err, &r) {
 			return nil, err
 		}
-		problems = append(problems, "follow-up drafts cannot be filed: "+r.Error())
+		problems = append(problems, "follow_ups: drafts cannot be filed: "+r.Error())
 	}
 	if key, ok := reusedKey(drafts, o.followUps); ok {
-		problems = append(problems, fmt.Sprintf("follow-up draft %q reuses the key of an author's follow-up in force; do not repeat it", key))
+		problems = append(problems, fmt.Sprintf("follow_ups: draft %q reuses the key of an author's follow-up in force; do not repeat it", key))
 	}
 	return problems, nil
 }
