@@ -21,26 +21,29 @@ type Issue struct {
 	Text
 	Number int   `json:"number"`
 	Closed bool  `json:"closed"`
-	Bug    bool  `json:"bug"`    // Its kind counts as a bug.
+	Bug    bool  `json:"bug"`    // It carries a bug label.
 	For    int   `json:"for"`    // The source issue from the origin marker, or zero.
 	Parent int   `json:"parent"` // Zero for no parent.
 	Audits []int `json:"audits"` // The bugs an audit covers.
 }
 
 type Config struct {
-	Kinds           []string `toml:"kinds" json:"kinds"`
-	BugKinds        []string `toml:"bug_kinds" json:"bug_kinds"`
-	RequiredSection string   `toml:"required_section" json:"required_section"`
-	MatchFloor      float64  `toml:"match_floor" json:"match_floor"`
-	StrongFloor     float64  `toml:"strong_floor" json:"strong_floor"`
+	RequiredSection string  `toml:"required_section" json:"required_section"`
+	MatchFloor      float64 `toml:"match_floor" json:"match_floor"`
+	StrongFloor     float64 `toml:"strong_floor" json:"strong_floor"`
 }
 
 type Draft struct {
 	Text
-	Kind   string `json:"kind"`
+	Kind   string `json:"kind"`   // One of seter's four kinds.
+	Defect bool   `json:"defect"` // The draft reports a defect in merged code, whatever its kind.
 	For    int    `json:"for"`
 	Parent int    `json:"parent"`
 }
+
+// draftKinds are the kinds of issue seter files. A target's labels for them are
+// configured separately ([labels] in its configuration).
+var draftKinds = []string{"task", "design", "spike", "epic"}
 
 type Decision struct {
 	Number int    `json:"issue"`
@@ -74,8 +77,6 @@ type Intake struct {
 func NewIntake(cfg Config, corpus []Issue) *Intake {
 	cfg.MatchFloor = cmp.Or(cfg.MatchFloor, MatchFloor)
 	cfg.StrongFloor = cmp.Or(cfg.StrongFloor, StrongFloor)
-	cfg.Kinds = slices.Clone(cfg.Kinds)
-	cfg.BugKinds = slices.Clone(cfg.BugKinds)
 
 	index := make(map[int]Issue, len(corpus))
 	texts := make(map[int]Text, len(corpus))
@@ -122,7 +123,7 @@ func issueFamily(parent int, target Issue) bool {
 // Decide validates decisions and returns the draft's filing outcome.
 // The strong-match loop is copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
 func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
-	if !slices.Contains(in.cfg.Kinds, d.Kind) {
+	if !slices.Contains(draftKinds, d.Kind) {
 		return Outcome{Refused: fmt.Sprintf("unknown issue kind %q", d.Kind)}, nil
 	}
 	if !hasSection(d.Body, in.cfg.RequiredSection) {
@@ -138,7 +139,7 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
 		}
 	}
 
-	isBug := slices.Contains(in.cfg.BugKinds, d.Kind)
+	isBug := d.Defect
 	byNumber, err := in.validateDecisions(decisions, strong, isBug)
 	if err != nil {
 		return Outcome{}, err
@@ -232,7 +233,7 @@ func (in *Intake) validateDecisions(decisions []Decision, strong []Match, isBug 
 // prefers a near match at the fixed floor. Join them if kindling's measures
 // call for moving filing onto Intake.
 func (in *Intake) Default(d Draft) []Decision {
-	isBug := slices.Contains(in.cfg.BugKinds, d.Kind)
+	isBug := d.Defect
 	var recurrences []Decision
 	for _, match := range in.strongMatches(d, in.scorer.Rank(d.Text, -1)) {
 		target := in.issues[match.Number]

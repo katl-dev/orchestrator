@@ -1,5 +1,5 @@
 {
   "title": "vmtest: report the last lease lookup when the lease wait times out",
   "body": "WaitLibvirtLease (internal/vmtest/libvirt_lease.go) reports signal: killed from the virsh net-dhcp-leases call instead of the last informative result. Report no DHCP lease for the MAC and the elapsed wait.\n\n## Acceptance criteria\n\n- Report the lookup result if the guest loses virtio carrier.",
-  "kind": "enhancement"
+  "kind": "task"
 }

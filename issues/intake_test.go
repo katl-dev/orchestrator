@@ -9,9 +9,10 @@ import (
 	"testing"
 )
 
+// bugLabels are the fixture issues' labels that mark a bug, as a target's [labels] bug list would.
+var bugLabels = []string{"bug", "flaky-test"}
+
 var intakeConfig = Config{
-	Kinds:           []string{"bug", "flaky-test", "enhancement", "documentation", "dev-experience", "question", "test-design"},
-	BugKinds:        []string{"bug", "flaky-test"},
 	RequiredSection: "Acceptance criteria",
 }
 
@@ -35,7 +36,7 @@ func intakeFixture(t *testing.T) []Issue {
 	for _, entry := range fixture {
 		issue := entry.Issue
 		issue.Bug = slices.ContainsFunc(entry.Labels, func(label string) bool {
-			return slices.Contains(intakeConfig.BugKinds, label)
+			return slices.Contains(bugLabels, label)
 		})
 		issues = append(issues, issue)
 	}
@@ -65,7 +66,7 @@ func matchNumbers(matches []Match) []int {
 func TestIssueIntakeDecisions(t *testing.T) {
 	full := intakeFixture(t)
 	lease := fixtureIssue(t, full, 862)
-	draft := Draft{Text: lease.Text, Kind: "enhancement"}
+	draft := Draft{Text: lease.Text, Kind: "task"}
 	draft.Body += criteria
 	snapshot := slices.DeleteFunc(slices.Clone(full), func(issue Issue) bool { return issue.Number == 862 })
 	in := NewIntake(intakeConfig, snapshot)
@@ -96,7 +97,7 @@ func TestIssueIntakeDecisions(t *testing.T) {
 
 	t.Run("identical family member", func(t *testing.T) {
 		sibling := fixtureIssue(t, full, 664)
-		draft := Draft{Text: sibling.Text, Kind: "enhancement", Parent: sibling.Parent}
+		draft := Draft{Text: sibling.Text, Kind: "task", Parent: sibling.Parent}
 		// The pinned snapshot predates this target's section requirement.
 		// Give both saved issues and the draft the same valid body.
 		draft.Body += criteria
@@ -134,7 +135,7 @@ func TestIssueIntakeDecisions(t *testing.T) {
 	t.Run("below reporting floor", func(t *testing.T) {
 		draft := Draft{
 			Text: Text{Title: "Desktop icon alignment", Body: "Space the toolbar glyphs evenly on small displays." + criteria},
-			Kind: "enhancement",
+			Kind: "task",
 		}
 		out, err := in.Decide(draft, nil)
 		if err != nil || !out.File || len(in.Rank(draft.Text, 0)) != 0 {
@@ -145,12 +146,12 @@ func TestIssueIntakeDecisions(t *testing.T) {
 
 func TestIssueIntakeRejectsInvalidDecisions(t *testing.T) {
 	snapshot := intakeFixture(t)
-	lease := Draft{Text: fixtureIssue(t, snapshot, 862).Text, Kind: "enhancement"}
+	lease := Draft{Text: fixtureIssue(t, snapshot, 862).Text, Kind: "task"}
 	lease.Body += criteria
 	snapshot = slices.DeleteFunc(snapshot, func(issue Issue) bool { return issue.Number == 862 })
 	bug := recurrenceDraft()
-	enhancement := bug
-	enhancement.Kind = "enhancement"
+	nonDefect := bug
+	nonDefect.Defect = false
 	in := NewIntake(intakeConfig, snapshot)
 
 	for _, tc := range []struct {
@@ -162,7 +163,7 @@ func TestIssueIntakeRejectsInvalidDecisions(t *testing.T) {
 	}{
 		{name: "weak", draft: lease, decision: Decision{Number: 529, Choice: ChoiceDuplicate}, wantRule: "strong match"},
 		{name: "closed duplicate", draft: bug, decision: Decision{Number: 994, Choice: ChoiceDuplicate}, wantRule: "open issue"},
-		{name: "non-bug recurrence", draft: enhancement, decision: Decision{Number: 994, Choice: ChoiceRecurrence}, wantRule: "both issues to be bugs"},
+		{name: "recurrence for a non-defect draft", draft: nonDefect, decision: Decision{Number: 994, Choice: ChoiceRecurrence}, wantRule: "both issues to be bugs"},
 		{name: "distinct without reason", draft: lease, decision: Decision{Number: 805, Choice: ChoiceDistinct}, wantRule: "requires a reason"},
 		{name: "unrelated without reason", draft: bug, decision: Decision{Number: 994, Choice: ChoiceUnrelated, Reason: " "}, wantRule: "requires a reason"},
 		{name: "unknown choice", draft: lease, decision: Decision{Number: 805, Choice: "supersede"}, wantRule: "unknown decision"},
@@ -183,7 +184,7 @@ func TestIssueIntakeRejectsInvalidDecisions(t *testing.T) {
 }
 
 func TestIssueIntakeClosedOrigin(t *testing.T) {
-	draft := Draft{Text: Text{Title: "Keep the diagnostic", Body: "Record the last failure." + criteria}, Kind: "enhancement", For: 618}
+	draft := Draft{Text: Text{Title: "Keep the diagnostic", Body: "Record the last failure." + criteria}, Kind: "task", For: 618}
 	for _, origin := range []int{0, 618, 619} {
 		in := NewIntake(intakeConfig, []Issue{{Text: draft.Text, Number: 805, Closed: true, For: origin}})
 		matches := in.Rank(draft.Text, 0)
@@ -211,12 +212,16 @@ func TestIssueIntakeInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, body, wantRefusal string
 	}{
-		{"unknown kind", "other", criteria, "other"},
-		{"missing section", "bug", "Issue without criteria", "Acceptance criteria"},
-		{"empty section", "bug", "## Acceptance criteria\n\n## Design\n- build", "Acceptance criteria"},
-		{"fenced heading", "bug", "```markdown\n## Acceptance criteria\n- example\n```", "Acceptance criteria"},
-		{"fenced content", "bug", "## Acceptance criteria\n~~~\n- example\n~~~", "Acceptance criteria"},
-		{"heading with closing hashes", "bug", "## acceptance criteria ##\n- Verify the behavior.", ""},
+		{"unknown kind", "enhancement", criteria, "enhancement"},
+		{"empty kind", "", criteria, "unknown issue kind"},
+		{"design kind", "design", "## Acceptance criteria\n- Verify.", ""},
+		{"spike kind", "spike", "## Acceptance criteria\n- Verify.", ""},
+		{"epic kind", "epic", "## Acceptance criteria\n- Verify.", ""},
+		{"missing section", "task", "Issue without criteria", "Acceptance criteria"},
+		{"empty section", "task", "## Acceptance criteria\n\n## Design\n- build", "Acceptance criteria"},
+		{"fenced heading", "task", "```markdown\n## Acceptance criteria\n- example\n```", "Acceptance criteria"},
+		{"fenced content", "task", "## Acceptance criteria\n~~~\n- example\n~~~", "Acceptance criteria"},
+		{"heading with closing hashes", "task", "## acceptance criteria ##\n- Verify the behavior.", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := in.Decide(Draft{Text: Text{Title: "Issue", Body: tc.body}, Kind: tc.kind}, nil)
@@ -230,7 +235,7 @@ func TestIssueIntakeInputs(t *testing.T) {
 	cfg.RequiredSection = "Done when"
 	in = NewIntake(cfg, nil)
 	for _, body := range []string{"**Done when:** The check passes.", "**Done when:**\n\n- The check passes."} {
-		out, err := in.Decide(Draft{Text: Text{Title: "Issue", Body: body}, Kind: "bug"}, nil)
+		out, err := in.Decide(Draft{Text: Text{Title: "Issue", Body: body}, Kind: "task", Defect: true}, nil)
 		if err != nil || !out.File {
 			t.Fatalf("decision for %q = %+v, %v; want File", body, out, err)
 		}
@@ -243,7 +248,7 @@ func recurrenceDraft() Draft {
 			Title: "bootstrap: resolve GitHub repository identity once",
 			Body:  "Bootstrap resolves repository identity independently. A fixed repository and a remote lookup disagree outside the checkout. Bind one repository once and reuse the selection for every request." + criteria,
 		},
-		Kind: "bug",
+		Kind: "task", Defect: true,
 	}
 }
 
@@ -312,7 +317,7 @@ func TestIssueRecurrenceRefusesClosedAudit(t *testing.T) {
 // Copied from katl-dev/katl cmd/katl-queue/issueintake_test.go at bd9e9acf.
 func TestIssueFamilyDoesNotTriggerRecurrence(t *testing.T) {
 	snapshot := intakeFixture(t)
-	draft := Draft{Text: fixtureIssue(t, snapshot, 994).Text, Kind: "bug", Parent: 618}
+	draft := Draft{Text: fixtureIssue(t, snapshot, 994).Text, Kind: "task", Defect: true, Parent: 618}
 	draft.Body += criteria
 	for i := range snapshot {
 		if snapshot[i].Number == 994 || snapshot[i].Number == 995 {
@@ -340,7 +345,7 @@ func TestIssueUnrelated(t *testing.T) {
 
 func TestIssueIntakeDefault(t *testing.T) {
 	snapshot := intakeFixture(t)
-	draft := Draft{Text: fixtureIssue(t, snapshot, 862).Text, Kind: "enhancement"}
+	draft := Draft{Text: fixtureIssue(t, snapshot, 862).Text, Kind: "task"}
 	draft.Body += criteria
 	in := NewIntake(intakeConfig, snapshot)
 
@@ -354,5 +359,18 @@ func TestIssueIntakeDefault(t *testing.T) {
 	want := []Decision{{Number: 994, Choice: ChoiceRecurrence}, {Number: 995, Choice: ChoiceRecurrence}}
 	if err != nil || !out.File || !slices.Equal(out.Reasons, want) {
 		t.Fatalf("default bug decision = %+v, %v; want File with recurrence for both closed bugs", out, err)
+	}
+
+	// The defect flag, not the kind, makes closed bugs relevant to a draft.
+	draft.Defect = false
+	if got := in.Default(draft); len(got) != 0 {
+		t.Fatalf("default decision for a non-defect draft = %+v; want none", got)
+	}
+	out, err = in.Decide(draft, []Decision{{Number: 994, Choice: ChoiceRecurrence}})
+	if err == nil || !strings.Contains(err.Error(), "both issues to be bugs") {
+		t.Fatalf("recurrence for a non-defect draft = %+v, %v; want a refusal", out, err)
+	}
+	if out, err = in.Decide(draft, nil); err != nil || !out.File || len(out.Pending) != 0 {
+		t.Fatalf("non-defect draft = %+v, %v; want File without pending closed bugs", out, err)
 	}
 }

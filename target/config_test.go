@@ -3,7 +3,6 @@ package target
 import (
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,12 +29,94 @@ func TestParseSchemaExample(t *testing.T) {
 	if cfg.Journeys.PassedLabel != "journey: passed" {
 		t.Errorf("passed_label = %q, want the example's label", cfg.Journeys.PassedLabel)
 	}
+	wantLabels := Labels{
+		Task:       []string{"kind/task"},
+		Design:     []string{"kind/design"},
+		Spike:      []string{"kind/spike"},
+		Epic:       []string{"kind/epic"},
+		Bug:        []string{"bug"},
+		Priorities: []string{"priority/p0", "priority/p1", "priority/p2"},
+		AreaPrefix: "area/",
+		Exclude:    []string{},
+	}
+	if !reflect.DeepEqual(cfg.Labels, wantLabels) {
+		t.Errorf("labels = %+v, want %+v", cfg.Labels, wantLabels)
+	}
 	intake := cfg.Intake
-	if !slices.Equal(intake.Kinds, []string{"kind/bug", "kind/task", "kind/design", "kind/spike"}) ||
-		!slices.Equal(intake.BugKinds, []string{"kind/bug"}) || intake.RequiredSection != "Acceptance criteria" ||
-		intake.AreaPrefix != "area/" || intake.PriorityPrefix != "priority/" ||
-		intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
+	if intake.RequiredSection != "Acceptance criteria" || intake.MatchFloor != 0.20 || intake.StrongFloor != 0.40 {
 		t.Errorf("intake = %+v, want the example's values", intake)
+	}
+}
+
+const validBase = "[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"
+
+func labelsTable(lines ...string) string {
+	return validBase + "[labels]\n" + strings.Join(lines, "\n") + "\n"
+}
+
+var validLabels = []string{
+	"design = [\"kind/design\"]",
+	"spike = [\"kind/spike\"]",
+	"bug = [\"bug\"]",
+	"priorities = [\"p0\", \"p1\"]",
+	"area_prefix = \"area/\"",
+}
+
+// withLabels returns the valid label lines with the line for key replaced, or
+// removed when line is empty, and extra lines added.
+func withLabels(key, line string, extra ...string) string {
+	var lines []string
+	for _, l := range validLabels {
+		if strings.HasPrefix(l, key+" ") {
+			if line != "" {
+				lines = append(lines, line)
+			}
+			continue
+		}
+		lines = append(lines, l)
+	}
+	return labelsTable(append(lines, extra...)...)
+}
+
+func TestParseLabelsOptionalLists(t *testing.T) {
+	cfg, err := Parse([]byte(labelsTable(validLabels...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Labels.Task) != 0 || len(cfg.Labels.Epic) != 0 || len(cfg.Labels.Exclude) != 0 {
+		t.Errorf("labels = %+v, want empty task, epic and exclude lists", cfg.Labels)
+	}
+}
+
+func TestParseRejectsInvalidLabels(t *testing.T) {
+	for _, tt := range []struct {
+		name, input, want string
+	}{
+		{"no labels table", validBase, "labels.design"},
+		{"empty design", withLabels("design", "design = []"), "labels.design"},
+		{"absent spike", withLabels("spike", ""), "labels.spike"},
+		{"empty bug", withLabels("bug", "bug = []"), "labels.bug"},
+		{"absent priorities", withLabels("priorities", ""), "labels.priorities"},
+		{"empty area prefix", withLabels("area_prefix", "area_prefix = \"\""), "labels.area_prefix"},
+		{"absent area prefix", withLabels("area_prefix", ""), "labels.area_prefix"},
+		{"label in two lists", withLabels("bug", "bug = [\"bug\"]", "task = [\"bug\"]"), "labels.bug"},
+		{"label twice in one list", withLabels("priorities", "priorities = [\"p0\", \"p0\"]"), "labels.priorities"},
+		{"excluded kind label", withLabels("bug", "bug = [\"bug\"]", "exclude = [\"kind/spike\"]"), "labels.exclude"},
+		{"label in two lists by case", withLabels("bug", "bug = [\"bug\"]", "task = [\"Bug\"]"), "labels.bug"},
+		{"label with the area prefix by case", withLabels("bug", "bug = [\"bug\", \"AREA/ci\"]"), "labels.bug"},
+		{"label with the area prefix", withLabels("bug", "bug = [\"bug\", \"area/ci\"]"), "labels.bug"},
+		{"empty label", withLabels("bug", "bug = [\"bug\", \"\"]"), "labels.bug"},
+		{"intake kinds", labelsTable(validLabels...) + "[intake]\nkinds = [\"task\"]\n", "intake.kinds"},
+		{"intake bug kinds", labelsTable(validLabels...) + "[intake]\nbug_kinds = [\"bug\"]\n", "intake.bug_kinds"},
+		{"intake area prefix", labelsTable(validLabels...) + "[intake]\narea_prefix = \"area/\"\n", "intake.area_prefix"},
+		{"intake priority prefix", labelsTable(validLabels...) + "[intake]\npriority_prefix = \"p\"\n", "intake.priority_prefix"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.input))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Parse error = %v, want an error for %s", err, tt.want)
+			}
+		})
 	}
 }
 
@@ -83,7 +164,7 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 }
 
 func TestParseWithoutScopeNamesNoMilestone(t *testing.T) {
-	cfg, err := Parse([]byte("[commands]\ncheck = [\"scripts/check\"]\ntimeout = \"30m\"\n"))
+	cfg, err := Parse([]byte(labelsTable(validLabels...)))
 	if err != nil {
 		t.Fatal(err)
 	}
