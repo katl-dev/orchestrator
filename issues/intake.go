@@ -41,9 +41,16 @@ type Draft struct {
 	Parent int    `json:"parent"`
 }
 
+const (
+	kindTask   = "task"
+	kindDesign = "design"
+	kindSpike  = "spike"
+	kindEpic   = "epic"
+)
+
 // draftKinds are the kinds of issue seter files. A target's labels for them are
 // configured separately ([labels] in its configuration).
-var draftKinds = []string{"task", "design", "spike", "epic"}
+var draftKinds = []string{kindTask, kindDesign, kindSpike, kindEpic}
 
 type Decision struct {
 	Number int    `json:"issue"`

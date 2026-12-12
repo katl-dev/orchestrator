@@ -121,16 +121,7 @@ type Risk struct {
 }
 
 // Labels names the target's labels for each meaning (issues.md, Labels).
-type Labels struct {
-	Task       []string `toml:"task"`
-	Design     []string `toml:"design"`
-	Spike      []string `toml:"spike"`
-	Epic       []string `toml:"epic"`
-	Bug        []string `toml:"bug"`
-	Priorities []string `toml:"priorities"`
-	AreaPrefix string   `toml:"area_prefix"`
-	Exclude    []string `toml:"exclude"`
-}
+type Labels = issues.Labels
 
 // Scope names the work seter does within the target.
 type Scope struct {
