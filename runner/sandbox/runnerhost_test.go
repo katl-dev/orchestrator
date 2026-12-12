@@ -105,6 +105,11 @@ func expectProbeFailure(t *testing.T, box Box, reason string, command ...string)
 	}
 }
 
+// Deliberate duplication: TestArgvProfiles in runner/sandbox/sandbox_test.go
+// also checks that the launcher drops capabilities. The argument check runs
+// without a configured runner host, while this probe verifies the kernel's
+// behavior. Combine the checks when the probe can run wherever the argument
+// test runs.
 func TestNetworkedBoxPrivileges(t *testing.T) {
 	for _, profile := range []Profile{Agent, Fetch} {
 		t.Run(string(profile), func(t *testing.T) {
