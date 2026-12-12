@@ -2423,17 +2423,36 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		if o.ledger.keptChange(head, earlier.Head) {
 			check.judgedOnHead = o.judgedOnHead
 		} else {
-			check.earlier = earlier.Instances
+			check.earlier = slices.Clone(earlier.Instances)
 			changes, err := s.ws.changesSince(ctx, work, earlier.Head)
 			if err != nil {
 				return err
 			}
 			files["changes.patch"] = changes
 			check.since = addedLines(changes)
+
+			paths := map[string]bool{}
+			for _, in := range check.earlier {
+				if in.Decision == decisionConsolidate {
+					for _, at := range in.Existing {
+						paths[at.Path] = true
+					}
+				}
+			}
+			shifts, err := s.ws.lineChanges(ctx, earlier.Head, head, slices.Sorted(maps.Keys(paths)))
+			if err != nil {
+				return err
+			}
+			for i := range check.earlier {
+				in := &check.earlier[i]
+				if in.Decision == decisionConsolidate {
+					in.Existing = shifts.currentLocations(in.Existing)
+				}
+			}
 		}
 	}
 	_, haveChanges := files["changes.patch"]
-	brief, err := s.archBrief(ctx, o, marks, moreAllowed, haveChanges)
+	brief, err := s.archBrief(ctx, o, marks, moreAllowed, haveChanges, check.earlier)
 	if err != nil {
 		return err
 	}

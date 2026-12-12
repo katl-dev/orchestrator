@@ -1730,14 +1730,19 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	cfg := s.config().Architecture
 	o.minAdded, o.architectureMarker = cfg.MinAdded, cfg.Marker
 	scope := o.planScope()
-	pending := map[string]bool{}
+	pending := map[string]*Attempt{}
 	for i := range o.ledger.Attempts {
 		a := &o.ledger.Attempts[i]
 		switch {
 		case a.Role == config.RoleScout && a.Outcome == outcomeDone:
+			// A wider search supplements the earlier reports, even on a
+			// later head. A replacement starts the search over.
+			if a.Trigger == scoutUnrecorded || o.scout != nil && a.Head != o.scout.Head && a.Trigger != scoutMore {
+				clear(pending)
+			}
 			o.scout = a
-			if a.Head == head && a.PlanStarted.Equal(scope) {
-				pending[timeKey(a.Started)] = true
+			if a.PlanStarted.Equal(scope) {
+				pending[timeKey(a.Started)] = a
 			}
 		case a.Role == config.RoleArchitecture && a.PlanStarted.Equal(scope):
 			switch a.Outcome {
@@ -1757,20 +1762,6 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 	base := "origin/" + s.defaultBranch
 	kept := false
 	if o.scout != nil {
-		report := scoutReport{Head: head, Started: o.scout.Started}
-		haveLatest := false
-		for _, record := range records.Scouts {
-			r := record.Value
-			if r.Head == head && pending[timeKey(r.Started)] {
-				report.Searched = append(report.Searched, r.Searched...)
-				report.Candidates = append(report.Candidates, r.Candidates...)
-				haveLatest = haveLatest || r.Started.Equal(o.scout.Started)
-			}
-		}
-		// A successful empty search can be recovered from its ledger entry.
-		if haveLatest || o.scout.Candidates == 0 && pending[timeKey(o.scout.Started)] && o.scout.Head == head {
-			o.scoutReport = &report
-		}
 		kept = o.ledger.keptChange(head, o.scout.Head)
 		if !kept {
 			ancestor, err := s.ws.ancestor(ctx, s.ws.mirror(), o.scout.Head, head)
@@ -1787,6 +1778,39 @@ func (s *Kindling) observeArchitecture(ctx context.Context, o *observed, records
 		o.addedSince, err = s.ws.added(ctx, base, head, cfg.Code, cfg.Tests, cfg.Comments)
 		if err != nil {
 			return err
+		}
+	}
+	if len(pending) > 0 && o.addedSince < max(cfg.MinAdded, 1) {
+		report := scoutReport{Head: head, Started: o.scout.Started}
+		needsReplacement := false
+		for _, record := range records.Scouts {
+			r := &record.Value
+			key := timeKey(r.Started)
+			if a := pending[key]; a == nil || r.Head != a.Head {
+				continue
+			}
+			delete(pending, key)
+			if r.Head != head {
+				r, err = s.carryScoutReport(ctx, r, head)
+				if err != nil {
+					return err
+				}
+				if r == nil {
+					needsReplacement = true
+					continue
+				}
+			}
+			report.Searched = append(report.Searched, r.Searched...)
+			report.Candidates = append(report.Candidates, r.Candidates...)
+		}
+		// A successful empty search can be recovered from its ledger entry.
+		// A missing or outdated report with candidates needs a replacement.
+		for _, a := range pending {
+			needsReplacement = needsReplacement || a.Candidates > 0
+		}
+		o.scoutNeedsReplacement = needsReplacement
+		if !needsReplacement {
+			o.scoutReport = &report
 		}
 	}
 	o.unmarked, err = s.missingMarks(ctx, head, o.judged)

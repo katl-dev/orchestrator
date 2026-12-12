@@ -251,9 +251,11 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 				return
 			}
 
-			// An empty report still hands the comment-only answer to the judge,
-			// who can repeat the consolidation using the earlier locations.
+			// An empty report still hands the comment-only answer to the judge.
+			// The inserted comment moves the existing site, so its old line
+			// must be refused and its current line accepted on repair.
 			fix := f.repo.commit("kindling/issue-7", map[string]string{
+				"a.go": "package example\n\n// Resolver documentation.\n" + existing,
 				"b.go": "package example\n\n" + added + "// Deliberate duplication: see a.go.\n",
 			}, "add a comment instead of consolidating")
 			f.edit(func(st *ghState) { st.PR.Head.SHA = fix })
@@ -261,9 +263,12 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if err := f.s.appendAttempt(ctx, 7, author); err != nil {
 				t.Fatal(err)
 			}
+			current := duplicateInstance()
+			current.Existing[0].Line++
 			h.results = append(h.results,
 				mustJSON(scoutResult{Searched: []string{"name"}}),
-				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{in}}),
+				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{duplicateInstance()}}),
+				mustJSON(archResult{Status: "judged", Summary: "The resolvers still overlap.", Instances: []Instance{current}}),
 			)
 			o = observe()
 			act = derive(o, f.s.config().Limits)
@@ -280,9 +285,89 @@ func TestArchitecturalReviewOfDuplicate(t *testing.T) {
 			if err := f.s.archReviewJob(ctx, o, profile); err != nil {
 				t.Fatal(err)
 			}
+			if len(h.specs) != 6 || !strings.Contains(h.specs[4].Brief, "a.go:4") ||
+				!strings.Contains(h.specs[5].Brief, "instances[0].existing[0]") {
+				t.Fatal("expected the current location in the brief and a repair for the stale location")
+			}
 			o = observe()
 			if act = derive(o, f.s.config().Limits); act.kind != actImplement || o.arch == nil || o.arch.Head != fix || o.arch.Outcome != outcomeRestructure {
 				t.Fatalf("next action = %+v, judgment = %+v, want restructuring on the new head", act, o.arch)
+			}
+		})
+	}
+}
+
+// Unjudged reports must survive both a clean rebase and a comment-only CI fix.
+// A carried report must use current line numbers rather than its old offsets.
+func TestObserveArchitectureCarriesPendingScout(t *testing.T) {
+	f := newFixture(t)
+	f.configure(func(c *config.Config) {
+		c.Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
+	})
+	const branch = "kindling/issue-7"
+	const pkg = "package example\n\n"
+	const existing = "func repoName() string { return \"repo\" }\n"
+	const added = "func projectName() string { return \"repo\" }\n"
+	f.repo.commit("main", map[string]string{"a.go": pkg + existing}, "existing code")
+	head := f.repo.commit(branch, map[string]string{"b.go": pkg + added}, "duplicate code")
+	fix := f.repo.commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "fix comment check")
+	f.repo.commit("main", map[string]string{"a.go": pkg + "// Document existing code.\n" + existing}, "advance default")
+	rebased := f.repo.commit("rebased", map[string]string{"b.go": pkg + "// Required documentation.\n" + added}, "preserve fix on new base")
+	removed := f.repo.commit(branch, map[string]string{"b.go": pkg + "// Required documentation.\n"}, "remove duplicate")
+	f.repo.fetch()
+
+	scout := Attempt{Role: config.RoleScout, Head: head, Started: planStarted, Outcome: outcomeDone, Trigger: scoutAdded, Candidates: 1}
+	judged := Attempt{Role: config.RoleArchitecture, Head: head, Started: planStarted.Add(time.Minute), Outcome: outcomeRestructure, Instances: []Instance{duplicateInstance()}}
+	answerScout := Attempt{Role: config.RoleScout, Head: fix, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeDone, Trigger: scoutConsolidate}
+	rebase := Attempt{Role: roleKindling, Head: rebased, From: fix, Outcome: outcomeRebased}
+	report := scoutReport{Head: head, Started: scout.Started, Candidates: []Candidate{duplicateCandidate()}}
+	withCandidates := answerScout
+	withCandidates.Candidates = 1
+	candidate := duplicateCandidate()
+	candidate.Added.Line = 4
+	answerReport := scoutReport{Head: fix, Started: withCandidates.Started, Candidates: []Candidate{candidate}}
+	replacement := Attempt{Role: config.RoleScout, Head: removed, Started: planStarted.Add(2 * time.Minute), Outcome: outcomeDone, Trigger: scoutUnrecorded}
+	records := []displayRecord[scoutReport]{{Value: report}}
+	for _, tt := range []struct {
+		name, head string
+		attempts   []Attempt
+		records    []displayRecord[scoutReport]
+		siteLine   int
+		want       actionKind
+	}{
+		{"CI fix after nonempty scout", fix, []Attempt{scout, impl(outcomeDone, fix, 0)}, records, 3, actArchReview},
+		{"rebase after empty consolidation scout", rebased, []Attempt{scout, judged, answerScout, rebase}, nil, 0, actArchReview},
+		{"rebase after nonempty consolidation scout", rebased, []Attempt{scout, judged, withCandidates, rebase}, []displayRecord[scoutReport]{{Value: answerReport}}, 4, actArchReview},
+		{"removed range needs a replacement report", removed, []Attempt{scout}, records, 0, actScout},
+		{"replacement search with no findings", removed, []Attempt{scout, replacement}, records, 0, actReview},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := observed{
+				issue: openIssue(), pr: openPR(tt.head, true), ci: ciSuccess,
+				ledger: Ledger{Attempts: tt.attempts},
+			}
+			if err := f.s.observeArchitecture(context.Background(), &o, pullRequestRecords{Scouts: tt.records}); err != nil {
+				t.Fatal(err)
+			}
+			act := derive(o, testLimits)
+			if act.kind != tt.want || o.addedSince != 0 {
+				t.Fatalf("next action = %s, added = %d, want %s after no code additions", act.kind, o.addedSince, tt.want)
+			}
+			if tt.want == actScout && act.scout.trigger != scoutUnrecorded {
+				t.Fatalf("scout trigger = %s, want report replacement", act.scout.trigger)
+			}
+			if tt.want != actArchReview {
+				return
+			}
+			if o.scoutReport == nil || o.scoutReport.Head != tt.head {
+				t.Fatalf("report = %+v, want current head", o.scoutReport)
+			}
+			if tt.siteLine == 0 {
+				if len(o.scoutReport.Candidates) != 0 {
+					t.Fatalf("report = %+v, want no candidates", o.scoutReport)
+				}
+			} else if cs := o.scoutReport.Candidates; len(cs) != 1 || cs[0].Added.Line != 4 || cs[0].Sites[0].At.Line != tt.siteLine {
+				t.Errorf("carried candidates = %+v, want added line 4 and existing line %d", cs, tt.siteLine)
 			}
 		})
 	}

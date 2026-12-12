@@ -68,17 +68,18 @@ type observed struct {
 	generation      int          // triage filings in the chain that produced this issue
 	needsBuild      *rebuildNeed
 
-	scout              *Attempt
-	scoutReport        *scoutReport // pending reports combined for the current head
-	arch               *Attempt
-	latestJudged       *Attempt
-	judged             []Instance
-	judgedOnHead       []Instance
-	architectureStats  ArchitectureStats
-	addedSince         int
-	minAdded           int
-	unmarked           []string
-	architectureMarker string
+	scout                 *Attempt
+	scoutReport           *scoutReport // pending reports with locations in the current head
+	scoutNeedsReplacement bool         // a pending report is missing or its ranges changed
+	arch                  *Attempt
+	latestJudged          *Attempt
+	judged                []Instance
+	judgedOnHead          []Instance
+	architectureStats     ArchitectureStats
+	addedSince            int
+	minAdded              int
+	unmarked              []string
+	architectureMarker    string
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
 	own  []string
@@ -876,11 +877,11 @@ func architectureStep(o observed, limits config.Limits, head string) action {
 		return scout(scoutConsolidate, "")
 	}
 	archFollowsScout := o.arch != nil && (o.scout == nil || o.archFollowsScout())
-	if archOnHead && archFollowsScout && o.arch.Outcome == outcomeMore && !o.scoutRan(head, scoutMore) {
+	if archFollowsScout && o.arch.Outcome == outcomeMore && (archOnHead || o.scoutNeedsReplacement || o.scoutReport != nil) && !o.scoutRan(head, scoutMore) {
 		return scout(scoutMore, o.arch.Detail)
 	}
-	if o.scout != nil && o.scout.Head == head && !archFollowsScout {
-		if o.scout.Candidates > 0 && o.scoutReport == nil {
+	if o.scout != nil && !archFollowsScout {
+		if o.scoutReport == nil && (o.scoutNeedsReplacement || revisitConsolidation) {
 			return scout(scoutUnrecorded, "")
 		}
 		if o.scoutReport != nil && (revisitConsolidation || len(o.scoutReport.Candidates) > 0) {
