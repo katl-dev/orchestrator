@@ -19,7 +19,6 @@ The requirement is stated independently of the current code.
 7. Filing an issue never creates a duplicate and never repeats without bound.
 8. What `katl-queue` does to run the development workflow, its issue intake, issue graph and merge queue, is the orchestrator's own work, in packages of this repository that any caller can import.
 9. An investigation that blocks work is worked too. It ends in a report that lasts and in the issues its answer calls for, and closing it never releases work that its answer says must wait.
-10. A merged change to the orchestrator's own code takes effect in a way that someone accountable chose. When work needs a newer build, either the maintainer is told exactly how to make one, or a supervisor outside the process makes it; in both cases unrelated work continues, the running process never replaces itself, and no change to that code reaches the default branch unless the maintainer accepted that exact change.
 
 **Evidence.** Under kindling, the first attempt at [#70](https://github.com/katl-dev/orchestrator/issues/70) needed Go modules that were not in the module cache. The implementer could only return `blocked` with a question, the issue was labelled as stuck, and the maintainer was asked something that was a defect in the environment handling and no decision of theirs. The only account of the cause on the issue was a ledger table cell cut at 120 characters, which the maintainer could not act on.
 
@@ -27,7 +26,7 @@ The requirement is stated independently of the current code.
 
 A label the orchestrator applies about its own handling of an issue or pull request carries a tool prefix, and labels that describe the work, its kind, its priority and its area, do not. The prefix is configuration. The designs write `kindling/`, the prefix on this repository, where kindling applies the same labels to the same states.
 
-Labels are inputs the maintainer sets, with two exceptions. `kindling/action-needed` is state, because the maintainer removing it is the event the orchestrator waits for; it is the only label whose presence the control loop reads as state. It is read on an issue and on the issue's open pull request, and either one holds the issue ([On the pull request](#on-the-pull-request)). `kindling/maintainer-merge` is output only: the control loop writes it to show something it derived and never reads it back. Every other state is derived from GitHub's dependency links, the pull request and the issue's history in the store, so that no label can drift from what it describes.
+Labels are inputs the maintainer sets, with one exception. `kindling/action-needed` is state, because the maintainer removing it is the event the orchestrator waits for; it is the only label whose presence the control loop reads as state. It is read on an issue and on the issue's open pull request, and either one holds the issue ([On the pull request](#on-the-pull-request)). Every other state is derived from GitHub's dependency links, the pull request and the issue's history in the store, so that no label can drift from what it describes.
 
 **The target names the labels that describe the work.** seter reads from labels what kind an issue is, whether it is a defect, how urgent it is, what part it concerns and whether the target wants it worked at all. Those meanings are seter's; the names are the target's. The `[labels]` table of the target configuration ([target-repository.md](target-repository.md#the-file)) lists, for each meaning, the labels that carry it on the target, so seter reads the labels a target already uses and no issue is relabelled for it. No code and no design fixes one of these names: the designs write each label by its meaning, such as "a design label" or "the top priority", and the values appear only in a target's configuration.
 
@@ -58,14 +57,13 @@ Labels are inputs the maintainer sets, with two exceptions. `kindling/action-nee
 | `kindling/no-plan` | The issue goes to the implementer without a plan | The control loop, on a task draft its drafter marked `direct` and on every task draft of a design; the maintainer | The maintainer | Skips the Planner before the first implementer attempt, unless the risk label is also set ([delivery.md](delivery.md#which-issues-are-planned)) |
 | `kindling/skip` | Keep the orchestrator off this issue | The maintainer only | The maintainer only | Never worked. An issue it blocks waits |
 | `kindling/action-needed` | The maintainer must act before anything else happens | The control loop, on the issue and on its open pull request; the maintainer, as a hold on either | The maintainer only | Terminal: nothing is done with the issue while the issue or its open pull request carries it |
-| `kindling/maintainer-merge` | On a pull request: it changes the orchestrator's own paths, so it merges only once the maintainer approves it | The control loop, from the pull request's changed paths | The control loop, when a later head changes none of them | Never read. Removing it changes nothing, and it is set again on the next pass ([The maintainer approves them](#the-maintainer-approves-them)) |
 
 A label the configuration does not name and that carries no tool prefix is not read.
 
 | Considered | Outcome |
 | --- | --- |
 | A hold label that triage may remove | Rejected. One label then means both "triage has not looked yet" and "the maintainer must act", so the maintainer cannot filter on it, and a hold they applied by hand is removed by the control loop, as kindling's first hold label showed. |
-| A state label per derived state (`blocked`, `in-review`, `triage`), as `katl-queue` keeps on pull requests | Rejected for issues. Each is a projection that costs a write per transition and can be stale between passes, and none is something the maintainer acts on. The status comment below carries the same information with its reason. `kindling/maintainer-merge` is the one projection kept as a label, because the maintainer does act on it and it changes at most twice per pull request. The pull-request state labels arrive with the queue ([Moving katl-queue](#moving-katl-queue)). |
+| A state label per derived state (`blocked`, `in-review`, `triage`), as `katl-queue` keeps on pull requests | Rejected for issues. Each is a projection that costs a write per transition and can be stale between passes, and none is something the maintainer acts on. The status comment below carries the same information with its reason. The pull-request state labels arrive with the queue ([Moving katl-queue](#moving-katl-queue)). |
 | No label: an Approval held only in the store or a comment | Rejected. The maintainer steers through GitHub, a label is the only thing they can filter the issue list by, and removing a label is the smallest act that says "continue". |
 | One terminal label that only the maintainer removes | Chosen. |
 
@@ -98,7 +96,6 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The last entry of the issue's history is a stop that triage may decide | Runs the triager |
-| Held for the maintainer's approval | Its pull request changes the orchestrator's own paths, is approved by its reviewer, green and, without a merge queue, up to date, and no approval of the maintainer's covers its head | Takes the pull request out of draft, asks once in a new comment, and waits. A pull request that is not yet all of these is Working, so it is still fixed, reviewed and rebased ([The maintainer approves them](#the-maintainer-approves-them)) |
 | Working | None of the above | The delivery steps in [delivery.md](delivery.md#delivery-loop) include planning, implementation, checks, review, repair and merging |
 
 ```mermaid
@@ -333,7 +330,7 @@ Raised by the <role> attempt of <time> (`<profile>`). <a link to the pull reques
 <details><summary>Evidence</summary> the last check report and review findings </details>
 ```
 
-The heading is the need's Line and the three middle parts are Prose fields of the result that raised it, each within the type's limit. A value over the limit is invalid and gets the agent layer's repair turn; it is never truncated. A mechanical cause (a cycle, harness failures, a protected section, a running build that lacks a merged fix, a spike with nothing to hand its dependants to, a filed issue or a release issue whose create's outcome stayed unknown through its lookups, the latter held on the control issue ([releases.md](releases.md#an-unconfirmed-release-issue))) uses a fixed template that the control loop fills from facts it holds.
+The heading is the need's Line and the three middle parts are Prose fields of the result that raised it, each within the type's limit. A value over the limit is invalid and gets the agent layer's repair turn; it is never truncated. A mechanical cause (a cycle, harness failures, a protected section, a spike with nothing to hand its dependants to, a filed issue or a release issue whose create's outcome stayed unknown through its lookups, the latter held on the control issue ([releases.md](releases.md#an-unconfirmed-release-issue))) uses a fixed template that the control loop fills from facts it holds.
 
 **Order and repeats.** The control loop first records the history entry that raises the hold, naming the pull request that is open at that moment, if any. It then posts the statement on the issue, posts the pointer on that pull request, adds the label to the issue, adds it to that pull request, and writes the `escalated` history entry. The statement and the pointer each carry a marker keyed by the history entry that raised the hold and are found as [control-plane.md](control-plane.md#repeated-github-writes) states, each label has already-set semantics, and the `escalated` entry is written only if the history does not end with it. A crash part-way through leaves a labelled issue or pull request with an incomplete escalation. Finishing the remaining writes of that recorded escalation is the only work done in this state, and without the `escalated` entry the removal of the labels could not be told from their never having been added. A restore that lost the raising entry leaves a labelled item with no record of it, and the labels then read as a hold the maintainer added.
 
@@ -359,7 +356,7 @@ Work on this pull request has stopped until the maintainer acts: it is not rebas
 
 | Considered | Outcome |
 | --- | --- |
-| The pull request's label a display that the control loop writes and never reads, as `kindling/maintainer-merge` is | Rejected. Releasing the issue would leave it on the pull request unless code removed it, and no code path may remove this label. A maintainer who removed it from the pull request, where they met it, would release nothing. It would also take away the hold the maintainer can put on a pull request by hand ([releases.md](releases.md#steering)). |
+| The pull request's label a display that the control loop writes and never reads | Rejected. Releasing the issue would leave it on the pull request unless code removed it, and no code path may remove this label. A maintainer who removed it from the pull request, where they met it, would release nothing. It would also take away the hold the maintainer can put on a pull request by hand ([releases.md](releases.md#steering)). |
 | Removing the label from either releases the hold, and the control loop removes the other | Rejected. Code would remove `kindling/action-needed`. |
 | Removing it from either releases the hold, and the other is left | Rejected. A label that holds nothing would stay on the other object, and a later hold the maintainer adds there could not be told from it. |
 | Label and statement on the pull request only | Rejected. The issue list could no longer be filtered for held work, the maintainer's answer would land where no brief reads it, and the hold would vanish if the pull request were closed. |
@@ -613,7 +610,7 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 
 Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-may-read)), so a match shown to a model is text a trusted account wrote, and an outsider cannot suppress an issue by posting one like it.
 
-**What becomes configuration.** `katl-queue` fixes the repository, its kind labels, the prefixes of its area and priority labels, which kinds count as bugs and the section a draft must contain. The labels become the `[labels]` table of the target configuration ([Labels](#labels)), and the section and the scorer's floors its `[intake]` table ([target-repository.md](target-repository.md#intake-and-queue-data)). A draft's kind is one of seter's four and its defect mark is a flag, so intake checks a draft against seter's kinds and reads which issues are defects from the bug labels. This repository's required line is "Done when".
+**What becomes configuration.** `katl-queue` fixes the repository, its kind labels, the prefixes of its area and priority labels, which kinds count as bugs and the section a draft must contain. The labels become the `[labels]` table of the target configuration ([Labels](#labels)), and the section and the scorer's floors its `[intake]` table ([target-repository.md](target-repository.md#intake-and-queue-data)). A draft's kind is one of seter's four and its defect mark is a flag, so intake checks a draft against seter's kinds and reads which issues are defects from the bug labels. Kindling, which uses the same package on this repository, requires "Done when".
 
 | Considered | Outcome |
 | --- | --- |
@@ -630,7 +627,7 @@ Only admitted issues enter the corpus ([delivery.md](delivery.md#what-a-model-ma
 
 | Considered | Outcome |
 | --- | --- |
-| Keep calling it | Rejected by the maintainer's direction. It also leaves every target but katl without intake, this repository included. |
+| Keep calling it | Rejected by the maintainer's direction. It also leaves every target but katl without intake, and kindling's work on this repository too. |
 | Make it an importable package inside `katl-dev/katl` and depend on that | Rejected. The orchestrator would depend on its target repository, and a second target would need katl. |
 | Copy it and let both copies live | Rejected as the end state. Two scorers and two sets of label rules drift apart, and each decision must have one owner. Two copies are accepted for a time, from an early copy here until katl removes its own (below). |
 | Move everything in one change | Rejected. Twenty thousand lines cannot be reviewed as one change, and the merge queue has no caller here until the Merge controller exists. |
@@ -672,119 +669,3 @@ They therefore stay katl's, and nothing in this repository carries them. Moving 
 | Move them last, so that `katl-queue` can be deleted whole | Rejected. Deleting it whole needs only that they leave it, not that they come here. Moving them would put code here that serves one target's CI and nothing of the control loop, and katl's scheduled workflows would need to obtain `seter` to cancel a run or prune a cache. |
 | `prune-runs` moves with slice 4, because superseded merge groups follow from merges | Rejected. The Merge controller decides what merges, and cancelling the runs GitHub's queue left behind changes none of its decisions; the event that starts it reaches a workflow in katl, not the control plane. |
 | Keep them in katl, in a command of its own | Chosen. |
-
-## Changes to the orchestrator's own code
-
-The control loop runs from code and instructions that decide what an attempt may reach and that carry out every side effect, outside the sandbox that bounds an attempt. Configuration names the paths that hold them, the orchestrator's own paths. They include the role templates ([roles.md](roles.md#changing-a-template)) and every top-level package its binary imports, such as `issues/`, because the rule below covers only what the paths name. A change merged under those paths changes what the control loop itself does, so a task that triage files to fix the orchestrator can merge without unblocking anything, and whatever merges there later runs with the control loop's authority.
-
-Two questions follow, and they are settled separately: who lets such a change onto the default branch, and how a merged change comes to run.
-
-### The maintainer approves them
-
-The maintainer approves these pull requests with an approving review, and the Merge controller merges them like any other once that approval covers the head it would merge. The maintainer's merge by hand stays a valid approval. The control loop never merges a pull request that changes anything under the orchestrator's own paths unless an approval of the maintainer's covers that change. The rule was first kindling's, which ran with the maintainer's sign-in and so could not be approved: GitHub refuses an author's approval of their own pull request, which left the maintainer's merge as the only approval it could have. The orchestrator opens its pull requests as its own App, so the maintainer can review them, and [kindling/github-app.md](../../kindling/github-app.md#approval-and-merging) proposes the same rule for kindling under its own App.
-
-The reason for a person at all is the one stated above: this code runs with the control loop's authority, so it is the one kind of change where a review by a model is not enough. Reading it when the change is finished, checked and reviewed is the cheapest place for a person to stand.
-
-**Why the approval and not the merge.** Both keep the property that matters: no change to the code and instructions the control loop runs from reaches the default branch unless the maintainer read and accepted that exact change. The merge has three costs the approval does not.
-
-- The maintainer has to act at a moment when the pull request is current. A merge in the minutes before a rebase lands puts a combination on the default branch that CI did not run.
-- A merge by hand goes around the Merge controller, which is the one owner of merge order: it bypasses the queue's order, a stack's order and the checks the controller makes before it enqueues, such as the validated squash message ([target-repository.md](target-repository.md#intake-and-queue-data)).
-- The maintainer acts twice in time, once to read and once to merge after a rebase they did not need to read again. With the approval they act once per change, whenever they read it, and the orchestrator carries the change to the default branch.
-
-**What counts as the maintainer's approval.** An approval is a pull request review whose state is approved, by an account on the maintainer's list, the deployment's list of trusted accounts compared by ID ([delivery.md](delivery.md#what-a-model-may-read)). The App never supplies one, and GitHub refuses the App's approval of a pull request it opened anyway. Each listed account's latest review on the pull request that approves or requests changes is its verdict. The change is approved when at least one verdict approves it and none requests changes. A verdict approves the change it was given on: its commit is the head, or the head's change is the same as that commit's change. Two changes are the same when their diffs against their merge bases with the default branch are identical. A clean rebase onto a moved default branch keeps the diff and so keeps the approval. A rebase that the resolver or the fixer changed, and any head an author changed, does not, and the maintainer is asked again.
-
-The approval is a native fact read from GitHub's reviews on every pass, like a check result, and is never recorded as state, so a review the maintainer dismisses, or follows with a request for changes, withdraws it. The control plane loses nothing it cannot read again when its store is restored. Comparing diffs rather than commits is what lets a pull request stay current without asking the maintainer again: a rebase that only moves the base changes nothing the maintainer read.
-
-**The check is code's and reads the diff.** The control loop compares the head with its merge base on the default branch and decides from the changed paths whether the head touches the configured paths. It does not read the issue's labels, its title or the role that wrote the change, because none of them says what the change touches: a task about something else may edit a role's instructions. The check is made on the head that would merge, at the moment the Merge controller would merge or enqueue it. The phase function reads such a head as ready to merge only when the review in force approves it, its required checks passed and the maintainer's approval covers it ([control-plane.md](control-plane.md#phase)).
-
-**With a merge queue.** A target branch may merge through GitHub's native merge queue, as katl's does. The Merge controller enqueues a head that changes the orchestrator's own paths directly, naming the head it enqueues, once the approval covers it, and never turns on auto-merge for it: auto-merge stays on across a later push, so GitHub could merge a head the approval does not cover before the controller's next pass. A push to a queued pull request removes it from GitHub's queue, so the head that merges is the head that was enqueued. A pull request in a stack is enqueued with the ones below it, and each of them that changes the orchestrator's own paths needs its own approval. When an approval is withdrawn while its head is queued, the controller removes the pull request from the queue on its next pass. A merge that lands before that pass merges a change the maintainer had approved; they can take it out of the queue themselves meanwhile. Without a queue, the controller merges an up-to-date head, naming it, as for any other pull request. A target whose configuration names no own paths, katl among them, merges exactly as before: the rule adds nothing to its queue.
-
-**Nothing else differs.** A pull request that touches these paths is implemented, checked, reviewed, fixed and rebased like any other, so what reaches the maintainer has passed everything a change they do not read passes.
-
-**How it is shown.** Two things show it, and neither is a hold.
-
-- *A label on the pull request.* **Decided:** such a pull request carries a label that lets it keep rebasing in the regular flow while it is never merged without the maintainer. The label is `kindling/maintainer-merge`, and its name is kept because the maintainer filters on it. The control loop sets it on a pull request as soon as its diff touches the configured paths, and takes it off when a later head no longer does. It is a display of what the code derived and is never read back: whether the control loop may merge is decided from the changed paths and the reviews on every pass, so removing the label, by anyone, makes nothing mergeable, and the control loop puts it back on its next pass.
-- *One comment when it is ready.* When the pull request is approved by the orchestrator's reviewer, green and, without a merge queue, up to date, and no approval of the maintainer's covers its head, the control loop takes it out of draft and posts a new comment on it, which notifies the maintainer:
-
-```markdown
-**This pull request changes the orchestrator's own paths and needs your approval.** It is approved by <reviewer profile> and green. It changes these paths: <the paths>.
-
-The orchestrator merges a change to the code and instructions it runs from only once you have approved that change. It keeps this pull request rebased, checked and reviewed until then, and a rebase that leaves the change as it is keeps your approval and posts nothing further.
-
-To accept it, approve it with a review:
-
-    gh pr review <number> --repo <repository> --approve
-
-The orchestrator then merges it, and closes #<issue> once the issues the change drafts are filed. Merging it yourself also accepts it. For the change to take effect:
-
-    <the configured steps that put a newer build in place>
-
-To have it changed instead, request changes in a review, or say what to change in a comment on this pull request: any comment of yours here after this one is taken as a change request.
-```
-
-**Meanwhile.** The pull request does not become Action needed and nothing about it stops. It keeps the regular flow for as long as it is open: a failing check is fixed, a new head is reviewed, and when the default branch moves the pull request is rebased, with the resolver, the fixer and the re-checker as for any other. Only the last step differs: where the control loop would merge or enqueue, it waits for the approval.
-
-The comment is posted once for each change and not for each head. Its marker is keyed by the author attempt that wrote the change and by the change, which a clean rebase keeps, so a rebased head finds the comment already there, and a head whose change differs gets a new one. A crash between leaving draft and posting repeats both, and each is found before it is done again.
-
-Four things can then happen, and each has a defined path.
-
-- The maintainer approves. The Merge controller merges or enqueues the head the approval covers on its next pass, and the issue is closed once the change's drafts are filed, as after any merge.
-- The maintainer merges. The issue is closed in the same way. No history entry is needed for either.
-- The maintainer requests changes in a review, or comments on the pull request. A review of theirs that requests changes, or a comment of theirs that carries no marker of the orchestrator's and is newer than both the time the store recorded for the ready comment and the last author attempt, sends the head back to the author as a change request, with what they wrote in the brief. The new head is checked and reviewed, and gets a ready comment of its own.
-- The maintainer does nothing. The pull request stays current at the cost of a rebase and a CI run each time the default branch moves, and `seter status` lists it as waiting for their approval.
-
-| Considered for the approval | Outcome |
-| --- | --- |
-| The maintainer merges, and the control loop never merges such a change | Replaced by the approval. It was kindling's rule while it acted as the maintainer and could not be approved. It keeps the property the approval keeps, at the cost of a merge timed by hand that can land on a combination CI did not run and that goes around the Merge controller. |
-| An approval counts only on the exact commit it was given on | Rejected. Every movement of the default branch would ask the maintainer again for a change they already read, which is the cost the merge had. |
-| An approval carried across any rebase | Rejected. A rebase that the resolver or the fixer changed is a change the maintainer has not read. |
-| Auto-merge turned on once the approval covers the head | Rejected. Auto-merge outlives the head it was turned on for, so the head that merges could be one the approval does not cover. |
-| A required code-owner ruleset, which the control plane checks before it runs | Rejected; such a ruleset stays the operator's choice, below. |
-| The maintainer's approving review of that change, read from GitHub on every pass, carried while the diff is unchanged, and the merge by hand kept | Chosen. |
-
-| Considered for the waiting pull request | Outcome |
-| --- | --- |
-| The issue becomes Action needed with a statement for one head, and a release brings the pull request up to date and asks again | Rejected by the maintainer. `kindling/action-needed` is terminal, so the pull request fell behind while it waited, and the maintainer paid a round of removing the label for every movement of the default branch. |
-| The control loop keeps rebasing under `kindling/action-needed` | Rejected. It makes that label mean "nothing happens, except sometimes". |
-| No label at all, only the comment | Rejected. A comment cannot be filtered on, so the maintainer could not list what waits for them. |
-| The label decides: the control loop merges whatever does not carry it | Rejected. Removing a label would then be all it takes to have the control loop merge a change to itself, and a label it failed to set would mean the same. |
-| A display label set from the diff, the regular flow kept, and one notifying comment when ready | Chosen. |
-
-**How this fits the rule that `kindling/action-needed` is the one label that is state.** That rule is about what the control loop reads: `kindling/action-needed` is the only label whose presence or absence changes what happens next, because the maintainer removing it is an event. `kindling/maintainer-merge` is written and never read, so it carries no state and cannot drift into meaning something; at worst it is missing or left over until the next pass corrects it. The approval it waits for is a review, which GitHub records with its author and commit, not a label. It is also the one projection worth a label, where [Labels](#labels) rejects a label per derived state, because it is the one the maintainer acts on from the pull-request list, and it changes at most twice in a pull request's life.
-
-A merge by hand is still the maintainer's at any moment, with the gap it always had: if they merge in the minutes before a rebase lands, the default branch holds a combination that CI did not run.
-
-**What the rule rests on.** The check is enforced by the build that runs, which the maintainer deployed from code they approved, and it is why the paths cannot be configured away. The App is a separate account, so GitHub tells its merge and its reviews from the maintainer's.
-
-**A ruleset is the operator's choice.** The operator may add a ruleset that requires a code owner's review on the orchestrator's own paths, with the maintainer as code owner and the App not on its bypass list. GitHub then refuses the App's merge or enqueue of such a pull request without the maintainer's approval whatever the running build does, and with a merge queue it checks the review when the pull request joins the queue. The orchestrator neither requires nor reads such a ruleset. What it would add is protection against a running build that does not enforce the rule, and against a leaked App key, which can already push and merge everything else the App can reach and is revoked in the App's settings. Neither is a behaviour the design needs to deliver, and requiring the ruleset would make the control plane refuse to run on a repository setting that the operator owns (principle 12). A ruleset that dismisses an approval on every push asks the maintainer again after each rebase, which the orchestrator's own rule does not; that trade is the operator's too.
-
-### How a merged change takes effect
-
-A process never replaces its own running code as a side effect of merging a change, and whatever does replace it sits outside it. The control plane is an image deployed from the maintainer's cluster repository and runners are separate processes, so how a merged change to either comes to run belongs to [deployment.md](deployment.md) and [runner.md](runner.md). What the control loop does is say that the running build is behind, keep working, and hold only the issues that need the newer build.
-
-| Considered | Outcome |
-| --- | --- |
-| The process rebuilds from the default branch and re-executes itself | Rejected. A process that replaces itself has nothing outside it to check the new build, keep the old one or stop a loop of failed starts, and it would abandon the attempts in flight. |
-| Carry on without saying anything | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
-| Stop all work until a newer build runs | Rejected. Most issues do not depend on the fix, and the maintainer would be in the path of work that needs nothing from them. |
-| Say that the build is behind, keep working, and hold only the issues that need the newer build | The orchestrator's rule, stated below. |
-
-**What the control loop knows.** The commit the running build was made from is in the binary: the Go toolchain records it at build time. Configuration names the orchestrator's own paths and the steps that put a newer build in place, which the control loop quotes and never runs.
-
-**Saying so.** On every resync the control loop compares the default branch with its build commit under those paths. While they differ it logs once per default-branch head that the branch holds changes which the running build lacks, with both commits and the configured steps, and `seter status` shows the same as its first line. It changes nothing else: every issue is worked as before.
-
-**Holding an issue.** An issue needs a newer build when all of these hold: the control loop linked a blocker to it, that blocker has closed through a merged pull request, the merged commit changes the configured paths, the build commit does not contain it, and no attempt has been recorded on the issue since. Such an issue becomes Action needed, by the fixed template for this cause, before any of the attempts the closed blocker grants are spent:
-
-```markdown
-## Action needed: run a build at or after <merged commit>
-
-**What blocks this issue.** #<blocker> was filed to unblock it and merged as <merged commit>, which changes the orchestrator's own paths. The running build was made at <build commit>, which does not contain it, so another attempt would meet the same obstacle.
-
-**Why the orchestrator cannot resolve it.** Installation: a process does not replace its own running code.
-
-**What to do.**
-
-    <the configured steps that put a newer build in place>
-```
-
-When the maintainer removes the label the condition is evaluated again. A build that still lacks the commit raises the same statement anew and spends no attempt. Anything else about the installation that an agent or the triager identifies reaches the maintainer as a `maintainer` need in the installation category.

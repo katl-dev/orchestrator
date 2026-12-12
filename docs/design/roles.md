@@ -67,7 +67,7 @@ A template is Markdown with TOML front matter between `+++` lines, the conventio
 | `access` | `write` or `read` | Whether the worktree is writable, as `Spec.Access` ([agent-layer.md](agent-layer.md#interface)). A read role's worktree is mounted read-only whatever its harness supports |
 | `web` | Boolean | Whether the harness's web search and fetch are on, as `Spec.Web`: true for the roles that write a change and for the planner, false for the roles that judge one ([delivery.md](delivery.md#equipped-attempts)) |
 | `differ_from_author` | Boolean | Whether the role prefers a model family other than the author's when judging a head ([Independence](#independence)). True requires `web = false` |
-| `paths` | Path classes, optional | The paths a change may touch, checked where the commit is made ([issues.md](issues.md#design-issues)). The target configuration's `[paths]` table maps each class to patterns ([target-repository.md](target-repository.md#the-file)), such as `documentation` to this repository's `docs/**`, `AGENTS.md` and `**/*.md`. Absent means any path; only a `write` role may have it |
+| `paths` | Path classes, optional | The paths a change may touch, checked where the commit is made ([issues.md](issues.md#design-issues)). The target configuration's `[paths]` table maps each class to patterns ([target-repository.md](target-repository.md#the-file)), such as `documentation` to `docs/**`, `AGENTS.md` and `**/*.md`. Absent means any path; only a `write` role may have it |
 | `credentials` | List, optional | Credentials beyond the harness's own sign-in, from a fixed set: `other-sign-ins` and `scratch-tokens`. Only the Investigator's template has it ([issues.md](issues.md#what-this-accepts)) |
 | `[limits]` | `turn_runtime`, `handover_runtime`, `request_runtime`, `turn_spend`, `attempt_spend`, `compactions`, `rounds` | Starting values; `request_runtime` bounds the time a turn waits on its requests and development world, during which `turn_runtime` does not run ([runner.md](runner.md#the-request-command)). Configuration may override each per role, because a limit bounds cost and not authority, and the measures tune it. An absent spend limit means none until the measures set one ([delivery.md](delivery.md#the-inner-loop)) |
 | `[[result]]` | Entries, in order | The result document |
@@ -180,7 +180,7 @@ The JSON document's size is bounded by its declaration, each field by its type's
 
 ### Changing a template
 
-A template change takes effect when an image of the control plane that holds it is deployed. It can change what attempts may reach and which family judges them, so the control loop does not merge a pull request of this repository whose diff touches `roles/` until the maintainer has approved that change: `roles/` is one of the orchestrator's own paths ([issues.md](issues.md#the-maintainer-approves-them)), and such a pull request is otherwise checked, reviewed and fixed like any other. A wording change pays the same toll as a change of access, because telling them apart would need a reading of the diff that no rule makes safely.
+A template change takes effect when an image of the control plane that holds it is deployed.
 
 ## Profiles
 
