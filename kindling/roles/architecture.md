@@ -39,6 +39,10 @@ third badly, costs every reader, and is harder to undo than a copy.
   a third instance.
 - `issue` records that joining is warranted and exceeds this task's scope.
 
+Kindling requires a duplication record at every site of a `duplicate`
+instance left apart and of every `issue` instance, whatever its relation. A
+`similar` instance left apart needs no record.
+
 Both `consolidate` and `issue` require latent or present risk. A recorded
 duplication is settled until its revisit condition holds or a new instance
 appears. A third instance reopens the question and may still warrant `leave`.

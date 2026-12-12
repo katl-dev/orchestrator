@@ -123,17 +123,57 @@ func TestValidateInstances(t *testing.T) {
 	}
 }
 
-// A record at one site does not cover the other, but a removed file no
-// longer needs a record.
+// The record rule depends on both the decision and the relation, per instance.
+// A mark covers only its own file, and removed files need no record.
 func TestUnmarkedFiles(t *testing.T) {
-	in := duplicateInstance()
-	in.Decision = decisionLeave
-	in.Existing = append(in.Existing, Location{Path: "removed.go", Line: 1})
-	got := unmarkedFiles([]Instance{in, in}, []Mark{{Path: "a.go", Line: 2}}, func(path string) bool {
-		return path != "removed.go"
-	})
-	if !slices.Equal(got, []string{"b.go"}) {
-		t.Errorf("unmarked = %v, want [b.go]", got)
+	duplicateLeave := duplicateInstance()
+	duplicateLeave.Decision = decisionLeave
+	similarLeave := duplicateInstance()
+	similarLeave.Relation, similarLeave.Decision = "similar", decisionLeave
+	similarIssue := duplicateInstance()
+	similarIssue.Relation, similarIssue.Decision = "similar", decisionIssue
+	otherSimilarLeave := similarLeave
+	otherSimilarLeave.Added.Path = "d.go"
+	otherSimilarLeave.Existing = []Location{{Path: "c.go", Line: 3}}
+	withRemovedSite := duplicateLeave
+	withRemovedSite.Existing = append(withRemovedSite.Existing, Location{Path: "removed.go", Line: 1})
+
+	for _, tt := range []struct {
+		name      string
+		instances []Instance
+		marks     []Mark
+		removed   string
+		want      []string
+	}{
+		{name: "similar leave", instances: []Instance{similarLeave}},
+		{name: "duplicate leave", instances: []Instance{duplicateLeave}, want: []string{"a.go", "b.go"}},
+		{name: "similar issue", instances: []Instance{similarIssue}, want: []string{"a.go", "b.go"}},
+		{
+			name:      "mixed leaves",
+			instances: []Instance{otherSimilarLeave, duplicateLeave},
+			want:      []string{"a.go", "b.go"},
+		},
+		{
+			name:      "one marked site and one removed site",
+			instances: []Instance{withRemovedSite, withRemovedSite},
+			marks:     []Mark{{Path: "a.go", Line: 2}},
+			removed:   "removed.go",
+			want:      []string{"b.go"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			missing := unmarkedFiles(tt.instances, tt.marks, func(path string) bool {
+				return path != tt.removed
+			})
+			if !slices.Equal(missing, tt.want) {
+				t.Errorf("unmarked = %v, want %v", missing, tt.want)
+			}
+			if len(tt.want) == 0 {
+				if findings := archFindings(tt.instances, missing, "Deliberate duplication:"); len(findings) != 0 {
+					t.Errorf("findings = %+v, want none", findings)
+				}
+			}
+		})
 	}
 }
 
