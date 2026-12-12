@@ -81,6 +81,9 @@ type Capabilities struct {
 	CommandWait time.Duration
 }
 
+// Deliberate duplication: agent/claude/claude.go declares the same wait from
+// Claude Code's Bash default. This value is fallback policy. Share a value if
+// the same configuration controls both waits.
 const defaultCommandWait = 2 * time.Minute
 
 // RequestWait returns the declared command wait, falling back to the default
