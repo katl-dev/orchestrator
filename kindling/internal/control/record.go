@@ -612,6 +612,7 @@ func (l Ledger) lastGrant() *Attempt {
 
 // deferral returns the last deferral still waiting for an author and the
 // triager's or diagnoser's decision that led to it, when the ledger holds it.
+// A replan or a closure as met supersedes earlier guidance for the planner.
 func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 	attempts := l.sinceRelease()
 	for i := len(attempts) - 1; i >= 0; i-- {
@@ -619,7 +620,7 @@ func (l Ledger) deferral(role string) (deferred, decision *Attempt) {
 		if a.operatorStopped() {
 			continue
 		}
-		if authored(*a, role) {
+		if authored(*a, role) || role == config.RolePlanner && (a.Outcome == outcomeReplanned || a.closedMet()) {
 			return nil, nil
 		}
 		if a.Outcome == outcomeDeferred {

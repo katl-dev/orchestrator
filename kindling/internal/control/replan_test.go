@@ -231,6 +231,32 @@ func TestPlannerSplitRetryIncludesTriageGuidance(t *testing.T) {
 	}
 }
 
+// Replanning supersedes an earlier deferral, even when no planner has run
+// since the deferral was granted to the implementer.
+func TestReplacementPlannerOmitsSupersededTriageGuidance(t *testing.T) {
+	retry := Triage{Action: triageRetry, Reason: "Expiry is now supported.", Guidance: "Extend the original lease format."}
+	need := Need{
+		Kind: needPrerequisite, Summary: "A separate lease change is needed",
+		What: "The queue depends on a change to the lease format.", Why: "The format changes independently of the queue.",
+	}
+	f, h := replanFixture(t, []string{
+		marshal(t, retry),
+		mustTemplated(implementerResult{Status: outcomeStopped, Need: need}),
+		triageResult(t, triageRedo, ""),
+		planResult(t),
+	})
+	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need})
+
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actImplement)
+	briefHas(t, h.specs[1].Brief, []string{retry.Guidance}, nil)
+	f.replanStep(actTriage)
+	f.replanStep(actUnblock)
+	f.replanStep(actPlan)
+	briefHas(t, h.specs[3].Brief, []string{replanReason, scopeChange}, []string{retry.Reason, retry.Guidance})
+}
+
 func TestPlannerSplitRefusesMissingFirstPart(t *testing.T) {
 	need := plannerSplitNeed()
 	need.What = ""

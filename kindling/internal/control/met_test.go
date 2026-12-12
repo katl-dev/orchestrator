@@ -122,6 +122,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 // Reopening after the last permitted attempt must replan and then reach final
 // triage with the full history, without granting another author attempt.
 func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
+	const oldGuidance = "Use the old lease format while changing the queue."
 	claim := metClaim{Account: "The default branch now meets the requirements."}
 	f, h := replanFixture(t, nil)
 	ancestor := f.repo.run(f.repo.origin, "rev-parse", "main")
@@ -144,7 +145,9 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 			if i == 5 || i == 7 {
 				blocker := blockers[(i-5)/2].Number
 				d.Ledger.Attempts = append(d.Ledger.Attempts,
-					Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, Issue: blocker}},
+					Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
+						Action: triageExisting, Issue: blocker, Guidance: oldGuidance,
+					}},
 					Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: blocker})
 			}
 			d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
@@ -160,6 +163,7 @@ func TestReopenedMetKeepsSpentAuthorBudget(t *testing.T) {
 	}
 	f.edit(func(st *ghState) { st.Issue.State, st.Issue.StateReason = "open", "" })
 	f.replanStep(actPlan)
+	briefHas(t, h.specs[1].Brief, nil, []string{oldGuidance})
 	if next := f.next(); next.kind != actTriage || !next.final {
 		t.Fatalf("after replanning, next = %+v, want final triage", next)
 	}
