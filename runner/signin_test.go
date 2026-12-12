@@ -3,18 +3,22 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -127,6 +131,122 @@ func TestDeliveryScansCommitMessageForSignIn(t *testing.T) {
 	if !strings.Contains(report, "commit message:3: contains the model sign-in") ||
 		strings.Contains(report, signInFixtureValue) {
 		t.Fatal("round report did not safely locate the match in the commit message")
+	}
+}
+
+const signInTestRefresh = `if [ -f refresh-data ]; then
+  cat refresh-data >&2
+  exit 1
+fi`
+
+// Reject raw-only scanning and a scrub limited to the outbox. Both resumed
+// turns and fresh turns with a mechanical handover must get the safe report.
+func TestDeliveryScreensSignInInRoundReport(t *testing.T) {
+	bin := buildHarnessExecutable(t)
+	value := signInFixtureValue
+	standard := base64.StdEncoding.EncodeToString([]byte(value))
+	query := url.QueryEscape(value)
+	forms := []string{value, standard, base64.URLEncoding.EncodeToString([]byte(value)), query, url.PathEscape(value)}
+	for _, tc := range []struct {
+		name, text, form string
+		session          agent.Session
+	}{
+		{"raw", value, "raw", "fix"},
+		{"base64", standard, "base64", "fix"},
+		{"percent-encoded", query, "percent-encoded", "fix"},
+		{"mechanical-handover", value, "raw", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := scriptedFile(t, workerScript(deliveryBody, passingCheck, true, string(tc.session), 7),
+				"refresh-data", "first line\n"+tc.text+"\n", false)
+			h := fake.New(bin, first).WithSignIn(signInFixturePath)
+			if tc.session != "" {
+				fix := scriptedFile(t, workerScript(deliveryBody, passingCheck, true, "", 11), "refresh-data", "", true)
+				h = h.WithResume(tc.session, fix)
+			}
+			f := startDelivery(t, h, 2, checkEditedFile, "", deliveryTestOptions{
+				refresh:   signInTestRefresh,
+				configure: func(cfg *Config) { writeSignInFixture(t, cfg.Root, value) },
+			})
+			assertScreened := func(location, report string) {
+				t.Helper()
+				for _, form := range forms {
+					if strings.Contains(report, form) {
+						t.Fatalf("%s disclosed the sign-in fixture", location)
+					}
+				}
+				if !strings.Contains(report, "refresh report:3: contains the model sign-in ("+tc.form+")") ||
+					!strings.Contains(report, "The report of refresh was withheld.") {
+					t.Errorf("%s did not locate the match and explain why the report was withheld", location)
+				}
+			}
+			assertScreened("pending report", signInRoundReport(t, f))
+			if count := f.p.r.request().GetCredentialMatches()[credentialResult]; count == 0 {
+				t.Fatal("round report match was not counted")
+			}
+			f.round(t)
+			id := f.p.lease.GetAttemptId()
+			rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertScreened("uploaded report", string(rounds[1]["report.md"]))
+			if len(f.harness.briefs) != 2 {
+				t.Fatalf("prepared %d briefs, want two", len(f.harness.briefs))
+			}
+			brief := f.harness.briefs[1]
+			assertScreened("fix brief", brief)
+			if tc.session == "" && !strings.Contains(brief, "## Mechanical handover") {
+				t.Error("fresh turn brief did not include the mechanical handover")
+			}
+			f.round(t)
+			if tc.session != "" {
+				result := f.p.r.attempts[id].result
+				if result.GetOutcome() != string(measures.OutcomeDone) {
+					t.Fatalf("fix round yielded %v, want done", result)
+				}
+			}
+		})
+	}
+}
+
+// Reject replacing all failure reports whenever the harness has a sign-in.
+func TestDeliveryPreservesRoundReportWithoutSignInMatch(t *testing.T) {
+	const diagnostic = "missing dependency\n"
+	script := scriptedFile(t, workerScript(deliveryBody, passingCheck, true, "", 7), "refresh-data", diagnostic, false)
+	h := fake.New(buildHarnessExecutable(t), script).WithSignIn(signInFixturePath)
+	f := startDelivery(t, h, 1, checkEditedFile, "", deliveryTestOptions{
+		refresh:   signInTestRefresh,
+		configure: func(cfg *Config) { writeSignInFixture(t, cfg.Root, signInFixtureValue) },
+	})
+	f.round(t)
+	rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(rounds[1]["report.md"]), target.RenderError("refresh", diagnostic); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
+	if count := f.p.r.request().GetCredentialMatches()[credentialResult]; count != 0 {
+		t.Fatalf("report matches = %d, want zero", count)
+	}
+}
+
+// A passing check must not keep its commit or report if scanning failed.
+func TestScreenRoundReportFailsClosed(t *testing.T) {
+	r := &Runner{}
+	err := errors.New("could not recover the sign-in declaration")
+	a := &attempt{signIn: attemptSignIn{err: err}}
+	outcome := r.screenRoundReport(a, 1, checkOutcome{operation: "check", commit: "candidate", report: "original report"})
+	if !outcome.failed || outcome.commit != "" {
+		t.Fatal("round remained publishable after a scan error")
+	}
+	if outcome.report != target.RenderError("credential scan", err.Error()) {
+		t.Error("round report was not replaced by the scan error")
+	}
+	wantFailure := roundFailure{operation: "credential scan: scan failed", diagnostic: sha256.Sum256([]byte(err.Error()))}
+	if outcome.failure != wantFailure {
+		t.Errorf("failure = %+v, want %+v", outcome.failure, wantFailure)
 	}
 }
 

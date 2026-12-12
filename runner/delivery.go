@@ -156,6 +156,7 @@ type roundFailure struct {
 
 type checkOutcome struct {
 	env       sandbox.Env
+	operation string
 	report    string
 	failed    bool
 	failure   roundFailure
@@ -173,6 +174,7 @@ func (r *Runner) startCheck(ctx context.Context, a *attempt) {
 	r.running.Go(func() {
 		defer cancel()
 		outcome := r.checkRound(check, a, job.round, job.commit)
+		outcome = r.screenRoundReport(a, job.round, outcome)
 		err := outcome.unitErr
 		if err == nil && check.Err() == nil {
 			err = r.recordRoundFiles(a.lease.GetAttemptId(), job.round, map[string][]byte{"report.md": []byte(outcome.report)})
@@ -263,6 +265,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	lease, p := a.lease, a.prepared
 	outcome := checkOutcome{env: p.env}
 	couldNotRun := func(operation, detail, log string) checkOutcome {
+		outcome.operation = operation
 		outcome.failed = true
 		outcome.failure.operation = operation + ": " + detail
 		diagnostic := strings.TrimSpace(log)
@@ -338,7 +341,8 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	candidate, err := r.commitDelivery(ctx, lease, tree, message)
 	if err != nil {
 		outcome.commitErr = err
-		outcome.report = target.RenderError("create candidate commit", err.Error())
+		outcome.operation = "create candidate commit"
+		outcome.report = target.RenderError(outcome.operation, err.Error())
 		return outcome
 	}
 	scan, cancelScan := context.WithTimeout(ctx, timeout)
@@ -381,6 +385,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 		tail := commandLogTail(filepath.Join(out, name))
 		return couldNotRun(operation, "check could not report", tail+"\n"+checkErr.Error())
 	}
+	outcome.operation = operation
 	outcome.report = report.Render(sandboxlayout.OutDir + "/" + name)
 	outcome.failed = !report.Passed
 	outcome.failure.failing = report.Failing()
