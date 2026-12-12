@@ -350,9 +350,15 @@ This stands in for what happens in a team, where someone meets the second copy w
 | The orchestrator's store | Rejected. The next author and the maintainer do not read it, and a restore from backup can lose it (principle 5). |
 | A marked comment at each site | Chosen. It moves and dies with the code, is reviewed with the change, is found by one search, and is seen by the next author without any tool. It states a constraint of the current code, which is what `AGENTS.md` asks of a comment. Its cost is a short fix round when the author did not write it first, so the implementer is told to. |
 
+### Failures found elsewhere
+
+The correctness review also finds sameness, from the other side: a defect in the change that main already has at other sites, as the case-insensitive TOML keys behind #513 and #485 were in every table's decoder, and the duplicated window names on [#433](https://github.com/katl-dev/orchestrator/pull/433). Fixing one site in the pull request that met it leaves the others, and blocking it on all of them puts work outside its issue in its way. The disposition rule therefore makes such a finding an **architecture follow-up** when the checker confirmed its Elsewhere sites ([The disposition](#the-disposition)), and this review receives it.
+
+Code files it as it files an `issue` decision ([What code does with it](#what-code-does-with-it)): a task through intake, one issue per wider failure, whose body names every site, the change's own included, with the finder's Effect and Evidence, and whose "Done when" names every site. Related findings that the checker gave one group key are one issue. Its priority is that of Risk `present`, since the sites already fail on some input. It is filed when the pull request merges, with the review's other follow-ups, and the pull request is not blocked by it. It is counted with the consolidation issues in the measures of [When the scout misses](#when-the-scout-misses), the age of open consolidation issues included.
+
 ### How it fits the other reviews
 
-- **The correctness reviewer** no longer weighs duplication. It is given the architectural review's result and treats its decisions as settled, as it treats a plan. A duplication it believes was missed is reported as a non-blocking finding marked as structural, and code then runs the scout once more on that head, on its next profile, with the finding in its brief.
+- **The correctness reviewer** no longer weighs duplication. It is given the architectural review's result and treats its decisions as settled, as it treats a plan. A duplication it believes was missed is reported as a finding whose question is `structure`, which never blocks ([The disposition](#the-disposition)), and code then runs the scout once more on that head, on its next profile, with the finding in its brief.
 - **Later heads.** A re-run reads its earlier result, checks that each `consolidate` was carried out, and judges only what was added since. It does not reopen a `leave` or an `issue` it gave on this pull request.
 - **A recorded duplication** is settled until its Revisit condition holds or a new instance appears. An instance whose Existing sites carry a record must say which of the two happened, or decide `leave`.
 - **The Planner** plans before a head exists, so it searches for the code to call or extend itself, with the tracker tools and the repository.
@@ -362,7 +368,7 @@ This stands in for what happens in a team, where someone meets the second copy w
 ### What this does not catch
 
 - **Duplicates already on the default branch that no change comes near.** The review starts from a diff. katl's were found by one audit, and here they are found when a change adds another or a bug exposes one.
-- **The same failure in places a fix does not touch**, as in katl#1107. Intake's recurrence decision, which opens an audit issue when a third bug of one class is filed, is the trigger for that. It is slice 1b of [Moving katl-queue](issues.md#moving-katl-queue). No scheduled audit is added: katl's evidence shows no case that a review of each change, plus this trigger, would have left unseen and that a schedule would have found sooner than the next change or bug.
+- **The same failure in places no change comes near**, as in katl#1107. A correctness review that meets one instance names the other sites it knows of ([Failures found elsewhere](#failures-found-elsewhere)), but sites the finder does not know of stay unseen. Intake's recurrence decision, which opens an audit issue when a third bug of one class is filed, is the trigger for that. It is slice 1b of [Moving katl-queue](issues.md#moving-katl-queue). No scheduled audit is added: katl's evidence shows no case that a review of each change, plus this trigger, would have left unseen and that a schedule would have found sooner than the next change or bug.
 - **Two things that are alike in purpose and unlike in every word.** The reviewer searches by nouns, literals and commands. katl#1054, two classifiers of a release version built on different expressions, is the kind that a search misses.
 - **Two pull requests in flight that each add the same thing.** Neither review sees the other, and a clean rebase keeps a review. The second is met at the next instance.
 - **Whatever the scout does not report.** The reviewer judges only what the report holds, so the scout's recall, on a cheap model, is the ceiling of the whole review. Code validates that what it reported exists and cannot tell what it left out.
@@ -543,9 +549,10 @@ The posted fields, by the role that returns them:
 | Question, with `needs_decision` | Any role | Prose | The Decision or Approval on GitHub, and the notification |
 | Hand-back | Debugger | File | The next attempt's brief. Not posted. An implementer's is the handover below. |
 | Plan | Planner | File, with a Choice of planned or mechanical per step | A comment on the issue |
-| Verdict, severity | Reviewers, Re-checker, Journey judge | Choice | The review's body and the head's review check ([control-plane.md](control-plane.md#reviews-and-plans)), or the controller's next step |
+| Verdict | Re-checker, Journey judge; for the reviewers, code derives it from the findings' dispositions ([Review convergence](#review-convergence)) | Choice | The review's body and the head's review check ([control-plane.md](control-plane.md#reviews-and-plans)), or the controller's next step |
 | Review summary | Reviewers | Prose | The review's body |
-| Finding | Reviewers | Location, Choice and Prose | An inline comment or the review's body |
+| Finding | Reviewers | The fields of [What the finder reports](#what-the-finder-reports) | An inline comment or the review's body, with the disposition code gave it |
+| Verification of each finding | Checker | Choices, Locations and Lines ([The checker](#the-checker)) | Not posted as returned: code uses it to dispose of the findings, and the review's body lists the findings that did not hold, with the checker's reason |
 | Follow-up or planned issue | Reviewers, Implementers, Investigator, Groomer, Release planner | Line for the title, Prose for the body, Issue references for what blocks it; for a task from any of them but the Groomer, a Choice of `plan` or `direct` with a Line of reason for `direct` | A new issue from the App, which the Groomer triages like any other, labelled `no-plan` when `direct` ([Which issues are planned](#which-issues-are-planned)) |
 | Handover: tried, state, concluded, suggestion | Any authoring role | Prose, Prose, Prose and Choice | The next attempt's brief and the triager's. Not posted. |
 | Candidate: ranges, what each does and is used for, callers, differences | Scout | Locations and Lines; code cuts the excerpts | The architecture reviewer's brief. Not posted as text; the ranges are kept with the attempt |
@@ -566,23 +573,112 @@ Automation in the target repository that acts on the text of a comment or a comm
 
 ## Review convergence
 
-**Proposed.** A first review reports every blocking finding, and each blocking finding names its ground in a typed field: the change does not meet the issue's Done-when; it breaks behaviour that worked before; or it breaks a rule of `AGENTS.md` or the north star in ordinary operation, which includes a side effect that is unsafe to repeat. A failure that needs two independent faults, or a race with the maintainer, is not a finding of any severity, because rare failures ship and one that then occurs is a bug in its own issue. A later review gets the earlier review, whose findings are numbered, and the diff since its head. Each of its blocking findings either carries one of the earlier blocking findings, named by number in a typed field, or lies on a line the head added since the earlier head. The control loop checks that against `git diff -U0` between the two heads, whatever their ancestry and whatever profile reviews, records any other blocking finding as a nit and says so in the review comment, and derives the verdict from what is left: approve when it demoted a finding and no blocking one remains, the reviewer's own otherwise. When the diff cannot be read it demotes nothing. A result that names no ground, or whose `carries` names no blocking finding of the earlier review, is refused and gets one repair turn in the same session; a second refusal, or a harness that cannot resume, fails the attempt and the next pass reviews again. The accepted cost is that a defect the first review missed ships and is handled as a bug. The reviewer returns a third verdict, `design`, when the findings need a decision the issue and designs do not make. That verdict or a configured number of rejecting reviews leads to triage, which can require a replacement plan.
+**Proposed.** A correctness review separates finding from deciding. The reviewer, as the **finder**, reports what it finds as facts and sets no severity. A **checker** on a cheap profile verifies those facts against the code. Code decides each finding's disposition, `block`, `follow-up` or `nit`, from the verified facts by the rule below, and derives the review's verdict from the dispositions. The risky-change reviewer is a finder in the same way, on its own profile list ([roles.md](roles.md#profiles)).
+
+**Why.** When the reviewer set each finding's severity, the control loop followed a threshold that was the model's own, and the two families' thresholds differ widely on the same evidence. As kindling's risky-change reviewer, `codex/astra/high` converged in 16 of 29 review sequences, and eight issues became Action needed when each round blocked on a more remote case (#539, #532, #529, #527, #513, #485, #505, #299). `claude/fable/medium` converged in 33 of 33. Replayed on astra's later-round briefs, it saw the same cases and approved them. On [#378](https://github.com/katl-dev/orchestrator/pull/378) both models saw a regex that breaks markdown links whose fragment starts with a digit, and Fable called it a nit, so it was never filed and is still on main. Both families find much the same problems. Each sets a different severity on them, and nothing checks that judgment. Facts can be checked, and a rule in code applies one threshold whichever family finds.
 
 The first rejecting review in a plan cycle counts toward `work.review_rounds`. Each later rejection counts only if, since the previous rejection, an author attempt has delivered a head or answered the findings on an unchanged head.
 
 A kept pull request starts a fresh review cycle after the author delivers the replacement plan. Review and merge readiness identify the plan as well as the head or author, so even an unchanged head needs a full review under the new plan. A rebase can carry forward an approval in force for that plan.
 
-A finding worth doing that the Done-when does not ask for is a third severity, a follow-up, with a draft of the issue it would file. It does not block: a review with follow-ups and no blocking finding is an approval, whatever verdict the reviewer returned, and a blocking finding beside them keeps the reviewer's verdict. A follow-up is not a rare failure an operator can clear and not a style preference. Its draft is checked at the end of the turn with the intake checks, and a result with a draft that cannot be filed or with the key of an author's follow-up in force is refused and gets the repair turn above. In a later round a follow-up is never demoted, and a finding that would be recorded as a nit may be returned as one. Only the last review of the merged head is filed, so the reviewer returns again each earlier follow-up that still applies.
+### What the finder reports
 
-**Every finding that is neither blocking nor a nit is filed.** A review has no cap on its follow-ups beyond the length of its list of findings ([What a result may cause](#what-a-result-may-cause)); only a nit, a cosmetic point, is not filed as an issue. A cap would leave a reviewer that found more real problems than it allows two choices, to block on them or to call them nits, and a nit is lost: a strict model is pushed towards blocking and a lenient one towards losing defects. The number of issues a review files is instead bounded by the distinct work it found. Before anything is filed, the checker that verifies the review's findings, on a cheap profile from the other family than the author, keeps the reviewer's verbosity out of that number:
+The finder answers four questions about the change:
 
-- *Duplicates within the review.* A follow-up that asks for the same work as another of the same review is marked a duplicate of it, by number, and code files nothing for it.
-- *Duplicates of open work.* A follow-up that asks for what an open issue or an author's follow-up in force already asks for is marked a duplicate of it. The checker's brief holds, for each follow-up's draft, the strong matches intake's scorer finds among open issues ([issues.md](issues.md#filing-an-issue)) and the author's follow-ups in force, and the checker may read the tracker beyond them. Code files nothing for a duplicate.
-- *Groups.* Follow-ups that one change would fix are grouped. The checker returns one draft for each group, which names its members by number and covers each of their findings, and the group is filed as that one issue in place of its members' drafts. The draft is checked at the end of the checker's turn with the intake checks, and an invalid one gets the repair turn.
+1. Does it do what the Done-when requires, appropriately and in a technically valid way?
+2. Does it introduce a defect?
+3. Does it break an edge case other code relies on, or change an assumption callers make about the changed code? When the scout ran, its report of callers ([The scout](#the-scout)) is in the finder's brief and feeds this question.
+4. Does it break a repository rule?
 
-What the checker marks is recorded with the review, and the review comment shows each follow-up as filed alone, filed in a group, or not filed as a duplicate of the issue or finding it names. A wrong `duplicate` loses a finding, while a wrong `distinct` costs a duplicate issue that intake's own matching at filing usually catches, so the checker is told to mark a duplicate only when both ask for the same change. The follow-ups that are left are filed when the pull request merges, by the step of [Follow-ups from authors](#follow-ups-from-authors), in one batch with the author's follow-ups, and go through intake as any found work does ([releases.md](releases.md#found-work)); nothing is filed for a pull request that closes unmerged, and a head no review covers files only the author's.
+Each finding is a set of typed fields ([What a result may cause](#what-a-result-may-cause)):
 
-**Rare failures and absolute requirements.** For a rare failure an operator step is a valid answer, and a requirement that forces heavy machinery is questioned before it is designed to. The role instructions of the designer, planner, reviewer and triager say so. The reviewer's grounds bound a review's findings: a failure that needs two independent faults or a race with the maintainer is no finding, and the orchestrator's reviewer template carries the grounds.
+| Field | Type | Says |
+| --- | --- | --- |
+| Question | Choice: `done_when`, `defect`, `contract`, `rule`, `structure` | Which of the four questions it answers; `structure` is a duplication the architectural review missed ([How it fits the other reviews](#how-it-fits-the-other-reviews)) |
+| At | Location | Where it is, in the head |
+| Origin | Choice: `change`, `main` | Whether the change wrote that code or main already behaves this way |
+| Trigger | Choice: `ordinary`, `untrusted`, `operator`, `coinciding`, `none` | What sets it off, as defined below |
+| Consequence | Choice: `wrong_result`, `crash_or_hang`, `data_loss`, `unsafe_repeat`, `spurious_refusal`, `weak_test`, `diagnostics`, `cosmetic`, `other` | The kind of harm |
+| Effect | Prose | The consequence concretely: what a user, an operator or a caller sees |
+| On main | Prose | What main does in the same situation |
+| Elsewhere | Zero to ten Locations | The other sites on main where the same defect occurs, when this instance is one case of a wider failure |
+| Evidence | Prose | The input or sequence of events, the code path, and for `done_when` the criterion it fails |
+| Edit | Prose, for `cosmetic` | The exact, behaviour-preserving edit |
+| Title and Done-when | Line and Line | What the issue would say if the finding were filed as a follow-up |
+| Carries | Line, in a later round | The number of the earlier finding this one repeats |
+
+**The triggers** are defined so that the same case gets the same value whichever product the code belongs to:
+
+- `ordinary`: the use the changed code exists for. It includes each failure or interruption that the issue, the plan, a design or the target's guidance names as one the product must handle. For katl's update and repartitioning code, power lost part way is ordinary: surviving it is the requirement, not a coincidence.
+- `untrusted`: input from outside the trust boundary, such as a pull request's text, a model's result, a network peer, or what the product reads from a disk it did not write.
+- `operator`: input the operator of a deployment writes and corrects on seeing it fail, such as the configuration seter or a target's tooling reads at start. Input that a product exists to accept from its users, such as katl's machine configuration, is `ordinary` or `untrusted`, not `operator`.
+- `coinciding`: two or more independent events, each handled on its own, whose coincidence fails, and which no requirement names. A race with the maintainer is one, and so is a failure that needs two independent faults.
+- `none`: nothing in the head reaches the code, or reaching it takes a deliberate conversion or misuse.
+
+**The finder's scope** is the change, not the repository. It excludes three things:
+
+- Duplication, which is the architectural review's. A missed duplicate is a `structure` finding, which never blocks.
+- Anything the plan in force explicitly defers. The Done-when is judged as the plan narrows it.
+- Code with no caller yet. Its trigger is `none`, so it can only be a follow-up.
+
+A problem main already has that causes no failure in the changed behaviour, and does not put the Done-when at risk, is reported with origin `main` and becomes a follow-up. A finder that cannot judge without a decision the issue and the designs do not make says so in an optional Prose field, Open decision, beside its findings.
+
+### The checker
+
+A **checker** verifies the finder's facts in a separate bounded attempt on a cheap profile, from another family than the head's author ([roles.md](roles.md#the-reviews-checker)). Its brief is the issue, the plan in force, the diff, the numbered findings, the author's follow-ups in force and, in a later round, the earlier review's verified findings. It reads the head read-only, has no web tools and runs nothing.
+
+For each finding it returns one entry: whether the finding holds, with a Line of reason; the verified Origin, Trigger and Consequence; the Elsewhere sites it confirmed, a subset of the finder's; optionally the number of an earlier finding in this review, or the key of an author's follow-up, that the finding duplicates; and optionally a group key shared by follow-ups that one change would fix. It does not set a disposition, and its result has no field for a new finding, so it cannot add one. Code refuses a result that lacks an entry for some finding, names a finding that does not exist, confirms a site the finder did not list, or names a later or missing finding as the duplicate, and the agent layer's one repair turn follows. A second refusal fails the attempt, and the next pass runs the checker again on the same findings.
+
+A finding that does not hold is dropped and listed, with the checker's reason, in the review's body. For every other finding, code uses the checker's values wherever they differ from the finder's.
+
+The independence rule of [roles.md](roles.md#independence) covers the finder and the checker alike, because the checker's verification decides whether the change merges.
+
+### The disposition
+
+Code decides each verified finding's disposition by these rules, in order; the first that applies decides:
+
+0. A `structure` finding is handed to the architectural review, which runs the scout once more ([How it fits the other reviews](#how-it-fits-the-other-reviews)). It never blocks.
+1. Consequence `cosmetic` with an Edit is a nit.
+2. A failure whose Elsewhere sites the checker confirmed is an **architecture follow-up**, not a defect of this change. It is filed for the architectural review, one issue per wider failure, naming every site ([Failures found elsewhere](#failures-found-elsewhere)).
+3. Trigger `operator` or `coinciding` is a follow-up, whatever question the finding answers.
+4. Consequence `weak_test` or `diagnostics` is a follow-up.
+5. Origin `main` is a follow-up, unless its question is `done_when`.
+6. Question `done_when` or `rule` blocks.
+7. Consequence `wrong_result`, `crash_or_hang`, `data_loss`, `unsafe_repeat` or `spurious_refusal`, with origin `change` and trigger `ordinary` or `untrusted`, blocks.
+8. Everything else is a follow-up.
+
+The trigger is checked before the question, so a remote case reported as a Done-when gap is still a follow-up, and code with no caller, trigger `none`, can reach only rule 8. The rule is a pure function of the verified fields, so it gives one answer whichever family found the case.
+
+**The verdict** follows from the dispositions: `approve` when nothing blocks, `changes` when something does, and `design` when something blocks and the finder returned an Open decision. An Open decision beside an approval is filed as a `design` follow-up. `design`, or a configured number of reviews that block, leads to triage, which can require a replacement plan.
+
+**How the rule falls on the cases behind it.** In an experiment on six pull requests, `codex/astra/high` ran as a facts-only finder and a low-effort checker from the other family confirmed all 52 findings and corrected Origin, Trigger or Consequence on 10. The rule then disposes of the cases above as follows:
+
+| Case | Verified facts | Disposition |
+| --- | --- | --- |
+| #378's regex that mangles markdown links whose fragment starts with a digit | Origin `change`, trigger `untrusted`, `wrong_result` | Blocks, rule 7 |
+| #378's refusal of a commit subject such as `Fix C#8 formatting` | Origin `change`, trigger `ordinary`, `spurious_refusal` | Blocks, rule 7 |
+| #544's Greek final sigma in a case-folded label key | Trigger `operator` | Follow-up, rule 3 |
+| #526's decode order on a rejected configuration | Trigger `operator` | Follow-up, rule 3 |
+| #546's race between a probe and a sync | Trigger `coinciding` | Follow-up, rule 3 |
+| #513's and #485's case-insensitive TOML keys | Elsewhere confirmed in every table's decoder | Architecture follow-up, rule 2; it became [#566](https://github.com/katl-dev/orchestrator/issues/566) |
+
+### Later rounds
+
+A later round's finder gets the earlier review's verified findings, numbered, with their dispositions, and the diff since the head it judged. Each finding either carries an earlier finding by number or is new, and the checker verifies both kinds; an earlier finding the checker says no longer holds is resolved. Code applies the same rule to every finding, so a remote case on lines the fix added becomes a follow-up as it would in a first round, without any finding being overruled.
+
+A round only shrinks what blocks. A new finding that carries no earlier one and lies on no line the head added since the earlier head, which code checks against `git diff -U0` between the two heads whatever their ancestry and whatever profile reviews, is a follow-up even where the rule would block it, and the review's body says so: the first round had it to find, and the accepted cost is that a defect the first review missed ships and is handled as a bug. When the diff cannot be read, this step changes nothing. A result whose `carries` names no earlier finding is refused and gets the one repair turn.
+
+A kept pull request starts a fresh review cycle after the author delivers the replacement plan. Review and merge readiness identify the plan as well as the head or author, so even an unchanged head needs a full review under the new plan. Only that plan's blocking reviews count toward its round limit. A rebase can carry forward a review in force for that plan.
+
+### Follow-ups and nits
+
+A follow-up does not block: a review whose findings are follow-ups and nits approves. Each follow-up's issue is rendered by code from the verified facts with the finder's Title and Done-when, and at the end of the finder's turn code checks each finding's rendered draft with the intake checks, so a finding that could not be filed is refused and gets the repair turn above. A finding the checker marked as a duplicate is not filed again, and follow-ups that share a group key become one issue that names each site. A review files at most `limits.review_followups` (3) follow-ups, those of the earliest rule first and within a rule in the finder's order; the rest are listed in its body. Nits are never filed. Only the last review of the merged head is filed, so its finder returns again each earlier follow-up that still applies. They are filed when the pull request merges, by the step of [Follow-ups from authors](#follow-ups-from-authors), in one batch with the author's follow-ups; nothing is filed for a pull request that closes unmerged, and a head no review covers files only the author's.
+
+### Measures
+
+Code computes each finding's disposition twice: from the finder's facts and from the verified ones. For each finder profile the store records its findings, the checker's corrections of each of Origin, Trigger and Consequence, the findings that did not hold, and the blocks the checker overturned: findings that would have blocked on the finder's facts and do not on the verified ones. For each checker profile it records the same corrections as made. These are computed from the store by the pure functions of [budget.md](budget.md#measures).
+
+**Rare failures and absolute requirements.** For a rare failure an operator step is a valid answer, and a requirement that forces heavy machinery is questioned before it is designed to. The role instructions of the designer, planner, reviewer and triager say so. The disposition rule bounds what blocks: a failure that needs coinciding events or a race with the maintainer is a follow-up, and the finder's and checker's templates carry the definitions of the triggers.
 
 ## Rebases
 
