@@ -300,6 +300,10 @@ type syncRecorder struct {
 	answer   *apiv1.SyncResponse
 }
 
+func (c *syncRecorder) Ping(context.Context, *apiv1.PingRequest, ...grpc.CallOption) (*apiv1.PingResponse, error) {
+	return &apiv1.PingResponse{RunnerName: "a"}, nil
+}
+
 func (c *syncRecorder) Sync(_ context.Context, req *apiv1.SyncRequest, _ ...grpc.CallOption) (*apiv1.SyncResponse, error) {
 	c.requests = append(c.requests, req)
 	return c.answer, nil

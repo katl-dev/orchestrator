@@ -285,6 +285,7 @@ func (r *Runner) sync(ctx context.Context) error {
 	}
 	req, err := r.request()
 	if err != nil {
+		return err
 	}
 	call, cancel := r.apiContext(ctx)
 	defer cancel()
