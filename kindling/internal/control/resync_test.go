@@ -217,17 +217,18 @@ func TestResyncWarnsOncePerHeadThatNeedsRebuild(t *testing.T) {
 	}
 }
 
-// A hold requires a source change introduced by the blocker's merge. A
-// release alone must never spend another attempt against the same build, and
-// a packaged tree must work even when this check runs before resync.
-func TestClosedBlockerRebuildHold(t *testing.T) {
+// A wait requires a source change introduced by the blocker's merge. Reject
+// spending an attempt on the old build, and a hold that needs the maintainer to
+// remove a label once the newer build runs. A packaged tree must work even when
+// this check runs before resync.
+func TestClosedBlockerAwaitsBuild(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, identity, warning string
-		disabled, wantHold            bool
+		disabled, wantWait            bool
 	}{
 		{name: "docs merge", path: "docs/x.md", identity: "revision"},
-		{name: "source merge", path: "kindling/x.go", identity: "revision", wantHold: true},
-		{name: "source merge with a build tree", path: "kindling/x.go", identity: "tree", wantHold: true},
+		{name: "source merge", path: "kindling/x.go", identity: "revision", wantWait: true},
+		{name: "source merge with a build tree", path: "kindling/x.go", identity: "tree", wantWait: true},
 		{name: "source merge without identity", path: "kindling/x.go", warning: "build carries no identity; the rebuild rule is off"},
 		{name: "source merge with an unmatched tree", path: "kindling/x.go", identity: "unmatched", warning: "build tree aaaaaaaaaaaa matches no commit on origin/main; the rebuild rule is off"},
 		{name: "source merge with a missing commit", path: "kindling/x.go", identity: "missing", warning: "mirror lacks the build commit aaaaaaaaaaaa; the rebuild rule is off"},
@@ -280,20 +281,15 @@ func TestClosedBlockerRebuildHold(t *testing.T) {
 				f.s.config().Self.Sources = nil
 			}
 
-			if tc.wantHold {
-				for round := 1; round <= 2; round++ {
-					f.replanStep(actEscalate)
-					l := f.document().Ledger
-					st := l.last().Statement
-					comments := f.statements()
-					if st == nil || st.Cause != causeRebuild || !f.state().Issue.HasLabel(labelActionNeeded) ||
-						len(h.specs) != 1 || len(comments) != round ||
-						countAttempts(l.Attempts, config.RoleImplementer) != 1 || countAttempts(l.Attempts, config.RolePlanner) != 1 {
-						t.Fatalf("round %d: hold %+v, ledger %q, statements %q, model calls %d", round, st, f.outcomes(), comments, len(h.specs))
+			if tc.wantWait {
+				before := f.outcomes()
+				for range 2 {
+					f.replanStep(actWait)
+					if len(h.specs) != 1 || len(f.statements()) != 0 || f.state().Issue.HasLabel(labelActionNeeded) ||
+						f.outcomes() != before {
+						t.Fatalf("waiting for a build: ledger %q, want %q; statements %q, labels %q, model calls %d",
+							f.outcomes(), before, f.statements(), f.labels(), len(h.specs))
 					}
-					briefHas(t, comments[round-1], []string{merged, built, "#9", "\n    build kindling\n    restart kindling"}, nil)
-					f.removeLabel(labelActionNeeded)
-					f.replanStep(actRelease)
 				}
 				f.s.setBuildCommit(merged)
 			}

@@ -62,7 +62,7 @@ func (s *Kindling) diagnosable(o observed, cause string) bool {
 	switch cause {
 	// No model overrules an attempt's maintainer need. The others already name
 	// their cause and the step only the maintainer can take.
-	case causeNeed, causeRebuild, causeParent, causeUnassignedDrafts:
+	case causeNeed, causeParent, causeUnassignedDrafts:
 		return false
 	}
 	// A deferral would abandon a closure that is part way through.

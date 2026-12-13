@@ -344,7 +344,6 @@ const (
 	causeRefused  = "refused" // attempts ran and kindling refused their results
 	causeDelivery = "delivery"
 	causeBudget   = "budget"
-	causeRebuild  = "rebuild"
 	causeManual   = "manual"
 	// causeParent: a sub-issue was closed without being done.
 	causeParent = "parent"

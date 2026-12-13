@@ -175,7 +175,6 @@ func TestDiagnosable(t *testing.T) {
 		{"a broken harness", causeHarness, nil, true},
 		{"a triager's question", causeTriage, nil, true},
 		{"an attempt's maintainer need", causeNeed, nil, false},
-		{"a rebuild", causeRebuild, nil, false},
 		{"a sub-issue dropped", causeParent, nil, false},
 		{"drafts without an author", causeUnassignedDrafts, nil, false},
 		{"a second stop", causeBudget, func(o *observed) { o.ledger.Attempts = []Attempt{diagnosis, {Outcome: outcomeDeferred}} }, false},
@@ -208,7 +207,7 @@ func TestMergedIssueWaitsForTheRebuild(t *testing.T) {
 	merged := openPR("h1", false)
 	merged.State, merged.Merged = "closed", true
 	o := observed{issue: openIssue(), pr: merged, needsBuild: &rebuildNeed{blocker: 41, merged: "new", built: "old"}}
-	if act := derive(o, testLimits); act.kind != actEscalate || act.statement.Cause != causeRebuild {
-		t.Errorf("next = %s (%s), want a hold for the rebuild", act.kind, act.reason)
+	if act := derive(o, testLimits); act.kind != actWait || act.statement != nil {
+		t.Errorf("next = %s (%s), want a wait for the newer build", act.kind, act.reason)
 	}
 }

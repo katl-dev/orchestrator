@@ -658,10 +658,10 @@ and holds only the issues that need the newer build:
   status` prints the same first. It keeps working every issue.
 - *Holding an issue.* An issue whose closed blocker, linked by kindling, merged
   a commit that changes those paths and that the build does not contain, with
-  no attempt recorded on the issue since, becomes Action needed, by the fixed
-  `rebuild` statement, before any attempt the blocker grants is spent. Removing
-  the label evaluates the condition again. A build that still lacks the commit
-  raises the statement again without spending an attempt. If kindling cannot
+  no attempt recorded on the issue since, waits before any attempt the blocker
+  grants is spent. `kindling status` gives the blocker and both commits as the
+  reason. The wait writes no statement and no label, so the issue continues by
+  itself once a build that contains the commit runs. If kindling cannot
   establish its build commit, it logs a warning once and shows it in
   `kindling status`. The rebuild rule is off while the identity is unresolved.
 
@@ -677,7 +677,7 @@ before kindling runs it.
 | Rebuild and re-execute in place | Rejected. Nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts, and the attempts in flight would be abandoned. |
 | Carry on without saying that the build is behind | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
 | Stop all work until a newer build runs | Rejected. Most issues do not depend on the fix, and you would be in the path of work that needs nothing from you. |
-| Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it waits on you and spends nothing. |
+| Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it spends nothing and continues by itself on the newer build. |
 
 [github-app.md](github-app.md) proposes that kindling act as its own GitHub
 App, after which your approving review, not your merge, approves such a change.
@@ -828,9 +828,9 @@ statement. The label goes on only in that last case, so nothing has to remove it
 An issue gets one diagnosis between your releases, so a second stop comes to
 you, as does a diagnosis that fails or that kindling cannot carry out. An issue
 at the end of a chain of triage or diagnosis filings gets none. Nor do an
-attempt's `maintainer` need, a needed rebuild, a sub-issue closed without being
+attempt's `maintainer` need, a sub-issue closed without being
 done, drafts with no recorded author and a closure under way. When the fix
-changes kindling, the issue becomes Action needed for the rebuild once it
+changes kindling, the issue waits for a build that contains it once it
 merges.
 
 `[roles.diagnoser]` turns this on. Add it only once the installed kindling

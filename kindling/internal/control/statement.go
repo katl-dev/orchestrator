@@ -64,7 +64,6 @@ Work on this pull request has stopped until the maintainer acts: it is not rebas
 //   - triage: what blocks the issue
 //   - budget, harness and refused: why kindling stopped
 //   - delivery: the details of the last missed push
-//   - rebuild: the blocker number, merge commit, build commit and rebuild steps
 //   - parent: the sub-issues closed without being done
 //   - spike: what keeps the spike from being closed
 //   - drafts: what keeps the drafts from being filed
@@ -99,16 +98,6 @@ func fixedStatement(cause string, facts ...string) Statement {
 		st.Category = "access"
 		st.Why = "Retrying meets the same refusal, and no agent can change it."
 		st.Do = "Check the branch protection, rulesets and the App's push permission for the branch named above."
-	case causeRebuild:
-		blocker, merged, built, rebuild := facts[0], facts[1], facts[2], facts[3]
-		st.Summary = "run a build at or after " + shortSHA(merged)
-		st.Blocks = fmt.Sprintf("#%s was filed to unblock it and merged as %s, which changes kindling's own sources. The running build was made at %s, which does not contain it, so another attempt would meet the same obstacle.", blocker, merged, built)
-		st.Category = categoryInstallation
-		st.Why = "A process does not replace its own running code."
-		st.Do = "Rebuild kindling from the default branch as `kindling/README.md` says under Running it, and restart it."
-		if rebuild != "" {
-			st.Do = "\n" + indentedRebuild(rebuild)
-		}
 	case causeParent:
 		st.Summary = "a sub-issue was closed without being done"
 		st.Why = "A requirement of this issue may have been dropped, so kindling does not close it."
