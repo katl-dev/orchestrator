@@ -212,7 +212,6 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 profiles = ["claude/sonnet/low"]
 
 [roles.checker]
-instructions = "roles/checker.md"
 # Verifies each reviewer finding, independently of the author of the head.
 # Deliberate duplication: agent/roles.toml sets profiles for the agent layer's
 # checker role. Revisit if Kindling reads that role table.

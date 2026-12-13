@@ -124,8 +124,8 @@ reports a missing harness, failed probe or version mismatch before taking jobs.
 When upgrading an installation that develops this repository, add
 `cache_variable = "SETER_CACHE"` under `[environment]`. The Go wrapper uses
 that path to keep modules fetched by preparation available to offline checks.
-For the review checker, copy `[roles.checker]` and its instructions from the
-example configuration and remove the former per-review follow-up setting.
+Copy `[roles.checker]` from the example configuration and remove the former
+per-review follow-up setting. The build supplies the checker's instructions.
 
 Kindling logs to stdout. Use `kindling run -v` to also log each issue it
 observes. These commands query a running process.
