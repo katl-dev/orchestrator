@@ -1,4 +1,4 @@
-package main
+package controlplanecmd
 
 import (
 	"bytes"
@@ -27,28 +27,41 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestDefaultStorePath(t *testing.T) {
-	t.Setenv("SETER_API_ADDR", "127.0.0.1:0")
-	t.Setenv("SETER_METRICS_ADDR", "127.0.0.1:0")
-	t.Setenv("SETER_RUNNER_TOKENS", "{}")
-	t.Setenv("SETER_REPOSITORY", "o/r")
-	t.Setenv("SETER_STORE_PATH", "")
-	if err := os.Unsetenv("SETER_STORE_PATH"); err != nil {
-		t.Fatal(err)
+// Deliberate duplication: runnercmd's runner_test.go has the same fixture
+// lookup. Share it if another package needs the same test fixture.
+func env(values map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		value, ok := values[name]
+		return value, ok
 	}
-	cfg, err := readConfig(nil)
+}
+
+func TestDefaultStorePath(t *testing.T) {
+	cfg, err := ReadConfig(nil, env(map[string]string{"SETER_REPOSITORY": "o/r"}), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.storePath != "/data/seter.db" {
-		t.Errorf("default store path = %q, want /data/seter.db", cfg.storePath)
+	if cfg.StorePath != "/data/seter.db" {
+		t.Errorf("default store path = %q, want /data/seter.db", cfg.StorePath)
+	}
+}
+
+// Treating an explicit empty value as unset silently accepts broken configuration.
+func TestReadConfigRejectsEmptyValues(t *testing.T) {
+	for name, want := range map[string]string{
+		"SETER_STORE_PATH":    "--store-path must not be empty",
+		"SETER_RUNNER_TOKENS": "SETER_RUNNER_TOKENS must be a JSON object",
+	} {
+		_, err := ReadConfig(nil, env(map[string]string{"SETER_REPOSITORY": "o/r", name: ""}), "")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s explicitly empty: error = %v, want %q", name, err, want)
+		}
 	}
 }
 
 func TestRepositoryRequired(t *testing.T) {
 	for _, repository := range []string{"", "repo", "/repo", "owner/", "owner/repo/extra", "owner/re po"} {
-		t.Setenv("SETER_REPOSITORY", repository)
-		if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "owner/name") {
+		if _, err := ReadConfig(nil, env(map[string]string{"SETER_REPOSITORY": repository}), ""); err == nil || !strings.Contains(err.Error(), "owner/name") {
 			t.Errorf("readConfig with repository %q = %v, want repository error", repository, err)
 		}
 	}
@@ -56,24 +69,20 @@ func TestRepositoryRequired(t *testing.T) {
 
 // Reject deployments that silently disable GitHub after a partial secret update.
 func TestPartialGitHubCredentials(t *testing.T) {
-	t.Setenv("SETER_REPOSITORY", "o/r")
-	t.Setenv("SETER_GITHUB_APP_ID", "42")
-	t.Setenv("SETER_GITHUB_APP_PRIVATE_KEY", "")
-	t.Setenv("SETER_WEBHOOK_SECRET", "")
-	if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "together") {
+	lookup := env(map[string]string{"SETER_REPOSITORY": "o/r", "SETER_GITHUB_APP_ID": "42"})
+	if _, err := ReadConfig(nil, lookup, ""); err == nil || !strings.Contains(err.Error(), "together") {
 		t.Fatalf("readConfig with only an App ID = %v, want partial credentials error", err)
 	}
 }
 
 func TestPartialRunnerAppCredentials(t *testing.T) {
-	t.Setenv("SETER_REPOSITORY", "o/r")
-	t.Setenv("SETER_GITHUB_RUNNER_APP_ID", "43")
-	t.Setenv("SETER_GITHUB_RUNNER_APP_PRIVATE_KEY", "")
-	if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "together") {
+	values := map[string]string{"SETER_REPOSITORY": "o/r", "SETER_GITHUB_RUNNER_APP_ID": "43"}
+	lookup := env(values)
+	if _, err := ReadConfig(nil, lookup, ""); err == nil || !strings.Contains(err.Error(), "together") {
 		t.Fatalf("readConfig with only a runner App ID = %v, want partial credentials error", err)
 	}
-	t.Setenv("SETER_GITHUB_RUNNER_APP_PRIVATE_KEY", "not a key")
-	if _, err := readConfig(nil); err == nil {
+	values["SETER_GITHUB_RUNNER_APP_PRIVATE_KEY"] = "not a key"
+	if _, err := ReadConfig(nil, lookup, ""); err == nil {
 		t.Fatal("readConfig accepted a runner App key that is not an RSA PEM")
 	}
 }
@@ -147,15 +156,26 @@ func localHTTPClient(t *testing.T) *http.Client {
 // The listeners must stay up on a held store, and operator initialisation
 // must open both gates without a restart.
 func TestRunStoreReadiness(t *testing.T) {
+	// A caller starting the control plane in-process supplies its own
+	// configuration. Reading the process token would reject its API calls.
+	t.Setenv("SETER_MAINTAINER_TOKEN", "process-token")
 	for _, name := range []string{"missing", "garbage", "valid"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			path := filepath.Join(t.TempDir(), "seter.db")
-			cfg := config{
-				apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", webhookAddr: "127.0.0.1:0", storePath: path,
-				repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
+			cfg, err := ReadConfig(nil, env(map[string]string{
+				"SETER_API_ADDR":         "127.0.0.1:0",
+				"SETER_METRICS_ADDR":     "127.0.0.1:0",
+				"SETER_WEBHOOK_ADDR":     "127.0.0.1:0",
+				"SETER_STORE_PATH":       path,
+				"SETER_REPOSITORY":       "o/r",
+				"SETER_MAINTAINER_TOKEN": "maintainer-token",
+			}), "")
+			if err != nil {
+				t.Fatal(err)
 			}
+			cfg.storeRecheck = 50 * time.Millisecond
 			garbage := bytes.Repeat([]byte("x"), 4096)
 			var initialized controlplane.InitResult
 			var reason string
@@ -169,7 +189,7 @@ func TestRunStoreReadiness(t *testing.T) {
 				reason = controlplane.ErrStoreUnreadable.Error()
 			case "valid":
 				var err error
-				initialized, err = controlplane.Init(ctx, path, cfg.repository, false)
+				initialized, err = InitStore(ctx, path, "o/r", false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -178,7 +198,7 @@ func TestRunStoreReadiness(t *testing.T) {
 			reader, writer := io.Pipe()
 			log := slog.New(slog.NewJSONHandler(writer, nil))
 			done := make(chan error, 1)
-			go func() { done <- run(ctx, cfg, log) }()
+			go func() { done <- Run(ctx, cfg, log) }()
 			t.Cleanup(func() {
 				_ = reader.Close()
 				if err := <-done; err != nil {
@@ -219,7 +239,7 @@ func TestRunStoreReadiness(t *testing.T) {
 			if name == "missing" {
 				assertNoFile(t, path)
 				var err error
-				initialized, err = controlplane.Init(ctx, path, cfg.repository, false)
+				initialized, err = InitStore(ctx, path, "o/r", false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -232,14 +252,18 @@ func TestRunStoreReadiness(t *testing.T) {
 				}
 				recordedAt, err := time.Parse(time.RFC3339Nano, entry.LatestRecordedAt)
 				if entry.Message != "store in use" || entry.StoreID != initialized.Identity.StoreID ||
-					entry.Repository != cfg.repository || err != nil || !recordedAt.Equal(initialized.Identity.CreatedAt) {
+					entry.Repository != cfg.Repository || err != nil || !recordedAt.Equal(initialized.Identity.CreatedAt) {
 					t.Fatalf("store in-use log = %+v, want identity %+v", entry, initialized.Identity)
 				}
 				break
 			}
 			waitForResource(t, ctx, httpClient, readyURL, http.StatusOK, "ready")
 			if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
-				t.Fatalf("Ping on ready store: %v", err)
+				t.Fatalf("Ping with lookup token on ready store: %v", err)
+			}
+			processAuth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer process-token")
+			if _, err := api.Ping(processAuth, &apiv1.PingRequest{}); status.Code(err) != codes.Unauthenticated {
+				t.Fatalf("Ping with process token = %v, want Unauthenticated", err)
 			}
 		})
 	}
@@ -248,16 +272,16 @@ func TestRunStoreReadiness(t *testing.T) {
 func TestRunServesBudgetMeasures(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cfg := config{
-		apiAddr: "127.0.0.1:0", metricsAddr: "127.0.0.1:0", webhookAddr: "127.0.0.1:0", storePath: filepath.Join(t.TempDir(), "seter.db"),
-		repository: "o/r", maintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
+	cfg := Config{
+		APIAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", WebhookAddr: "127.0.0.1:0", StorePath: filepath.Join(t.TempDir(), "seter.db"),
+		Repository: "o/r", MaintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
 	}
 	recordSettledAttempt(t, ctx, cfg)
 
 	reader, writer := io.Pipe()
 	log := slog.New(slog.NewJSONHandler(writer, nil))
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, log) }()
+	go func() { done <- Run(ctx, cfg, log) }()
 	t.Cleanup(func() {
 		_ = reader.Close()
 		if err := <-done; err != nil {
@@ -278,12 +302,12 @@ func TestRunServesBudgetMeasures(t *testing.T) {
 	requireMeasuresDashboard(t, ctx, client, baseURL)
 }
 
-func recordSettledAttempt(t *testing.T, ctx context.Context, cfg config) {
+func recordSettledAttempt(t *testing.T, ctx context.Context, cfg Config) {
 	t.Helper()
-	if _, err := controlplane.Init(ctx, cfg.storePath, cfg.repository, false); err != nil {
+	if _, err := controlplane.Init(ctx, cfg.StorePath, cfg.Repository, false); err != nil {
 		t.Fatal(err)
 	}
-	store, err := controlplane.Open(ctx, cfg.storePath, cfg.repository)
+	store, err := controlplane.Open(ctx, cfg.StorePath, cfg.Repository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +364,7 @@ func startCommand(t *testing.T, cmd *exec.Cmd, cancel context.CancelFunc) *json.
 
 func TestControlPlaneCommand(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "seter-control-plane")
-	build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".")
+	build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-buildvcs=false", "-o", binary, "../../cmd/seter-control-plane")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build control plane: %v\n%s", err, output)
@@ -513,10 +537,8 @@ func getResource(t *testing.T, ctx context.Context, client *http.Client, url str
 }
 
 func TestTrustedAccounts(t *testing.T) {
-	t.Setenv("SETER_REPOSITORY", "o/r")
 	for value, want := range map[string][]int64{"": nil, " ": nil, "12": {12}, "12, 34": {12, 34}} {
-		t.Setenv("SETER_TRUSTED_ACCOUNTS", value)
-		cfg, err := readConfig(nil)
+		cfg, err := ReadConfig(nil, env(map[string]string{"SETER_REPOSITORY": "o/r", "SETER_TRUSTED_ACCOUNTS": value}), "")
 		if err != nil || !slices.Equal(cfg.trustedAccounts, want) {
 			t.Errorf("SETER_TRUSTED_ACCOUNTS=%q: accounts %v, error %v; want %v", value, cfg.trustedAccounts, err, want)
 		}
@@ -524,8 +546,8 @@ func TestTrustedAccounts(t *testing.T) {
 	// A login, zero, a negative number or an empty entry would silently trust
 	// nobody or the wrong account.
 	for _, value := range []string{"octocat", "0", "-5", "1,,2", "1,x", "1.5", "99999999999999999999"} {
-		t.Setenv("SETER_TRUSTED_ACCOUNTS", value)
-		if _, err := readConfig(nil); err == nil || !strings.Contains(err.Error(), "SETER_TRUSTED_ACCOUNTS") {
+		lookup := env(map[string]string{"SETER_REPOSITORY": "o/r", "SETER_TRUSTED_ACCOUNTS": value})
+		if _, err := ReadConfig(nil, lookup, ""); err == nil || !strings.Contains(err.Error(), "SETER_TRUSTED_ACCOUNTS") {
 			t.Errorf("SETER_TRUSTED_ACCOUNTS=%q: error %v, want a configuration error", value, err)
 		}
 	}

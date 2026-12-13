@@ -14,6 +14,7 @@ func forbiddenImports(paths []string) []string {
 	for _, path := range paths {
 		if strings.HasPrefix(path, modulePath+"/agent/") ||
 			path == modulePath+"/runner" || strings.HasPrefix(path, modulePath+"/runner/") ||
+			path == modulePath+"/internal/runnercmd" || strings.HasPrefix(path, modulePath+"/internal/runnercmd/") ||
 			path == modulePath+"/cmd/seter-runner" {
 			forbidden = append(forbidden, path)
 		}
@@ -26,6 +27,8 @@ func TestForbiddenImports(t *testing.T) {
 		modulePath + "/agent",
 		modulePath + "/agentx",
 		modulePath + "/runnerx",
+		modulePath + "/internal/controlplanecmd",
+		modulePath + "/internal/runnercmdx",
 		modulePath + "/measures",
 	}
 	forbidden := []string{
@@ -33,6 +36,8 @@ func TestForbiddenImports(t *testing.T) {
 		modulePath + "/agent/fake/cmd/x",
 		modulePath + "/runner",
 		modulePath + "/runner/sandbox",
+		modulePath + "/internal/runnercmd",
+		modulePath + "/internal/runnercmd/config",
 		modulePath + "/cmd/seter-runner",
 	}
 	if got := forbiddenImports(append(allowed, forbidden...)); !slices.Equal(got, forbidden) {
@@ -55,9 +60,13 @@ func TestControlPlaneImportGraph(t *testing.T) {
 			if forbidden := forbiddenImports(paths); len(forbidden) != 0 {
 				t.Errorf("imports forbidden packages: %v", forbidden)
 			}
-			// The agent root arrives through measures, so direct imports alone miss it.
-			if pkg.pattern == "." && !slices.Contains(paths, modulePath+"/agent") {
-				t.Error("dependency listing is missing the transitive import of agent")
+			if pkg.pattern == "." {
+				// The agent root arrives through measures, so direct imports alone miss it.
+				for _, required := range []string{"/internal/controlplanecmd", "/agent"} {
+					if !slices.Contains(paths, modulePath+required) {
+						t.Errorf("dependency listing is missing %s", modulePath+required)
+					}
+				}
 			}
 		})
 	}
