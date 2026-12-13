@@ -126,6 +126,7 @@ message AttemptResult {
   // The last 40 lines of Nix's log when the default branch's shell did not realise.
   string environment_error = 8;
   GateResult gate = 9;
+  RebaseResult rebase = 10;
 }
 
 message GateResult {
@@ -133,6 +134,22 @@ message GateResult {
   string environment = 2;
   bytes report = 3;
   string error = 4;
+}
+
+message RebaseResult {
+  // One of "pushed", "conflict", "environment", or "checks".
+  string status = 1;
+  // The pushed head or the original PR commit that conflicted.
+  string commit = 2;
+  repeated RebaseConflict conflicts = 3;
+  int64 omitted = 4;
+  string log = 5;
+  string report = 6;
+}
+
+message RebaseConflict {
+  string path = 1;
+  string text = 2;
 }
 
 message Tokens {
@@ -223,6 +240,8 @@ message Lease {
   Gate run_gate = 29;
   // When absent, the runner checks the result with no context.
   ResultContext result_context = 30;
+  // Present for a mechanical rebase of start_head.
+  string rebase_onto = 31;
 }
 
 message ResultContext {

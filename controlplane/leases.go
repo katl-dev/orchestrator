@@ -147,6 +147,7 @@ type LeaseGrant struct {
 	Slots        map[string]int
 	TimeLeft     time.Duration
 	StartHead    string
+	Onto         string
 	Prepare      []string
 	Refresh      []string
 	Fix          [][]string
@@ -205,6 +206,14 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 func (l *Leases) Want(job Job) error {
 	if job.GateRun != nil {
 		return errors.New("job cannot supply a resolved gate")
+	}
+	if job.Onto != "" {
+		if job.StartHead == "" || job.Branch == "" || job.Role != "" || job.Profile != "" ||
+			job.Brief != "" || job.Gate != "" || len(job.Files) != 0 || len(job.Slots) != 0 ||
+			job.InitialBranchHead != nil || job.ResultContext != nil {
+			return errors.New("rebase job requires a head and branch and cannot carry model or gate inputs")
+		}
+		job.Role, job.WritesBranch = RebaseRole, true
 	}
 	grant := job.Grant
 	if job.Gate != "" {
@@ -551,13 +560,16 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 				delete(l.demand, job.WorkItem)
 				continue
 			}
+			job.GateRun = resolved
+			job.Labels = resolved.Definition.Requires
+		}
+		if job.GateRun != nil || job.Role == RebaseRole {
 			if len(cfg.Environment.Systems) != 0 && !slices.ContainsFunc(cfg.Environment.Systems, func(system string) bool {
 				return labels[systemLabelPrefix+system]
 			}) {
 				continue
 			}
-			job.GateRun = resolved
-			job.Labels, job.Slots, job.Build = resolved.Definition.Requires, map[string]int{"build": 1}, true
+			job.Slots, job.Build = map[string]int{"build": 1}, true
 		}
 		if !job.fits(labels, free, report.BuildQueued) {
 			continue
@@ -588,6 +600,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		if job.GateRun != nil {
 			gate := leaseGate(job.GateRun.Name, job.GateRun.Definition)
 			lease.RunGate = &gate
+		} else if job.Role == RebaseRole {
+			lease.Role, lease.Onto = job.Role, job.Onto
+			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 		} else {
 			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
 			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused

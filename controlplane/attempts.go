@@ -15,6 +15,9 @@ import (
 // ErrUnknownAttempt means the store holds no lease with that attempt ID.
 var ErrUnknownAttempt = errors.New("unknown attempt")
 
+// RebaseRole identifies a branch-writing lease that runs without a model.
+const RebaseRole = "rebase"
+
 // Grant holds the facts fixed when the control plane grants a lease.
 type Grant struct {
 	Runner         string        `json:"runner"`
@@ -33,6 +36,7 @@ type Grant struct {
 	StartHead         string                 `json:"start_head"`
 	Rates             map[string]agent.Price `json:"rates"`
 	GateRun           *GateRun               `json:"gate_run,omitempty"`
+	Onto              string                 `json:"onto,omitempty"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.
@@ -59,8 +63,9 @@ type AttemptRecord struct {
 	Result              json.RawMessage                            `json:"result,omitempty"`
 	// EnvironmentError is the log of a default-branch shell that did not
 	// realise. Such an attempt never ran and counts against no limit.
-	EnvironmentError string      `json:"environment_error,omitempty"`
-	GateResult       *GateResult `json:"gate_result,omitempty"`
+	EnvironmentError string        `json:"environment_error,omitempty"`
+	GateResult       *GateResult   `json:"gate_result,omitempty"`
+	RebaseResult     *RebaseResult `json:"rebase_result,omitempty"`
 }
 
 // AttemptResult is the final report from a runner.
@@ -78,6 +83,22 @@ type AttemptResult struct {
 	Body                json.RawMessage
 	EnvironmentError    string
 	Gate                *GateResult
+	Rebase              *RebaseResult
+}
+
+// RebaseResult records the answer from one mechanical rebase.
+type RebaseResult struct {
+	Status    string           `json:"status"`
+	Commit    string           `json:"commit,omitempty"`
+	Conflicts []RebaseConflict `json:"conflicts,omitempty"`
+	Omitted   int64            `json:"omitted,omitempty"`
+	Log       string           `json:"log,omitempty"`
+	Report    string           `json:"report,omitempty"`
+}
+
+type RebaseConflict struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
 }
 
 // PushKind distinguishes a passing round from a salvage copy.
@@ -217,7 +238,7 @@ func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error)
 	}
 	var attempts []measures.Attempt
 	for _, record := range records {
-		if record.GateRun == nil {
+		if record.GateRun == nil && record.Role != RebaseRole {
 			attempts = append(attempts, record.Measure())
 		}
 	}
@@ -301,6 +322,9 @@ func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, e
 }
 
 func validateGrant(grant Grant) error {
+	if (grant.Onto != "") != (grant.Role == RebaseRole) {
+		return errors.New("attempt grant requires an onto commit exactly for a rebase")
+	}
 	if grant.WorkItem == "" || (grant.Role == "" && grant.GateRun == nil) {
 		return errors.New("attempt grant requires a WorkItem and a role or gate")
 	}
@@ -414,8 +438,13 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 	record.LoadsObserved = result.LoadsObserved
 	record.Result = result.Body
 	record.EnvironmentError = result.EnvironmentError
-	if record.GateRun != nil && apply && result.Outcome == measures.OutcomeDone {
-		record.GateResult = result.Gate
+	if apply && result.Outcome == measures.OutcomeDone {
+		if record.GateRun != nil {
+			record.GateResult = result.Gate
+		}
+		if record.Role == RebaseRole {
+			record.RebaseResult = result.Rebase
+		}
 	}
 	// Expiry already sets the end time when a lease ends before its result arrives.
 	if record.Ended.IsZero() {

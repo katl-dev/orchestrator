@@ -413,7 +413,7 @@ func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
 	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
 	lease.Role, lease.StartHead, lease.ConfigCommit = "journey-runner", start, base
 	vectorWorld(t, r, lease, "journey", "journey", []string{"manual[1]"})
-	prepared := r.prepareAttempt(t.Context(), lease)
+	prepared := r.prepareAttempt(t.Context(), lease, "")
 	if prepared.err != nil {
 		t.Fatal(prepared.err)
 	}
@@ -483,7 +483,7 @@ func TestPrepareValidatesDeviceObjects(t *testing.T) {
 	for _, path := range []string{socket, dir, file} {
 		lease := worldLease(t, r, "invalid-device", filepath.Join(t.TempDir(), "clean"))
 		lease.Environment.Paths = []string{path}
-		outcome := r.prepareAttempt(t.Context(), lease)
+		outcome := r.prepareAttempt(t.Context(), lease, "")
 		if outcome.err == nil || !strings.Contains(outcome.err.Error(), "configuration error: environment.paths") {
 			t.Fatalf("device %q: preparation = %+v", path, outcome)
 		}

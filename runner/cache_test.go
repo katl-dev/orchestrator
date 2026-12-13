@@ -190,7 +190,7 @@ func TestPrepareAttemptSeedsTheCacheOfTheRealisedIdentity(t *testing.T) {
 		}
 		return nix.run(ctx, args, log)
 	}
-	out := r.prepareAttempt(t.Context(), lease)
+	out := r.prepareAttempt(t.Context(), lease, "")
 	if out.err != nil {
 		t.Fatal(out.err)
 	}

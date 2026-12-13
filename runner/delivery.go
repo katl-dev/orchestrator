@@ -374,24 +374,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	if listing != "" {
 		return couldNotRun("credential scan", "model sign-in value in change", listing)
 	}
-	op := "check" + suffix
-	report, spec, checkErr := r.runCheck(ctx, lease, op, nil, env, candidate)
-	operation := "check"
-	logs := []string{spec.Stderr}
-	if checkErr == nil && !report.Passed {
-		input, err := r.flakeInput(ctx, lease, report.Failures)
-		if err != nil {
-			operation, checkErr = "read flakes", err
-		} else if len(input) != 0 {
-			rerun, rerunSpec, err := r.runCheck(ctx, lease, op+"-rerun", input, env, candidate)
-			logs = append(logs, rerunSpec.Stderr)
-			if err != nil {
-				operation, checkErr = "check rerun", err
-			} else {
-				report = report.WithRerun(rerun, input)
-			}
-		}
-	}
+	report, operation, logs, checkErr := r.checkCandidate(ctx, lease, "check"+suffix, env, candidate)
 	var stop *commandStopError
 	if errors.As(checkErr, &stop) {
 		return commandFailed(operation, checkErr)
@@ -415,6 +398,33 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	return outcome
 }
 
+// checkCandidate runs the authoritative check and a targeted rerun for known flakes.
+func (r *Runner) checkCandidate(ctx context.Context, lease *apiv1.Lease, op string, env sandbox.Env, candidate string) (target.CheckReport, string, []string, error) {
+	report, spec, checkErr := r.runCheck(ctx, lease, op, nil, env, candidate)
+	operation := "check"
+	logs := []string{spec.Stderr}
+	if checkErr == nil && !report.Passed {
+		input, err := r.flakeInput(ctx, lease, report.Failures)
+		if err != nil {
+			operation, checkErr = "read flakes", err
+		} else if len(input) != 0 {
+			rerun, rerunSpec, err := r.runCheck(ctx, lease, op+"-rerun", input, env, candidate)
+			logs = append(logs, rerunSpec.Stderr)
+			if err != nil {
+				operation, checkErr = "check rerun", err
+			} else {
+				report = report.WithRerun(rerun, input)
+			}
+		}
+	}
+	return report, operation, logs, checkErr
+}
+
+type checkDependenciesError struct{ cause error }
+
+func (e *checkDependenciesError) Error() string { return e.cause.Error() }
+func (e *checkDependenciesError) Unwrap() error { return e.cause }
+
 func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation string, only []string, env sandbox.Env, candidate string) (target.CheckReport, unitSpec, error) {
 	worktree, cleanup, err := r.checkWorktree(ctx, lease, candidate)
 	if err != nil {
@@ -435,7 +445,7 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	var spec unitSpec
 	spec, err = r.fetchCheckDependencies(ctx, lease, operation, env, worktree, candidate)
 	if err != nil {
-		return target.CheckReport{}, spec, err
+		return target.CheckReport{}, spec, &checkDependenciesError{cause: err}
 	}
 	state, spec, err := r.targetCommandIn(ctx, lease, sandbox.Check, operation, lease.GetCheck(), input, env, worktree)
 	if err != nil {

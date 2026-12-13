@@ -162,6 +162,7 @@ type attempt struct {
 	// prepares again using the evaluation cache.
 	cancelPrepare context.CancelFunc
 	prepared      *prepared
+	rebased       string
 	delivery      *deliveryJob  // Present only in the process driving the loop.
 	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
 	clock         *turnClock    // In-memory timing for the current turn.
@@ -385,7 +386,7 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 		for slot, count := range slots {
 			free[slot] = max(0, free[slot]-int(count))
 		}
-		req.BuildQueued = req.BuildQueued || a.prepared == nil && a.cancelPrepare == nil || slots["build"] > 0
+		req.BuildQueued = req.BuildQueued || slots["build"] > 0
 	}
 	req.FreeSlots = make(map[string]int32, len(free))
 	for slot, count := range free {
@@ -639,9 +640,8 @@ func (r *Runner) enqueue(a *attempt) {
 	r.waiting = append(r.waiting, a)
 }
 
-// startWaiting runs with mu held. An attempt first prepares its environment
-// while holding one build slot and nothing else, then waits for the slots of
-// its unit and reserves all of them until the unit has exited.
+// startWaiting runs with mu held. An attempt first runs its preparation
+// steps, then waits for the slots of its unit and holds them until it exits.
 //
 // Waiting attempts are considered by their work item's place in the work
 // order, a lease without a place last, then by arrival. A step that cannot
@@ -714,7 +714,8 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			continue
 		}
 		if a.prepared == nil {
-			if r.cfg.Slots["build"] < 1 {
+			slots := a.prepareSlots()
+			if int(slots["build"]) > r.cfg.Slots["build"] {
 				// No amount of waiting gives this runner a build slot.
 				if err := r.finishAttempt(a, measures.OutcomeFailed); err != nil {
 					return err
@@ -725,11 +726,13 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			if a.cancelPrepare != nil {
 				continue
 			}
-			if !claimed["build"] && r.nixReady && r.fits(map[string]int32{"build": 1}) {
+			if !anyClaimed(claimed, slots) && (slots["build"] == 0 || r.nixReady) && r.fits(slots) {
 				r.prepare(ctx, a)
 				busy[item] = a
 			} else {
-				claimed["build"] = true
+				for slot, count := range slots {
+					claimed[slot] = claimed[slot] || count > 0
+				}
 			}
 			continue
 		}
@@ -758,13 +761,35 @@ func (a *attempt) runningCommandStep() bool {
 }
 
 func (a *attempt) waitingSlots() map[string]int32 {
-	if a.lease.GetRunGate() != nil && a.cancelPrepare != nil {
-		return nil
+	slots := a.lease.GetSlots()
+	if a.prepared == nil && a.phase == waiting {
+		var preparation map[string]int32
+		if a.cancelPrepare == nil {
+			preparation = a.prepareSlots()
+		}
+		if a.lease.GetRunGate() != nil || a.lease.GetRebaseOnto() != "" {
+			return preparation
+		}
+		// Admission also reserves the upcoming model slots while preparation
+		// waits or runs. Overlapping requirements count once for sequential steps.
+		if preparation != nil {
+			for slot, count := range slots {
+				preparation[slot] = max(preparation[slot], count)
+			}
+			return preparation
+		}
 	}
 	if a.phase == started && a.delivery.step == nextCheck {
 		return map[string]int32{"build": 1}
 	}
-	return a.lease.GetSlots()
+	return slots
+}
+
+func (a *attempt) prepareSlots() map[string]int32 {
+	if a.lease.GetRebaseOnto() != "" && a.rebased == "" {
+		return nil
+	}
+	return map[string]int32{"build": 1}
 }
 
 func (a *attempt) waitsForEvents() bool {
