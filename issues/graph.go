@@ -81,8 +81,8 @@ type DeadEnd[K cmp.Ordered] struct {
 // Cycle is a strongly connected component of two or more issues, or one issue
 // that blocks itself.
 type Cycle[K cmp.Ordered] struct {
-	Members []K    // ascending
-	Edges   [][2]K // internal {issue, blocker} pairs, sorted by issue then blocker
+	Members []K    `json:"members"` // ascending
+	Edges   [][2]K `json:"edges"`   // internal {issue, blocker} pairs, sorted by issue then blocker
 }
 
 // Stalls holds the cycles and dead ends in a dependency graph.

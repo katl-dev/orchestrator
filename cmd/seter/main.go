@@ -44,36 +44,46 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 		case "attempt":
 			return runAttempt(ctx, args[1:], stdout, stderr)
 		case "issue":
-			return runIssue(args, stdout, stderr)
+			return runIssue(args[1:], stdout, stderr)
 		}
 	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE], or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]")
+	_, _ = fmt.Fprintln(stderr, "usage: seter decide|approve|logs <attempt>, or "+issueUsage+", or seter attempt -profile H/M/E -role R -brief FILE -dir DIR -config AGENT.toml [-spend USD] [-runtime DUR]")
 	return 2
 }
 
-func runIssue(args []string, stdout, stderr io.Writer) int {
-	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
-	if len(args) < 2 || args[1] != "decide" {
-		_, _ = fmt.Fprintln(stderr, "usage: seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE]")
-		return 2
-	}
+const issueUsage = "seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE], or " +
+	"seter issue graph --snapshot FILE [--target FILE] [--days N]"
 
+func runIssue(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "decide":
+			return runIssueDecide(args[1:], stdout, stderr)
+		case "graph":
+			return runIssueGraph(args[1:], stdout, stderr)
+		}
+	}
+	_, _ = fmt.Fprintln(stderr, "usage: "+issueUsage)
+	return 2
+}
+
+func runIssueDecide(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("seter issue decide", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	target := flags.String("target", target.ConfigPath, "target configuration file")
+	targetPath := flags.String("target", target.ConfigPath, "target configuration file")
 	corpus := flags.String("corpus", "", "issue snapshot JSON file")
 	draft := flags.String("draft", "", "draft JSON file")
 	decisions := flags.String("decisions", "", "decision result JSON file")
-	if err := flags.Parse(args[2:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *target == "" || *corpus == "" || *draft == "" {
+	if flags.NArg() != 0 || *targetPath == "" || *corpus == "" || *draft == "" {
 		_, _ = fmt.Fprintln(stderr, "seter issue decide requires --corpus and --draft, a nonempty --target, and no positional arguments")
 		return 2
 	}
 
-	if err := decide(*target, *corpus, *draft, *decisions, stdout); err != nil {
+	if err := decide(*targetPath, *corpus, *draft, *decisions, stdout); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -81,13 +91,9 @@ func runIssue(args []string, stdout, stderr io.Writer) int {
 }
 
 func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.Writer) error {
-	data, err := os.ReadFile(targetPath)
+	cfg, err := readTarget(targetPath)
 	if err != nil {
-		return fmt.Errorf("read target configuration %q: %w", targetPath, err)
-	}
-	cfg, err := target.Parse(data)
-	if err != nil {
-		return fmt.Errorf("parse target configuration %q: %w", targetPath, err)
+		return err
 	}
 	var corpus []issues.Issue
 	if err := readJSON(corpusPath, &corpus); err != nil {
@@ -110,9 +116,61 @@ func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.W
 	if err != nil {
 		return err
 	}
+	return writeIssueJSON(stdout, outcome)
+}
+
+func runIssueGraph(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("seter issue graph", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	targetPath := flags.String("target", target.ConfigPath, "target configuration file")
+	snapshot := flags.String("snapshot", "", "issue graph snapshot JSON file")
+	days := flags.Int("days", 14, "number of UTC dates to include, counting the snapshot date")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 || *targetPath == "" || *snapshot == "" || *days < 1 {
+		_, _ = fmt.Fprintln(stderr, "seter issue graph requires --snapshot, a nonempty --target, --days of at least 1, and no positional arguments")
+		return 2
+	}
+	if err := issueGraph(*targetPath, *snapshot, *days, stdout); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func issueGraph(targetPath, snapshotPath string, days int, stdout io.Writer) error {
+	cfg, err := readTarget(targetPath)
+	if err != nil {
+		return err
+	}
+	var snapshot issues.GraphSnapshot
+	if err := readJSON(snapshotPath, &snapshot); err != nil {
+		return err
+	}
+	report, err := issues.EvaluateGraph(snapshot, cfg.Labels, cfg.Intake.RequiredSection, days)
+	if err != nil {
+		return fmt.Errorf("evaluate %q: %w", snapshotPath, err)
+	}
+	return writeIssueJSON(stdout, report)
+}
+
+func readTarget(path string) (target.Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return target.Config{}, fmt.Errorf("read target configuration %q: %w", path, err)
+	}
+	cfg, err := target.Parse(data)
+	if err != nil {
+		return target.Config{}, fmt.Errorf("parse target configuration %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func writeIssueJSON(stdout io.Writer, value any) error {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(outcome)
+	return encoder.Encode(value)
 }
 
 func readJSON(path string, dst any) error {
