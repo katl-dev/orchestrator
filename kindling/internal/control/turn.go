@@ -460,12 +460,21 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 			return err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
-		return errors.Join(err, s.appendAttempt(ctx, n, *rec))
+		return err
 	}
 	problems, err = read(repair)
 	if err == nil && len(problems) > 0 {
 		rec.Outcome, rec.Detail = outcomeFailed, refused+" again after the repair turn: "+strings.Join(problems, "; ")
 		rec.Refused = true
+	}
+	return err
+}
+
+// recordRepairError completes a failed repair launch. Other errors leave
+// settlement to the job, including when the operator stopped the attempt.
+func (s *Kindling) recordRepairError(ctx context.Context, n int, rec Attempt, err error) error {
+	if ctx.Err() == nil && rec.Outcome == outcomeFailed {
+		return errors.Join(err, s.appendAttempt(ctx, n, rec))
 	}
 	return err
 }

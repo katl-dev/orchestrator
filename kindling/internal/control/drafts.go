@@ -268,9 +268,7 @@ const (
 	replaceFollowUpsNote = "Your result's follow_ups replace these whole. Return each one that still applies, with its key unchanged."
 
 	addDraftsNote    = "Your result's drafts are added to these. Do not repeat one, and do not reuse its key. The set in force and your drafts together may not exceed limits.author_followups."
-	reviewDraftsNote = "These are the author's follow-ups. Kindling files them when the pull request merges. Do not return one again as a follow-up finding, and do not reuse its key."
-
-	earlierFollowUpsNote = "These are the follow-up findings of the earlier review, numbered above. Kindling files a follow-up only if the last review of the merged head returns it. Return each one that still applies in `follow_ups`, with its key, title and body unchanged."
+	reviewDraftsNote = "These are the author's follow-ups. Kindling files them when the pull request merges. Use them to recognise work already in force."
 )
 
 // reusedKey returns the key of the first draft that has the key of a draft in

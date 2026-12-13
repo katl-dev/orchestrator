@@ -151,6 +151,10 @@ func Parse(role string, common, body []byte) (*Template, error) {
 	default:
 		return nil, fmt.Errorf("%s.md: unknown access %q", role, declared.Access)
 	}
+	// Deliberate duplication: kindling/internal/config/config.go also forbids web
+	// tools for judging roles in its runtime configuration. This check guards
+	// template declarations. Revisit deriving Kindling's check from template
+	// metadata if its role list misses another judging role.
 	if t.Web && t.DifferFromAuthor {
 		return nil, fmt.Errorf("%s.md: differ_from_author requires web to be false", role)
 	}

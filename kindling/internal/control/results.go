@@ -415,12 +415,6 @@ func followupDraft(f Followup, areas []string, blocks []int) draft {
 	return draft{Key: f.Key, Title: f.Title, Body: f.Body, Kind: f.Kind, Areas: areas, Blocks: blocks, After: slices.Clone(f.After)}
 }
 
-type reviewerResult struct {
-	Verdict  string
-	Summary  string
-	Findings []Finding
-}
-
 // draftItem is draftItemSchema with the kinds a draft may have.
 func draftItem(kinds string) string {
 	return strings.ReplaceAll(draftItemSchema, "KINDS", kinds)

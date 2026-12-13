@@ -84,6 +84,8 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.checker]
+# Deliberate duplication: kindling/kindling.example.toml sets profiles for
+# Kindling's separate checker role. Revisit if Kindling reads this role table.
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 # One attempt on each profile, not an escalation order.

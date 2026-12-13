@@ -31,6 +31,7 @@ func TestReferenceCheckoutsInAttempts(t *testing.T) {
 		{config.RoleDesigner, mounted},
 		{config.RoleReviewer, absent},
 		{config.RoleRiskyReviewer, absent},
+		{config.RoleChecker, absent},
 		{config.RoleRechecker, absent},
 		{config.RoleTriager, absent},
 		{config.RoleImplementer, absent},

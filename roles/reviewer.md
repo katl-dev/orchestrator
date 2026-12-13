@@ -29,12 +29,6 @@ type = "Prose"
 optional = true
 doc = "A decision the issue and designs leave open that you need to judge or resolve a finding."
 
-[[result]]
-name = "follow_ups"
-group = "follow_up"
-list = 5
-doc = "Work the change makes worth doing that the issue does not call for and that should not block it; empty when none."
-
 [[group.finding]]
 name = "question"
 type = "Choice"
@@ -190,7 +184,7 @@ Leave it null when no decision is needed.
 A change may carry most of its complexity to satisfy an existing contract,
 such as a guarantee an interface makes, an invariant, or a constraint the plan
 or a design's mechanism set, that is stronger than the requirement it serves.
-If the change works, return that concern in `follow_ups`. If resolving a finding
+If the change works, report that concern as a finding. If resolving a finding
 requires a decision about that contract, use `open_decision`. In either case,
 name the contract and where it is stated, the requirement it serves, what
 meeting it costs this change, and a weaker contract that meets the requirement.

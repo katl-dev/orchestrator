@@ -551,11 +551,12 @@ func TestReplanKeepStartsFullReview(t *testing.T) {
 // The current plan gets its own round limit and retains the PR's previous
 // reviewer if that profile is still independent of the replacement writer.
 func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0))
 	f, h := replanFixture(t, []string{
 		triageResult(t, triageChange, prKeep), planResult(t), replanDelivery,
-		reviewResultJSON(outcomeChanges, blockingAt("replacement.txt", 1, groundDoneWhen, 0)),
+		raw, confirmReview(raw),
 		replanDelivery,
-	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "printf 'fixed\\n' > replacement.txt")
+	}, "", "", "printf 'replacement\\n' > replacement.txt", "", "", "printf 'fixed\\n' > replacement.txt")
 	f.s.config().Limits.ReviewRounds = 2
 	f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Models["two/e"] = config.Model{Family: "z"}
@@ -575,13 +576,13 @@ func TestReplanKeepStartsWithFreshReviewAllowance(t *testing.T) {
 	f.replanStep(actReview)
 	f.replanStep(actImplement)
 
-	if len(h.specs) != 5 {
+	if len(h.specs) != 6 {
 		t.Fatalf("got %d model calls, ledger %q", len(h.specs), f.outcomes())
 	}
 	if got := h.specs[3].Profile.String(); got != "two/d/low" {
 		t.Errorf("first review of the replacement used %s, want the PR's previous independent reviewer", got)
 	}
-	briefHas(t, h.specs[4].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
+	briefHas(t, h.specs[5].Brief, []string{"Review findings", "defect at replacement.txt:1"}, []string{priorReviewText})
 }
 
 // A lost successful push must deliver the checked head even when the next

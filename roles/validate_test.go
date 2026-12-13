@@ -18,7 +18,7 @@ const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The wor
 
 func reviewResult(findings ...string) string {
 	return `{"summary":"The review.","findings":[` + strings.Join(findings, ",") +
-		`],"open_decision":null,"follow_ups":[]}`
+		`],"open_decision":null}`
 }
 
 // A nested file is active if any present instance of its group activates it.
@@ -154,7 +154,6 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "carries nondecimal number", result: carry("2.0"), ctx: later, paths: []string{"findings[0].carries"}},
 		{name: "unknown property", result: strings.Replace(result, `"summary"`, `"unknown"`, 1), paths: []string{"summary", "unknown"}},
 		{name: "missing property", result: strings.Replace(result, `"summary":"The review.",`, "", 1), paths: []string{"summary"}},
-		{name: "zero issue number", result: strings.Replace(result, `"follow_ups":[]`, `"follow_ups":[`+strings.Replace(followUp, `"blocked_by":[]`, `"blocked_by":[0]`, 1)+`]`, 1), paths: []string{"follow_ups[0].blocked_by[0]"}},
 		{name: "noninteger location", result: strings.Replace(result, `"line":2`, `"line":2.0`, 1), paths: []string{"findings[0].at.line"}},
 		{name: "multiple problems in one refusal", result: strings.Replace(carry("1"), `"wrong_result"`, `"cosmetic"`, 1), paths: []string{"findings[0].edit", "findings[0].carries"}},
 		{name: "multiple documents", result: result + " {}", paths: []string{"$"}},

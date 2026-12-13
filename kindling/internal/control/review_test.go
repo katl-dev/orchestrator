@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,13 +103,10 @@ var reviewerTemplate = func() *roles.Template {
 
 const reviewEvidence = "The cited line shows the behaviour."
 
-// reviewResultJSON renders findings and their follow-ups in the template's shape.
+// reviewResultJSON renders findings in the finder template's shape.
 func reviewResultJSON(verdict string, findings ...Finding) string {
 	entries := make([]templateFinding, 0, len(findings))
 	for _, f := range findings {
-		if f.Severity == severityFollowUp {
-			continue
-		}
 		entry := templateFinding{
 			At: f.Location, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change, Trigger: reviewpolicy.Ordinary,
 			Consequence: reviewpolicy.WrongResult, Effect: f.Body, OnMain: "The prior behaviour holds.",
@@ -118,6 +114,9 @@ func reviewResultJSON(verdict string, findings ...Finding) string {
 			DoneWhen: "The cited case works.",
 		}
 		switch {
+		case f.Severity == severityFollowUp:
+			entry.Trigger = reviewpolicy.Coinciding
+			entry.Title = f.Draft.Title
 		case f.Severity == severityNit:
 			entry.Consequence = reviewpolicy.Cosmetic
 			line := "local := count(items)"
@@ -138,10 +137,39 @@ func reviewResultJSON(verdict string, findings ...Finding) string {
 		decision := "Choose which behaviour the design requires."
 		openDecision = &decision
 	}
-	return mustJSON(map[string]any{
-		"summary": "s", "findings": entries, "open_decision": openDecision,
-		"follow_ups": renderFollowUps(followUpDrafts(findings)),
-	})
+	return mustJSON(templateReview{Summary: "s", Findings: entries, OpenDecision: openDecision})
+}
+
+var checkerTemplate = func() *roles.Template {
+	tmpl, err := roles.Load("checker")
+	if err != nil {
+		panic(err)
+	}
+	return tmpl
+}()
+
+func checkResultJSON(checks ...templateCheck) string {
+	return mustJSON(map[string][]templateCheck{"checks": checks})
+}
+
+// confirmReview gives each finding a check that confirms its reported facts.
+func confirmReview(raw string) string {
+	return checkResultJSON(reviewChecks(raw)...)
+}
+
+func reviewChecks(raw string) []templateCheck {
+	var review templateReview
+	if err := json.Unmarshal([]byte(raw), &review); err != nil {
+		panic(err)
+	}
+	checks := make([]templateCheck, 0, len(review.Findings))
+	for i, f := range review.Findings {
+		checks = append(checks, templateCheck{
+			Finding: strconv.Itoa(i + 1), Holds: "yes", Reason: "The code shows the behaviour.",
+			Origin: f.Origin, Trigger: f.Trigger, Consequence: f.Consequence, Confirmed: f.Elsewhere,
+		})
+	}
+	return checks
 }
 
 func blockingAt(path string, line int, ground string, carries int) Finding {
@@ -155,6 +183,7 @@ func blockingAt(path string, line int, ground string, carries int) Finding {
 func reviewFixture(t *testing.T, h *scriptedReviewer, earlier bool, earlierProfile string, findings ...Finding) (*fixture, string) {
 	t.Helper()
 	f := newFixture(t)
+	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "m", Family: "x", Price: agent.Price{Input: 1e6}}}
 	f.fakeDelivery(h)
 
@@ -201,7 +230,7 @@ func (f *fixture) runReview() error {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.s.reviewJob(ctx, o, "two/c/low")
+	return f.s.reviewJob(ctx, o, "two/c/low", "two/c/low")
 }
 
 // postedReviews returns the reviews on the pull request, oldest first.
@@ -234,10 +263,11 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 
 	t.Run("repaired", func(t *testing.T) {
 		h := &scriptedReviewer{
-			results: []string{invalid, repaired},
+			results: []string{invalid, repaired, confirmReview(repaired)},
 			usage: [][]agent.Usage{
 				{{Input: 1}, {Model: "free", CacheRead: 9}, {Input: 3}},
 				{{Input: 5}},
+				{{Input: 2}},
 			},
 		}
 		f, _ := reviewFixture(t, h, false, "")
@@ -246,7 +276,7 @@ func TestInvalidFindingGetsTheRepairTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" {
+		if len(h.specs) != 3 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
 			t.Fatalf("runs = %+v, want a fresh run and then s1", h.specs)
 		}
 		if !strings.Contains(h.specs[1].Brief, "findings[0].trigger") {
@@ -309,7 +339,7 @@ func TestInterruptedReviewRepairRestartsWithItsFindings(t *testing.T) {
 	invalid := strings.Replace(repaired, `"trigger":"ordinary"`, `"trigger":null`, 1)
 	repairStarted := filepath.Join(t.TempDir(), "repair-started")
 	h := &scriptedReviewer{
-		results: []string{invalid, repaired, repaired},
+		results: []string{invalid, repaired, repaired, confirmReview(repaired)},
 		scripts: []string{"", fmt.Sprintf(`touch %q
 while :; do sleep 0.05; done`, repairStarted)},
 	}
@@ -324,7 +354,7 @@ while :; do sleep 0.05; done`, repairStarted)},
 		t.Fatal(err)
 	}
 	if err := s.start(ctx, o, action{kind: actReview}, "review", func(ctx context.Context) error {
-		return s.reviewJob(ctx, o, "two/c/low")
+		return s.reviewJob(ctx, o, "two/c/low", "two/c/low")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -360,8 +390,8 @@ while :; do sleep 0.05; done`, repairStarted)},
 	close(releaseP0)
 	s.jobs.Wait()
 
-	if len(h.specs) != 3 {
-		t.Fatalf("got %d launches, want initial review, resumed repair and fresh continuation", len(h.specs))
+	if len(h.specs) != 4 {
+		t.Fatalf("got %d launches, want initial review, resumed repair, fresh continuation and checker", len(h.specs))
 	}
 	if h.specs[1].Resume != "s1" || h.specs[2].Resume != "" {
 		t.Errorf("repair resumed %q and continuation resumed %q, want s1 and a fresh session", h.specs[1].Resume, h.specs[2].Resume)
@@ -396,13 +426,14 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "" {
-		t.Fatalf("runs = %+v, want two fresh runs", h.specs)
+	if len(h.specs) != 2 || slices.ContainsFunc(h.specs, func(spec agent.Spec) bool { return spec.Resume != "" }) {
+		t.Fatalf("got %d launches, want two fresh finder runs and no checker", len(h.specs))
 	}
 
-	attempts := f.reviewerAttempts()
-	if len(attempts) != 2 {
-		t.Fatalf("reviewer ledger entries = %+v, want two", attempts)
+	attempts := f.ledger()
+	if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleReviewer ||
+		attempts[0].Outcome != outcomeApprove || attempts[1].Outcome != outcomeApprove || len(f.postedReviews()) != 2 {
+		t.Fatalf("want two approvals and no checker attempts, got %+v", attempts)
 	}
 	first := modelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 1e6}}
 	second := modelUsage{Tokens: agent.Usage{Model: "m", Input: 3}, Price: agent.Price{Input: 2e6}}
@@ -420,21 +451,22 @@ func TestReviewLedgerKeepsHistoricalRatesAndSpend(t *testing.T) {
 		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $3.00 |") ||
 		!strings.Contains(ledgers[0], "| 3 / 0 / 0 / 0 | $6.00 |") ||
 		!strings.Contains(ledgers[0], "Total recorded spend: $9.00") {
-		t.Errorf("posted ledger comments = %q, want one with both rows and a $9.00 total", ledgers)
+		t.Errorf("posted ledger comments = %q, want the two reviewer rows and a $9.00 total", ledgers)
 	}
 }
 
 // A first review has no earlier review, so its blocking findings stay wherever
 // they are. It rejects applying the later-round rule with no earlier review.
-func TestFirstRoundBlockingFindingIsNotDemoted(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundDoneWhen, 0))}}
+func TestFirstRoundBlockingFindingIsNotCapped(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundDoneWhen, 0))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, _ := reviewFixture(t, h, false, "")
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
 
 	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Verdict != outcomeChanges || reviews[0].Findings[0].Severity != severityBlocking || reviews[0].Findings[0].Demoted {
+	if len(reviews) != 1 || reviews[0].Verdict != outcomeChanges || reviews[0].Findings[0].Severity != severityBlocking || reviews[0].Findings[0].Capped {
 		t.Fatalf("posted %+v, want the blocking finding kept", reviews)
 	}
 }
@@ -442,24 +474,25 @@ func TestFirstRoundBlockingFindingIsNotDemoted(t *testing.T) {
 // In a later round a blocking finding stands only if it carries an earlier
 // finding or lies on a line the head added. The earlier review is of
 // the commit before the head, which changes only a.go line 5. It rejects
-// demoting by file, counting a context or deleted line as changed, approving
+// capping by file, counting a context or deleted line as changed, approving
 // while a blocking finding remains, and any dependence on the profile.
 func TestLaterRoundBlockingFindings(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		findings []Finding
 		outcome  string
-		demoted  []bool
+		capped   []bool
 	}{
 		{"unchanged line without an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 0)}, outcomeApprove, []bool{true}},
 		{"changed line", []Finding{blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{false}},
 		{"unchanged line carrying an earlier finding", []Finding{blockingAt("a.go", 9, groundRule, 2)}, outcomeChanges, []bool{false}},
-		{"one demoted, one kept", []Finding{blockingAt("a.go", 9, groundRule, 0), blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{true, false}},
+		{"one capped, one kept", []Finding{blockingAt("a.go", 9, groundRule, 0), blockingAt("a.go", 5, groundRule, 0)}, outcomeChanges, []bool{true, false}},
 		{"line next to the change", []Finding{blockingAt("a.go", 4, groundRule, 0)}, outcomeApprove, []bool{true}},
 	} {
 		for _, profile := range []string{"two/c/low", "one/a/high"} {
 			t.Run(tc.name+" earlier by "+profile, func(t *testing.T) {
-				h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, tc.findings...)}}
+				raw := reviewResultJSON(outcomeChanges, tc.findings...)
+				h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 				f, head := reviewFixture(t, h, true, profile)
 				if err := f.runReview(); err != nil {
 					t.Fatal(err)
@@ -473,19 +506,19 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 				if got.Head != head || got.Verdict != tc.outcome {
 					t.Errorf("review of %s is %s, want %s of %s", got.Head, got.Verdict, tc.outcome, head)
 				}
-				var demoted []bool
+				var capped []bool
 				for _, fd := range got.Findings {
-					demoted = append(demoted, fd.Demoted)
-					if fd.Demoted != (fd.Severity == severityNit) {
-						t.Errorf("finding %+v: demoted and nit disagree", fd)
+					capped = append(capped, fd.Capped)
+					if fd.Capped != (fd.Severity == severityFollowUp) {
+						t.Errorf("finding %+v: capped and follow-up disagree", fd)
 					}
 				}
-				if !slices.Equal(demoted, tc.demoted) {
-					t.Errorf("demoted = %v, want %v", demoted, tc.demoted)
+				if !slices.Equal(capped, tc.capped) {
+					t.Errorf("capped = %v, want %v", capped, tc.capped)
 				}
 				body := f.state().Comments[70][1].Body
-				if slices.Contains(tc.demoted, true) != strings.Contains(body, "as nits") {
-					t.Errorf("comment does not say what it demoted:\n%s", body)
+				if slices.Contains(tc.capped, true) != strings.Contains(body, "capped because") {
+					t.Errorf("comment does not say what it capped:\n%s", body)
 				}
 				if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != tc.outcome {
 					t.Errorf("ledger %+v, want one reviewer entry %s", attempts, tc.outcome)
@@ -497,10 +530,10 @@ func TestLaterRoundBlockingFindings(t *testing.T) {
 
 // After a rebase the reviewer sees the zero-context diff that sets which
 // lines can support new blocking findings. An ancestry check would hide it,
-// and a context diff would report more of a.go as added than demotion uses.
-func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges,
-		blockingAt("a.go", 5, groundRule, 0), blockingAt("a.go", 9, groundRule, 0))}}
+// and a context diff would report more of a.go as added than the cap uses.
+func TestLaterRoundAfterRebaseSeesTheDiffThatCaps(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 5, groundRule, 0), blockingAt("a.go", 9, groundRule, 0))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, reviewed := reviewFixture(t, h, false, "")
 	r := f.repo
 	// The earlier head must already be in the mirror when the branch moves.
@@ -524,8 +557,8 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(h.specs) != 1 {
-		t.Fatalf("%d reviewer runs, want 1", len(h.specs))
+	if len(h.specs) != 2 {
+		t.Fatalf("%d launches, want finder and checker", len(h.specs))
 	}
 	spec := h.specs[0]
 	if !strings.Contains(spec.Brief, "/launch/changes.patch") {
@@ -548,26 +581,26 @@ func TestLaterRoundAfterRebaseSeesTheDiffThatDemotes(t *testing.T) {
 	if len(findings) != 2 {
 		t.Fatalf("posted findings = %+v, want findings at a.go:5 and a.go:9", findings)
 	}
-	if got := findings[0]; got.Path != "a.go" || got.Line != 5 || got.Severity != severityBlocking || got.Demoted {
+	if got := findings[0]; got.Path != "a.go" || got.Line != 5 || got.Severity != severityBlocking || got.Capped {
 		t.Errorf("first finding = %+v, want a blocking finding at a.go:5", got)
 	}
-	if got := findings[1]; got.Path != "a.go" || got.Line != 9 || got.Severity != severityNit || !got.Demoted {
-		t.Errorf("second finding = %+v, want a finding demoted to a nit at a.go:9", got)
+	if got := findings[1]; got.Path != "a.go" || got.Line != 9 || got.Severity != severityFollowUp || !got.Capped {
+		t.Errorf("second finding = %+v, want a finding capped to a follow-up at a.go:9", got)
 	}
 }
 
 // Reject numbers past the complete earlier findings list and accept the
 // blocker's number in that list, including the nit before it.
 func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 2))
 	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3)),
-		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 2)),
+		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3)), raw, confirmReview(raw),
 	}}
 	f, head := reviewFixture(t, h, true, "one/a/high")
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 2 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].carries") {
+	if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, "findings[0].carries") {
 		t.Fatalf("want a repair turn naming findings[0].carries, got %+v", h.specs)
 	}
 	if brief := h.specs[0].Brief; !strings.Contains(brief, "[1] nit") || !strings.Contains(brief, "[2] blocking") {
@@ -580,59 +613,65 @@ func TestCarriedFindingUsesItsNumberAmongAllFindings(t *testing.T) {
 	}
 }
 
-// Omitting the follow-up from the findings list renumbers the blocker. Showing
-// only its title prevents copying the draft, and classifying it afresh loses
-// its stored KindlingChange.
-func TestLaterRoundCanReturnEarlierFollowUpUnchanged(t *testing.T) {
+// A later finder and checker see the same numbered earlier findings, including
+// follow-ups, so the finder can carry them into the review that will be filed.
+func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
 	d := leaseDraft()
-	d.KindlingChange = true
-	followUp := Finding{Severity: severityFollowUp, Body: d.Title, Draft: &d}
-	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3), followUp),
-	}}
+	earlier := followUpAt("a.go", 3, d)
+	earlier.Disposition = reviewpolicy.FollowUp
+	earlier.Verified = &verifiedFinding{Trigger: reviewpolicy.Coinciding, Title: d.Title, DoneWhen: "Handle coinciding events."}
+	followUp := earlier
+	followUp.Carries = 1
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 2, groundRule, 3), followUp)
+	// The earlier review's [1] is a follow-up, while current finding 1
+	// blocks. A duplicate citing 1 cannot suppress current finding 2.
+	duplicate := "1"
+	checks := reviewChecks(raw)
+	checks[1].Duplicate = &duplicate
+	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
 	f, head := reviewFixture(t, h, true, "two/c/low",
-		nitAt("a.go", 1), followUp, blockingAt("a.go", 2, groundRule, 0))
-	f.s.config().Limits.ReviewFollowUps = 1
-	f.s.config().Limits.FiledDrafts = 1
+		earlier, nitAt("a.go", 1), blockingAt("a.go", 2, groundRule, 0))
 
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 1 {
-		t.Fatalf("%d reviewer runs, want 1", len(h.specs))
+	if len(h.specs) != 2 {
+		t.Fatalf("%d launches, want finder and checker", len(h.specs))
 	}
-	brief := h.specs[0].Brief
-	if !strings.Contains(brief, "[2] follow-up: "+d.Title) || !strings.Contains(brief, "[3] blocking") {
-		t.Errorf("brief did not number the follow-up second and the blocker third:\n%s", brief)
+	for _, spec := range h.specs {
+		if !strings.Contains(spec.Brief, "[1] follow-up") || !strings.Contains(spec.Brief, "[3] blocking") ||
+			!strings.Contains(spec.Brief, d.Title) || !strings.Contains(spec.Brief, "Handle coinciding events.") {
+			t.Errorf("brief lost earlier findings or their numbering:\n%s", spec.Brief)
+		}
 	}
-	rendered, err := json.MarshalIndent(renderFollowUps([]draft{d}), "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "## Follow-ups of the earlier review\n\n```json\n" + string(rendered) + "\n```"; !strings.Contains(brief, want) {
-		t.Errorf("brief did not show the earlier follow-up in the template's shape:\n%s", brief)
-	}
-
+	briefHas(t, h.specs[1].Brief, []string{"Use these numbers only to interpret `carries`", "Use the numbers below for `finding` and for numeric `duplicate`"}, nil)
 	reviews := f.postedReviews()
 	if len(reviews) != 2 || reviews[1].Head != head || reviews[1].Verdict != outcomeChanges {
 		t.Fatalf("posted reviews = %+v, want the earlier review and changes requested on %s", reviews, head)
 	}
 	findings := reviews[1].Findings
-	if len(findings) != 2 || findings[0].Severity != severityBlocking || findings[0].Carries != 3 {
-		t.Fatalf("posted findings = %+v, want a blocker carrying finding 3 and a follow-up", findings)
-	}
-	if got := findings[1]; got.Severity != severityFollowUp || got.Draft == nil || !got.Draft.KindlingChange {
-		t.Errorf("posted follow-up = %s, want a draft with KindlingChange set", mustJSON(got))
+	if len(findings) != 2 || findings[0].Carries != 3 || findings[1].Carries != 1 || findings[1].Draft == nil {
+		t.Errorf("posted findings = %+v, want a blocker carrying finding 3 and a follow-up carrying finding 1", findings)
 	}
 }
 
-// settle demotes nothing when the diff could not be read, which keeps the
-// reviewer's verdict.
-func TestSettleWithoutADiffDemotesNothing(t *testing.T) {
-	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0)}}
-	got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{blockingAt("a.go", 9, groundRule, 0)}}, earlier, nil)
-	if got.Verdict != outcomeChanges || got.Findings[0].Demoted {
-		t.Errorf("settled %+v, want it unchanged", got)
+// Losing the diff must not cap a verified block.
+func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 0))
+	earlier := &Review{}
+	result, problems := decodeReviewer(reviewerTemplate, []byte(raw), earlier)
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	c := reviewContext(earlier)
+	c.Elsewhere = append(c.Elsewhere, nil)
+	checks, problems := decodeChecker(checkerTemplate, []byte(confirmReview(raw)), c)
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	got := judgeReview(result, checks, true, nil, true)
+	if got.Verdict != outcomeChanges || got.Findings[0].Capped {
+		t.Errorf("judged %+v, want the block kept", got)
 	}
 }
 
@@ -695,171 +734,300 @@ func nitAt(path string, line int) Finding {
 	return Finding{Location: Location{Path: path, Line: line}, Severity: severityNit, Body: "nit"}
 }
 
-// followUpReviewFixture is reviewFixture with the limits that filing follow-ups
-// reads.
-func followUpReviewFixture(t *testing.T, h *scriptedReviewer, earlier bool) (*fixture, string) {
-	t.Helper()
-	f, head := reviewFixture(t, h, earlier, "one/a/high")
-	f.s.config().Limits.ReviewFollowUps = 3
-	f.s.config().Limits.FiledDrafts = 20
-	f.s.config().Issues = config.Issues{Labels: []string{"kindling"}, DesignLabel: "kind/design", SpikeLabel: "kind/spike"}
-	return f, head
+// Deciding before verification would block on the finder's ordinary trigger,
+// including on a line the fix added. Keeping a refuted finding would also block.
+func TestReviewUsesVerifiedFindings(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 5, groundRegression, 0))
+	for _, tc := range []struct {
+		name, checks string
+		later        bool
+		refuted      bool
+	}{
+		{name: "corrected trigger", checks: strings.Replace(confirmReview(raw), `"ordinary"`, `"coinciding"`, 1)},
+		{name: "corrected trigger on a fix line", checks: strings.Replace(confirmReview(raw), `"ordinary"`, `"coinciding"`, 1), later: true},
+		{name: "refuted", checks: `{"checks":[{"finding":"1","holds":"no","reason":"The branch is unreachable.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}]}`, refuted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{raw, tc.checks}}
+			f, head := reviewFixture(t, h, tc.later, "two/c/low")
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			reviews := f.postedReviews()
+			if len(reviews) == 0 || reviews[len(reviews)-1].Verdict != outcomeApprove {
+				t.Fatalf("reviews %+v, want an approval", reviews)
+			}
+			r := reviews[len(reviews)-1]
+			comment := renderReview(r)
+			if len(h.specs) != 2 || h.specs[1].Web || string(h.specs[1].ResultSchema) != string(checkerTemplate.Schema()) ||
+				!strings.Contains(h.specs[1].Brief, "Finding 1") || !strings.Contains(h.specs[1].Brief, "a.go") {
+				t.Fatalf("want the checker brief and result schema with web disabled after the finder, got %d launches", len(h.specs))
+			}
+			if tc.later {
+				patch, err := os.ReadFile(filepath.Join(h.specs[1].LaunchHostDir, "changes.patch"))
+				if err != nil || !addedLines(string(patch))["a.go"][5] {
+					t.Fatalf("checker did not see the fix line: %s, %v", patch, err)
+				}
+			}
+			f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+			f.must()
+			if tc.refuted {
+				if len(f.created()) != 0 || len(r.Findings) != 0 || len(r.Refuted) != 1 || r.Refuted[0].Path != "a.go" ||
+					!strings.Contains(comment, "did not hold") || !strings.Contains(comment, "The branch is unreachable.") {
+					t.Fatalf("review kept a refuted finding or dropped its reason: %s", comment)
+				}
+				return
+			}
+			if len(f.created()) != 1 || len(r.Findings) != 1 || len(followUpDrafts(r.Findings)) != 1 {
+				t.Fatalf("want one finding with a draft, got %+v", r.Findings)
+			}
+			got := r.Findings[0]
+			if got.Disposition != reviewpolicy.FollowUp || got.Capped || got.Verified == nil || got.Verified.Trigger != reviewpolicy.Coinciding ||
+				!strings.Contains(comment, "**follow-up**") {
+				t.Errorf("want a follow-up on verified coinciding events: %+v\n%s", got, comment)
+			}
+		})
+	}
 }
 
-// Reject dropping a finding's location or ground, failing to append the
-// follow-up, or losing the blocking verdict when a follow-up is present.
-func TestTemplatedReviewStoresFindingsAndFollowUps(t *testing.T) {
-	d := leaseDraft()
-	blocking, nit := blockingAt("a.go", 2, groundRule, 0), nitAt("a.go", 4)
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, blocking, nit, followUpAt("a.go", 3, d))}}
-	f, head := followUpReviewFixture(t, h, false)
-
-	if err := f.runReview(); err != nil {
+// A partial or unknown check cannot decide any finding. The checker gets one
+// turn in its own session to repair it, and a second refusal leaves no review.
+func TestCheckerRefusalGetsOneRepair(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 1, groundRule, 0), blockingAt("a.go", 2, groundRule, 0))
+	good := confirmReview(raw)
+	var result struct{ Checks []templateCheck }
+	if err := json.Unmarshal([]byte(good), &result); err != nil {
 		t.Fatal(err)
 	}
-
-	reviews := f.postedReviews()
-	if len(reviews) != 1 || reviews[0].Head != head || reviews[0].Verdict != outcomeChanges || reviews[0].Summary != "s" {
-		t.Fatalf("posted reviews %+v, want one review asking for changes to %s", reviews, head)
-	}
-	d.Areas, d.After, d.BlockedBy, d.Blocks = []string{}, []int{}, []int{}, []int{}
-	blocking.Body += "\n\n" + reviewEvidence
-	nit.Body += "\n\n" + reviewEvidence
-	want := []Finding{blocking, nit, {Severity: severityFollowUp, Body: d.Title, Draft: &d}}
-	if got := reviews[0].Findings; !reflect.DeepEqual(got, want) {
-		t.Errorf("recorded findings %s, want %s", mustJSON(got), mustJSON(want))
-	}
-	if attempts := f.reviewerAttempts(); len(attempts) != 1 || attempts[0].Outcome != outcomeChanges {
-		t.Errorf("reviewer ledger entries %+v, want one changes", attempts)
-	}
-	if len(h.specs) != 1 || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) {
-		t.Error("want one review turn with the template's schema")
-	}
-	var comment string
-	for _, c := range f.state().Comments[70] {
-		comment = c.Body
-	}
-	if !strings.Contains(comment, "**follow-up**: "+d.Title) {
-		t.Errorf("review comment does not show the follow-up title:\n%s", comment)
+	for _, tc := range []struct {
+		name, bad, problem string
+	}{
+		{name: "missing", bad: checkResultJSON(result.Checks[0]), problem: "missing check for finding 2"},
+		{name: "unknown", bad: strings.Replace(good, `"finding":"2"`, `"finding":"9"`, 1), problem: "checks[1].finding"},
+	} {
+		for _, repair := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/repaired=%t", tc.name, repair), func(t *testing.T) {
+				corrected := tc.bad
+				if repair {
+					corrected = good
+				}
+				h := &scriptedReviewer{results: []string{raw, tc.bad, corrected}}
+				f, _ := reviewFixture(t, h, false, "")
+				if err := f.runReview(); err != nil {
+					t.Fatal(err)
+				}
+				if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "s1" ||
+					!strings.Contains(h.specs[2].Brief, tc.problem) {
+					t.Fatalf("want one same-session checker repair naming %q, got %d launches", tc.problem, len(h.specs))
+				}
+				attempts, reviews := f.ledger(), f.postedReviews()
+				if len(attempts) != 2 || attempts[0].Role != config.RoleReviewer || attempts[1].Role != config.RoleChecker {
+					t.Fatalf("want finder then checker in the ledger, got %+v", attempts)
+				}
+				if repair {
+					if len(reviews) != 1 || reviews[0].Verdict != outcomeChanges || attempts[1].Outcome != outcomeVerified {
+						t.Errorf("repaired checks gave reviews %+v and attempts %+v", reviews, attempts)
+					}
+				} else if len(reviews) != 0 || attempts[0].Outcome != outcomeFailed || attempts[0].Detail != "checker failed" ||
+					attempts[1].Outcome != outcomeFailed || !attempts[1].Refused || !strings.Contains(attempts[1].Detail, tc.problem) {
+					t.Errorf("a second refusal gave reviews %+v and attempts %+v", reviews, attempts)
+				} else if next := f.next(); next.kind != actReview {
+					t.Errorf("one failed checker attempt leads to %s (%s), want a new review", next.kind, next.reason)
+				}
+			})
+		}
 	}
 }
 
-// settle keeps the reviewer's verdict beside a blocking finding, never demotes a
-// follow-up, and drops the draft of every other finding.
-func TestSettleFollowUps(t *testing.T) {
-	earlier := &Review{Findings: []Finding{blockingAt("a.go", 1, groundRule, 0)}}
-	added := map[string]map[int]bool{"a.go": {5: true}}
-	d := leaseDraft()
-
-	t.Run("a blocking finding beside a follow-up keeps changes", func(t *testing.T) {
-		got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{blockingAt("a.go", 5, groundRule, 0), followUpAt("a.go", 9, d)}}, earlier, added)
-		if got.Verdict != outcomeChanges || got.Findings[1].Draft == nil {
-			t.Errorf("settled %+v, want changes with the follow-up kept", got)
-		}
-	})
-
-	t.Run("a later round does not demote a follow-up on an unchanged line", func(t *testing.T) {
-		got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{followUpAt("a.go", 9, d)}}, earlier, added)
-		if f := got.Findings[0]; f.Severity != severityFollowUp || f.Demoted || got.Verdict != outcomeApprove {
-			t.Errorf("settled %+v, want a follow-up and an approval", got)
-		}
-	})
-
-	t.Run("a draft on a blocking finding is dropped", func(t *testing.T) {
-		b := blockingAt("a.go", 5, groundRule, 0)
-		b.Draft = &d
-		if got := settle(reviewerResult{Verdict: outcomeChanges, Findings: []Finding{b}}, earlier, added); got.Findings[0].Draft != nil {
-			t.Errorf("settled %+v, want no draft on a blocking finding", got)
-		}
-	})
+// Per-finding checks run before verification, even on a finding that would
+// block. An unfileable draft gets the finder a repair turn.
+func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
+	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 1, groundRule, 0))
+	for _, tc := range []struct {
+		name, invalid, problem string
+	}{
+		{"title", strings.Replace(raw, "Address the finding", " ", 1), "title"},
+		{"done when", strings.Replace(raw, "The cited case works.", " ", 1), "done_when"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{tc.invalid, raw, confirmReview(raw)}}
+			f, _ := reviewFixture(t, h, false, "")
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.specs) != 3 || h.specs[1].Resume != "s1" || !strings.Contains(h.specs[1].Brief, tc.problem) ||
+				!strings.Contains(h.specs[1].Brief, "findings[0]") || len(f.postedReviews()) != 1 {
+				t.Fatalf("want one finder repair naming %q before a recorded review, got %d launches", tc.problem, len(h.specs))
+			}
+		})
+	}
 }
 
-// A review over the cap, or one whose follow-up cannot be filed or repeats the
-// key of an author's follow-up, gets the repair turn. It rejects truncating,
-// accepting four, and finding the clash only at merge.
-func TestReviewFollowUpsRefusedGoBackInTheTurn(t *testing.T) {
-	extra := named(leaseDraft(), "extra-thing", "Extra")
-	three := []Finding{followUpAt("a.go", 1, leaseDraft()), followUpAt("a.go", 2, tableDraft()), followUpAt("a.go", 3, budgetDraft())}
-	four := append(slices.Clone(three), followUpAt("a.go", 4, extra))
-
-	t.Run("over the cap", func(t *testing.T) {
-		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, four...), reviewResultJSON(outcomeApprove, three...)}}
-		f, _ := followUpReviewFixture(t, h, false)
-
-		if err := f.runReview(); err != nil {
-			t.Fatal(err)
-		}
-
-		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "the limit is 3") {
-			t.Fatalf("%d runs; the repair brief must name the limit:\n%s", len(h.specs), h.specs[len(h.specs)-1].Brief)
-		}
-		if reviews := f.postedReviews(); len(reviews) != 1 || len(followUpDrafts(reviews[0].Findings)) != 3 {
-			t.Errorf("posted reviews %+v, want one with three follow-ups", reviews)
-		}
-	})
-
-	t.Run("a draft that cannot be filed", func(t *testing.T) {
-		bad := leaseDraft()
-		bad.Body = ""
-		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, bad)), reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, leaseDraft()))}}
-		f, _ := followUpReviewFixture(t, h, false)
-
-		if err := f.runReview(); err != nil {
-			t.Fatal(err)
-		}
-
-		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "follow_ups:") || !strings.Contains(h.specs[1].Brief, "body") {
-			t.Errorf("%d runs; the repair brief must name the body", len(h.specs))
-		}
-		if reviews := f.postedReviews(); len(reviews) != 1 {
-			t.Errorf("posted reviews %+v, want the repaired one", reviews)
-		}
-	})
-
-	t.Run("the key of an author's follow-up", func(t *testing.T) {
-		clash := followUpAt("a.go", 1, leaseDraft())
-		h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove, clash), reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))}}
-		f, _ := followUpReviewFixture(t, h, false)
-		started := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-		f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: "h0", Started: started})
-		f.postDrafts(started, leaseDraft())
-
-		if err := f.runReview(); err != nil {
-			t.Fatal(err)
-		}
-
-		if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, `follow_ups: draft "lease-parser" reuses the key`) {
-			t.Fatalf("%d runs; the repair brief must name the reused key", len(h.specs))
-		}
-		if !strings.Contains(h.specs[0].Brief, "Parse the lease file") {
-			t.Errorf("the first brief does not list the author's follow-up:\n%s", h.specs[0].Brief)
-		}
-		if reviews := f.postedReviews(); len(reviews) != 1 || reviews[0].Findings[0].Draft.Key != "status-table" {
-			t.Errorf("posted reviews %+v, want the repaired one", reviews)
-		}
-	})
-}
-
-// A spike reviewer cannot file a follow-up, and its repair path indexes only
-// follow_ups even when a normal finding precedes it.
-func TestSpikeReviewRefusesFollowUpsAtTheirPath(t *testing.T) {
-	nit := nitAt("a.go", 1)
-	h := &scriptedReviewer{results: []string{
-		reviewResultJSON(outcomeApprove, nit, followUpAt("a.go", 2, leaseDraft())),
-		reviewResultJSON(outcomeApprove, nit),
-	}}
-	f, _ := followUpReviewFixture(t, h, false)
+// A spike review can verify a follow-up finding without creating a draft.
+func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
+	raw := reviewResultJSON(outcomeApprove, followUpAt("a.go", 2, leaseDraft()))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, _ := reviewFixture(t, h, false, "")
+	f.s.config().Issues.SpikeLabel = "kind/spike"
 	f.edit(func(st *ghState) {
-		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: f.s.config().Issues.SpikeLabel})
+		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/spike"})
 	})
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "follow_ups[0]: a spike's review") {
-		t.Fatalf("want a repair turn naming follow_ups[0], got %+v", h.specs)
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Disposition != reviewpolicy.FollowUp ||
+		len(followUpDrafts(reviews[0].Findings)) != 0 {
+		t.Fatalf("want one follow-up finding without a draft: %+v", reviews)
 	}
-	nit.Body += "\n\n" + reviewEvidence
-	if reviews := f.postedReviews(); len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0] != nit {
-		t.Fatalf("want only the repaired review with a nit, got %+v", reviews)
+}
+
+// These checks reject a batch cap, filing each finding separately, filing a
+// duplicate, omitting a confirmed site or copying an unconfirmed site.
+func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
+	var reported []templateFinding
+	var checks []templateCheck
+	group, duplicate := "wider failure", "1"
+	for i := 1; i <= 6; i++ {
+		f := templateFinding{
+			At: Location{Path: "a.go", Line: i}, Question: reviewpolicy.Defect, Origin: reviewpolicy.Change,
+			Trigger: reviewpolicy.Ordinary, Consequence: reviewpolicy.WrongResult, Elsewhere: []Location{},
+			Title: fmt.Sprintf("Correct review case %d", i), DoneWhen: fmt.Sprintf("Review case %d works.", i),
+			Effect: fmt.Sprintf("Case %d fails.", i), Evidence: reviewEvidence, OnMain: "The prior behaviour holds.",
+		}
+		check := templateCheck{
+			Finding: strconv.Itoa(i), Holds: "yes", Reason: "The code shows the behaviour.",
+			Origin: reviewpolicy.Change, Trigger: reviewpolicy.Coinciding, Consequence: reviewpolicy.WrongResult,
+			Confirmed: []Location{},
+		}
+		switch i {
+		case 1:
+			site := Location{Path: "kindling/confirmed.go", Line: 7}
+			f.Elsewhere = []Location{site, {Path: "unconfirmed.go", Line: 8}}
+			check.Confirmed, check.Group = []Location{site}, &group
+		case 2:
+			check.Group = &group
+		case 3:
+			check.Duplicate = &duplicate
+		}
+		reported = append(reported, f)
+		checks = append(checks, check)
+	}
+	slices.Reverse(checks) // The first member and its key follow finder order.
+	raw := mustJSON(templateReview{Summary: "The review.", Findings: reported})
+	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...)}}
+	f, head := reviewFixture(t, h, false, "")
+	f.s.config().Limits.FiledDrafts = 4
+	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove || len(reviews[0].Findings) != 6 ||
+		reviews[0].Findings[0].Disposition != reviewpolicy.ArchitectureFollowUp || len(f.created()) != 0 || reviews[0].FilingWarning != "" {
+		t.Fatalf("want approval with six verified findings and deferred filing, got %+v", reviews)
+	}
+	if body := renderReview(reviews[0]); !strings.Contains(body, "Covered by finding 1 at a.go:1 in this review.") {
+		t.Errorf("review did not explain the suppressed duplicate:\n%s", body)
+	}
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.must()
+	created := f.created()
+	if len(created) != 4 {
+		t.Fatalf("filed %d issues, want four after grouping and removing the duplicate: %+v", len(created), created)
+	}
+	var titles []string
+	for _, issue := range created {
+		titles = append(titles, issue.Title)
+		if issue.Title != reported[0].Title {
+			continue
+		}
+		for _, want := range []string{
+			"a.go:1", "a.go:2", "kindling/confirmed.go:7", "Case 1 fails.", "Case 2 fails.", reviewEvidence,
+			"Review case 1 works.", "Review case 2 works.",
+		} {
+			if !strings.Contains(issue.Body, want) {
+				t.Errorf("grouped draft is missing %q:\n%s", want, issue.Body)
+			}
+		}
+		if strings.Contains(issue.Body, "unconfirmed.go") || strings.Count(issue.Body, doneWhenHeading) != 1 ||
+			!issue.HasLabel(labelP0) {
+			t.Errorf("grouped draft has the wrong sites, Done-when or labels: %+v", issue)
+		}
+		origin, err := f.s.originOf(issue)
+		if err != nil || origin == nil || origin.Key != "review-finding-1" {
+			t.Errorf("grouped draft origin = %+v, %v", origin, err)
+		}
+	}
+	slices.Sort(titles)
+	if want := []string{reported[0].Title, reported[3].Title, reported[4].Title, reported[5].Title}; !slices.Equal(titles, want) {
+		t.Errorf("filed %v, want %v", titles, want)
+	}
+}
+
+// A duplicate must never drop work when its target lacks a draft.
+func TestReviewKeepsDuplicatesWithoutDraftTargets(t *testing.T) {
+	raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
+	for _, refute := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refute=%t", refute), func(t *testing.T) {
+			checks := reviewChecks(raw)
+			var first any = checks[0]
+			if refute {
+				first = json.RawMessage(`{"finding":"1","holds":"no","reason":"The suggested name is already used.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}`)
+			}
+			duplicate := "1"
+			checks[1].Duplicate = &duplicate
+			result := mustJSON(map[string][]any{"checks": {first, checks[1]}})
+			h := &scriptedReviewer{results: []string{raw, result}}
+			f, head := reviewFixture(t, h, false, "")
+			f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head})
+
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			reviews := f.postedReviews()
+			if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
+				t.Fatalf("want an approved review with one draft, got %+v", reviews)
+			}
+			f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+			f.must()
+			if filed := f.created(); len(filed) != 1 || filed[0].Title != leaseDraft().Title {
+				t.Fatalf("want the uncovered finding filed, got %+v", filed)
+			}
+		})
+	}
+}
+
+// A review must disclose the combined filing limit before merge while keeping
+// its approval and all draft work. A limit checked only at filing hides the
+// refusal until after merge, and a limit used for the verdict blocks the PR.
+func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
+	raw := reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, head := reviewFixture(t, h, false, "")
+	f.s.config().Limits.FiledDrafts = 1
+	started := time.Now()
+	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started})
+	f.postDrafts(started, leaseDraft())
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
+		t.Fatalf("want the review approved with its draft intact, got %+v", reviews)
+	}
+	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "2 drafts; the limit is 1") {
+		t.Fatalf("want a pre-merge notice for the combined batch of two, got %q", notes)
+	}
+	if got := f.next(); got.kind != actMerge {
+		t.Fatalf("review warning changed merge readiness to %s (%s)", got.kind, got.reason)
+	}
+
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.must()
+	if len(f.created()) != 0 || !f.state().Issue.HasLabel(labelActionNeeded) {
+		t.Errorf("want the over-limit batch refused before any draft is filed")
 	}
 }

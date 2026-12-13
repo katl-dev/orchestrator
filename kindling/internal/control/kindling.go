@@ -29,15 +29,16 @@ import (
 type Kindling struct {
 	// review and recheck are the jobs that judge a head, run with the profile
 	// reconcile chose. They are fields so that tests can observe that choice.
-	review, recheck func(ctx context.Context, o observed, profile string) error
-	cfg             *atomic.Pointer[config.Config] // replaced by Reload; read through config
-	gh              *github.Client
-	store           *issueStore
-	ws              *workspace
-	harnesses       map[string]agent.Harness
-	log             *slog.Logger
-	CA              string   // pinned certificate bundle from the installation
-	shells          sync.Map // Git tree to *shellRealization
+	review    func(ctx context.Context, o observed, profile, checkerProfile string) error
+	recheck   func(ctx context.Context, o observed, profile string) error
+	cfg       *atomic.Pointer[config.Config] // replaced by Reload; read through config
+	gh        *github.Client
+	store     *issueStore
+	ws        *workspace
+	harnesses map[string]agent.Harness
+	log       *slog.Logger
+	CA        string   // pinned certificate bundle from the installation
+	shells    sync.Map // Git tree to *shellRealization
 
 	self          string   // the gh user kindling acts as
 	trusted       []string // configured trusted logins

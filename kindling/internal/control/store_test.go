@@ -510,7 +510,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 				PlanStarted: start, Head: "new", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
 				Findings: []Finding{{
 					Path: "kindling/main.go", Line: 4, Severity: "follow-up", Body: "Verify restart.",
-					Ground: "Restart changed", Carries: 1, Demoted: true, Draft: &followUp,
+					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &followUp,
 				}},
 			},
 			Display: published(102),

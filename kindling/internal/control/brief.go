@@ -418,16 +418,41 @@ the default branch is in /launch/diff.patch.
 	if haveChanges {
 		b.WriteString("/launch/changes.patch contains the `git diff -U0` from the earlier head to this head. Kindling checks the line of each new blocking finding against this diff. After a rebase, the diff also includes what the default branch gained.\n")
 	}
-	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a new finding that would block on a line outside the available diff as a nit.\n")
+	b.WriteString("\nFor an earlier finding that still holds, set `carries` to that finding's number below. For a new finding, leave `carries` null. Kindling records a new finding that would block on a line outside the available diff as a follow-up. Return each earlier follow-up that still applies as a finding that carries it.\n")
 	writeReview(&b, o.review)
-	if !o.spike() {
-		writeFollowUps(&b, "Follow-ups of the earlier review", followUpDrafts(o.review.Findings), earlierFollowUpsNote)
-	}
 	rounds := o.reviews
 	if o.risk.risky() {
 		rounds = slices.DeleteFunc(slices.Clone(rounds), func(r Review) bool { return !r.Risky })
 	}
 	writeEarlierRounds(&b, rounds)
+	return b.String(), nil
+}
+
+func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []finderFinding, haveChanges bool) (string, error) {
+	text, err := s.issueText(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.pr.Number, o.pr.Head.SHA)
+	writePlan(&b, o.plan)
+	writeDrafts(&b, o.followUps, "These are the author's follow-ups in force. Cite the draft's key if a finding duplicates it.")
+	if o.review != nil {
+		b.WriteString("\n## Earlier review\n\nUse these numbers only to interpret `carries`.\n")
+		if haveChanges {
+			b.WriteString("\nThe changes since the earlier review are in /launch/changes.patch.\n")
+		}
+		writeReview(&b, o.review)
+	}
+	b.WriteString("\n## Findings to verify in this review\n\nUse the numbers below for `finding` and for numeric `duplicate` citations.\n")
+	for i, f := range findings {
+		data, err := json.MarshalIndent(f.templateFinding, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "\n### Finding %d\n\n```json\n%s\n```\n", i+1, data)
+	}
 	return b.String(), nil
 }
 
@@ -564,11 +589,23 @@ func writeEarlierRounds(b *strings.Builder, reviews []Review) {
 func writeReview(b *strings.Builder, r *Review) {
 	fmt.Fprintf(b, "\n%s\n", r.Summary)
 	for i, f := range r.Findings {
-		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.Severity)
+		fmt.Fprintf(b, "\n- [%d] %s", i+1, f.dispositionText())
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}
 		fmt.Fprintf(b, ": %s", f.Body)
+		if v := f.Verified; v != nil {
+			fmt.Fprintf(b, "\n  Verified %s, %s, %s, %s.", v.Question, v.Origin, v.Trigger, v.Consequence)
+			for _, site := range v.Elsewhere {
+				fmt.Fprintf(b, " Elsewhere at `%s:%d`.", site.Path, site.Line)
+			}
+			if f.Severity == severityFollowUp {
+				fmt.Fprintf(b, "\n  Follow-up title: %s. Done when: %s", v.Title, v.DoneWhen)
+			}
+		} else if f.Draft != nil {
+			// A review stored before the checker carried this text in the draft.
+			fmt.Fprintf(b, "\n  Follow-up title: %s\n\n%s", f.Draft.Title, f.Draft.Body)
+		}
 	}
 	b.WriteString("\n")
 }

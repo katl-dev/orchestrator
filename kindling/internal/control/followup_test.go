@@ -492,12 +492,7 @@ func mergedWithAuthorFollowUp(t *testing.T) *fixture {
 func TestReviewFollowUpsAreFiledOnceAtMergeWithTheAuthors(t *testing.T) {
 	t.Run("merged", func(t *testing.T) {
 		f := mergedWithAuthorFollowUp(t)
-		raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 4), followUpAt("a.go", 3, tableDraft()))
-		result, problems := decodeReviewer(reviewerTemplate, json.RawMessage(raw), nil)
-		if len(problems) != 0 {
-			t.Fatal(problems)
-		}
-		f.postReview("h1", result.Findings...)
+		f.postReview("h1", nitAt("a.go", 4), followUpAt("a.go", 3, tableDraft()))
 
 		// The first pass files the issues, then fails reading the parents back, so
 		// the repeats must find what it filed instead of filing again.

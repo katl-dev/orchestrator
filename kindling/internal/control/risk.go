@@ -149,7 +149,7 @@ when no plausible mistake in it could leak a credential, let a change merge
 without its review, widen what a role or the sandbox may do, run an unintended
 command, lose work, or break a running installation in a way that reverting the
 commit does not undo. If it is low risk, set ` + "`low_risk`" + ` to one sentence that says
-why, return no findings and no follow-ups, and stop: the ordinary reviewer then
+why, return an empty findings list and a null open decision, and stop: the ordinary reviewer then
 reviews it in full. Otherwise, or when you are unsure, set ` + "`low_risk`" + ` to null and
 review the change.
 `)

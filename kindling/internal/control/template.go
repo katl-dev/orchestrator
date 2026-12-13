@@ -133,7 +133,6 @@ type templateReview struct {
 	Summary      string            `json:"summary"`
 	Findings     []templateFinding `json:"findings"`
 	OpenDecision *string           `json:"open_decision"`
-	FollowUps    []followUp        `json:"follow_ups"`
 }
 
 type templateFinding struct {
@@ -158,73 +157,104 @@ type templateLineEdit struct {
 	Replace []string `json:"replace"`
 }
 
-// decodeReviewer validates the result before translating it into the findings
-// kindling settles, records and files at merge.
-func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (reviewerResult, []string) {
+type finderFinding struct {
+	templateFinding
+	Facts reviewpolicy.Facts
+}
+
+type reviewerResult struct {
+	Summary      string
+	Findings     []finderFinding
+	OpenDecision bool
+}
+
+func reviewContext(earlier *Review) roles.Context {
 	c := roles.Context{LaterRound: earlier != nil}
-	var inForce []draft
 	if earlier != nil {
 		c.EarlierFindings = len(earlier.Findings)
-		inForce = followUpDrafts(earlier.Findings)
 	}
-	if err := t.Validate(raw, c); err != nil {
+	return c
+}
+
+// decodeReviewer validates the result and reads the facts the finder reported.
+func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (reviewerResult, []string) {
+	if err := t.Validate(raw, reviewContext(earlier)); err != nil {
 		return reviewerResult{}, validationProblems(err)
 	}
 	var in templateReview
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return reviewerResult{}, []string{"$: " + err.Error()}
 	}
-	drafts, problems := translateFollowUps("follow_ups", in.FollowUps, inForce)
-	if len(problems) > 0 {
-		return reviewerResult{}, problems
-	}
-	out := reviewerResult{Summary: in.Summary, Findings: make([]Finding, 0, len(in.Findings)+len(drafts))}
+	out := reviewerResult{Summary: in.Summary, OpenDecision: in.OpenDecision != nil}
 	if in.OpenDecision != nil {
 		out.Summary += "\n\n" + *in.OpenDecision
 	}
-	dispositions := make([]reviewpolicy.Disposition, 0, len(in.Findings))
 	for i, f := range in.Findings {
 		facts := reviewpolicy.Facts{
 			Question: f.Question, Origin: f.Origin, Trigger: f.Trigger,
 			Consequence: f.Consequence, HasEdit: len(f.Edit) > 0,
 		}
 		for j, site := range f.Elsewhere {
-			// Kindling classifies the reported sites without checking them
-			// against main. The cited line is the only bound available here.
+			// The checker reads the cited sites. Here the cited line is
+			// the only bound available.
 			location, err := field.NewLocation(site.Path, site.Line, func(string) (int, bool) { return site.Line, true })
 			if err != nil {
 				return reviewerResult{}, []string{fmt.Sprintf("findings[%d].elsewhere[%d]: %v", i, j, err)}
 			}
 			facts.Elsewhere = append(facts.Elsewhere, location)
 		}
-		disposition := reviewpolicy.Decide(facts).Disposition
-		dispositions = append(dispositions, disposition)
-		severity, ground := severityNit, ""
-		if disposition == reviewpolicy.Block {
-			severity = severityBlocking
-			switch f.Question {
-			case reviewpolicy.DoneWhen:
-				ground = groundDoneWhen
-			case reviewpolicy.Rule:
-				ground = groundRule
-			default:
-				ground = groundRegression
-			}
-		}
-		var carries int
-		if f.Carries != nil {
-			// Validation checked that this names an earlier finding.
-			carries, _ = strconv.Atoi(*f.Carries)
-		}
-		out.Findings = append(out.Findings, Finding{
-			Location: f.At, Severity: severity, Ground: ground, Carries: carries, Body: f.Effect + "\n\n" + f.Evidence,
-		})
-	}
-	out.Verdict = string(reviewpolicy.VerdictOf(dispositions, in.OpenDecision != nil))
-	for _, d := range drafts {
-		out.Findings = append(out.Findings, Finding{Severity: severityFollowUp, Body: d.Title, Draft: &d})
+		out.Findings = append(out.Findings, finderFinding{templateFinding: f, Facts: facts})
 	}
 	return out, nil
+}
+
+type templateCheck struct {
+	Finding     string                   `json:"finding"`
+	Holds       string                   `json:"holds"`
+	Reason      string                   `json:"reason"`
+	Origin      reviewpolicy.Origin      `json:"origin"`
+	Trigger     reviewpolicy.Trigger     `json:"trigger"`
+	Consequence reviewpolicy.Consequence `json:"consequence"`
+	Confirmed   []Location               `json:"confirmed"`
+	Duplicate   *string                  `json:"duplicate"`
+	Group       *string                  `json:"group"`
+}
+
+type findingCheck struct {
+	reviewpolicy.Check
+	Holds     bool
+	Reason    string
+	Duplicate string
+	Group     string
+}
+
+// decodeChecker returns the validated checks in finder order.
+func decodeChecker(t *roles.Template, raw json.RawMessage, c roles.Context) ([]findingCheck, []string) {
+	if err := t.Validate(raw, c); err != nil {
+		return nil, validationProblems(err)
+	}
+	var in struct {
+		Checks []templateCheck `json:"checks"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, []string{"$: " + err.Error()}
+	}
+	checks := make([]findingCheck, len(c.Elsewhere))
+	for _, entry := range in.Checks {
+		number, _ := strconv.Atoi(entry.Finding) // validated as a finding number
+		check := findingCheck{
+			Check: reviewpolicy.Check{Origin: entry.Origin, Trigger: entry.Trigger, Consequence: entry.Consequence},
+			Holds: entry.Holds == "yes", Reason: entry.Reason,
+			Duplicate: deref(entry.Duplicate), Group: deref(entry.Group),
+		}
+		for _, site := range c.Elsewhere[number-1] {
+			if slices.Contains(entry.Confirmed, Location{Path: site.Path(), Line: site.Line()}) {
+				check.Confirmed = append(check.Confirmed, site)
+			}
+		}
+		checks[number-1] = check
+	}
+	return checks, nil
 }
 
 // translateNeed maps the template's need onto the Need kindling stores and
@@ -251,6 +281,11 @@ func translateNeed(in templateNeed) Need {
 // after becomes the one-based position of an earlier follow-up, and one that
 // names no earlier follow-up is refused with its path under prefix. What a
 // draft must satisfy to be filed is left to checkDrafts.
+//
+// Deliberate duplication: findingDraft in kindling/internal/control/review.go
+// renders drafts from verified findings. This path preserves the author's
+// draft text and metadata. Revisit if both sources need the same body layout
+// or a third role produces drafts.
 func translateFollowUps(prefix string, in []followUp, inForce []draft) ([]draft, []string) {
 	var problems []string
 	positions := map[string]int{}

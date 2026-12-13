@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // These markers identify Kindling displays, a maintainer's closing input,
@@ -172,6 +173,7 @@ const (
 	outcomeGroomed       = "groomed"        // not an attempt: kindling filed a spike's follow-ups and moved its dependants
 	outcomeStopped       = "stopped"        // the operator cancelled it, or the role returned a need
 	outcomeAbandoned     = "abandoned"      // kindling exited with the attempt still running
+	outcomeVerified      = "verified"       // checker: verified the findings
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
@@ -752,6 +754,12 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		if cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
 			continue
 		}
+		// The finder completed its turn. Its failure to produce a review
+		// is accounted for by the checker attempt directly after it.
+		if reviews(cur[i].Role) && cur[i].Outcome == outcomeFailed && cur[i].Detail == checkerFailedDetail &&
+			i+1 < len(cur) && cur[i+1].Role == config.RoleChecker && cur[i+1].Head == cur[i].Head {
+			continue
+		}
 		if !harnessFailure(cur[i].Outcome) || cur[i].Outcome == outcomeTimeout && cur[i].Need != nil {
 			break
 		}
@@ -1190,16 +1198,19 @@ func renderLedger(l Ledger) string {
 
 // Review is one review round of a pull request head.
 type Review struct {
-	PlanStarted time.Time      `json:"plan_started,omitzero"`
-	Head        string         `json:"head"`
-	Verdict     string         `json:"verdict"` // approve or changes
-	Summary     string         `json:"summary"`
-	Findings    []Finding      `json:"findings"`
-	Profile     string         `json:"profile"`
-	Risky       bool           `json:"risky,omitempty"`
-	Family      string         `json:"family,omitempty"` // same or unknown relative to the author
-	Author      string         `json:"author,omitempty"`
-	Carried     *carriedReview `json:"carried,omitempty"`
+	PlanStarted       time.Time        `json:"plan_started,omitzero"`
+	Head              string           `json:"head"`
+	Verdict           string           `json:"verdict"` // approve, changes or design
+	Summary           string           `json:"summary"`
+	Findings          []Finding        `json:"findings"`
+	Refuted           []refutedFinding `json:"refuted,omitempty"`
+	Profile           string           `json:"profile"`
+	Risky             bool             `json:"risky,omitempty"`
+	Family            string           `json:"family,omitempty"` // same or unknown relative to the author
+	Author            string           `json:"author,omitempty"`
+	CheckerSameFamily bool             `json:"checker_same_family,omitempty"`
+	FilingWarning     string           `json:"filing_warning,omitempty"`
+	Carried           *carriedReview   `json:"carried,omitempty"`
 }
 
 // carriedReview marks a review carried to a later head. Its comment links to
@@ -1259,14 +1270,38 @@ type scoutReport struct {
 
 type Finding struct {
 	Location
-	// Severity is blocking, nit or follow-up. Reviews stored before the
-	// templated reviewer can also contain structure.
-	Severity string `json:"severity"`
-	Body     string `json:"body"`
-	Ground   string `json:"ground,omitempty"`  // why a blocking finding blocks
-	Carries  int    `json:"carries,omitempty"` // the earlier review's blocking finding it repeats, by number
-	Demoted  bool   `json:"demoted,omitempty"` // set by kindling when it recorded a blocking finding as a nit
-	Draft    *draft `json:"draft,omitempty"`   // the issue a follow-up finding files at merge; nil on every other finding
+	Severity    string                   `json:"severity"` // blocking, nit or follow-up
+	Disposition reviewpolicy.Disposition `json:"disposition,omitempty"`
+	Body        string                   `json:"body"`
+	Ground      string                   `json:"ground,omitempty"`  // why a blocking finding blocks
+	Carries     int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
+	Capped      bool                     `json:"capped,omitempty"`  // a later round recorded a new block as a follow-up
+	Verified    *verifiedFinding         `json:"verified,omitempty"`
+	Draft       *draft                   `json:"draft,omitempty"`      // the issue this finding starts at merge
+	CoveredBy   string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
+}
+
+type verifiedFinding struct {
+	Question    reviewpolicy.Question    `json:"question"`
+	Origin      reviewpolicy.Origin      `json:"origin"`
+	Trigger     reviewpolicy.Trigger     `json:"trigger"`
+	Consequence reviewpolicy.Consequence `json:"consequence"`
+	Elsewhere   []Location               `json:"elsewhere,omitempty"`
+	Title       string                   `json:"title"`
+	DoneWhen    string                   `json:"done_when"`
+}
+
+type refutedFinding struct {
+	Location
+	Body   string `json:"body"`
+	Reason string `json:"reason"`
+}
+
+func (f Finding) dispositionText() string {
+	if f.Disposition != "" {
+		return string(f.Disposition)
+	}
+	return f.Severity // reviews recorded before the checker
 }
 
 func renderReview(r Review) string {
@@ -1293,10 +1328,19 @@ func renderReview(r Review) string {
 		fmt.Fprintf(&b, "\n**Model family unknown.** The model family of `%s`, which wrote the head, is not in kindling's configuration, so this judgment may come from the same family.\n", neutralise(r.Author))
 	}
 	if r.Carried == nil {
+		if r.CheckerSameFamily {
+			fmt.Fprintf(&b, "\n**Checker used the author's model family.** The checker shares the family of `%s`, which wrote the head.\n", neutralise(r.Author))
+		}
+		if r.FilingWarning != "" {
+			fmt.Fprintf(&b, "\n**Follow-up filing limit.** The combined author and review batch exceeds the limit (%s). Filing waits for a maintainer decision after merge if the batch remains over the limit.\n", r.FilingWarning)
+		}
 		writeFindings(&b, r.Findings)
-	}
-	if n := countDemoted(r.Findings); n > 0 {
-		fmt.Fprintf(&b, "\n\nKindling recorded %d blocking finding(s) as nits, because each lies in code unchanged since the earlier review and carries no earlier finding. The verdict is derived from the findings that remain.", n)
+		if len(r.Refuted) > 0 {
+			b.WriteString("\n\n### Findings that did not hold\n")
+			for _, f := range r.Refuted {
+				fmt.Fprintf(&b, "\n- `%s:%d`: %s **Reason:** %s", f.Path, f.Line, neutralise(oneLine(f.Body, 2000)), neutralise(f.Reason))
+			}
+		}
 	}
 	return b.String()
 }
@@ -1333,19 +1377,22 @@ func shortSHA(s string) string {
 
 func writeFindings(b *strings.Builder, findings []Finding) {
 	for _, f := range findings {
-		fmt.Fprintf(b, "\n- **%s**", f.Severity)
+		fmt.Fprintf(b, "\n- **%s**", f.dispositionText())
 		if f.Severity == severityBlocking && f.Ground != "" {
 			fmt.Fprintf(b, " (%s)", f.Ground)
 		}
 		if f.Path != "" {
 			fmt.Fprintf(b, " `%s:%d`", f.Path, f.Line)
 		}
-		if f.Demoted {
-			b.WriteString(" (raised as blocking in code unchanged since the earlier review, with no earlier finding)")
+		if f.Capped {
+			b.WriteString(" (capped because it carries no earlier finding and lies on an unchanged line)")
 		}
 		fmt.Fprintf(b, ": %s", neutralise(oneLine(f.Body, 2000)))
 		if f.Severity == severityFollowUp && f.Draft != nil {
 			fmt.Fprintf(b, " Files the issue %q when the pull request merges.", neutralise(oneLine(f.Draft.Title, 200)))
+		}
+		if f.CoveredBy != "" {
+			fmt.Fprintf(b, " Covered by %s.", neutralise(f.CoveredBy))
 		}
 	}
 }

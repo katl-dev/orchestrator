@@ -738,6 +738,7 @@ func newFixture(t *testing.T, labels ...string) *fixture {
 			config.RoleImplementer:   implementerTemplate(t),
 			config.RoleReviewer:      reviewerTemplate,
 			config.RoleRiskyReviewer: reviewerTemplate,
+			config.RoleChecker:       checkerTemplate,
 		},
 	}
 	f.s = New(cfg, gh, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))

@@ -64,8 +64,8 @@ func TestExampleLoads(t *testing.T) {
 	if c.Limits.AuthorFollowUps != 3 {
 		t.Errorf("author_followups = %d", c.Limits.AuthorFollowUps)
 	}
-	if c.Limits.ReviewFollowUps != 3 {
-		t.Errorf("review_followups = %d", c.Limits.ReviewFollowUps)
+	if got := c.Roles[RoleChecker].Profiles; !slices.Equal(got, []string{"claude/sonnet/low", "codex/sol/low"}) {
+		t.Errorf("checker profiles = %v", got)
 	}
 	if p, ok := c.Price("claude-sonnet-5-5"); !ok || p.Output != 10 {
 		t.Errorf("sonnet price = %+v, %v", p, ok)
@@ -273,6 +273,7 @@ func TestValidateSettings(t *testing.T) {
 		{"omitted App key", `private_key = "~/.config/kindling/app.pem"`, "", "github.private_key is required"},
 		{"key under state dir", `private_key = "~/.config/kindling/app.pem"`, `private_key = "~/.local/share/kindling/app.pem"`, "github.private_key must be outside state_dir"},
 		{"reviewer web", "[roles.reviewer]", "[roles.reviewer]\nweb = true", "roles.reviewer.web: a role that judges a change has no web tools"},
+		{"checker web", "[roles.checker]", "[roles.checker]\nweb = true", "roles.checker.web: a role that judges a change has no web tools"},
 		{"rechecker web", "[roles.rechecker]", "[roles.rechecker]\nweb = true", "roles.rechecker.web: a role that judges a change has no web tools"},
 		{"triager web", "[roles.triager]", "[roles.triager]\nweb = true", "roles.triager.web: a role that judges a change has no web tools"},
 		{"diagnoser web", "[roles.diagnoser]", "[roles.diagnoser]\nweb = true", "roles.diagnoser.web: a role that judges a change has no web tools"},
@@ -290,7 +291,6 @@ func TestValidateSettings(t *testing.T) {
 		{"zero handover timeout", "handover_timeout = \"5m\"", "handover_timeout = \"0s\"", "limits.handover_timeout must be positive"},
 		{"no drafts allowed", "filed_drafts = 20", "filed_drafts = 0", "every count in limits must be positive"},
 		{"negative follow-ups", "author_followups = 3", "author_followups = -1", "author_followups must not be negative"},
-		{"negative review follow-ups", "review_followups = 3", "review_followups = -1", "review_followups must not be negative"},
 		{"negative open pull request cap", "open_prs = 0", "open_prs = -1", "open_prs must not be negative"},
 		{"unknown effort", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonnet/turbo"]`, `does not support effort "turbo"`},
 		{"unknown model alias", `"claude/opus/medium", "codex/sol/medium"]`, `"claude/sonata/low"]`, `no model "claude/sonata"`},
@@ -494,7 +494,7 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for role, name := range map[string]string{RoleImplementer: "implementer", RoleReviewer: "reviewer", RoleRiskyReviewer: "reviewer"} {
+	for role, name := range map[string]string{RoleImplementer: "implementer", RoleReviewer: "reviewer", RoleRiskyReviewer: "reviewer", RoleChecker: "checker"} {
 		tmpl := c.Templates[role]
 		if tmpl == nil || tmpl.Role != name || len(tmpl.Schema()) == 0 {
 			t.Fatalf("%s did not load the %s template with a schema", role, name)

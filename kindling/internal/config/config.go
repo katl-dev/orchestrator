@@ -120,6 +120,7 @@ var templateOf = map[string]string{
 	RoleImplementer:   "implementer",
 	RoleReviewer:      "reviewer",
 	RoleRiskyReviewer: "reviewer",
+	RoleChecker:       "checker",
 }
 
 type Merge struct {
@@ -162,9 +163,6 @@ type Limits struct {
 	// implementer's result alone, or with the fixers' that add to it; zero allows
 	// none.
 	AuthorFollowUps int `toml:"author_followups"`
-	// ReviewFollowUps is the most follow-up findings one review may carry; zero
-	// allows none.
-	ReviewFollowUps int `toml:"review_followups"`
 	// OpenPRs caps the open pull requests that kindling would merge itself: at
 	// the cap, no issue without a pull request starts. Zero means no cap.
 	OpenPRs int `toml:"open_prs"`
@@ -211,14 +209,15 @@ type RoleSpec struct {
 	Paths []string `toml:"paths"`
 }
 
-// The roles kindling runs. Both reviewers and the rechecker prefer a model
-// family other than that of whoever wrote the head.
+// The roles kindling runs. Reviewers, the checker and the rechecker prefer
+// a model family other than that of whoever wrote the head.
 const (
 	RoleScout         = "scout"
 	RoleArchitecture  = "architecture"
 	RoleImplementer   = "implementer"
 	RoleReviewer      = "reviewer"
 	RoleRiskyReviewer = "risky-change-reviewer"
+	RoleChecker       = "checker"
 	RolePlanner       = "planner"      // plans an issue before its first implementer attempt
 	RoleResolver      = "resolver"     // resolves rebase conflicts mechanically
 	RoleFixer         = "fixer"        // fixes a rebase or a design change that fails the checks, once
@@ -236,7 +235,7 @@ const (
 var optionalRoles = []string{RoleDiagnoser, RoleRiskJudge}
 
 // roles lists every role. Each must be configured unless it is optional.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser, RoleRiskJudge}
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RoleChecker, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser, RoleRiskJudge}
 
 type Duration struct{ time.Duration }
 
@@ -253,7 +252,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		Path:         path,
 		PollInterval: Duration{2 * time.Minute},
 		Slots:        2,
-		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3, ReviewFollowUps: 3},
+		Limits:       Limits{Reloads: 2, HandoverTimeout: Duration{5 * time.Minute}, Rounds: 3, Attempts: 4, ReviewRounds: 3, AttemptTimeout: Duration{45 * time.Minute}, Triages: 2, FiledDrafts: 20, AuthorFollowUps: 3},
 		Architecture: Architecture{MinAdded: 1, Marker: "Deliberate duplication:"},
 		Issues:       Issues{DesignLabel: "kind/design", DesignKind: "kind/design", SpikeLabel: "kind/spike"},
 		Self:         Self{MaintainerMerges: true},
@@ -485,9 +484,6 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	if c.Limits.AuthorFollowUps < 0 {
 		return fmt.Errorf("limits.author_followups must not be negative")
 	}
-	if c.Limits.ReviewFollowUps < 0 {
-		return fmt.Errorf("limits.review_followups must not be negative")
-	}
 	if c.Limits.OpenPRs < 0 {
 		return fmt.Errorf("limits.open_prs must not be negative")
 	}
@@ -529,7 +525,11 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
-		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser || name == RoleRiskJudge) {
+		// Deliberate duplication: roles/format.go checks the template's web and
+		// differ_from_author flags. This check guards Kindling's runtime settings.
+		// Revisit deriving this list from template metadata if it misses another
+		// judging role.
+		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleChecker || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser || name == RoleRiskJudge) {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
 		if (name == RoleArchitecture || name == RoleDiagnoser) && !spansFamilies(r.Profiles, c.Models) {

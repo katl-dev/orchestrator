@@ -237,7 +237,7 @@ func TestAcceptTriageRevisesTheWork(t *testing.T) {
 			}
 
 			if len(h.specs) != 4 {
-				t.Fatalf("got %d model calls, want triage, plan, delivery and review: %s", len(h.specs), f.outcomes())
+				t.Fatalf("got %d model calls, want triage, plan, delivery and finder: %s", len(h.specs), f.outcomes())
 			}
 			briefHas(t, h.specs[1].Brief, []string{replanReason, scopeChange, "queue expires leases"}, []string{priorPlanText})
 			briefHas(t, h.specs[2].Brief, []string{newPlanText}, []string{priorPlanText, priorReviewText})

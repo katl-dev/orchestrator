@@ -32,6 +32,7 @@ func independenceConfig() (map[string]config.Model, map[string]config.RoleSpec) 
 		config.RoleReviewer:      judges,
 		config.RoleRiskyReviewer: {Profiles: []string{"two/c/low", "two/d/low"}},
 		config.RoleRechecker:     judges,
+		config.RoleChecker:       {Profiles: []string{"two/c/low", "two/d/low"}},
 	}
 }
 
@@ -47,7 +48,8 @@ func judged(f *fixture) (job, profile string) {
 		started <- [2]string{kind, profile}
 		return nil
 	}
-	f.s.review, f.s.recheck = record, record
+	f.s.review = func(ctx context.Context, o observed, profile, _ string) error { return record(ctx, o, profile) }
+	f.s.recheck = record
 	f.s.config().Slots = 1
 	f.must()
 	select {
@@ -162,10 +164,12 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 // become nits in the first risky review.
 func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	f := newFixture(t, "risk")
+	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	f.s.config().Risk.Label = "risk"
 	finding := blockingAt("file.txt", 1, groundRegression, 0)
-	h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeChanges, finding)}}
+	raw := reviewResultJSON(outcomeChanges, finding)
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f.fakeDelivery(h)
 	head := f.approvedPR(write(t, "file.txt"))
 	f.clearReviews()
@@ -179,7 +183,7 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if o.review != nil || o.reviewRole() != config.RoleRiskyReviewer {
 		t.Fatalf("review = %+v, role = %s, want a first risky review", o.review, o.reviewRole())
 	}
-	if err := f.s.reviewJob(ctx, o, "two/d/low"); err != nil {
+	if err := f.s.reviewJob(ctx, o, "two/d/low", "two/c/low"); err != nil {
 		t.Fatal(err)
 	}
 	doc := f.document()
@@ -187,13 +191,13 @@ func TestRiskyReviewIsAFirstReviewAfterAnOrdinaryOne(t *testing.T) {
 	if review == nil || !review.Risky || review.Verdict != outcomeChanges {
 		t.Fatalf("review = %+v, want a risky rejection", review)
 	}
-	if last := doc.Ledger.last(); last == nil || last.Role != config.RoleRiskyReviewer {
-		t.Errorf("attempt = %+v, want a risky-change reviewer", last)
+	if attempts := doc.Ledger.Attempts; len(attempts) != 3 || attempts[1].Role != config.RoleRiskyReviewer || attempts[2].Role != config.RoleChecker {
+		t.Errorf("attempts = %+v, want a risky-change reviewer followed by the checker", attempts)
 	}
 	if got := f.commentsOn(70, "**Kindling risky-change review**"); len(got) != 1 {
 		t.Errorf("risky review displays = %q, want one", got)
 	}
-	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) ||
+	if len(h.specs) != 2 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(reviewerTemplate.Schema()) ||
 		!strings.Contains(h.specs[0].Brief, "## Risk") || !strings.Contains(h.specs[0].Brief, `carries the "risk" label`) {
 		t.Error("want one review turn with the reviewer schema, risk brief and web tools disabled")
 	}
@@ -516,27 +520,35 @@ func TestSameFamilyJudgesWhenNoOtherIsConfigured(t *testing.T) {
 
 func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 	for _, tc := range []struct {
-		name, writer, wantNote string
-		oneFamily              bool
+		name, writer, checker, wantNote string
+		oneFamily, checkerSame          bool
 	}{
-		{name: "same family", writer: "two/c/low", wantNote: "**Same model family.**", oneFamily: true},
-		{name: "other family", writer: "two/c/low"},
-		{name: "one configured family differs from writer", writer: "two/d/low", oneFamily: true},
-		{name: "unknown family", writer: "gone/e/low", wantNote: "**Model family unknown.**"},
+		{name: "same family", writer: "two/c/low", checker: "two/d/low", wantNote: "**Same model family.**", oneFamily: true},
+		{name: "other family", writer: "two/c/low", checker: "two/d/low"},
+		{name: "only checker shares family", writer: "two/c/low", checker: "two/c/low", checkerSame: true},
+		{name: "one configured family differs from writer", writer: "two/d/low", checker: "two/c/low", oneFamily: true},
+		{name: "unknown family", writer: "gone/e/low", checker: "two/c/low", wantNote: "**Model family unknown.**"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &scriptedReviewer{results: []string{reviewResultJSON(outcomeApprove)}}
+			raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 1))
+			h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 			f, head := reviewFixture(t, h, false, "")
 			f.s.config().Models, f.s.config().Roles = independenceConfig()
 			f.s.harnesses["one"] = h
 			if tc.oneFamily {
 				f.s.config().Roles[config.RoleReviewer] = config.RoleSpec{Profiles: []string{"one/a/low", "two/c/low"}}
 			}
+			if tc.checkerSame {
+				f.s.config().Roles[config.RoleChecker] = config.RoleSpec{Profiles: []string{tc.checker}}
+			}
 			f.record(Attempt{Role: config.RoleImplementer, Profile: tc.writer, Outcome: outcomeDone, Head: head})
 
 			f.s.config().Slots = 1
 			f.must()
 			f.s.jobs.Wait()
+			if got := f.lastAttempt(config.RoleChecker).Profile; got != tc.checker {
+				t.Errorf("checker used %s on a head written by %s, want %s", got, tc.writer, tc.checker)
+			}
 
 			var reviews []string
 			for _, c := range f.state().Comments[70] {
@@ -548,6 +560,9 @@ func TestPostedReviewDisclosesModelFamily(t *testing.T) {
 				t.Fatalf("posted %d reviews, want one; ledger %q", len(reviews), f.outcomes())
 			}
 			body := reviews[0]
+			if strings.Contains(body, "**Checker used the author's model family.**") != tc.checkerSame {
+				t.Errorf("unexpected checker family disclosure in review:\n%s", body)
+			}
 			for _, note := range []string{"**Same model family.**", "**Model family unknown.**"} {
 				if strings.Contains(body, note) != (note == tc.wantNote) {
 					t.Errorf("unexpected presence or absence of %q in review:\n%s", note, body)
