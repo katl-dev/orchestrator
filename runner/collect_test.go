@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
@@ -31,24 +32,31 @@ const (
 
 var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
 
-// processUnits has no mounts. Map the output mount for a single washup attempt.
-type washupHarness struct {
+// processUnits has no mounts. Map the output mount for a single attempt.
+type readFileHarness struct {
 	*fake.Harness
 	runner      *Runner
 	makeFiles   func(string) error
 	breakSignIn string
 	decoded     bool
+	spec        agent.Spec
 }
 
-func (h *washupHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
-	h.runner.mu.Lock()
-	var out string
-	for id, a := range h.runner.attempts {
-		out = h.runner.layout.outDir(a.lease.GetWorkItem(), id)
+// testAttemptOutput is used during the first Prepare, which runs outside mu.
+func testAttemptOutput(r *Runner) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, a := range r.attempts {
+		return r.layout.outDir(a.lease.GetWorkItem(), id), nil
 	}
-	h.runner.mu.Unlock()
-	if out == "" {
-		return agent.Launch{}, errors.New("washup test has no attempt")
+	return "", errors.New("file test has no attempt")
+}
+
+func (h *readFileHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
+	h.spec = spec
+	out, err := testAttemptOutput(h.runner)
+	if err != nil {
+		return agent.Launch{}, err
 	}
 	if h.makeFiles != nil {
 		if err := os.MkdirAll(out, 0o700); err != nil {
@@ -63,13 +71,72 @@ func (h *washupHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	return h.Harness.Prepare(spec)
 }
 
-func (h *washupHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
+// Bypassing the collector would report a plan whose file was missing,
+// oversized, or a symlink, or report success before the file reached the store.
+func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
+	const (
+		name = "plan.md"
+		body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null}`
+		plan = "## Use the parser\n\nReuse the existing code.\n"
+	)
+	bin := buildHarnessExecutable(t)
+	for _, tc := range []struct {
+		label string
+		file  *string
+		setup func(string) error
+	}{
+		{label: "valid", file: new(plan)},
+		{label: "missing"},
+		{label: "oversized", file: new(strings.Repeat("🌿", field.FileCap+1))},
+		{label: "symlink", setup: func(out string) error {
+			if err := os.WriteFile(filepath.Join(out, "other.md"), []byte(plan), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink("other.md", filepath.Join(out, name))
+		}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			client := &holdRoundFiles{APIClient: sys.client}
+			harness := &readFileHarness{
+				Harness: fake.New(bin, fileResultScript(t, body, name, tc.file)), makeFiles: tc.setup,
+			}
+			r := testRunner(t, runnerConfig(t, client, "a-token", harness))
+			harness.runner = r
+			sys.wantRole(t, washupWork, "planner")
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			id := onlyReport(t, r).GetAttemptId()
+			if spec := harness.spec; spec.Access != agent.ReadOnly || !spec.Web ||
+				!strings.Contains(spec.Instructions, "Plan the issue in the brief.") {
+				t.Fatalf("planner launch has access %q, web %t, instructions %q", spec.Access, spec.Web, spec.Instructions)
+			}
+			want := measures.OutcomeFailed
+			if tc.label == "valid" {
+				want = measures.OutcomeDone
+				assertFileBeforeResult(t, sys, r, client, id, name, plan)
+			} else {
+				uploadOnce(t, r)
+				syncOnce(t, r)
+				files, err := sys.store.AttemptRoundFiles(t.Context(), id)
+				if err != nil || len(files) != 0 {
+					t.Fatalf("rejected plan uploaded %d rounds, error %v", len(files), err)
+				}
+			}
+			if result := sys.check(t, id, measures.StateEnded); result.Outcome != want || string(result.Result) != body {
+				t.Fatalf("planner reported %s with result %s, want %s with result %s", result.Outcome, result.Result, want, body)
+			}
+		})
+	}
+}
+
+func (h *readFileHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
 	err := h.Harness.Decode(resume, stream, emit)
 	h.decoded = true
 	return err
 }
 
-func (h *washupHarness) SignInSecrets(path string, data []byte) ([]string, error) {
+func (h *readFileHarness) SignInSecrets(path string, data []byte) ([]string, error) {
 	// The document's scan can finish with the data it read. Replace the sign-in
 	// file with a directory so the later file scan fails even when run as root.
 	if h.decoded && h.breakSignIn != "" {
@@ -84,34 +151,39 @@ func (h *washupHarness) SignInSecrets(path string, data []byte) ([]string, error
 	return h.Harness.SignInSecrets(path, data)
 }
 
-func washupScript(t *testing.T, body string, file *string) []byte {
+func fileResultScript(t *testing.T, body, name string, file *string) []byte {
 	t.Helper()
 	script := resultScript(t, body)
 	if file == nil {
 		return script
 	}
+	return append(fileEvent(t, 1, name, *file), script...)
+}
+
+func fileEvent(t *testing.T, dir int, name, contents string) []byte {
+	t.Helper()
 	event, err := json.Marshal(map[string]any{"Kind": "file", "File": map[string]any{
-		"Dir": 1, "Path": washupFile, "Contents": *file,
+		"Dir": dir, "Path": name, "Contents": contents,
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(append(event, '\n'), script...)
+	return append(event, '\n')
 }
 
-type holdWashupFiles struct {
+type holdRoundFiles struct {
 	apiv1.APIClient
 	hold bool
 }
 
-func (c *holdWashupFiles) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
+func (c *holdRoundFiles) Upload(ctx context.Context, req *apiv1.UploadRequest, opts ...grpc.CallOption) (*apiv1.UploadResponse, error) {
 	if c.hold && req.GetRoundFiles() != nil {
 		return nil, status.Error(codes.Unavailable, "round files temporarily unavailable")
 	}
 	return c.APIClient.Upload(ctx, req, opts...)
 }
 
-func assertWashupDelivery(t *testing.T, sys *leaseTestSystem, r *Runner, client *holdWashupFiles, id, want string) {
+func assertFileBeforeResult(t *testing.T, sys *leaseTestSystem, r *Runner, client *holdRoundFiles, id, name, want string) {
 	t.Helper()
 	client.hold = true
 	if err := r.upload(t.Context()); status.Code(err) != codes.Unavailable {
@@ -129,9 +201,9 @@ func assertWashupDelivery(t *testing.T, sys *leaseTestSystem, r *Runner, client 
 	uploadOnce(t, r)
 	sys.check(t, id, measures.StateOpen)
 	files, err = sys.store.AttemptRoundFiles(t.Context(), id)
-	if err != nil || len(files) != 1 || len(files[1]) != 1 || string(files[1][washupFile]) != want {
+	if err != nil || len(files) != 1 || len(files[1]) != 1 || string(files[1][name]) != want {
 		t.Fatalf("stored rounds = %d, round 1 files = %d, content matches = %t, error %v",
-			len(files), len(files[1]), string(files[1][washupFile]) == want, err)
+			len(files), len(files[1]), string(files[1][name]) == want, err)
 	}
 	syncOnce(t, r)
 }
@@ -197,9 +269,9 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
-			client := &holdWashupFiles{APIClient: sys.client}
-			harness := &washupHarness{
-				Harness:   fake.New(bin, washupScript(t, tc.body, tc.file)).WithSignIn(signInFixturePath),
+			client := &holdRoundFiles{APIClient: sys.client}
+			harness := &readFileHarness{
+				Harness:   fake.New(bin, fileResultScript(t, tc.body, washupFile, tc.file)).WithSignIn(signInFixturePath),
 				makeFiles: tc.makeFiles,
 			}
 			cfg := runnerConfig(t, client, "a-token", harness)
@@ -219,7 +291,7 @@ func TestWashupCollectsOnlyValidDeclaredFiles(t *testing.T) {
 				t.Fatalf("sign-in matches = %d, want %d", count, tc.matches)
 			}
 			if tc.outcome == measures.OutcomeDone {
-				assertWashupDelivery(t, sys, r, client, id, *tc.file)
+				assertFileBeforeResult(t, sys, r, client, id, washupFile, *tc.file)
 			} else {
 				if n := roundFileCount(t, r); n != 0 {
 					t.Fatalf("outbox holds %d files, want none", n)
@@ -259,10 +331,10 @@ func TestWashupCollectionSurvivesRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := startLeaseSystem(t)
-			client := &holdWashupFiles{APIClient: sys.client}
+			client := &holdRoundFiles{APIClient: sys.client}
 			release := filepath.Join(t.TempDir(), "release")
-			harness := &washupHarness{
-				Harness: fake.New(bin, washupScript(t, washupDone, new(report))).WithPause(pauseAfter+1, release),
+			harness := &readFileHarness{
+				Harness: fake.New(bin, fileResultScript(t, washupDone, washupFile, new(report))).WithPause(pauseAfter+1, release),
 			}
 			cfg := runnerConfig(t, client, "a-token", harness)
 			a := testRunner(t, cfg)
@@ -320,7 +392,7 @@ func TestWashupCollectionSurvivesRestart(t *testing.T) {
 			if n := roundFileCount(t, b); n != 1 {
 				t.Fatalf("outbox has %d files after restart, want one", n)
 			}
-			assertWashupDelivery(t, sys, b, client, id, report)
+			assertFileBeforeResult(t, sys, b, client, id, washupFile, report)
 			result := sys.check(t, id, measures.StateEnded)
 			if result.Outcome != measures.OutcomeDone || string(result.Result) != washupDone || units.startCount(unitPrefix+id) != 1 {
 				t.Fatal("adopted washup did not finish with the original result and a single launch")

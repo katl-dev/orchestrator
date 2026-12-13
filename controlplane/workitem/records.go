@@ -14,8 +14,15 @@ import (
 )
 
 type Plan struct {
-	Generation int64  `json:"generation"`
-	Head       string `json:"head"`
+	Generation int64      `json:"generation"`
+	Head       string     `json:"head"`
+	Text       string     `json:"text"`
+	Risk       []PlanRisk `json:"risk"`
+}
+
+type PlanRisk struct {
+	Category string `json:"category"`
+	Reason   string `json:"reason"`
 }
 
 type Review struct {
@@ -163,7 +170,7 @@ func WriteMerge(ctx context.Context, store *controlplane.Store, item controlplan
 }
 
 // RecordPlan records one plan per Planner generation.
-func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, generation int64, head string) error {
+func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan Plan) error {
 	key := controlplane.IssueKey(issue)
 	row, err := store.Get(ctx, key)
 	if err != nil {
@@ -173,7 +180,7 @@ func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, gener
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return fmt.Errorf("read WorkItem #%d for plan: %w", issue, err)
 	}
-	item.Plans = append(item.Plans, Plan{Generation: generation, Head: head})
+	item.Plans = append(item.Plans, plan)
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err
@@ -181,7 +188,7 @@ func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, gener
 	// The generation's step fences replay even when a newer plan exists.
 	_, err = store.Write(ctx, key, controlplane.Change{
 		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-		Step: fmt.Sprintf("plan:%d", generation),
+		Step: fmt.Sprintf("plan:%d", plan.Generation),
 	})
 	return err
 }

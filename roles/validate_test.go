@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/field"
 )
 
@@ -19,6 +20,62 @@ const followUp = `{"key":"parse-empty-input","title":"Follow up","body":"The wor
 func reviewResult(findings ...string) string {
 	return `{"summary":"The review.","findings":[` + strings.Join(findings, ",") +
 		`],"open_decision":null}`
+}
+
+// The Line constructor accepts an empty string. A risk must explain its mark.
+func TestValidatePlannerRisk(t *testing.T) {
+	template := loadRole(t, "planner")
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[%s],"need":null}`
+	for _, tc := range []struct{ name, mark, problem string }{
+		{"unmarked", "", ""},
+		{"valid mark", `{"category":"security","reason":"Parses registry input"}`, ""},
+		{"unknown category", `{"category":"other","reason":"Parses registry input"}`, "risk[0].category"},
+		{"null reason", `{"category":"security","reason":null}`, "risk[0].reason"},
+		{"empty reason", `{"category":"security","reason":""}`, "risk[0].reason"},
+		{"blank reason", `{"category":"security","reason":"  "}`, "risk[0].reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.Validate(fmt.Appendf(nil, result, tc.mark), Context{})
+			if tc.problem == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			assertProblems(t, err, tc.problem)
+		})
+	}
+}
+
+func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
+	for _, tc := range []struct {
+		role   string
+		access agent.Access
+	}{
+		{"planner", agent.ReadOnly}, {"debugger", agent.Write},
+	} {
+		template := loadRole(t, tc.role)
+		if template.Access != tc.access || !template.Web {
+			t.Errorf("%s template has access %s and web %t, want %s and web", tc.role, template.Access, template.Web, tc.access)
+		}
+	}
+}
+
+// An unexpected name may include arbitrary model text. Keep it in the
+// validation error for repair and omit it from the logged path.
+func TestUnknownResultNamesStayOutOfLogPaths(t *testing.T) {
+	template := loadRole(t, "planner")
+	const result = `{"status":"plan","steps":[{"title":"Fix","kind":"planned"}],"risk":[],"need":null}`
+	for _, err := range []error{
+		template.Validate([]byte(strings.TrimSuffix(result, "}")+`,"unknown":1}`), Context{}),
+		template.ValidateFiles([]byte(result), map[string][]byte{"plan.md": []byte("Fix"), "unknown": nil}),
+	} {
+		var invalid *Invalid
+		if !errors.As(err, &invalid) || len(invalid.Problems) != 1 ||
+			invalid.Problems[0].Path != "unknown" || invalid.Problems[0].LogPath() != "$" {
+			t.Fatalf("unexpected-name validation = %v", err)
+		}
+	}
 }
 
 // A nested file is active if any present instance of its group activates it.

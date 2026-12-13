@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,8 @@ const (
 	issueNumber = 7
 	defaultHead = "1111111111111111111111111111111111111111"
 	botAccount  = 99
+	planText    = "## Fix the parser\n\nReuse the existing registry parser.\n"
+	planResult  = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],"risk":[{"category":"security","reason":"Parses registry input"},{"category":"trust","reason":"Verifies bundle signatures"}],"need":null}`
 )
 
 type fakeRepository struct {
@@ -202,28 +205,35 @@ func (f *fixture) phase(want Phase) (controlplane.Resource, itemRecord) {
 	return row, item
 }
 
-func harnessResult(t *testing.T) *controlplane.AttemptResult {
+func harnessResult(t *testing.T, document string) *controlplane.AttemptResult {
 	t.Helper()
-	stream, err := os.Open("../../agent/fake/testdata/done.jsonl")
+	stream, err := os.ReadFile("../../agent/fake/testdata/done.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	var result controlplane.AttemptResult
-	if err := fake.New("", nil).Decode(nil, stream, func(event agent.Event) error {
+	stream = bytes.Replace(stream, []byte(`"Result":{"status":"done"}`), []byte(`"Result":`+document), 1)
+	result := controlplane.AttemptResult{Outcome: measures.OutcomeDone, Usage: make(map[string]agent.Tokens)}
+	if err := fake.New("", nil).Decode(nil, bytes.NewReader(stream), func(event agent.Event) error {
 		if event.Kind == agent.EventResult {
 			result.Body = event.Result
+		}
+		if event.Kind == agent.EventUsage {
+			result.Usage[event.Usage.ModelID] = event.Usage.Tokens
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var envelope struct{ Status measures.Outcome }
-	if err := json.Unmarshal(result.Body, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	result.Outcome = envelope.Status
 	return &result
+}
+
+func (f *fixture) uploadPlan(grant controlplane.LeaseGrant, text string) {
+	f.t.Helper()
+	if round, err := f.leases.RecordRoundFiles(f.t.Context(), "worker", grant.ID, grant.Generation, 1, map[string][]byte{
+		"plan.md": []byte(text),
+	}); err != nil || round != 1 {
+		f.t.Fatalf("uploaded plan through round %d, error %v", round, err)
+	}
 }
 
 // A restarted controller must respect a busy grant, settle each result only
@@ -244,14 +254,10 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.phase(AtWork)
 	f.noGrant()
 
-	planned := controlplane.AttemptReport{ID: plan.ID, Generation: plan.Generation, Result: harnessResult(t)}
+	f.uploadPlan(plan, planText)
+	planned := controlplane.AttemptReport{ID: plan.ID, Generation: plan.Generation, Result: harnessResult(t, planResult)}
 	if reply := f.sync(planned); len(reply.Acknowledged) != 0 {
 		t.Fatalf("acknowledged plan before settlement: %v", reply.Acknowledged)
-	}
-	for range 2 {
-		if err := RecordPlan(ctx, f.store, issueNumber, plan.Generation, ""); err != nil {
-			t.Fatal(err)
-		}
 	}
 	f.leases = f.newLeases()
 	f.pass()
@@ -261,10 +267,15 @@ func TestWorkItemLifecycle(t *testing.T) {
 	}
 	f.pass()
 	_, item := f.phase(ToImplement)
-	if len(item.Plans) != 1 {
-		t.Fatalf("plans after replay = %+v", item.Plans)
+	wantRisk := []PlanRisk{{Category: "security", Reason: "Parses registry input"}, {Category: "trust", Reason: "Verifies bundle signatures"}}
+	if len(item.Plans) != 1 || item.Plans[0].Generation != plan.Generation || item.Plans[0].Head != "" ||
+		item.Plans[0].Text != planText || !slices.Equal(item.Plans[0].Risk, wantRisk) {
+		t.Fatalf("stored plan = %+v, want generation %d, issue plan text and risks %v", item.Plans, plan.Generation, wantRisk)
 	}
 	author := f.grant(implementer, 2)
+	if !strings.Contains(author.Brief, "## Plan\n\n"+planText) {
+		t.Fatalf("implementer brief has no recorded plan: %q", author.Brief)
+	}
 	f.leases = f.newLeases()
 	f.pass()
 	f.noGrant()
@@ -273,7 +284,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 		t.Fatalf("author record = %+v, error %v", record, err)
 	}
 
-	authored := controlplane.AttemptReport{ID: author.ID, Generation: author.Generation, Result: harnessResult(t)}
+	authored := controlplane.AttemptReport{ID: author.ID, Generation: author.Generation, Result: harnessResult(t, `{"status":"done"}`)}
 	f.sync(authored)
 	f.repo.prs = []github.PR{
 		{Number: 42, HeadOID: "delivered", State: "OPEN"},
@@ -339,6 +350,131 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.noGrant()
 }
 
+// A crash after the plan write but before settling must replay the same plan.
+func TestWorkItemReplaysRecordedPlan(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	grant := f.grant(planner, 1)
+	f.uploadPlan(grant, planText)
+	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, planResult)})
+	attempt, err := f.store.Attempt(t.Context(), grant.ID)
+	if err != nil || attempt.State != measures.StateEnded {
+		t.Fatalf("planner attempt = %+v, error %v", attempt, err)
+	}
+	plan, err := f.readPlan(t.Context(), attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordPlan(t.Context(), f.store, issueNumber, plan); err != nil {
+		t.Fatal(err)
+	}
+	f.reconciler = newReconciler(f.store, f.newLeases(), f.repo, f.repo, fakeMaterial(true))
+	f.pass()
+	f.pass()
+	_, item := f.phase(ToImplement)
+	if len(item.Plans) != 1 {
+		t.Fatalf("plans after replay = %+v, want one", item.Plans)
+	}
+	f.grant(implementer, 2)
+}
+
+// Trusting an ended report's outcome would record plans that failed the
+// controller's own template. Ignoring a rejection would retry without bound.
+func TestWorkItemRejectsUnusablePlans(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	for i, tc := range []struct {
+		body string
+		file bool
+	}{
+		{planResult, false},
+		{strings.Replace(planResult, "security", "unknown", 1), true},
+	} {
+		grant := f.grant(planner, int64(i+1))
+		if tc.file {
+			f.uploadPlan(grant, planText)
+		}
+		result := harnessResult(t, tc.body)
+		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
+		f.pass()
+		attempt, err := f.store.Attempt(t.Context(), grant.ID)
+		if err != nil || attempt.State != measures.StateSettled || attempt.Settlement != measures.SettlementApplied ||
+			attempt.Outcome != measures.OutcomeFailed || string(attempt.Result) != tc.body ||
+			attempt.Usage["model-a"].Input != 13 {
+			t.Fatalf("rejected attempt = %+v, error %v", attempt, err)
+		}
+		f.pass()
+		_, item := f.phase(ToPlan)
+		if len(item.Plans) != 0 {
+			t.Fatalf("rejected attempt recorded plans: %+v", item.Plans)
+		}
+	}
+	f.grant(debugger, 3)
+}
+
+// Even a valid-looking document cannot turn a runner failure into a plan.
+func TestWorkItemDoesNotRecordFailedPlanner(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	grant := f.grant(planner, 1)
+	result := harnessResult(t, planResult)
+	result.Outcome = measures.OutcomeFailed
+	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
+	f.pass()
+	f.pass()
+	_, item := f.phase(ToPlan)
+	if len(item.Plans) != 0 {
+		t.Fatalf("failed attempt recorded plans: %+v", item.Plans)
+	}
+	f.grant(planner, 2)
+}
+
+// Retrying the implementer a second time would skip the debugger. Dispatching
+// it without the plan would lose the constraints on the fix.
+func TestWorkItemDebuggerReceivesPlan(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	planned := f.grant(planner, 1)
+	f.uploadPlan(planned, planText)
+	f.sync(controlplane.AttemptReport{ID: planned.ID, Generation: planned.Generation, Result: harnessResult(t, planResult)})
+	f.pass()
+	f.pass()
+	for gen := int64(2); gen <= 3; gen++ {
+		grant := f.grant(implementer, gen)
+		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: &controlplane.AttemptResult{
+			Outcome: measures.OutcomeFailed,
+		}})
+		f.pass()
+		f.pass()
+	}
+	grant := f.grant(debugger, 4)
+	if !strings.Contains(grant.Brief, "## Plan\n\n"+planText) {
+		t.Fatalf("debugger brief has no recorded plan: %q", grant.Brief)
+	}
+}
+
+// A plan written before a PR opened still binds its fix, even if a plan with
+// an older generation appears later in the store.
+func TestWorkItemFixBriefKeepsPlan(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	for _, plan := range []Plan{{Generation: 2, Text: planText}, {Generation: 1, Text: "old plan"}} {
+		if err := RecordPlan(ctx, f.store, issueNumber, plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.repo.prs = []github.PR{{Number: 42, HeadOID: "delivered", State: "OPEN", Author: github.Actor{ID: botAccount}}}
+	if err := RecordReview(ctx, f.store, issueNumber, 3, "delivered", review.Changes); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.phase(ToFix)
+	grant := f.grant(implementer, 1)
+	if !strings.Contains(grant.Brief, "## Plan\n\n"+planText+"\n## Pull request #42") || strings.Contains(grant.Brief, "old plan") {
+		t.Fatalf("fix brief has the wrong plan: %q", grant.Brief)
+	}
+}
+
 // A runner pushes the checkout head as Replaces for its first push. A delivery
 // that starts from the default branch must compare the seeded work branch
 // value instead, then use Replaces as usual for later rounds.
@@ -351,7 +487,7 @@ func TestWorkItemMovesDefaultBasedDelivery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			if initial == "" {
-				if err := RecordPlan(t.Context(), f.store, issueNumber, 1, ""); err != nil {
+				if err := RecordPlan(t.Context(), f.store, issueNumber, Plan{Generation: 1}); err != nil {
 					t.Fatal(err)
 				}
 			} else {

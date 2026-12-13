@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 )
 
 const interval = time.Minute
@@ -297,12 +299,11 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 			return err
 		}
 	}
-	// SettleApplied fences repeats. Settlement is this pass's step; its store
+	// The attempt's state fences repeated settlement. The store's
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
 		if attempt.State == measures.StateEnded {
-			_, err := r.store.SettleApplied(ctx, attempt.ID)
-			return err
+			return r.settleAttempt(ctx, key, item.Issue, attempt)
 		}
 	}
 	if merged && !f.IssueClosed {
@@ -316,6 +317,63 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		generation = max(generation, attempt.Generation)
 	}
 	return r.dispatch(ctx, key, item, f, rule, role, generation+1, readyLabel)
+}
+
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) error {
+	if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
+		plan, err := r.readPlan(ctx, attempt)
+		var invalid *roles.Invalid
+		switch {
+		case errors.As(err, &invalid):
+			for _, problem := range invalid.Problems {
+				slog.Warn("rejected planner result", "attempt", attempt.ID, "path", problem.LogPath())
+			}
+			_, err := r.store.SettleFailed(ctx, attempt.ID)
+			return err
+		case err != nil:
+			return err
+		}
+		if err := RecordPlan(ctx, r.store, issue, plan); err != nil {
+			if errors.Is(err, controlplane.ErrConflict) {
+				r.store.Requeue(key)
+				return nil
+			}
+			return err
+		}
+	}
+	_, err := r.store.SettleApplied(ctx, attempt.ID)
+	return err
+}
+
+func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
+	template, err := roles.Load(planner)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
+		return Plan{}, err
+	}
+	var result struct {
+		Status string     `json:"status"`
+		Risk   []PlanRisk `json:"risk"`
+	}
+	if err := json.Unmarshal(attempt.Result, &result); err != nil {
+		return Plan{}, err
+	}
+	if result.Status != "plan" {
+		return Plan{}, &roles.Invalid{Problems: []roles.Problem{{Path: "status", Message: "expected plan"}}}
+	}
+	rounds, err := r.store.AttemptRoundFiles(ctx, attempt.ID)
+	if err != nil {
+		return Plan{}, err
+	}
+	files := rounds[1]
+	if err := template.ValidateFiles(attempt.Result, files); err != nil {
+		return Plan{}, err
+	}
+	// The planner runs before a pull request exists. Head names the PR head
+	// a plan covers, so the default branch checkout does not belong here.
+	return Plan{Generation: attempt.Generation, Text: string(files["plan.md"]), Risk: result.Risk}, nil
 }
 
 func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
