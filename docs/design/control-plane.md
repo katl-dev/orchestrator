@@ -308,6 +308,7 @@ The phase says what kind of step is next, and the item's attempts and configurat
 | Profile that wrote the head | Store | The attempt one of whose pushes is the head |
 | Reviews asking for changes since the last plan | Store | Reviewer attempts with that verdict and a generation above the latest Planner attempt's |
 | Attempts by role and outcome, failed fixes, Planner attempts, triages | Store | The issue's history since the latest reset, and since the entry the rule counts from ([issues.md](issues.md#triage)) |
+| Parts of completed splits that landed | Store and GitHub | The completion of the split names the part, and the issue of the part is closed as completed ([issues.md](issues.md#splits-that-landed)) |
 | Spend so far | Store | As in [Limits and spend](#limits-and-spend) |
 | Spend cap | Configuration and GitHub | `work.spend_cap` for the item's risk class, against the spend since the item was last released from a hold ([releases.md](releases.md#the-set)) |
 | Open Decision or Approval | Store | With its answer; for an advisory, the draft's state on GitHub |
