@@ -431,6 +431,16 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 // SettleApplied marks an ended attempt's effects as complete.
 // A repeated settlement leaves the record unchanged.
 func (s *Store) SettleApplied(ctx context.Context, id string) (bool, error) {
+	return s.settleApplied(ctx, id, "")
+}
+
+// SettleFailed applies a failed outcome when an ended result is rejected,
+// preserving the reported result and usage. A repeated settlement is a no-op.
+func (s *Store) SettleFailed(ctx context.Context, id string) (bool, error) {
+	return s.settleApplied(ctx, id, measures.OutcomeFailed)
+}
+
+func (s *Store) settleApplied(ctx context.Context, id string, outcome measures.Outcome) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -450,6 +460,9 @@ func (s *Store) SettleApplied(ctx context.Context, id string) (bool, error) {
 	}
 
 	record.Settlement = measures.SettlementApplied
+	if outcome != "" {
+		record.Outcome = outcome
+	}
 	if err := transitionAttempt(ctx, tx, &record, measures.StateSettled, "applied"); err != nil {
 		return false, err
 	}

@@ -74,9 +74,12 @@ func workerScript(body, report string, passed bool, session string, input int) [
 // processUnits runs it without namespaces. It records the original briefs.
 type deliveryHarness struct {
 	agent.Harness
-	worktree string
-	briefs   []string
-	decoded  []agent.Session
+	runner       *Runner
+	worktree     string
+	out          string
+	briefs       []string
+	instructions []string
+	decoded      []agent.Session
 }
 
 func (h *deliveryHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
@@ -88,8 +91,17 @@ func (h *deliveryHarness) Decode(resume *agent.Session, stream io.Reader, emit f
 
 func (h *deliveryHarness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	h.briefs = append(h.briefs, spec.Brief)
+	h.instructions = append(h.instructions, spec.Instructions)
+	if h.out == "" {
+		var err error
+		h.out, err = testAttemptOutput(h.runner)
+		if err != nil {
+			return agent.Launch{}, err
+		}
+	}
 	spec.Dirs = slices.Clone(spec.Dirs)
 	spec.Dirs[0].Path = h.worktree
+	spec.Dirs[1].Path = h.out
 	return h.Harness.Prepare(spec)
 }
 
@@ -109,6 +121,8 @@ cat check-data
 test -f passed`
 
 type deliveryTestOptions struct {
+	role            string
+	brief           string
 	prepare         string
 	fix             string
 	refresh         string
@@ -125,6 +139,12 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 	var settings deliveryTestOptions
 	if len(options) != 0 {
 		settings = options[0]
+	}
+	if settings.role == "" {
+		settings.role = "implementer"
+	}
+	if settings.brief == "" {
+		settings.brief = deliveryBrief
 	}
 	sys := startLeaseSystem(t)
 	h := &deliveryHarness{Harness: harness}
@@ -148,6 +168,7 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 		settings.configureRunner(p.r)
 	}
 	h.worktree = p.worktree
+	h.runner = p.r
 	p.start = strings.TrimSpace(fixtureGit(t, p.remote, "rev-parse", "main"))
 	fix := `printf 'fix\n' >> ignored/order; ` + settings.fix + `; exit 1`
 	if settings.fix == "" {
@@ -197,8 +218,8 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		waitFor(t, done)
 	})
 	if err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
-		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, P0: true, Rounds: rounds, Files: settings.files,
+		Grant: controlplane.Grant{WorkItem: "1", Role: settings.role, Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
+		Slots: map[string]int{"agent": 1}, Brief: settings.brief, P0: true, Rounds: rounds, Files: settings.files,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +250,94 @@ func assertNoPush(t *testing.T, r *Runner) {
 	var count int
 	if err := r.db.QueryRow("SELECT count(*) FROM pushes").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("push intents = %d (error %v), want none", count, err)
+	}
+}
+
+func debuggerFixScript(t *testing.T, report string) []byte {
+	t.Helper()
+	body := fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":%q},"cause":"Missing value","ruled_out":"The input was readable","need":null}`, deliveryCommit, deliveryBody)
+	return append(fileEvent(t, 0, "check-data", report), resultScript(t, body)...)
+}
+
+// A debugger fix must use the debugger's template and the ordinary path that
+// checks the candidate and pushes it before reporting the result.
+func TestDebuggerChecksAndPushesFix(t *testing.T) {
+	const brief = "## Plan\n\nReuse the existing parser.\n"
+	script := append(fileEvent(t, 0, "passed", "yes\n"), debuggerFixScript(t, passingCheck)...)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 2, checkEditedFile, "",
+		deliveryTestOptions{role: "debugger", brief: brief})
+	if len(f.harness.instructions) != 1 || !strings.Contains(f.harness.instructions[0], "Debug the failure in the brief.") ||
+		!strings.Contains(f.harness.briefs[0], brief) {
+		t.Fatalf("debugger launched with briefs %q and instructions %q", f.harness.briefs, f.harness.instructions)
+	}
+	f.round(t)
+	f.finishPush(t)
+	ref := f.p.ref()
+	if got := fixtureGit(t, f.p.remote, "show", ref+":passed"); got != "yes\n" {
+		t.Fatalf("debugger fix in pushed commit = %q", got)
+	}
+	if result := onlyReport(t, f.p.r).GetResult(); result.GetOutcome() != "done" {
+		t.Fatalf("debugger result after checked push = %v", result)
+	}
+}
+
+// Treating a hand-back as a fix would start a check and commit. Recording it
+// under round 1 after a failed check would silently lose it.
+func TestDebuggerHandBackRecordsCurrentRoundWithoutCommit(t *testing.T) {
+	const (
+		name = "hand-back.md"
+		note = "The input is readable. Reproduce the missing value next."
+		body = `{"status":"handed_back","commit":null,"cause":null,"ruled_out":null,"need":null}`
+	)
+	bin := buildHarnessExecutable(t)
+	for _, afterCheck := range []bool{false, true} {
+		label := "first turn"
+		if afterCheck {
+			label = "after failed check"
+		}
+		t.Run(label, func(t *testing.T) {
+			handBack := fileResultScript(t, body, name, new(note))
+			h := fake.New(bin, handBack)
+			if afterCheck {
+				fix := debuggerFixScript(t, failureReport(0, "unit-a"))
+				fix = bytes.Replace(fix, []byte(`"End":"done"`), []byte(`"End":"done","Resume":"second"`), 1)
+				h = fake.New(bin, fix).WithResume("second", handBack)
+			}
+			var client *holdRoundFiles
+			f := startDelivery(t, h, 3, checkEditedFile, "", deliveryTestOptions{
+				role: "debugger",
+				configure: func(cfg *Config) {
+					client = &holdRoundFiles{APIClient: cfg.Client}
+					cfg.Client = client
+				},
+			})
+			id := f.p.lease.GetAttemptId()
+			wantChecks := 1 // context
+			if afterCheck {
+				f.round(t)
+				f.round(t)
+				files, err := f.sys.store.AttemptRoundFiles(t.Context(), id)
+				if err != nil || len(files) != 2 || len(files[1]) != 1 || len(files[1]["report.md"]) == 0 ||
+					len(files[2]) != 1 || string(files[2][name]) != note {
+					t.Fatalf("round files = %v, error %v, want first check report and second round hand-back", files, err)
+				}
+				syncOnce(t, f.p.r)
+				wantChecks += 2 // fix and check
+			} else {
+				assertFileBeforeResult(t, f.sys, f.p.r, client, id, name, note)
+			}
+			if result := f.sys.check(t, id, measures.StateEnded); result.Outcome != measures.OutcomeDone ||
+				string(result.Result) != body || result.Need != "" {
+				t.Fatalf("hand-back result = %+v, want done", result)
+			}
+			if checks := f.p.r.units.(*processUnits).startCount(checkPrefix + id); checks != wantChecks {
+				t.Errorf("started %d check units, want %d", checks, wantChecks)
+			}
+			if head := strings.TrimSpace(fixtureGit(t, f.p.worktree, "rev-parse", "HEAD")); head != f.p.start {
+				t.Errorf("hand-back changed worktree head to %s", head)
+			}
+			assertNoPush(t, f.p.r)
+		})
 	}
 }
 

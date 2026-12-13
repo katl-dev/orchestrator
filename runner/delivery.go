@@ -116,9 +116,17 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	if result.Outcome != string(measures.OutcomeDone) {
 		return r.endAttempt(a, result)
 	}
-	if err := a.prepared.role.Validate(result.Body, roles.Context{}); err != nil {
+	template := a.prepared.role
+	if err := template.Validate(result.Body, roles.Context{}); err != nil {
 		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId())
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	var files map[string][]byte
+	if len(template.Files()) != 0 {
+		result, files = r.screenResultFiles(a, template, result)
+		if result.GetOutcome() != string(measures.OutcomeDone) {
+			return r.saveEndedAttempt(a, result)
+		}
 	}
 	var worker struct {
 		Status string
@@ -133,6 +141,13 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind))
 	case "met":
 		return r.endAttempt(a, result)
+	case "handed_back":
+		// The attempt and round key keeps one copy on repeat and
+		// distinguishes the hand-back from earlier check reports.
+		if err := r.recordRoundFilesLocked(a.lease.GetAttemptId(), job.round, files); err != nil {
+			return err
+		}
+		return r.saveEndedAttempt(a, result)
 	}
 	message, err := field.NewCommitMessage(worker.Commit.Subject, worker.Commit.Body)
 	if err != nil {

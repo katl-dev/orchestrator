@@ -109,15 +109,10 @@ func Compute(f Facts) (Phase, int) {
 		return SettleRemoval, 11
 	}
 
-	var latestPlan Plan
-	for _, plan := range f.Plans {
-		if plan.Generation > latestPlan.Generation {
-			latestPlan = plan
-		}
-	}
-	currentPlan := latestPlan.Generation != 0 &&
-		(f.PR == nil && latestPlan.Head == "" || f.PR != nil && latestPlan.Head == f.PR.Head)
-	planCycle := latestPlan.Generation
+	plan := latestPlan(f.Plans)
+	currentPlan := plan.Generation != 0 &&
+		(f.PR == nil && plan.Head == "" || f.PR != nil && plan.Head == f.PR.Head)
+	planCycle := plan.Generation
 	if f.Replan.Active && f.Replan.PlanGeneration != 0 {
 		currentPlan = true
 		planCycle = f.Replan.PlanGeneration
@@ -144,6 +139,16 @@ func Compute(f Facts) (Phase, int) {
 	default:
 		return Ready, 17
 	}
+}
+
+func latestPlan(plans []Plan) Plan {
+	var latest Plan
+	for _, plan := range plans {
+		if plan.Generation > latest.Generation {
+			latest = plan
+		}
+	}
+	return latest
 }
 
 func busy(a controlplane.AttemptRecord) bool {

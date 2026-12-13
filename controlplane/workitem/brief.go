@@ -29,6 +29,14 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "## Issue #%d\n\n", item.Issue)
 	appendMaterial(&brief, issue)
+	if role == implementer || role == debugger {
+		if plan := latestPlan(item.Plans); plan.Generation != 0 {
+			fmt.Fprintf(&brief, "\n## Plan\n\n%s", plan.Text)
+			if !strings.HasSuffix(plan.Text, "\n") {
+				brief.WriteByte('\n')
+			}
+		}
+	}
 	if pr != nil {
 		// PR text has no recorded copy until WorkItem owns the description.
 		material, err := r.material.PRMaterial(ctx, pr.Number, "", "")

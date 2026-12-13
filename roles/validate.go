@@ -42,6 +42,21 @@ type Problem struct {
 	Message string
 }
 
+const (
+	unknownProperty = "unknown property"
+	undeclaredFile  = "undeclared file"
+)
+
+// LogPath reports the location without including a name supplied by the model.
+func (p Problem) LogPath() string {
+	switch p.Message {
+	case unknownProperty, undeclaredFile:
+		return "$"
+	default:
+		return p.Path
+	}
+}
+
 // Invalid collects the problems for a result repair.
 type Invalid struct {
 	Problems []Problem
@@ -58,6 +73,7 @@ func (e *Invalid) Error() string {
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
+	"planner":        plannerProblems,
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"journey-runner": journeyRunnerProblems,
@@ -132,7 +148,7 @@ func (t *Template) ValidateFiles(result []byte, files map[string][]byte) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if !slices.Contains(names, name) {
-			invalid.Problems = append(invalid.Problems, Problem{name, "undeclared file"})
+			invalid.Problems = append(invalid.Problems, Problem{name, undeclaredFile})
 		}
 	}
 	if len(invalid.Problems) != 0 {
@@ -204,7 +220,7 @@ func (t *Template) validateObject(entries []Entry, doc document, parent string, 
 	}
 	for _, name := range slices.Sorted(maps.Keys(doc)) {
 		if !properties[name] {
-			invalid.Problems = append(invalid.Problems, Problem{propertyPath(parent, name), "unknown property"})
+			invalid.Problems = append(invalid.Problems, Problem{propertyPath(parent, name), unknownProperty})
 		}
 	}
 }
@@ -273,6 +289,18 @@ func (t *Template) validateValue(e Entry, value any, path string, invalid *Inval
 	if message != "" {
 		invalid.Problems = append(invalid.Problems, Problem{path, message})
 	}
+}
+
+func plannerProblems(doc document, _ Context) []Problem {
+	var problems []Problem
+	risks, _ := doc["risk"].([]any)
+	for i, item := range risks {
+		risk, _ := item.(document)
+		if reason, ok := risk["reason"].(string); ok && strings.TrimSpace(reason) == "" {
+			problems = append(problems, Problem{fmt.Sprintf("risk[%d].reason", i), "must give a reason"})
+		}
+	}
+	return problems
 }
 
 func reviewerProblems(doc document, c Context) []Problem {

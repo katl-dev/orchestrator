@@ -32,13 +32,9 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		slog.Warn("invalid read-only result", "attempt", id)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
-	result, valid := r.screenResult(a, result)
-	if !valid {
+	result, files := r.screenResultFiles(a, template, result)
+	if result.GetOutcome() != string(measures.OutcomeDone) {
 		return r.saveEndedAttempt(a, result)
-	}
-	files, err := r.collectFiles(a, template, result.GetBody())
-	if err != nil {
-		return r.saveEndedAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
 	var worker struct {
 		Status string
@@ -59,6 +55,20 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		result = deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind)
 	}
 	return r.saveEndedAttempt(a, result)
+}
+
+// screenResultFiles screens a validated document before collecting its files.
+// A failure returns a failed result ready to save, with no files to record.
+func (r *Runner) screenResultFiles(a *attempt, template *roles.Template, result *apiv1.AttemptResult) (*apiv1.AttemptResult, map[string][]byte) {
+	result, valid := r.screenResult(a, result)
+	if !valid {
+		return result, nil
+	}
+	files, err := r.collectFiles(a, template, result.GetBody())
+	if err != nil {
+		return deliveryResult(result, measures.OutcomeFailed, ""), nil
+	}
+	return result, files
 }
 
 // collectFiles reads and screens a validated result's files with mu held.
