@@ -92,7 +92,7 @@ maintainer_merges = true
 paths = ["kindling/", "roles/"]
 
 # Paths the running binary is built from.
-sources = ["kindling/", "roles/", "field/", "sandboxlayout/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
+sources = ["kindling/", "roles/", "field/", "gitdiff/", "sandboxlayout/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
 # Kindling builds the default branch and switches to it by itself when an issue
 # waits for a newer build, when no job is running, or after four hours behind.
 # It then refuses a harness version and role instructions set in this file,

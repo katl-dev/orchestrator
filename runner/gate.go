@@ -8,11 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -67,18 +67,20 @@ func (r *Runner) gateChangedPaths(ctx context.Context, head string) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("resolve gate merge base: %w", err)
 	}
-	diff, err := runGitRawInput(ctx, nil, nil, "--git-dir", gitDir, "diff-tree", "-r", "--no-renames", "--name-only", "-z", base, head)
+	changed, err := gitdiff.Paths(func(args ...string) ([]byte, error) {
+		return runGitRawInput(ctx, nil, nil, append([]string{"--git-dir", gitDir}, args...)...)
+	}, base, head)
 	if err != nil {
 		return nil, fmt.Errorf("read gate changed paths: %w", err)
 	}
-	changed := []string{}
-	for path := range strings.SplitSeq(string(diff), "\x00") {
+	for _, path := range changed {
 		if !utf8.ValidString(path) {
 			return nil, fmt.Errorf("gate changed path %q is not UTF-8", path)
 		}
-		if path != "" {
-			changed = append(changed, path)
-		}
+	}
+	if changed == nil {
+		// Encode an empty list of paths as a JSON array.
+		return []string{}, nil
 	}
 	return changed, nil
 }

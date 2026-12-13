@@ -20,6 +20,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
 )
@@ -233,9 +234,14 @@ func conflictMarkers(dir string, files []string) ([]string, error) {
 // under paths. Renames are not followed, so moving a file out of a path
 // touches it.
 func (w *workspace) changes(ctx context.Context, base, head string, paths []string) ([]string, error) {
-	args := append([]string{"diff", "--name-only", "-z", "--no-renames", base + "..." + head, "--"}, paths...)
-	out, err := w.git(ctx, w.mirror(), nil, args...)
-	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
+	mirror := w.mirror()
+	common, err := w.git(ctx, mirror, nil, "merge-base", base, head)
+	if err != nil {
+		return nil, err
+	}
+	return gitdiff.Paths(func(args ...string) ([]byte, error) {
+		return w.gitOutput(ctx, mirror, "", nil, args...)
+	}, common, head, paths...)
 }
 
 // changeID names the change rev makes against its merge base with base: the

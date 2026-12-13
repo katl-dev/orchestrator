@@ -653,20 +653,20 @@ exit 1`
 	}
 }
 
-// A generic setup error or a listing of the candidate tree would omit the
-// file that dependency setup left in the check checkout.
+// A generic setup error would omit the leftover file, and trimming Git's
+// output would lose its leading space.
 func TestDeliveryReportsUnexpectedCheckSource(t *testing.T) {
 	script := workerScript(deliveryBody, passingCheck, true, "", 7)
 	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, checkEditedFile, "", deliveryTestOptions{
-		prepare: `: > leftover.txt`,
-		fix:     `rm -f leftover.txt`,
+		prepare: `: > ' leftover.txt'`,
+		fix:     `rm -f ' leftover.txt'`,
 	})
 	f.round(t)
 	rounds, err := f.sys.store.AttemptRoundFiles(t.Context(), f.p.lease.GetAttemptId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report := string(rounds[1]["report.md"]); !strings.Contains(report, `"leftover.txt"`) {
+	if report := string(rounds[1]["report.md"]); !strings.Contains(report, `" leftover.txt"`) {
 		t.Fatalf("stored round report = %q, want the quoted leftover path", report)
 	}
 	assertNoPush(t, f.p.r)
