@@ -125,6 +125,26 @@ func TestGraphConditionReferences(t *testing.T) {
 	}
 }
 
+// Only links the evaluator needs reach the tracker, even when one link has
+// several spellings or the local issue already has a known open state.
+func TestGraphReferences(t *testing.T) {
+	snapshot := GraphSnapshot{Repository: "Katl-Dev/katl", Issues: []GraphIssue{
+		{Number: 1, Labels: []string{"proposal"}, Body: "**Closes when:** #8, Other/Repo#12, #2 and #3\n```\nCloses when: #90\n```"},
+		{Number: 2, Closed: true, Labels: []string{"proposal"}, Body: "Closes when: #91"},
+		{Number: 3, Body: "Closes when: #92"},
+		{Number: 4, Type: "Epic", Body: "Closes when: #93"},
+		{Number: 5, Type: "Epic", SubIssues: []GraphSubIssue{{}}, Body: "Closes when: https://github.com/other/repo/issues/12, other/repo#2 and KATL-DEV/KATL#8"},
+	}}
+	want := []GraphReference{
+		{Repository: "katl-dev/katl", Number: 8},
+		{Repository: "other/repo", Number: 2},
+		{Repository: "other/repo", Number: 12},
+	}
+	if got := GraphReferences(snapshot, Labels{Design: []string{"proposal"}}); !slices.Equal(got, want) {
+		t.Fatalf("references = %+v, want %+v", got, want)
+	}
+}
+
 // The same dependency links cease to form a cycle when a member closes.
 func TestGraphCyclesUseOpenIssues(t *testing.T) {
 	issues := []GraphIssue{
