@@ -229,7 +229,7 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	p := &testProcess{cmd: cmd, state: unitState{Active: true}, done: make(chan struct{})}
 	u.processes[spec.Name] = p
 	var timer *time.Timer
-	if spec.Runtime > 0 {
+	if spec.Runtime > 0 && !spec.Remain {
 		timer = time.AfterFunc(spec.Runtime, func() {
 			u.mu.Lock()
 			defer u.mu.Unlock()
@@ -247,7 +247,8 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 		if timer != nil {
 			timer.Stop()
 		}
-		p.state.Active = false
+		p.state.Active = spec.Remain && err == nil
+		p.state.Exited = p.state.Active
 		p.state.Failed = err != nil
 		p.state.ExitStatus = cmd.ProcessState.ExitCode()
 		close(p.done)
@@ -290,6 +291,9 @@ func (u *processUnits) stop(ctx context.Context, name string) error {
 	}
 	select {
 	case <-p.done:
+		u.mu.Lock()
+		p.state.Active, p.state.Exited = false, false
+		u.mu.Unlock()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -400,6 +404,18 @@ func TestSystemdRunArgsWithoutRuntime(t *testing.T) {
 	}
 }
 
+func TestSystemdRunArgsForRemainingUnit(t *testing.T) {
+	args := systemdRunArgs(unitSpec{Remain: true, Runtime: time.Second})
+	if !slices.Contains(args, "--remain-after-exit") {
+		t.Fatalf("world unit will not remain after exit: %v", args)
+	}
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "RuntimeMaxSec=") {
+			t.Fatalf("the up timeout would stop the running world: %s", arg)
+		}
+	}
+}
+
 func TestSystemdRunArgsKeepArgvLiteral(t *testing.T) {
 	// systemd expands $NAME and ${NAME} in a command's arguments unless the
 	// dollar sign is doubled.
@@ -413,6 +429,8 @@ func TestSystemdRunArgsKeepArgvLiteral(t *testing.T) {
 func TestSystemdUnitOutput(t *testing.T) {
 	for out, want := range map[string]unitState{
 		"Result=success\nActiveState=active\n":                 {Active: true},
+		"ActiveState=active\nSubState=running\n":               {Active: true},
+		"ActiveState=active\nSubState=exited\n":                {Active: true, Exited: true},
 		"Result=timeout\nActiveState=failed\n":                 {TimedOut: true, Failed: true},
 		"Result=exit-code\nExecMainCode=1\nExecMainStatus=1\n": {Failed: true, ExitStatus: 1},
 		"Result=signal\nExecMainCode=2\nExecMainStatus=1\n":    {Failed: true, ExitStatus: -1},

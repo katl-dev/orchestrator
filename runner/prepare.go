@@ -470,7 +470,14 @@ func (r *Runner) runRecordedCommand(ctx context.Context, id, op string, spec uni
 	r.mu.Unlock()
 	state, err := r.runCommand(ctx, spec)
 	if err == nil {
-		err = r.recordCommandResult(id, op, digest, state, spec.Slice == hostSlice)
+		if spec.Slice == vmSlice {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.attempts[id] == nil {
+				return state, fmt.Errorf("world command %s has no held attempt %s", op, id)
+			}
+		}
+		err = r.recordCommandResult(id, op, digest, state, spec.Slice == hostSlice || spec.Slice == vmSlice)
 	}
 	return state, err
 }
@@ -502,25 +509,27 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op str
 	if err != nil {
 		return unitSpec{}, err
 	}
-	reports := r.layout.reportsDir(item, id)
-	if err := os.MkdirAll(reports, 0o700); err != nil {
-		return unitSpec{}, err
+	spec := unitSpec{
+		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv,
+		Limits: r.cfg.Limits, Runtime: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
 	}
-	stdin := filepath.Join(reports, op+".in")
-	stderr := filepath.Join(reports, op+".err")
+	err = spec.writeStreams(r.layout.reportsDir(item, id), op, input)
+	return spec, err
+}
+
+func (spec *unitSpec) writeStreams(dir, op string, input []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	spec.Stdin = filepath.Join(dir, op+".in")
+	spec.Stdout = filepath.Join(dir, op+".out")
+	spec.Stderr = filepath.Join(dir, op+".err")
 	// Repeating the operation replaces its input and log. The supervisor
 	// truncates stdout when starting the unit.
-	if err := os.WriteFile(stdin, input, 0o600); err != nil {
-		return unitSpec{}, err
+	if err := os.WriteFile(spec.Stdin, input, 0o600); err != nil {
+		return err
 	}
-	if err := os.WriteFile(stderr, nil, 0o600); err != nil {
-		return unitSpec{}, err
-	}
-	return unitSpec{
-		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv, Stdin: stdin,
-		Stdout: filepath.Join(reports, op+".out"), Stderr: stderr,
-		Limits: r.cfg.Limits, Runtime: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
-	}, nil
+	return os.WriteFile(spec.Stderr, nil, 0o600)
 }
 
 // hostUnit describes a target command in the host's namespaces. The caller
@@ -530,6 +539,20 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	if err := validateCommandIdentity(id, item); err != nil {
 		return unitSpec{}, err
 	}
+	dir, home, cache := r.layout.worktree(item), r.layout.homeDir(item), r.layout.cacheDir(item)
+	if trusted {
+		dir, home, cache = r.layout.trustedMain(), r.layout.trustedHome(), r.layout.sharedCache(env.ID)
+	}
+	reports := r.layout.reportsDir(item, id)
+	spec := unitSpec{
+		Name: hostPrefix + id, Slice: hostSlice, Dir: dir, Stdin: stdin,
+		Stdout: filepath.Join(reports, "host.out"), Stderr: filepath.Join(reports, "host.err"),
+		Runtime: timeout,
+	}
+	return r.hostCommandUnit(spec, args, env, home, cache, lease.GetEnvironment().GetCacheVariable())
+}
+
+func (r *Runner) hostCommandUnit(spec unitSpec, args []string, env sandbox.Env, home, cache, cacheVariable string) (unitSpec, error) {
 	if r.layout.runtimeRoot == "" {
 		return unitSpec{}, errors.New("XDG_RUNTIME_DIR is required for a host unit")
 	}
@@ -537,34 +560,24 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 	if err != nil {
 		return unitSpec{}, fmt.Errorf("look up runner user: %w", err)
 	}
-	name := hostPrefix + id
-	dir, home, cache := r.layout.worktree(item), r.layout.homeDir(item), r.layout.cacheDir(item)
-	if trusted {
-		dir, home, cache = r.layout.trustedMain(), r.layout.trustedHome(), r.layout.sharedCache(env.ID)
-	}
 	host := sandbox.Host{
 		Env: env, EnvBin: r.cfg.Sandbox.Env, CABundle: r.cfg.Sandbox.CABundle,
-		Home: home, Runtime: r.layout.hostRuntime(name), User: account.Username,
-		Cache: cache, CacheVariable: lease.GetEnvironment().GetCacheVariable(), Path: r.cfg.HostPath,
+		Home: home, Runtime: r.layout.hostRuntime(spec.Name), User: account.Username,
+		Cache: cache, CacheVariable: cacheVariable, Path: r.cfg.HostPath,
 	}
 	argv, err := host.Argv(args)
 	if err != nil {
 		return unitSpec{}, err
 	}
-	// An existing home belongs to the same work item or trusted checkout.
+	// A repeat reuses the owner's home and the same named runtime directory.
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return unitSpec{}, err
 	}
-	// A retry of this unit uses the same runtime directory.
 	if err := os.MkdirAll(host.Runtime, 0o700); err != nil {
 		return unitSpec{}, err
 	}
-	reports := r.layout.reportsDir(item, id)
-	return unitSpec{
-		Name: name, Slice: hostSlice, Dir: dir, Argv: argv, Stdin: stdin,
-		Stdout: filepath.Join(reports, "host.out"), Stderr: filepath.Join(reports, "host.err"),
-		Limits: r.cfg.Limits, Runtime: timeout,
-	}, nil
+	spec.Argv, spec.Limits = argv, r.cfg.Limits
+	return spec, nil
 }
 
 func validateCommandIdentity(id, item string) error {

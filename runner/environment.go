@@ -180,6 +180,10 @@ func (r *Runner) isDefaultBranchCommit(ctx context.Context, commit string) (bool
 // evaluates the shell once and records the answer, so a repeat finds it.
 // The caller holds the build slot.
 func (r *Runner) realise(ctx context.Context, item, tree, shell string, timeout time.Duration) (sandbox.Env, error) {
+	return r.realiseEnvironment(ctx, item, tree, shell, timeout, false)
+}
+
+func (r *Runner) realiseEnvironment(ctx context.Context, item, tree, shell string, timeout time.Duration, accountBuild bool) (sandbox.Env, error) {
 	if !shellPattern.MatchString(shell) {
 		return sandbox.Env{}, fmt.Errorf("invalid shell name %q", shell)
 	}
@@ -200,6 +204,28 @@ func (r *Runner) realise(ctx context.Context, item, tree, shell string, timeout 
 	}
 	if env, ok, err := r.cachedEnvironment(ctx, tree, shell); err != nil || ok {
 		return env, err
+	}
+	if accountBuild {
+		// A world step can already hold a slot. Count this cache miss
+		// without waiting for a build slot that another step may hold.
+		r.mu.Lock()
+		r.held["build"]++
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.held["build"]--
+			// A world command's context can end independently of the
+			// runner. Schedule other attempts on the runner's lifetime.
+			if r.runCtx != nil {
+				if err := r.startWaiting(r.runCtx); err != nil {
+					select {
+					case r.failures <- fmt.Errorf("realise world environment: %w", err):
+					default:
+					}
+				}
+			}
+		}()
 	}
 	var log logTail
 	env, err := r.evaluate(ctx, tree, system, shell, &log)

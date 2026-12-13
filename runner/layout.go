@@ -29,9 +29,10 @@ type diskLayout struct {
 	walk        []string
 	// cloneFile shares src's data with dst. It is nil in production, which
 	// uses a reflink; a test sets it for a file system without one.
-	cloneFile func(dst, src *os.File) error
-	mu        sync.Mutex
-	removal   removalState
+	cloneFile    func(dst, src *os.File) error
+	mu           sync.Mutex
+	trustedUsers int // Guards the checkout from moving during host commands.
+	removal      removalState
 	// Tests can inject the host mount table or an unlink failure.
 	mountinfo func() (string, error)
 	unlink    func(string) error
@@ -48,6 +49,11 @@ const workItemPrefix = "wi-"
 
 func (d *diskLayout) workRoot() string   { return filepath.Join(d.root, "work") }
 func (d *diskLayout) reviewRoot() string { return filepath.Join(d.root, "review") }
+func (d *diskLayout) worldRoot() string  { return filepath.Join(d.root, "vm") }
+
+func (d *diskLayout) worldDir(id string) string {
+	return filepath.Join(d.worldRoot(), id)
+}
 
 func (d *diskLayout) workDir(item string) string {
 	return filepath.Join(d.workRoot(), workItemPrefix+item)
@@ -163,6 +169,9 @@ const trustedSyncMarker = "seter-trusted-sync"
 // check in linkWorktree (the worktree's common directory is the mirror) and by
 // the worktree's HEAD and the sync marker both matching the commit.
 func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
+	if d.trustedUsers != 0 {
+		return nil
+	}
 	commit, err := runGit(ctx, "--git-dir", d.mirror(), "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
@@ -212,6 +221,29 @@ func (d *diskLayout) syncTrustedMain(ctx context.Context) error {
 		return nil
 	}
 	return os.WriteFile(marker, []byte(commit), 0o600)
+}
+
+// useTrustedMain pins the checkout while its shell and tooling are in use.
+// Fetch and preparation may continue. The next sync after release moves it.
+func (d *diskLayout) useTrustedMain(ctx context.Context) (string, func(), error) {
+	unlock, err := d.lock(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	if err := d.syncTrustedMain(ctx); err != nil {
+		return "", nil, err
+	}
+	head, err := runGit(ctx, "-C", d.trustedMain(), "rev-parse", "HEAD")
+	if err != nil {
+		return "", nil, err
+	}
+	d.trustedUsers++
+	return head, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.trustedUsers--
+	}, nil
 }
 
 // makeReadOnly clears the write bits on every file and directory under dir.

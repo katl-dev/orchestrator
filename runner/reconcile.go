@@ -20,6 +20,7 @@ import (
 const (
 	workItemOwner       = "work_item"
 	reviewOwner         = "review"
+	worldOwner          = "world"
 	diskMeasureInterval = 15 * time.Minute
 )
 
@@ -47,6 +48,9 @@ func (r *Runner) reconcileDisk(ctx context.Context) {
 	r.reconcileWorkItems(ctx)
 	r.reconcileReviews(ctx)
 	r.reconcileEnvironments(ctx)
+	if r.units != nil {
+		r.reconcileWorlds(ctx)
+	}
 }
 
 func (r *Runner) reconcileWorkItems(ctx context.Context) {

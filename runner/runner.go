@@ -84,8 +84,10 @@ type Runner struct {
 
 	servicesMu   sync.Mutex
 	serviceStops map[string]func()
+	worldGate    chan struct{} // Acquired before mu, never while holding it.
 
 	mu              sync.Mutex
+	runCtx          context.Context
 	nixReady        bool
 	nixSystem       string
 	machineDigest   string
@@ -112,6 +114,8 @@ type Runner struct {
 	resultOffset int
 	probing      map[string]bool
 	readings     []*apiv1.PlanUsageReading
+
+	worldCommands map[string]worldCommand
 
 	// Counts are cumulative for this process and reset when it restarts.
 	credentialMatches map[string]int64
@@ -211,10 +215,12 @@ func New(cfg Config) (*Runner, error) {
 		attempts: make(map[string]*attempt), held: make(map[string]int), failures: make(chan error, 1),
 		pushWake: make(chan struct{}, 1), pushProtocols: []string{"https"}, pushDeferred: make(map[string]bool),
 		serviceStops:      make(map[string]func()),
+		worldGate:         make(chan struct{}, 1),
+		worldCommands:     make(map[string]worldCommand),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 		pendingMachines:   make(map[string][]byte),
 		releasing:         make(map[string]bool),
-		diskOrphans:       map[string]int64{workItemOwner: 0, reviewOwner: 0},
+		diskOrphans:       map[string]int64{workItemOwner: 0, reviewOwner: 0, worldOwner: 0},
 	}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
@@ -235,7 +241,13 @@ func New(cfg Config) (*Runner, error) {
 // watchers and closes the local state database when the sync loop exits.
 func (r *Runner) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	r.runCtx = ctx
+	r.mu.Unlock()
 	defer func() {
+		r.mu.Lock()
+		r.runCtx = nil
+		r.mu.Unlock()
 		cancel()
 		r.running.Wait()
 		r.pushing.Wait()

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -162,6 +163,73 @@ func runHostUnit(t *testing.T, r *Runner, env sandbox.Env, script string) (strin
 		t.Fatal(err)
 	}
 	return string(out), spec
+}
+
+func TestWorldLifecycleOnRunner(t *testing.T) {
+	// Reject killing the cgroup when up returns, isolating its state from
+	// later units, or leaving a process behind after teardown.
+	if os.Getenv("XDG_RUNTIME_DIR") == "" {
+		t.Fatal("run in the development shell with a systemd user manager and XDG_RUNTIME_DIR set")
+	}
+	r, _ := worldFixture(t, systemdUnits{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	id := "test-" + strings.ToLower(rand.Text())
+	dir := r.layout.worldDir(id)
+	streams := filepath.Join(dir, "units")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := r.stopWorldUnits(ctx, id); err != nil {
+			t.Error(err)
+		}
+		r.layout.drain(ctx)
+	})
+	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
+	lease.JourneyTimeoutMillis = 15_000
+	lease.JourneyUp.Args = testWorldArgv(`
+(
+	while [[ ! -s "$1/request" ]]; do sleep .02; done
+	IFS= read -r message <"$1/request"
+	printf 'reply:%s\n' "$message" >"$1/reply"
+	while :; do sleep 1; done
+) &
+printf '%s\n' "$!" >"$1/pid"
+printf '%s\n' "$2"
+`, dir, worldDocument)
+	startTestWorld(t, r, lease, id)
+	data, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("world process PID = %q, %v", data, err)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("world process after up: %v", err)
+	}
+	_, spec, err := r.runWorldCommand(ctx, id, "exchange", testWorldArgv(`
+printf 'ping\n' >"$1/request"
+while [[ ! -s "$1/reply" ]]; do sleep .02; done
+cat "$1/reply"
+`, dir), nil, streams, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := os.ReadFile(spec.Stdout); err != nil || string(reply) != "reply:ping\n" {
+		t.Fatalf("world reply = %q, %v", reply, err)
+	}
+	if err := r.releaseWorld(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	assertWorldGone(t, r, id)
+	waitUntil(t, "world process to be gone", func() bool {
+		stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+		_, status, _ := strings.Cut(string(stat), ") ")
+		// The process has stopped even if its parent has not reaped it.
+		return errors.Is(err, os.ErrNotExist) || strings.HasPrefix(status, "Z ")
+	})
 }
 
 func TestRemoveSubordinateTreeOnRunner(t *testing.T) {
