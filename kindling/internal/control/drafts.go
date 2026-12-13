@@ -187,6 +187,11 @@ func (s *Kindling) fileMerged(ctx context.Context, o observed, hold func(Stateme
 	if o.design() {
 		source = n
 		note, what = fmt.Sprintf("_Filed by kindling from the design of #%d._", n), "The design"
+		// The designer drafts each task to a plan's standard.
+		drafts = slices.Clone(drafts)
+		for i := range drafts {
+			drafts[i].NoPlan = true
+		}
 	}
 	stood, err := s.fileDrafts(ctx, source, n, note, drafts)
 	var r refusal

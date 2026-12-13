@@ -48,6 +48,8 @@ type observed struct {
 	// laneUnsettled says kindling has not yet seen every issue once since it
 	// started, so the merge order is still incomplete.
 	laneUnsettled bool
+	// noPlan says the issue's labels send it to the implementer without a plan.
+	noPlan bool
 	// openPRs counts the other open pull requests that kindling would merge,
 	// and p0 says the issue is exempt from the cap on them.
 	openPRs         int
@@ -151,10 +153,11 @@ const (
 	actScout
 	actArchReview
 	actDiagnose // find the cause of a stop before it becomes action needed
+	actPlanStop // an unplanned issue did not converge: record its one plan before triage
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop"}[k]
 }
 
 type action struct {
@@ -481,7 +484,11 @@ func step(o observed, limits config.Limits) action {
 				}}
 			case n.Kind == needPrerequisite || n.Kind == needDesign || n.Kind == needSplit ||
 				n.Kind == needHandover && n.Suggest != "retry":
-				return escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+				stop := escalation(causeStopped, reason, reason+"\n\n"+n.What+"\n\n"+n.Why)
+				if n.Kind == needHandover && authored(*last, o.authorRole()) {
+					return planFirst(o, limits, stop)
+				}
+				return stop
 			}
 		case last.Outcome == outcomeMet && last.Met != nil && !last.Met.Closed:
 			reason := "the " + last.Role + " found the Done-when met"
@@ -537,7 +544,7 @@ func step(o observed, limits config.Limits) action {
 			target := o.replan.TriageTarget
 			if o.replan.Triage.PRDisposition == prKeep {
 				if o.pr == nil || o.pr.Number != target.PR {
-					return escalation(causeTriage, "the pull request kept by triage is no longer open", "The pull request kept by triage is no longer open.")
+					return escalation(causeTriage, "the pull request kept for the replacement plan is no longer open", "The pull request kept for the replacement plan is no longer open.")
 				}
 			} else if o.pr != nil {
 				return escalation(causeTriage, "a pull request opened before delivery of the replacement plan", "A pull request opened before delivery of the replacement plan.")
@@ -649,10 +656,25 @@ func step(o observed, limits config.Limits) action {
 // and no plan is in force. A design issue is never planned, because the designer
 // decides in its change what a plan would.
 //
-// Kindling cannot yet tell an issue the designer drafted, whose body is already
-// a plan, so every implementer issue is planned. Skipping those goes here.
+// An issue labelled kindling/no-plan, such as a task a design drafted, goes
+// straight to the implementer, unless it carries the risk label. A replan plans
+// whatever the label, because step reaches the planner through o.replan.
 func needsPlan(o observed) bool {
-	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce()
+	return o.authorRole() == config.RoleImplementer && o.pr == nil && !o.planInForce() && !o.noPlan
+}
+
+// planFirst sends the stop of an implementer issue that has never had a plan
+// to one plan instead of triage. Once that plan is recorded the issue has had
+// one, so this applies at most once; a plan in flight is a replan, which step
+// serves before any stop. A planner that has spent its own attempts
+// leaves the stop to triage.
+func planFirst(o observed, limits config.Limits, stop action) action {
+	planner := config.RolePlanner
+	if stop.kind != actEscalate || o.authorRole() != config.RoleImplementer || o.replan != nil || o.plan != nil || o.ledger.lastPlanned() != nil ||
+		o.ledger.spentAttempts(planner) >= o.ledger.attemptAllowance(planner, limits.Attempts, o.blockedBy) {
+		return stop
+	}
+	return action{kind: actPlanStop, reason: stop.reason}
 }
 
 // planInForce reports whether the latest plan is the one the ledger's last
@@ -718,10 +740,10 @@ func fixReview(o observed, limits config.Limits, head string) action {
 	switch {
 	case latest == outcomeDesign:
 		reason := "the reviews did not converge: the latest asks for a design"
-		return escalation(causeBudget, reason, reason)
+		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	case count >= limits.ReviewRounds:
 		reason := fmt.Sprintf("the reviews did not converge: %d asked for changes", count)
-		return escalation(causeBudget, reason, reason)
+		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
 	return implement(o, limits, &fixInput{head: head, review: o.review}, "review asked for changes")
 }
@@ -736,7 +758,7 @@ func rebase(o observed, limits config.Limits, reason string) action {
 	reason += "; the resolver could not resolve it"
 	if n := o.ledger.spentAttempts(o.authorRole()); n >= o.ledger.attemptAllowance(o.authorRole(), limits.Attempts, o.blockedBy) {
 		reason = fmt.Sprintf("%s after %d %s attempts", reason, n, o.authorRole())
-		return escalation(causeBudget, reason, reason)
+		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
 	return action{kind: actRebase, reason: reason, escalated: true}
 }
@@ -755,7 +777,7 @@ func implement(o observed, limits config.Limits, fix *fixInput, reason string) a
 		if last := lastAuthorIn(o.ledger.sinceRelease(), o.authorRole()); last != nil {
 			reason += "; the last ended " + last.Outcome
 		}
-		return escalation(causeBudget, reason, reason)
+		return planFirst(o, limits, escalation(causeBudget, reason, reason))
 	}
 	return action{kind: actImplement, reason: reason, fix: fix}
 }

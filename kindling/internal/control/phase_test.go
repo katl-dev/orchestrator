@@ -359,7 +359,7 @@ func TestDerive(t *testing.T) {
 		{
 			name: "a conflict the resolver gave up on at the attempt limit outranks CI failure on a head that is behind and goes to final triage",
 			o: observed{
-				issue: openIssue(), pr: openPR("h1", true), conflict: true, ci: ciFailure, behind: true,
+				issue: openIssue(), pr: openPR("h1", true), conflict: true, ci: ciFailure, behind: true, plan: inForce,
 				ledger: unresolvedAtLimit,
 			},
 			want:   actTriage,
@@ -368,7 +368,7 @@ func TestDerive(t *testing.T) {
 		{
 			name: "CI failure on a head that is behind respects the rebase attempt limit and goes to final triage",
 			o: observed{
-				issue: openIssue(), pr: openPR("h1", false), ci: ciFailure, behind: true,
+				issue: openIssue(), pr: openPR("h1", false), ci: ciFailure, behind: true, plan: inForce,
 				ledger: unresolvedAtLimit,
 			},
 			want:   actTriage,
@@ -960,7 +960,7 @@ func TestStopRouting(t *testing.T) {
 				What: "The data needs access", Why: "The author has read-only access",
 				Do: "Grant read access", Category: "access",
 			}
-			o := observed{issue: openIssue()}
+			o := observed{issue: openIssue(), plan: inForce}
 			for range tc.attempts {
 				a := Attempt{Role: config.RoleImplementer}
 				a.stop(n)

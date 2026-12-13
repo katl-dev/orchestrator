@@ -73,3 +73,32 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(started)), renderPlan(plan))
 	})
 }
+
+// planStop records the one plan an unplanned issue gets in place of triage. The
+// entry is its own replan decision: ledger.replan finds it, and the existing
+// replan steps then run the planner and deliver the plan on the kept pull
+// request or from the default branch. Nothing else is written, so the issue
+// body and its comments are untouched.
+//
+// The ledger write is the only effect, and completeAttempt makes a repeat after
+// a crash append nothing more: the entry names its own start as the decision it
+// completes, and planFirst finds no second entry eligible once one exists.
+func (s *Kindling) planStop(ctx context.Context, o observed, act action) error {
+	started := time.Now()
+	t := Triage{Action: triageRedo, Reason: act.reason}
+	target := &triageTarget{Stop: act.reason}
+	if o.pr != nil && o.pr.State == "open" {
+		t.PRDisposition = prKeep
+		target.PR, target.Head = o.pr.Number, o.pr.Head.SHA
+	}
+	s.log.Info("planning before triage", "issue", o.issue.Number, "reason", act.reason)
+	err := s.appendAttempt(ctx, o.issue.Number, Attempt{
+		Role: roleKindling, Outcome: outcomeReplanned, Detail: "one plan before triage: " + act.reason, Started: started,
+		Triage: &t, TriageTarget: target, Replan: &replanCompletion{TriageStarted: started},
+	})
+	if err != nil {
+		return err
+	}
+	s.queue.add(o.issue.Number)
+	return nil
+}

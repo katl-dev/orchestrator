@@ -78,6 +78,11 @@ func (r ready) key() string {
 // maintainer removes it.
 const labelActionNeeded = "kindling/action-needed"
 
+// labelNoPlan sends an implementer issue to the implementer without a plan,
+// unless it also carries the risk label. Labels are the only input to that
+// decision.
+const labelNoPlan = "kindling/no-plan"
+
 // labelMaintainerMerge shows on a pull request that it changes kindling, so
 // it merges only once the maintainer approves it. Kindling writes it from the
 // changed paths and never decides anything from it.
@@ -479,8 +484,9 @@ func (l Ledger) replan() (decision, planned *Attempt) {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
 		if a.Replan != nil {
-			for j := i - 1; j >= 0; j-- {
+			for j := i; j >= 0; j-- {
 				d := &l.Attempts[j]
+				// An entry can be its own decision: kindling's plan before triage.
 				if d.Triage != nil && d.Started.Equal(a.Replan.TriageStarted) {
 					return d, planned
 				}

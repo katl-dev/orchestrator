@@ -94,6 +94,8 @@ type draft struct {
 	// triage and closure set it, to the source's plus one.
 	Generation int  `json:"-"`
 	Distinct   bool `json:"-"` // a split or closure draft requires its own issue
+	// NoPlan files a task with labelNoPlan. Only filing a merged design sets it.
+	NoPlan bool `json:"-"`
 }
 
 func (d draft) originKey() string {
@@ -513,6 +515,9 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	switch d.Kind {
 	case draftTask:
 		labels = append([]string{labelTask}, s.config().Issues.Labels...)
+		if d.NoPlan {
+			labels = append(labels, labelNoPlan)
+		}
 	case draftDesign:
 		labels = []string{s.config().Issues.DesignLabel}
 	case draftSpike:

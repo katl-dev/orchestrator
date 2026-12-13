@@ -44,6 +44,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	case planned != nil:
 		o.plan = doc.latestPlan(planned.Started)
 	}
+	risk := s.config().Risk.Label
+	o.noPlan = o.issue.HasLabel(labelNoPlan) && (risk == "" || !o.issue.HasLabel(risk))
 	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	if o.spawned {
 		// An unreadable marker leaves the generation at zero.
