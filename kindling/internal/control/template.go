@@ -177,8 +177,8 @@ func reviewContext(earlier *Review) roles.Context {
 }
 
 // decodeReviewer validates the result and reads the facts the finder reported.
-func decodeReviewer(t *roles.Template, raw json.RawMessage, earlier *Review) (reviewerResult, []string) {
-	if err := t.Validate(raw, reviewContext(earlier)); err != nil {
+func decodeReviewer(t *roles.Template, raw json.RawMessage, c roles.Context) (reviewerResult, []string) {
+	if err := t.Validate(raw, c); err != nil {
 		return reviewerResult{}, validationProblems(err)
 	}
 	var in templateReview

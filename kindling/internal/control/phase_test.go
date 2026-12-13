@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -397,7 +398,7 @@ func TestDerive(t *testing.T) {
 				t.Errorf("reason %q does not mention %q", got.reason, tt.reason)
 			}
 			if tt.wantReviewFix && (got.fix == nil || got.fix.head != tt.o.pr.Head.SHA || got.fix.review == nil ||
-				got.fix.review.Head != tt.o.review.Head || !slices.Equal(got.fix.review.Findings, tt.o.review.Findings) ||
+				got.fix.review.Head != tt.o.review.Head || !reflect.DeepEqual(got.fix.review.Findings, tt.o.review.Findings) ||
 				!slices.Equal(got.fix.ci, tt.o.ciFailed)) {
 				t.Errorf("fix = %+v, want the current head, its review and any failed CI jobs", got.fix)
 			}

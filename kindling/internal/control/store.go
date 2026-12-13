@@ -57,12 +57,19 @@ type issueDocument struct {
 // The ledger is append-only. The pending push owns this half-open span and
 // identifies the row that carries the head sent to GitHub.
 type pendingPush struct {
-	Start    int    `json:"start"`
-	End      int    `json:"end"`
-	Attempt  int    `json:"attempt"`
-	Outcome  string `json:"outcome"`
-	Expected string `json:"expected,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Start    int         `json:"start"`
+	End      int         `json:"end"`
+	Attempt  int         `json:"attempt"`
+	Outcome  string      `json:"outcome"`
+	Expected string      `json:"expected,omitempty"`
+	Error    string      `json:"error,omitempty"`
+	Carry    *pushReview `json:"carry,omitempty"`
+}
+
+type pushReview struct {
+	PR     int    `json:"pr"`
+	Source Review `json:"source"`
+	Note   string `json:"note"`
 }
 
 type pullRequestRecords struct {

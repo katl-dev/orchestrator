@@ -141,6 +141,8 @@ const (
 	actMerge                         // approved, green and up to date: merge it
 	actQueue                         // approved, green and not conflicting: add it to the merge queue
 	actPlan                          // run the planner before the first implementer attempt
+	actNits                          // settle the approving review's cosmetic edits
+	actRestoreNits                   // restore the approved head when required CI fails on its nit edits
 	actRecheck                       // judge whether the review of a mechanically rebased head still holds
 	actTriage                        // run the triager on a stop it may decide
 	actUnblock                       // carry out the triager's or the diagnoser's decision
@@ -159,7 +161,7 @@ const (
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop", "judge-risk"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "nits", "restore-nits", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop", "judge-risk"}[k]
 }
 
 type action struct {
@@ -504,7 +506,7 @@ func step(o observed, limits config.Limits) action {
 	if n := o.ledger.trailingPushFailures(); n >= maxPushFailures {
 		reason := fmt.Sprintf("%d pushes failed to deliver a checked head", n)
 		for _, a := range slices.Backward(o.ledger.current()) {
-			if a.Outcome == outcomePushFailed {
+			if !a.Nit && a.Outcome == outcomePushFailed {
 				return escalation(causeDelivery, reason, a.Detail)
 			}
 		}
@@ -572,6 +574,8 @@ func step(o observed, limits config.Limits) action {
 	reviewed := o.review != nil && o.review.Head == head
 	rejected := !o.design() && reviewed && o.review.Verdict != outcomeApprove
 	switch {
+	case o.ci == ciFailure && o.ledger.nitDelivery(head) != nil:
+		return action{kind: actRestoreNits, reason: "CI failed on nit head " + shortSHA(head)}
 	case o.conflict && !rejected:
 		// The author answers a rejection on the reviewed head before a
 		// resolver can rewrite it.
@@ -623,6 +627,8 @@ func step(o observed, limits config.Limits) action {
 			return action{kind: actWait, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
 		}
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
+	case !o.design() && reviewed && o.review.Nits.Status == nitPending:
+		return action{kind: actNits, reason: "approved with unsettled nits"}
 	}
 	reason := "approved, green"
 	if o.design() {
@@ -818,7 +824,7 @@ func escalate(l Ledger, role string, profiles []string, misses int) string {
 	cur := l.current()
 	failures := 0
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].Role != role || cur[i].operatorStopped() {
+		if cur[i].Role != role || cur[i].Nit || cur[i].operatorStopped() {
 			continue
 		}
 		if !harnessFailure(cur[i].Outcome) {

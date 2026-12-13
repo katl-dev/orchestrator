@@ -119,8 +119,8 @@ func reviewResultJSON(verdict string, findings ...Finding) string {
 			entry.Title = f.Draft.Title
 		case f.Severity == severityNit:
 			entry.Consequence = reviewpolicy.Cosmetic
-			line := "local := count(items)"
-			entry.Edit = []templateLineEdit{{At: f.Location, Text: &line, Replace: []string{"itemCount := count(items)"}}}
+			line := fmt.Sprintf("line %d", f.Line)
+			entry.Edit = []templateLineEdit{{At: f.Location, Text: &line, Replace: []string{fmt.Sprintf("Line %d", f.Line)}}}
 		case f.Ground == groundDoneWhen:
 			entry.Question = reviewpolicy.DoneWhen
 		case f.Ground == groundRule:
@@ -659,7 +659,7 @@ func TestLaterRoundCarriesEarlierFollowUp(t *testing.T) {
 func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 9, groundRule, 0))
 	earlier := &Review{}
-	result, problems := decodeReviewer(reviewerTemplate, []byte(raw), earlier)
+	result, problems := decodeReviewer(reviewerTemplate, []byte(raw), reviewContext(earlier))
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}

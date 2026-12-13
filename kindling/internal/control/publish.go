@@ -180,26 +180,46 @@ func (s *Kindling) recordReview(ctx context.Context, n, pr int, r Review) error 
 func (s *Kindling) carryReview(ctx context.Context, n, pr int, source Review, head, note string) error {
 	marker := keyMarker(kindReview, rand.Text())
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		d.editPR(pr, func(p *pullRequestRecords) {
-			origin, url := source.Head, ""
-			for _, record := range slices.Backward(p.Reviews) {
-				value := record.Value
-				if value.Head != source.Head || value.Risky != source.Risky || !value.PlanStarted.Equal(source.PlanStarted) {
-					continue
-				}
-				if value.Carried != nil {
-					origin, url = value.Carried.Origin, value.Carried.URL
-				} else {
-					origin, url = value.Head, record.Display.URL
-				}
-				break
-			}
+		d.carryReview(pushReview{PR: pr, Source: source, Note: note}, head, marker)
+	})
+}
 
-			r := source
-			r.Head = head
-			r.Carried = &carriedReview{From: source.Head, Note: note, Origin: origin, URL: url}
-			addRecord(&p.Reviews, r, pr, marker, renderReview(r))
-		})
+func (p *pullRequestRecords) findReview(source Review) *displayRecord[Review] {
+	for i := len(p.Reviews) - 1; i >= 0; i-- {
+		record := &p.Reviews[i]
+		r := record.Value
+		if r.Head == source.Head && r.Risky == source.Risky && r.PlanStarted.Equal(source.PlanStarted) {
+			return record
+		}
+	}
+	return nil
+}
+
+func (d *issueDocument) carryReview(carry pushReview, head, marker string) {
+	d.editPR(carry.PR, func(p *pullRequestRecords) {
+		r := carry.Source
+		origin, url := r.Head, ""
+		if record := p.findReview(r); record != nil {
+			if c := record.Value.Carried; c != nil {
+				origin, url = c.Origin, c.URL
+			} else {
+				url = record.Display.URL
+			}
+		}
+
+		r.Carried = &carriedReview{From: r.Head, Note: carry.Note, Origin: origin, URL: url}
+		r.Head = head
+		addRecord(&p.Reviews, r, carry.PR, marker, renderReview(r))
+	})
+}
+
+func (d *issueDocument) dropNits(pr int, source Review, reason string) {
+	d.editPR(pr, func(p *pullRequestRecords) {
+		if record := p.findReview(source); record != nil {
+			record.Value.Nits = reviewNits{Status: nitDropped, Reason: reason}
+			record.Display.Body = renderReview(record.Value)
+			record.Display.Pending = true
+		}
 	})
 }
 

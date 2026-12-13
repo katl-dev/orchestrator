@@ -637,7 +637,7 @@ func TestNeedRefusalsShareTheImplementerRepair(t *testing.T) {
 func TestDecodeReviewerRefusesSeverity(t *testing.T) {
 	raw := reviewResultJSON(outcomeChanges, blockingAt("a.go", 1, groundRegression, 0))
 	raw = strings.Replace(raw, `"question":`, `"severity":"blocking","question":`, 1)
-	_, problems := decodeReviewer(reviewerTemplate, []byte(raw), nil)
+	_, problems := decodeReviewer(reviewerTemplate, []byte(raw), reviewContext(nil))
 	if !slices.ContainsFunc(problems, func(problem string) bool {
 		return strings.Contains(problem, "findings[0].severity") && strings.Contains(problem, "unknown property")
 	}) {

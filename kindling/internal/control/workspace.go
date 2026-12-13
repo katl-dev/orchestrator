@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 	"github.com/katl-dev/orchestrator/kindling/internal/proc"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // workspace owns kindling's clone of the target repository: one bare mirror
@@ -598,9 +599,9 @@ func patchHunks(diff string) iter.Seq[patchHunk] {
 			case strings.HasPrefix(line, "diff --git "):
 				oldPath, newPath = "", ""
 			case !inHunk && strings.HasPrefix(line, "--- "):
-				oldPath = patchPath(line[4:], "a/")
+				oldPath = reviewpolicy.DiffHeaderPath(line[4:], "a/")
 			case !inHunk && strings.HasPrefix(line, "+++ "):
-				newPath = patchPath(line[4:], "b/")
+				newPath = reviewpolicy.DiffHeaderPath(line[4:], "b/")
 			case strings.HasPrefix(line, "@@ "):
 				if m := hunkRE.FindStringSubmatch(line); m != nil {
 					if !yield(patchHunk{old: hunkRange(oldPath, m[1], m[2]), new: hunkRange(newPath, m[3], m[4])}) {
@@ -610,21 +611,6 @@ func patchHunks(diff string) iter.Seq[patchHunk] {
 			}
 		}
 	}
-}
-
-// Deliberate duplication: review/nits.go parses the same diff file headers.
-// Share header parsing when kindling imports the nit parser in #573.
-func patchPath(header, prefix string) string {
-	if strings.HasPrefix(header, "\"") {
-		header, _ = strconv.Unquote(header)
-	} else {
-		// Git terminates unquoted names containing spaces with a tab.
-		header = strings.TrimSuffix(header, "\t")
-	}
-	if path, ok := strings.CutPrefix(header, prefix); ok {
-		return path
-	}
-	return ""
 }
 
 func hunkRange(path, line, length string) Range {
@@ -792,8 +778,7 @@ func (w *workspace) lineChanges(ctx context.Context, from, head string, paths []
 	if from == head || len(paths) == 0 {
 		return shifts, nil
 	}
-	args := []string{"--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"}
-	diff, err := w.gitRaw(ctx, w.mirror(), nil, append(args, paths...)...)
+	diff, err := w.lineDiff(ctx, from, head, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -803,6 +788,12 @@ func (w *workspace) lineChanges(ctx context.Context, from, head string, paths []
 		}
 	}
 	return shifts, nil
+}
+
+// lineDiff uses fixed flags so line validation sees the actual commit changes.
+func (w *workspace) lineDiff(ctx context.Context, from, head string, paths []string) (string, error) {
+	args := []string{"--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"}
+	return w.gitRaw(ctx, w.mirror(), nil, append(args, paths...)...)
 }
 
 func (shifts lineChanges) currentRange(r Range) (Range, bool) {

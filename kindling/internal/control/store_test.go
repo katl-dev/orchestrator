@@ -472,7 +472,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	summary := "Implement the change"
 	attempt := Attempt{
 		Role: config.RoleImplementer, Profile: "one/a/low", Session: "s1", Outcome: outcomePushing,
-		Detail: "Checked", Rounds: 2, Plan: true, Head: "new", From: "old", EnvID: "flake", Cost: 3, Started: start,
+		Detail: "Checked", Rounds: 2, Plan: true, Nit: true, Head: "new", From: "old", EnvID: "flake", Cost: 3, Started: start,
 		Usage: []modelUsage{{
 			Tokens: tokens, Price: agent.Price{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4}, FallbackModel: "fallback",
 		}},
@@ -489,6 +489,8 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	}
 	pointer := published(114)
 	pointer.Destination = 70
+	nitLine := Location{Path: "kindling/main.go", Line: 6}
+	quote := "\t// Check it."
 	pr := pullRequestRecords{
 		LegacyClosingRecorded: true,
 		Scouts: []displayRecord[scoutReport]{{
@@ -507,10 +509,14 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		Architectures: []displayRecord[time.Time]{{Value: start.Add(time.Minute), Display: published(113)}},
 		Reviews: []displayRecord[Review]{{
 			Value: Review{
-				PlanStarted: start, Head: "new", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
+				PlanStarted: start, Head: "old", Verdict: outcomeApprove, Summary: "Reviewed", Profile: "two/b/low",
+				Nits: reviewNits{Status: nitPending},
 				Findings: []Finding{{
 					Path: "kindling/main.go", Line: 4, Severity: "follow-up", Body: "Verify restart.",
 					Ground: "Restart changed", Carries: 1, Capped: true, Draft: &followUp,
+				}, {
+					Location: nitLine, Severity: severityNit, Disposition: "nit", Body: "Name the check.",
+					Edits: []templateLineEdit{{At: nitLine, Text: &quote, Replace: []string{"\t// Check the lease."}}},
 				}},
 			},
 			Display: published(102),
@@ -519,9 +525,14 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 		ReplanClosures: []displayRecord[time.Time]{{Value: start, Display: published(104)}},
 		HoldPointers:   []displayRecord[time.Time]{{Value: start, Display: pointer}},
 	}
+	carried := pr.Reviews[0].Value
+	carried.Nits.Status = nitMade
 	docs := []issueDocument{
 		{
-			Push:              &pendingPush{Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone, Expected: "old", Error: "remote rejected"},
+			Push: &pendingPush{
+				Start: 1, End: 2, Attempt: 1, Outcome: outcomeDone, Expected: "old", Error: "remote rejected",
+				Carry: &pushReview{PR: 70, Source: carried, Note: "The re-checker confirmed the listed edit."},
+			},
 			Ledger:            Ledger{Attempts: []Attempt{{Outcome: outcomeDone, Started: start}, attempt}, Writers: map[string]string{"old": "one/a/low"}},
 			LedgerDisplay:     &ledgerDisplay,
 			Plans:             []displayRecord[Plan]{{Value: Plan{Started: start, Profile: "one/a/low", Text: "Keep the work."}, Display: published(105)}},
@@ -555,6 +566,7 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 	requirePopulatedFields(t, docs[0].PullRequests[70])
 	requirePopulatedFields(t, *docs[0].LedgerDisplay, *docs[1].LedgerDisplay)
 	requirePopulatedFields(t, *docs[0].Push)
+	requirePopulatedFields(t, *docs[0].Push.Carry)
 
 	files := map[int][]byte{9: []byte(legacyLedgerDocument)}
 	for i, doc := range docs {

@@ -103,7 +103,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		}
 		var rec Attempt
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, from, env, work, brief, files, func() (bool, string, error) {
+			rec, _, err = s.mechanical(ctx, o, config.RoleResolver, from, env, work, brief, false, files, func() (bool, string, error) {
 				markers, err := conflictMarkers(work, conflicted)
 				if err != nil || len(markers) == 0 {
 					return err == nil, "", err
@@ -164,7 +164,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		var rec Attempt
 		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, fixBrief, nil, func() (bool, string, error) {
+			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, fixBrief, false, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
 				after, err := s.ws.worktreeTree(ctx, work)
@@ -206,7 +206,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		followUps = nil
 	}
 	recs[final].Head = head
-	if err := s.pushDelivery(ctx, n, work, from, recs, final, followUps); err != nil {
+	if err := s.pushDelivery(ctx, n, work, from, recs, final, followUps, nil); err != nil {
 		return err
 	}
 	// Record the rebase before carrying the review. A stop between the two
@@ -220,17 +220,25 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 
 // mechanical runs a cheap role once on work and then check, and returns its
 // ledger entry, with outcome done only when check passed. A need that kindling
-// can act on means the work needs the implementer.
+// can act on sends ordinary work to the implementer and drops a nit edit.
 func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string, env sandbox.Env, work, brief string,
-	files map[string]string, check func() (bool, string, error),
+	nit bool, files map[string]string, check func() (bool, string, error),
 ) (Attempt, []draft, error) {
 	n := o.issue.Number
-	profile := escalate(o.ledger, role, s.config().Roles[role].Profiles, 0)
-	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now()}
+	profiles := s.config().Roles[role].Profiles
+	profile := profiles[0]
+	if !nit {
+		profile = escalate(o.ledger, role, profiles, 0)
+	}
+	rec := Attempt{Role: role, Profile: profile, From: from, EnvID: env.ID, Started: time.Now(), Nit: nit}
+	if nit {
+		rec.PlanStarted = o.planScope()
+		rec.PR = o.pr.Number
+	}
 	r := rounds{
 		max:       1,
 		role:      role,
-		canResume: s.canResume(profile),
+		canResume: !nit && s.canResume(profile),
 		reloads:   s.config().Limits.Reloads,
 		reload: func(tools []string) (string, error) {
 			return s.reloadEnvironment(ctx, n, work, &env, tools)
@@ -240,9 +248,12 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 		},
 		check: check,
 	}
+	if nit {
+		r.reloads = 0
+	}
 	// Only the fixer for an ordinary issue can add follow-ups. They
 	// join those in force, so a key in force may not be reused.
-	keeps := role == config.RoleFixer && !o.design() && !o.spike()
+	keeps := !nit && role == config.RoleFixer && !o.design() && !o.spike()
 	if keeps {
 		r.refusalRound = true
 		r.validate = func(res implementerResult, _ json.RawMessage) (string, error) {
@@ -251,7 +262,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	}
 	res, err := r.run(rec, brief, "")
 	rec = res.record
-	if rec.Outcome == outcomeStopped && rec.Need != nil && rec.Need.Kind != needMaintainer {
+	if rec.Outcome == outcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != needMaintainer) {
 		rec.Outcome = outcomeNotMechanical
 	}
 	if err != nil {

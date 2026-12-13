@@ -211,7 +211,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if err != nil {
 				return false, "", err
 			}
-			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, brief, nil, func() (bool, string, error) {
+			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, brief, false, nil, func() (bool, string, error) {
 				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
 					return false, report, err
 				}
@@ -353,7 +353,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		rec.Detail = res.result.Summary
 		drafts = nil
 	}
-	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, drafts); err != nil {
+	if err := s.pushDelivery(ctx, n, d.work, d.expected, []Attempt{rec}, 0, drafts, nil); err != nil {
 		return err
 	}
 	pushed = true
@@ -384,7 +384,7 @@ func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, r
 // pushDelivery records the checked batch before its leased push. A repeat
 // settles the original row from GitHub's exact branch or PR head. An unchanged
 // kept PR only needs the durable plan application before its PR edit.
-func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft) error {
+func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected string, batch []Attempt, final int, drafts []draft, carry *pushReview) error {
 	a := batch[final]
 	if err := s.store.edit(n, func(d *issueDocument) {
 		if a.Role == config.RoleDesigner || len(drafts) > 0 {
@@ -400,7 +400,7 @@ func (s *Kindling) pushDelivery(ctx context.Context, n int, work, expected strin
 			d.showLedger(n)
 			return
 		}
-		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome, Expected: expected}
+		d.Push = &pendingPush{Start: start, End: start + len(batch), Attempt: start + final, Outcome: a.Outcome, Expected: expected, Carry: carry}
 		d.Ledger.Attempts[d.Push.Attempt].Outcome = outcomePushing
 	}); err != nil {
 		return err
@@ -430,16 +430,22 @@ func (s *Kindling) settlePush(n int, landed bool) error {
 		if p == nil {
 			return
 		}
+		a := &d.Ledger.Attempts[p.Attempt]
 		if landed {
-			d.Ledger.Attempts[p.Attempt].Outcome = p.Outcome
+			a.Outcome = p.Outcome
+			if p.Carry != nil {
+				d.carryReview(*p.Carry, a.Head, keyMarker(kindReview, timeKey(a.Started)))
+			}
 		} else {
-			a := &d.Ledger.Attempts[p.Attempt]
 			diagnostic := p.Error
 			if diagnostic == "" {
 				diagnostic = "no push error was recorded"
 			}
 			a.Outcome = outcomePushFailed
 			a.Detail = fmt.Sprintf("Push of %s to %s (expected lease %q) did not land. %s", a.Head, branchName(n), p.Expected, diagnostic)
+			if a.Nit && p.Carry != nil {
+				d.dropNits(p.Carry.PR, p.Carry.Source, a.Detail)
+			}
 			for i := p.Start; i < p.End; i++ {
 				if i != p.Attempt {
 					// No other row in this batch records a delivered head.
@@ -563,7 +569,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 	if err != nil {
 		return err
 	}
-	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, head, env, work, brief, nil, func() (bool, string, error) {
+	rec, drafts, err := s.mechanical(ctx, o, config.RoleFixer, head, env, work, brief, false, nil, func() (bool, string, error) {
 		if report, err := s.outsidePaths(ctx, work, o.authorRole()); err != nil || report != "" {
 			return false, report, err
 		}
@@ -576,7 +582,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 			rec.Outcome, rec.Detail = outcomeNoChanges, "reported done without changing any file"
 		} else if err == nil {
 			rec.Head = fixed
-			return s.pushDelivery(ctx, n, work, head, []Attempt{rec}, 0, drafts)
+			return s.pushDelivery(ctx, n, work, head, []Attempt{rec}, 0, drafts, nil)
 		}
 	}
 	if err != nil {

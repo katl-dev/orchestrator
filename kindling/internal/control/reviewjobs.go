@@ -67,6 +67,9 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		}
 		schema = append(schema, extended)
 	}
+	counts := headLines{ws: s.ws, ctx: ctx, rev: head, counts: map[string]int{}, contents: map[string][]string{}}
+	validation := reviewContext(o.review)
+	validation.HeadLine = counts.headLine
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run agentRun) ([]string, error) {
@@ -84,7 +87,10 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			}
 		}
 		var problems []string
-		result, problems = decodeReviewer(s.config().Templates[rec.Role], raw, o.review)
+		result, problems = decodeReviewer(s.config().Templates[rec.Role], raw, validation)
+		if counts.err != nil {
+			return nil, counts.err
+		}
 		if len(problems) > 0 {
 			return problems, nil
 		}
@@ -159,11 +165,14 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		review = judgeReview(result, nil, o.review != nil, added, !o.spike(), o.headFollowUps)
 	}
 
+	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return len(f.Edits) > 0 }) {
+		review.Nits.Status = nitPending
+	}
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
-	review.Family, review.Author = s.familyRelation(o, profile)
+	review.Family, review.Author = s.familyRelation(o.ledger.writer(head), profile)
 	if checked {
-		if family, author := s.familyRelation(o, checkerProfile); family == "same" {
+		if family, author := s.familyRelation(o.ledger.writer(head), checkerProfile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}
@@ -213,31 +222,19 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if err != nil {
 		return err
 	}
-	var result recheckerResult
 	if changes == "" {
 		// Nothing differs between the reviewed change and the rebased one, so
 		// there is nothing for a model to judge. A repeat after an interrupted
 		// recording appends another identical entry, as a repeated model run does.
-		result.Summary = "No model was asked: the interdiff was empty."
-		rec.Outcome, rec.Detail = outcomeHolds, result.Summary
+		rec.Outcome, rec.Detail = outcomeHolds, "No model was asked: the interdiff was empty."
 	} else {
 		brief, err := s.recheckBrief(ctx, o)
 		if err != nil {
 			return err
 		}
 		files := map[string]string{"reviewed.patch": before, "current.patch": current, "interdiff.patch": changes}
-		run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, files)
-		if err != nil {
+		if err := s.runRechecker(ctx, n, &rec, env, work, brief, files); err != nil {
 			return err
-		}
-
-		rec.Outcome, rec.Detail = run.outcome, run.detail
-		if run.outcome == "" {
-			if err := json.Unmarshal(run.result, &result); err != nil {
-				rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
-			} else {
-				rec.Outcome, rec.Detail = result.Verdict, result.Summary
-			}
 		}
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
@@ -253,10 +250,28 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	} else {
-		src.Family, src.Author = s.familyRelation(o, profile)
+		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), profile)
 	}
-	note := fmt.Sprintf("%s %s", finding, result.Summary)
+	note := fmt.Sprintf("%s %s", finding, rec.Detail)
 	return s.carryReview(ctx, n, o.pr.Number, src, head, note)
+}
+
+func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string) error {
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+	if err != nil {
+		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
+		return err
+	}
+	rec.Outcome, rec.Detail = run.outcome, run.detail
+	if run.outcome == "" {
+		var result recheckerResult
+		if err := json.Unmarshal(run.result, &result); err != nil {
+			rec.Outcome, rec.Detail = outcomeFailed, "result does not match the schema: "+err.Error()
+		} else {
+			rec.Outcome, rec.Detail = result.Verdict, result.Summary
+		}
+	}
+	return nil
 }
 
 // readOnlyCheckout prepares a worktree at head for an agent that only reads
@@ -514,7 +529,7 @@ type headLines struct {
 	ctx      context.Context
 	rev      string
 	counts   map[string]int
-	contents map[string][]string // retained for judgments whose lines must survive a rebase
+	contents map[string][]string // retained for decisions that validate or record line text
 	err      error
 }
 
@@ -528,4 +543,13 @@ func (h *headLines) read(path string) {
 	if h.contents != nil {
 		h.contents[path] = lines
 	}
+}
+
+func (h *headLines) headLine(path string, line int) (string, bool) {
+	h.read(path)
+	lines := h.contents[path]
+	if line < 1 || line > len(lines) {
+		return "", false
+	}
+	return strings.TrimSuffix(lines[line-1], "\n"), true
 }
