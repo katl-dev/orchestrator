@@ -93,7 +93,7 @@ func New(ctx context.Context, name string, pkg Package, version, auth, stateDir 
 		return nil, fmt.Errorf("%s version probe: %w", name, err)
 	}
 	actual := h.parseVersion(output)
-	if actual == "" || actual != version {
+	if actual == "" || version != "" && actual != version {
 		return nil, fmt.Errorf("%s version probe returned %q, want version %q", name, output, version)
 	}
 	return &installed{versioned: h, executable: pkg.Executable, version: actual, closure: closure}, nil

@@ -73,6 +73,16 @@ type Kindling struct {
 	behind       string     // warning for the current default-branch head
 	behindLogged string     // default-branch head last warned about
 
+	// The switch to a newer build, guarded by mu.
+	started       time.Time
+	awaitingBuild map[int]bool // issues whose next step needs a newer build
+	updating      bool         // a build is in progress
+	updateFailed  time.Time
+	updateError   string
+	next          string // the binary to run after the drain
+	stopped       bool   // the operator asked kindling to exit
+	buildUpdate   func(ctx context.Context, commit string) (string, error)
+
 	// listed is each ready issue's fingerprint as the last resync read it, and
 	// seen its fingerprint when it was last reconciled without error. swept is
 	// when a resync last queued every ready issue.
@@ -140,20 +150,23 @@ func (s *Kindling) noteAttempt(n int, a *Attempt) {
 
 func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harness, log *slog.Logger) *Kindling {
 	s := &Kindling{
-		cfg:          holding(cfg),
-		gh:           gh,
-		store:        newIssueStore(cfg.StateDir),
-		ws:           &workspace{root: cfg.StateDir, repo: cfg.Repo, token: gh.Token},
-		harnesses:    harnesses,
-		log:          log,
-		drained:      make(chan struct{}),
-		running:      map[int]*job{},
-		status:       map[int]IssueState{},
-		waiting:      map[int]bool{},
-		holders:      map[int]*slotHolder{},
-		seen:         map[int]string{},
-		loggedStalls: map[string]string{},
+		cfg:           holding(cfg),
+		gh:            gh,
+		store:         newIssueStore(cfg.StateDir),
+		ws:            &workspace{root: cfg.StateDir, repo: cfg.Repo, token: gh.Token},
+		harnesses:     harnesses,
+		log:           log,
+		drained:       make(chan struct{}),
+		running:       map[int]*job{},
+		status:        map[int]IssueState{},
+		waiting:       map[int]bool{},
+		holders:       map[int]*slotHolder{},
+		seen:          map[int]string{},
+		loggedStalls:  map[string]string{},
+		started:       time.Now(),
+		awaitingBuild: map[int]bool{},
 	}
+	s.buildUpdate = s.build
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
 	s.built, s.builtTree = readBuildIdentity()
@@ -200,7 +213,7 @@ func (s *Kindling) Reload() error {
 
 	s.mu.Lock()
 	active := s.config().Self
-	if !slices.Equal(active.Sources, next.Self.Sources) || !slices.Equal(active.Rebuild, next.Self.Rebuild) {
+	if !slices.Equal(active.Sources, next.Self.Sources) || !slices.Equal(active.Rebuild, next.Self.Rebuild) || active.Update != next.Self.Update {
 		s.behind = ""
 	}
 	s.cfg.Store(next)
@@ -232,24 +245,40 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.noteBuild(cfg, differs, built, head) {
+		s.considerUpdate(ctx, head)
+	}
+	return nil
+}
+
+// noteBuild publishes the comparison of the running build with the default
+// branch and reports whether the build is behind.
+func (s *Kindling) noteBuild(cfg *config.Config, differs bool, built, head string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Reload clears stale status. Publish the comparison only if its
 	// configuration is still active.
 	if s.config() != cfg {
-		return nil
+		return false
 	}
 	if !differs {
 		s.behind = ""
-		return nil
+		return false
 	}
-	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; to run them:",
-		shortSHA(head), shortSHA(built)) + indentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
+	s.behind = fmt.Sprintf("default branch %s holds changes under self.sources that this build (%s) lacks; ", shortSHA(head), shortSHA(built))
+	if cfg.Self.Update {
+		s.behind += "kindling updates itself"
+		if s.updateError != "" {
+			s.behind += ", but " + s.updateError
+		}
+	} else {
+		s.behind += "to run them:" + indentedRebuild(strings.Join(cfg.Self.Rebuild, "\n"))
+	}
 	if head != s.behindLogged {
 		s.log.Warn(s.behind)
 		s.behindLogged = head
 	}
-	return nil
+	return true
 }
 
 // SocketPath returns where kindling for stateDir serves its API. A Unix socket

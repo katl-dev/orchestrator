@@ -39,24 +39,27 @@ kindling run -config kindling/kindling.toml
 
 When editing the copied config, see [Reference repositories](#reference-repositories) to give the planner and designer a local checkout of katl.
 
-The role instructions are read from that checkout when kindling starts, never
-from the commit an attempt works on. The built binary is what runs, so a merged
-change to `kindling/` or `roles/` takes effect only when you rebuild it
-([Running a newer build](#running-a-newer-build)). The configuration requires
+The role instructions are part of the binary unless `roles.<role>.instructions`
+names a file. The built binary is what runs, so a merged change to `kindling/`
+or `roles/` takes effect only on a newer build, which kindling makes and
+switches to itself ([Running a newer build](#running-a-newer-build)). The
+configuration requires
 `[roles.risky-change-reviewer]`. Its profiles should span two model families. With one
 family in the list, every judgment comes from that family, and the review says
 when it is the writer's family.
 
-Set `self.sources` to the Git pathspecs the rebuild rule checks. Leave it empty
-to disable the rule. Set `self.rebuild` to the steps you use to fetch, build and
-restart kindling. Kindling prints the steps when it detects a newer build is needed.
+Set `self.sources` to the Git pathspecs the binary is built from, and
+`self.update` to have kindling build and switch to newer versions itself. With
+`self.update` off, kindling prints the steps in `self.rebuild` when a newer build
+is needed. Leave `self.sources` empty to disable both.
 
 To run it as the user service `kindling.service` instead, which outlives the
 terminal and logs to the journal, run `kindling/systemd-run` from a shell that
 has the tools below on `PATH`. It passes its arguments to `kindling run` and
 reads the configuration from `$KINDLING_CONFIG`, by default
 `kindling/kindling.toml`. Follow it with `journalctl --user -u kindling -f`;
-`systemctl --user stop kindling` drains it, as the first signal below does.
+`systemctl --user stop kindling` drains it, as the first signal below does. The
+service starts kindling again a minute after it fails.
 
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
@@ -94,13 +97,12 @@ Kindling to change the GitHub settings.
 coreutils on `PATH`. Set `sandbox = true` on the Nix build store. Kindling
 probes the store at startup and uses its local builder for shell realisation.
 The Kindling package supplies the harness executables. In an existing
-configuration, replace each `[harnesses.<name>].bin` with a `version` string
-matching the installed package, and keep `auth` pointed at the harness's
-sign-in. Sign in to each harness on the machine that runs Kindling through
+configuration, delete each `[harnesses.<name>].bin` and keep `auth` pointed at
+the harness's sign-in. With `self.update` off, a `version` there makes kindling
+refuse to start on any other packaged version. Sign in to each harness on the machine that runs Kindling through
 the harness's own flow, for example with `codex login --device-auth` or by
 running `claude` and entering `/login`. Never copy a `~/.codex` or `~/.claude`
 credential directory from another machine ([Runner design](../docs/design/runner.md#the-model-credential)).
-The example configuration carries the package's version pins.
 Kindling probes every used executable in an offline sandbox at startup and
 reports a missing harness, failed probe or version mismatch before taking jobs.
 
@@ -509,7 +511,8 @@ The implementer uses `roles/implementer.md`. The reviewer and risky-change
 reviewer both use `roles/reviewer.md`. Kindling embeds those templates and sends
 the harness the schema derived from each role's template. Instructions begin
 with the shared text from `roles/common.md` and the template's text, followed
-by the supplement named by `roles.<role>.instructions`.
+by the supplement under `kindling/roles/`, or the file that
+`roles.<role>.instructions` names.
 
 Kindling checks each result with the template's validator and translates it
 into its stored result types. For the implementer, the fields map as follows.
@@ -636,12 +639,37 @@ rejected, are in [github-app.md](github-app.md#approval-and-merging).
 
 ### Running a newer build
 
-Kindling stays at stop-and-print: it never rebuilds, re-executes or restarts
-itself, and nothing supervises it to do so. Update your checkout to the default
-branch, run `nix profile upgrade kindling`, and restart kindling as
-[Running it](#running-it) describes. The drain on the first signal lets the
-attempts in flight finish first. A merged change to kindling takes effect only
-then.
+With `self.update` on, kindling builds the default branch and switches to it
+without you. An update is due when its build lacks changes under `self.sources`
+and an issue waits for one of them, no job is running, or kindling has run for
+four hours. It is not made for every merge, because the switch drains every slot.
+
+1. Kindling writes the default branch's head from its own mirror to
+   `<state_dir>/update/source` and builds the flake's `kindling` package from it.
+   It keeps working meanwhile and never reads or changes your checkout.
+2. It runs the new binary's `kindling check`, which loads your configuration and
+   probes the Nix sandbox and every harness as a start does.
+3. It drains, so the attempts in flight finish, and then replaces its own process
+   with the new binary and the same arguments. The process ID stays the same, so
+   the user service or the terminal still owns it.
+
+When the build or the check fails, kindling keeps running, gives the reason in the
+log and in `kindling status`, and tries again after 30 minutes. Stopping kindling
+at any point stops it and abandons the update.
+
+The harness versions and role instructions come from the build, so kindling
+refuses `[harnesses.<name>].version` and `roles.<role>.instructions` in the
+configuration while `self.update` is on. A change that needs a new setting fails
+the check until you add it.
+
+The installed copy stays as you installed it. A start by hand, or by the service
+after a failure, runs that copy, which then updates itself. It refuses a store
+that a newer build has moved to another format, and `nix profile upgrade kindling`
+from a current checkout replaces it.
+
+With `self.update` off, update your checkout to the default branch, run
+`nix profile upgrade kindling`, and restart kindling as
+[Running it](#running-it) describes.
 
 Kindling develops the repository it is built from, so a fix that triage files to
 unblock an issue can merge without unblocking anything until you run a build
@@ -654,30 +682,30 @@ and holds only the issues that need the newer build:
   tree. On each resync kindling compares the build commit with the default branch
   under the paths the binary is built from, and while they differ it logs once
   per default-branch head that the branch holds changes the running build
-  lacks, with both commits and the steps in `self.rebuild`, and `kindling
-  status` prints the same first. It keeps working every issue.
+  lacks, with both commits and, with `self.update` off, the steps in
+  `self.rebuild`, and `kindling status` prints the same first. It keeps working every issue.
 - *Holding an issue.* An issue whose closed blocker, linked by kindling, merged
   a commit that changes those paths and that the build does not contain, with
-  no attempt recorded on the issue since, becomes Action needed, by the fixed
-  `rebuild` statement, before any attempt the blocker grants is spent. Removing
-  the label evaluates the condition again. A build that still lacks the commit
-  raises the statement again without spending an attempt. If kindling cannot
+  no attempt recorded on the issue since, waits before any attempt the blocker
+  grants is spent. `kindling status` gives the blocker and both commits as the
+  reason. The wait writes no statement and no label, so the issue continues by
+  itself once a build that contains the commit runs. If kindling cannot
   establish its build commit, it logs a warning once and shows it in
   `kindling status`. The rebuild rule is off while the identity is unresolved.
 
 The paths the binary is built from are `kindling/` and the top-level packages it
 imports (`agent/`, `issues/`), with `go.mod`, `go.sum` and `flake.nix`, listed
 in `self.sources`. They are wider than `self.paths`, which only decide what you
-merge: a change to `issues/` that kindling merged itself still needs a rebuild
-before kindling runs it.
+merge: a change to `issues/` that kindling merged itself still needs a newer
+build before kindling runs it.
 
 | Considered | Outcome |
 | --- | --- |
-| A supervised rebuild: kindling drains and exits with a status reserved for "rebuild me", and a systemd user unit builds the merged default branch in a clean checkout, runs the checks and a start-up self-check, switches to the new binary, keeps the old one to switch back to, and stops at its start limit | Rejected. It is a second program to build, test and keep working beside kindling, for a step you already take: you merge every change under `self.paths`, so you are there when most rebuilds fall due, and the hold rule keeps the issues that need the newer build from spending attempts until you rebuild. The orchestrator itself puts a merged change in place through its deployment and runners, never through a supervisor of kindling, so the unit would teach it nothing. It would also run code under `agent/` and `issues/` that only a model reviewed, outside the sandbox and with your GitHub sign-in, unless `self.paths` grew to cover them and put you in the path of most of the orchestrator's work. |
-| Rebuild and re-execute in place | Rejected. Nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts, and the attempts in flight would be abandoned. |
-| Carry on without saying that the build is behind | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
-| Stop all work until a newer build runs | Rejected. Most issues do not depend on the fix, and you would be in the path of work that needs nothing from you. |
-| Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it waits on you and spends nothing. |
+| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor, so no second program is needed, and the drain abandons no attempt. A build that passes the check and then fails at once stops kindling; the service starts the installed copy again. |
+| A supervisor beside kindling that builds, checks and restarts it | Rejected. It is a second program to build, test and keep working for what kindling can do before it exits. |
+| Print the steps and leave the rebuild to you | Kept only for `self.update = false`. It puts you in the path of work that needs no decision from you. It adds no review: with `self.maintainer_merges` off, the code you would build is the code kindling merged. |
+| Switch after every merge | Rejected. Each switch drains every slot, and most issues do not depend on the change. |
+| Carry on without a newer build | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
 
 [github-app.md](github-app.md) proposes that kindling act as its own GitHub
 App, after which your approving review, not your merge, approves such a change.
@@ -828,9 +856,9 @@ statement. The label goes on only in that last case, so nothing has to remove it
 An issue gets one diagnosis between your releases, so a second stop comes to
 you, as does a diagnosis that fails or that kindling cannot carry out. An issue
 at the end of a chain of triage or diagnosis filings gets none. Nor do an
-attempt's `maintainer` need, a needed rebuild, a sub-issue closed without being
+attempt's `maintainer` need, a sub-issue closed without being
 done, drafts with no recorded author and a closure under way. When the fix
-changes kindling, the issue becomes Action needed for the rebuild once it
+changes kindling, the issue waits for a build that contains it once it
 merges.
 
 `[roles.diagnoser]` turns this on. Add it only once the installed kindling

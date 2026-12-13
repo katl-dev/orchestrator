@@ -333,7 +333,7 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 			return nil, err
 		}
 		if !contains {
-			return &rebuildNeed{blocker: blocker, merged: merged, built: built, rebuild: strings.Join(self.Rebuild, "\n")}, nil
+			return &rebuildNeed{blocker: blocker, merged: merged, built: built}, nil
 		}
 	}
 	return nil, nil

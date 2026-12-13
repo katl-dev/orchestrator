@@ -114,6 +114,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	} else {
 		delete(s.capped, n)
 	}
+	if o.needsBuild != nil {
+		s.awaitingBuild[n] = true
+	} else {
+		delete(s.awaitingBuild, n)
+	}
 	s.mu.Unlock()
 	if s.setStatus(o, act, nil) {
 		// Waiting and nothing to do are observations; every other step is work.

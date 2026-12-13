@@ -120,8 +120,8 @@ type observed struct {
 }
 
 type rebuildNeed struct {
-	blocker                int
-	merged, built, rebuild string
+	blocker       int
+	merged, built string
 }
 
 type actionKind int
@@ -264,7 +264,7 @@ func derive(o observed, limits config.Limits) action {
 	case o.pr != nil && o.pr.Merged && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	case o.pr != nil && o.pr.Merged && o.needsBuild != nil:
-		return rebuild(*o.needsBuild)
+		return awaitBuild(*o.needsBuild)
 	// A merged pull request is filed after the holds, so a hold on it is recorded and
 	// respected like any other.
 	case o.pr != nil && o.pr.Merged:
@@ -295,7 +295,7 @@ func derive(o observed, limits config.Limits) action {
 	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	case o.needsBuild != nil:
-		return rebuild(*o.needsBuild)
+		return awaitBuild(*o.needsBuild)
 	}
 	act := step(o, limits)
 	merging := act.kind == actMerge || act.kind == actQueue
@@ -317,9 +317,11 @@ func derive(o observed, limits config.Limits) action {
 	return act
 }
 
-func rebuild(need rebuildNeed) action {
-	reason := fmt.Sprintf("blocker #%d merged changes that need a newer build of kindling", need.blocker)
-	return escalation(causeRebuild, reason, fmt.Sprint(need.blocker), need.merged, need.built, need.rebuild)
+// awaitBuild waits instead of raising Action needed, whose label only the
+// maintainer can remove: a build that contains the commit ends the wait.
+func awaitBuild(need rebuildNeed) action {
+	return action{kind: actWait, reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
+		shortSHA(need.merged), need.blocker, shortSHA(need.built))}
 }
 
 // filing decides an issue whose pull request merged: its drafts are filed and

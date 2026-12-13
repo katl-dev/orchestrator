@@ -1,0 +1,132 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/proc"
+)
+
+const (
+	// updateInterval bounds how long kindling runs without changes that no
+	// issue waits for. A switch drains every slot, so it is not made per merge.
+	updateInterval = 4 * time.Hour
+	updateTimeout  = 30 * time.Minute
+	updateRetry    = 30 * time.Minute
+)
+
+// considerUpdate builds commit in the background and drains kindling for the
+// switch to it, when an issue waits for a newer build, when no job is running
+// or when updateInterval has passed. The caller has found the running build
+// behind commit.
+func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	due := len(s.awaitingBuild) > 0 || len(s.running) == 0 || time.Since(s.started) >= updateInterval
+	if !s.config().Self.Update || s.draining || s.updating || !due || time.Since(s.updateFailed) < updateRetry {
+		return
+	}
+	s.updating = true
+	s.log.Info("building a newer kindling", "commit", shortSHA(commit))
+	s.jobs.Go(func() { s.update(ctx, commit) })
+}
+
+func (s *Kindling) update(ctx context.Context, commit string) {
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+	// A stop must not wait for the build, and a requested resync's context
+	// outlives the drain.
+	go func() {
+		select {
+		case <-s.drained:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	binary, err := s.buildUpdate(ctx, commit)
+
+	s.mu.Lock()
+	s.updating = false
+	if s.draining {
+		s.mu.Unlock()
+		return
+	}
+	if err != nil {
+		s.updateFailed = time.Now()
+		s.updateError = fmt.Sprintf("the update to %s failed and is retried after %s: %v", shortSHA(commit), updateRetry, err)
+		s.log.Error(s.updateError)
+		s.mu.Unlock()
+		return
+	}
+	s.next = binary
+	s.mu.Unlock()
+	s.log.Info("draining to switch to a newer kindling", "commit", shortSHA(commit), "binary", binary)
+	s.Drain()
+}
+
+// build returns the kindling binary of commit once that binary has accepted
+// the configuration and passed its start-up checks, so a build that cannot
+// start never replaces a running one. The source comes from the mirror, never
+// from the maintainer's checkout. Both paths are replaced by the next build.
+func (s *Kindling) build(ctx context.Context, commit string) (string, error) {
+	cfg := s.config()
+	dir := filepath.Join(cfg.StateDir, "update")
+	source := filepath.Join(dir, "source")
+	if err := os.RemoveAll(source); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(source) }()
+	if err := s.ws.materializeTree(ctx, s.ws.mirror(), commit, source); err != nil {
+		return "", err
+	}
+
+	// The link keeps the build from Nix's garbage collector.
+	link := filepath.Join(dir, "build")
+	if out, err := proc.NixLocalBuild(ctx, "build", "path:"+source+"#kindling", "--out-link", link).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build: %w: %s", err, outputTail(out))
+	}
+	root, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return "", err
+	}
+	binary := filepath.Join(root, "bin", "kindling")
+	if out, err := proc.Command(ctx, binary, "check", "-config", cfg.Path).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("start-up check: %w: %s", err, outputTail(out))
+	}
+	return binary, nil
+}
+
+func outputTail(out []byte) string {
+	const limit = 2000
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(out), ""))
+}
+
+// Stop drains kindling for the operator, which also abandons a switch to a
+// newer build that has not happened yet.
+func (s *Kindling) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.Drain()
+}
+
+// Next returns the binary to run in place of this one after Run returns, or
+// "" when kindling was stopped.
+func (s *Kindling) Next() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return ""
+	}
+	return s.next
+}

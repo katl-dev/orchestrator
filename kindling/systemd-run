@@ -10,6 +10,8 @@
 # children run in their own process groups and finish their attempts. A second
 # SIGTERM cancels the jobs:
 #   systemctl --user kill --kill-whom=main -s TERM kindling
+# Kindling that fails, as when GitHub is down while it starts, is started again
+# after a minute. A drain exits cleanly and stays stopped.
 # Past TimeoutStopSec systemd kills everything, and the next start records the
 # attempts still running as abandoned.
 set -euo pipefail
@@ -20,4 +22,5 @@ exec systemd-run --user --unit=kindling --description=kindling \
 	--working-directory="$PWD" \
 	--setenv=PATH --setenv=SSH_AUTH_SOCK \
 	--property=KillMode=mixed --property=TimeoutStopSec=50min \
+	--property=Restart=on-failure --property=RestartSec=1min \
 	"$(command -v kindling)" run -config "${KINDLING_CONFIG:-kindling/kindling.toml}" "$@"
