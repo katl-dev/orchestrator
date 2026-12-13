@@ -24,7 +24,7 @@ type GitHub interface {
 	CreateComment(ctx context.Context, number int, body string) (int64, error)
 	DeleteComment(ctx context.Context, number int, id int64) error
 	Labels(ctx context.Context, number int) ([]string, error)
-	AddLabel(ctx context.Context, number int, label string) error
+	EnsureLabel(ctx context.Context, number int, label string) error
 	// OpenPullRequest returns the number of the WorkItem's open pull request
 	// for an issue, or 0 when it has none.
 	OpenPullRequest(ctx context.Context, issue int) (int, error)
@@ -227,7 +227,7 @@ func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, af
 		if after, err := d.post(ctx, key, &row, &record, &record.Posts, now, record.Question.Target, "action-needed", key.ID, d.renderEscalation(record)); after > 0 || err != nil {
 			return pending, after, err
 		}
-		if err := d.ensureLabel(ctx, record.Question.Target); err != nil {
+		if err := d.gh.EnsureLabel(ctx, record.Question.Target, d.label()); err != nil {
 			return pending, 0, err
 		}
 		return pending, nextPass, d.write(ctx, key, row, "escalated", "action-needed label set", "", &record)

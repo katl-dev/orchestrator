@@ -155,11 +155,11 @@ func (d *Decisions) stepLabelGate(ctx context.Context, key controlplane.Key, row
 			}
 			return false, nextPass, nil
 		}
-		if err := d.ensureLabel(ctx, g.number); err != nil {
+		if err := d.gh.EnsureLabel(ctx, g.number, d.label()); err != nil {
 			return false, 0, err
 		}
 		if g.pr != 0 {
-			if err := d.ensureLabel(ctx, g.pr); err != nil {
+			if err := d.gh.EnsureLabel(ctx, g.pr, d.label()); err != nil {
 				return false, 0, err
 			}
 		}
