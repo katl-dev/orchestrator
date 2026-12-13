@@ -62,7 +62,7 @@ func replanDecision(action, disposition string) Triage {
 
 func planResult(t *testing.T) string {
 	t.Helper()
-	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText, Risk: []riskMark{}})
+	return marshal(t, plannerResult{Status: "plan", Plan: newPlanText})
 }
 
 var replanDelivery = mustTemplated(implementerResult{Status: outcomeDone, Summary: "The replacement scope is delivered.", CommitSubject: "Extend the queue"})
@@ -137,7 +137,7 @@ func briefHas(t *testing.T, brief string, present, absent []string) {
 func TestPlannerReportsUnmergedDependencyToTriage(t *testing.T) {
 	const question = "Blocked by #30: needs the typed Need from its change."
 	f, h := replanFixture(t, []string{
-		marshal(t, plannerResult{Status: outcomeStopped, Need: Need{Kind: needPrerequisite, Summary: "Needs the typed Need", What: question, Why: "The change is not merged.", Issue: 30}, Risk: []riskMark{}}),
+		marshal(t, plannerResult{Status: outcomeStopped, Need: Need{Kind: needPrerequisite, Summary: "Needs the typed Need", What: question, Why: "The change is not merged.", Issue: 30}}),
 		marshal(t, Triage{Action: triageExisting, Issue: 30, Reason: "The plan needs the typed Need.", Defect: defectNone}),
 	})
 	f.add(github.Issue{Number: 30, Title: "Add the typed Need"})
@@ -345,7 +345,7 @@ func TestReplanWaitsForAllRecordedPrerequisites(t *testing.T) {
 			Kind: needPrerequisite, Summary: "The plan needs three changes",
 			What: "Issues #32, #39 and #43 provide the required records.",
 			Why:  "Those records are absent from the default branch.",
-		}, Risk: []riskMark{}}),
+		}}),
 		marshal(t, Triage{Action: triageExisting, BlockedBy: []int{32, 39, 43, 39}, Reason: "All three changes must land.", Defect: defectNone}),
 	})
 	f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &Need{

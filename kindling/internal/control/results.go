@@ -203,26 +203,26 @@ var (
 	plannerSchema = json.RawMessage(strings.ReplaceAll(`{
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "plan", "need", "risk", "met"],
+  "required": ["status", "plan", "need", "met"],
   "properties": {
     "status": {"type": "string", "enum": ["plan", "stopped", "met"]},
     "plan": {"type": "string"},
     MET_PROPERTY,
-    "risk": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["category", "reason"],
-        "properties": {
-          "category": {"type": "string", "enum": ["boot", "disk", "update", "security", "trust"]},
-          "reason": {"type": "string"}
-        }
-      }
-    },
     "need": `+needSchema+`
   }
 }`, "MET_PROPERTY", metProperty))
+
+	riskJudgeSchema = json.RawMessage(`{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "category", "path", "reason"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["risky", "ordinary"]},
+    "category": {"type": "string", "enum": ["", "disk", "update", "security", "trust", "recovery"]},
+    "path": {"type": "string"},
+    "reason": {"type": "string"}
+  }
+}`)
 
 	recheckerSchema = json.RawMessage(`{
   "type": "object",
@@ -268,11 +268,10 @@ type recheckerResult struct {
 }
 
 type plannerResult struct {
-	Status string     `json:"status"`
-	Plan   string     `json:"plan"`
-	Need   Need       `json:"need"`
-	Risk   []riskMark `json:"risk"`
-	Met    metClaim   `json:"met"`
+	Status string   `json:"status"`
+	Plan   string   `json:"plan"`
+	Need   Need     `json:"need"`
+	Met    metClaim `json:"met"`
 }
 
 type metClaim struct {

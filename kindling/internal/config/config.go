@@ -217,6 +217,7 @@ const (
 	RolePlanner       = "planner"      // plans an issue before its first implementer attempt
 	RoleResolver      = "resolver"     // resolves rebase conflicts mechanically
 	RoleFixer         = "fixer"        // fixes a rebase or a design change that fails the checks, once
+	RoleRiskJudge     = "risk-judge"   // decides whether a head needs the risky-change reviewer
 	RoleRechecker     = "rechecker"    // judges whether a review still holds after a mechanical rebase
 	RoleDesigner      = "designer"     // writes a design issue's change in place of the implementer
 	RoleInvestigator  = "investigator" // writes a spike's report and its follow-ups
@@ -224,9 +225,13 @@ const (
 	RoleDiagnoser     = "diagnoser"    // finds why an issue is about to become Action needed
 )
 
-// roles lists every role. Each must be configured except the diagnoser:
-// without it an issue becomes Action needed undiagnosed.
-var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser}
+// optionalRoles may be left out. Without the diagnoser an issue becomes Action
+// needed undiagnosed, and without the risk judge only risk.paths and risk.label
+// mark a head risky.
+var optionalRoles = []string{RoleDiagnoser, RoleRiskJudge}
+
+// roles lists every role. Each must be configured unless it is optional.
+var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser, RoleRiskJudge}
 
 type Duration struct{ time.Duration }
 
@@ -471,7 +476,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	for _, role := range roles {
 		r, ok := c.Roles[role]
-		if !ok && role == RoleDiagnoser {
+		if !ok && slices.Contains(optionalRoles, role) {
 			continue
 		}
 		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
@@ -483,7 +488,7 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !slices.Contains(roles, name) {
 			return fmt.Errorf("unknown role %s", name)
 		}
-		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser) {
+		if r.Web && (name == RoleReviewer || name == RoleRiskyReviewer || name == RoleRechecker || name == RoleTriager || name == RoleScout || name == RoleArchitecture || name == RoleDiagnoser || name == RoleRiskJudge) {
 			return fmt.Errorf("roles.%s.web: a role that judges a change has no web tools", name)
 		}
 		if (name == RoleArchitecture || name == RoleDiagnoser) && !spansFamilies(r.Profiles, c.Models) {

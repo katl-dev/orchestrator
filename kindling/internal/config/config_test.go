@@ -306,7 +306,7 @@ func TestValidateSettings(t *testing.T) {
 			`["claude/fable/medium", "claude/opus/medium"]`,
 			"",
 		},
-		{"risk path excludes files", "[risk]\npaths = [\n  \"runner/sandbox/\",", "[risk]\npaths = [\":(exclude)x\",\n  \"runner/sandbox/\",", "risk.paths"},
+		{"risk path excludes files", "[risk]\npaths = [", "[risk]\npaths = [\":(exclude)x\", ", "risk.paths"},
 		{"source path excludes files", `sources = ["kindling/",`, `sources = [":(exclude)x",`, "self.sources"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
@@ -369,8 +369,8 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 	}
 	for _, role := range roles {
 		// agent/roles.toml holds the roles of docs/design/roles.md, which has no
-		// diagnoser.
-		if role == RoleDiagnoser {
+		// diagnoser and no risk judge.
+		if slices.Contains(optionalRoles, role) {
 			continue
 		}
 		var want []string

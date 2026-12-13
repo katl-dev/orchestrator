@@ -152,12 +152,13 @@ const (
 	actGroom
 	actScout
 	actArchReview
-	actDiagnose // find the cause of a stop before it becomes action needed
-	actPlanStop // an unplanned issue did not converge: record its one plan before triage
+	actDiagnose  // find the cause of a stop before it becomes action needed
+	actPlanStop  // an unplanned issue did not converge: record its one plan before triage
+	actJudgeRisk // decide which reviewer the PR head needs
 )
 
 func (k actionKind) String() string {
-	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop"}[k]
+	return [...]string{"none", "wait", "ask-merge", "record-hold", "escalate", "release", "implement", "open-pr", "review", "rebase", "merge", "queue", "plan", "recheck", "triage", "unblock", "fix", "close-parent", "assess-closure", "apply-closure", "file-drafts", "close-met", "groom", "scout", "arch-review", "diagnose", "plan-stop", "judge-risk"}[k]
 }
 
 type action struct {
@@ -190,23 +191,6 @@ func (o observed) spike() bool { return o.authorRole() == config.RoleInvestigato
 
 func (o observed) unfinishedFiling() bool {
 	return o.issue.State == "closed" && o.pr != nil && o.pr.Merged && !o.spike() && !o.closingRecorded
-}
-
-type riskMarks struct {
-	paths      []string
-	label      bool
-	categories []string
-}
-
-func (r riskMarks) risky() bool {
-	return len(r.paths) > 0 || r.label || len(r.categories) > 0
-}
-
-func (o observed) reviewRole() string {
-	if o.risk.risky() {
-		return config.RoleRiskyReviewer
-	}
-	return config.RoleReviewer
 }
 
 // reasonActionNeeded is the status of a held issue, which waits on the
@@ -614,6 +598,8 @@ func step(o observed, limits config.Limits) action {
 		}
 	}
 	switch {
+	case !o.design() && !reviewed && o.risk.unjudged:
+		return action{kind: actJudgeRisk, reason: "judge the risk of " + shortSHA(head)}
 	case !o.design() && !reviewed:
 		return action{kind: actReview, reason: "head " + shortSHA(head) + " not reviewed"}
 	case rejected:

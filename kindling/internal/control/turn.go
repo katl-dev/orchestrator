@@ -164,6 +164,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 		config.RoleResolver:     resolverSchema,
 		config.RoleFixer:        draftingSchema,
 		config.RoleRechecker:    recheckerSchema,
+		config.RoleRiskJudge:    riskJudgeSchema,
 		config.RoleDesigner:     draftingSchema,
 		config.RoleInvestigator: investigatorSchema,
 		config.RoleTriager:      triagerSchema,
@@ -432,6 +433,7 @@ func (s *Kindling) runCommand(ctx context.Context, n int, name string, argv []st
 // repairResult gives a refused result one correction turn and reads it again.
 func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief, what string,
 	run agentRun, files map[string]string, problems []string, read func(agentRun) ([]string, error),
+	readOnlySchema ...json.RawMessage,
 ) error {
 	if len(problems) == 0 {
 		return nil
@@ -452,7 +454,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	}
 	// The resumed report includes the first run's usage, which is already
 	// recorded on rec and serves as the baseline for this turn.
-	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files)
+	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files, readOnlySchema...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return err
@@ -469,8 +471,8 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 }
 
 // runWithRepair gives a result refused by read one repair turn in the same session.
-func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error)) error {
-	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
+func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string, read func(agentRun) ([]string, error), readOnlySchema ...json.RawMessage) error {
+	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files, readOnlySchema...)
 	if err != nil {
 		return err
 	}
@@ -478,7 +480,7 @@ func (s *Kindling) runWithRepair(ctx context.Context, n int, rec *Attempt, env s
 	if err != nil {
 		return err
 	}
-	return s.repairResult(ctx, n, rec, env, work, brief, "review", run, files, problems, read)
+	return s.repairResult(ctx, n, rec, env, work, brief, "review", run, files, problems, read, readOnlySchema...)
 }
 
 func (s *Kindling) canResume(profile string) bool {

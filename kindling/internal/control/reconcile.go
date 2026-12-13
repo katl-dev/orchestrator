@@ -100,7 +100,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	act := derive(o, s.config().Limits)
 	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
-		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck:
+		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk:
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
@@ -228,6 +228,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			kind = "risky-review"
 		}
 		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile) })
+	case actJudgeRisk:
+		return start("risk", func(ctx context.Context) error { return s.judgeRiskJob(ctx, o) })
 	case actFix:
 		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:

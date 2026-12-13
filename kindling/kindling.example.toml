@@ -100,24 +100,12 @@ rebuild = ["jj git fetch && jj new main", "nix profile upgrade kindling", "syste
 queue = false
 
 # A head is risky when its diff touches any of these paths, the issue or pull
-# request carries this label, or the plan marks it. The risky-change reviewer
-# takes the place of the reviewer for a risky head. The paths are where a
-# mistake is always in a category: the sandbox, admission of outside text,
-# credentials and tokens, units run on the host, and removal of trees.
+# request carries this label, or the risk judge marks it. The risky-change
+# reviewer takes the place of the reviewer for a risky head. List only whole
+# directories where a mistake is always risky: single files drift, and the judge
+# reads the diff instead.
 [risk]
-paths = [
-  "runner/sandbox/",
-  "sandboxlayout/",
-  "kindling/internal/sandbox/",
-  "controlplane/admission/admission.go",
-  "controlplane/github/app.go",
-  "controlplane/github/runner_tokens.go",
-  "kindling/internal/github/app.go",
-  "runner/push.go",
-  "runner/remove.go",
-  "runner/signin.go",
-  "runner/units.go",
-]
+paths = ["runner/sandbox/", "sandboxlayout/", "kindling/internal/sandbox/"]
 label = "risk"
 
 # Expose the issue and shell's writable /cache to the target tools.
@@ -218,6 +206,13 @@ instructions = "roles/fixer.md"
 # If it fails, the rebase is pushed as it is and the implementer fixes what CI
 # reports.
 profiles = ["claude/sonnet/low", "codex/sol/low"]
+
+# Decides which heads get the risky-change reviewer. Leave it out to mark heads
+# only by [risk]. Trial runs on merged pull requests chose the profile: a cheaper
+# one missed a change to how kindling signs in.
+[roles.risk-judge]
+instructions = "roles/risk-judge.md"
+profiles = ["claude/sonnet/low"]
 
 [roles.rechecker]
 instructions = "roles/rechecker.md"
