@@ -61,6 +61,9 @@ var ScopeKey = Key{Kind: Scope, ID: "scope"}
 // IssueKey identifies the WorkItem for the given issue number.
 func IssueKey(n int) Key { return Key{Kind: WorkItem, ID: strconv.Itoa(n)} }
 
+// WorkItemDone is the phase of a closed WorkItem.
+const WorkItemDone = "done"
+
 func (k Key) valid() bool { return k.Kind.valid() && k.ID != "" }
 
 // Resource is the local snapshot of a resource. Revision zero denotes absence.

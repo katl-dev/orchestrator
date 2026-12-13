@@ -13,7 +13,7 @@ import (
 type Phase string
 
 const (
-	Done           Phase = "done"
+	Done           Phase = controlplane.WorkItemDone
 	WaitMaintainer Phase = "wait-maintainer"
 	AtWork         Phase = "at-work"
 	WaitAnswer     Phase = "wait-answer"
