@@ -16,6 +16,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -162,7 +163,7 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
-	if item := lease.GetWorkItem(); apitransport.ValidPathComponent(item) {
+	if item := lease.GetWorkItem(); pathname.ValidComponent(item) {
 		work := r.layout.workDir(item)
 		if r.layout.removalPending(work) {
 			if err := r.layout.remove(work); err != nil {
@@ -286,8 +287,8 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !attemptIDPattern.MatchString(id) || !apitransport.ValidPathComponent(item) ||
-		!apitransport.ValidPathComponent(profile.Harness) || !apitransport.ValidPathComponent(role) {
+	if !attemptIDPattern.MatchString(id) || !pathname.ValidComponent(item) ||
+		!pathname.ValidComponent(profile.Harness) || !pathname.ValidComponent(role) {
 		return nil, fmt.Errorf("lease %q has an invalid identity", id)
 	}
 	tmpl, err := r.loadRole(role)
@@ -619,7 +620,7 @@ func (r *Runner) hostCommandUnit(spec unitSpec, args []string, env sandbox.Env, 
 }
 
 func validateCommandIdentity(id, item string) error {
-	if !attemptIDPattern.MatchString(id) || !apitransport.ValidPathComponent(item) {
+	if !attemptIDPattern.MatchString(id) || !pathname.ValidComponent(item) {
 		return fmt.Errorf("lease %q has an invalid identity", id)
 	}
 	return nil

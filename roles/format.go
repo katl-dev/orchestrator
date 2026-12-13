@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 )
 
 // Template holds a role's declaration and the two parts of its instructions.
@@ -342,8 +342,11 @@ func (d entryDeclaration) parse(resolveGroup func(string) error, files map[strin
 		return Entry{}, fmt.Errorf("only Choice accepts values")
 	}
 	if e.Type == fileType {
-		if d.File == nil || *d.File == "" || *d.File == "." || *d.File == ".." || path.Base(*d.File) != *d.File {
+		if d.File == nil {
 			return Entry{}, fmt.Errorf("a name in the output folder is required for File")
+		}
+		if err := pathname.ValidateFile(*d.File); err != nil {
+			return Entry{}, fmt.Errorf("invalid file name %q: %w", *d.File, err)
 		}
 		e.File = *d.File
 		if files[e.File] {

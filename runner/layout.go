@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 )
 
 type diskLayout struct {
@@ -297,7 +297,7 @@ func adjustModes(dir string, change func(fs.DirEntry, fs.FileMode) fs.FileMode) 
 }
 
 func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (string, error) {
-	if !apitransport.ValidPathComponent(item) {
+	if !pathname.ValidComponent(item) {
 		return "", fmt.Errorf("invalid work item component %q", item)
 	}
 	d.mu.Lock()

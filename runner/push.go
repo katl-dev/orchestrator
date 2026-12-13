@@ -13,6 +13,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -88,7 +89,7 @@ func (r *Runner) push(lease *apiv1.Lease, commit, kind string) error {
 
 func writePush(db stateWriter, lease *apiv1.Lease, commit, kind, environment string) error {
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
-	if !attemptIDPattern.MatchString(id) || !apitransport.ValidPathComponent(item) || commit == "" ||
+	if !attemptIDPattern.MatchString(id) || !pathname.ValidComponent(item) || commit == "" ||
 		(kind != pushPassing && kind != pushSalvage) {
 		return fmt.Errorf("invalid push of %q to attempt %q of work item %q", kind, id, item)
 	}
