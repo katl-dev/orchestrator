@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -474,5 +475,144 @@ func TestValidateWashup(t *testing.T) {
 			}
 			assertProblems(t, role.Validate([]byte(tc.result), ctx), tc.paths...)
 		})
+	}
+}
+
+// Each action must enforce its own fields. An all-optional result would accept
+// missing and foreign fields, and the text constructors alone accept blanks.
+func TestValidateTriager(t *testing.T) {
+	role := loadRole(t, "triager")
+	draft := func(defect string, pullRequest any) document {
+		return document{
+			"title": "Resolve the prerequisite", "body": "**Done when:** The prerequisite check passes.",
+			"blocked_by": []int{}, "defect": defect, "defect_pull_request": pullRequest,
+		}
+	}
+	statement := document{
+		"category": "access", "missing": "Access to the fixture repository",
+		"blocks": "The fixture cannot be read.", "why": "Only the maintainer can grant access.",
+		"steps": "Grant the repository read access.",
+	}
+	fields := document{
+		"guidance": "Run the check on the new input.", "blocked_by": []int{12},
+		"release_dependants": []int{}, "draft": draft("none", nil), "mode": "plan",
+		"mode_reason": "The approach is decided.", "pr_disposition": "keep",
+		"evidence": "The default branch already handles the input.", "statement": statement,
+	}
+	base := document{"action": nil, "reason": "The check report identifies the obstacle."}
+	for name := range fields {
+		base[name] = nil
+	}
+	encode := func(t *testing.T, doc document) []byte {
+		t.Helper()
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	withField := func(doc document, path string, value any) document {
+		changed := maps.Clone(doc)
+		if parent, name, nested := strings.Cut(path, "."); nested {
+			group := maps.Clone(doc[parent].(document))
+			group[name] = value
+			changed[parent] = group
+		} else {
+			changed[path] = value
+		}
+		return changed
+	}
+	replacement := map[string][]byte{
+		"replacement.md": []byte(strings.Repeat("The source issue still needs this work.\n", 120) +
+			"\n**Done when:** The remaining check passes.\n"),
+	}
+	textPaths := []string{
+		"reason", "guidance", "mode_reason", "evidence", "draft.title", "draft.body",
+		"statement.missing", "statement.blocks", "statement.why", "statement.steps",
+	}
+	for _, tc := range []struct {
+		action      string
+		values      document
+		replacement bool
+	}{
+		{action: "retry", values: document{"guidance": fields["guidance"]}},
+		{action: "existing", values: document{"blocked_by": fields["blocked_by"], "release_dependants": fields["release_dependants"]}},
+		{action: "task", values: document{"draft": draft("merged", nil), "mode": "plan", "guidance": fields["guidance"]}},
+		{action: "design", values: document{"draft": fields["draft"]}},
+		{action: "change", values: document{"guidance": fields["guidance"]}, replacement: true},
+		{action: "redo", values: document{"guidance": fields["guidance"], "pr_disposition": "keep"}, replacement: true},
+		{action: "split", values: document{
+			"draft": draft("fails_check", 13), "mode": "direct", "mode_reason": fields["mode_reason"],
+			"guidance": fields["guidance"], "release_dependants": []int{14}, "pr_disposition": "close",
+		}, replacement: true},
+		{action: "close_issue", values: document{"evidence": fields["evidence"]}},
+		{action: "maintainer", values: document{"statement": statement}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			valid := withField(base, "action", tc.action)
+			maps.Copy(valid, tc.values)
+			assertProblems(t, role.Validate(encode(t, valid), Context{}))
+			if tc.replacement {
+				assertProblems(t, role.ValidateFiles(encode(t, valid), replacement))
+				assertProblems(t, role.ValidateFiles(encode(t, valid), nil), "replacement.md")
+			} else {
+				assertProblems(t, role.ValidateFiles(encode(t, valid), nil))
+				assertProblems(t, role.ValidateFiles(encode(t, valid), replacement), "replacement.md")
+			}
+
+			required := []string{"reason"}
+			for _, name := range slices.Sorted(maps.Keys(fields)) {
+				if name == "pr_disposition" && tc.replacement {
+					continue
+				}
+				if valid[name] != nil {
+					required = append(required, name)
+					continue
+				}
+				t.Run("foreign "+name, func(t *testing.T) {
+					changed := withField(valid, name, fields[name])
+					assertProblems(t, role.Validate(encode(t, changed), Context{}), name)
+				})
+			}
+			if valid["draft"] != nil {
+				required = append(required, "draft.title", "draft.body", "draft.blocked_by", "draft.defect")
+			}
+			if valid["statement"] != nil {
+				required = append(required, "statement.category", "statement.missing", "statement.blocks", "statement.why", "statement.steps")
+			}
+			for _, path := range required {
+				t.Run("null "+path, func(t *testing.T) {
+					changed := withField(valid, path, nil)
+					// Isolate the missing field from its dependent field.
+					switch path {
+					case "mode":
+						changed["mode_reason"] = nil
+					case "draft.defect":
+						changed["draft"].(document)["defect_pull_request"] = nil
+					}
+					assertProblems(t, role.Validate(encode(t, changed), Context{}), path)
+				})
+				if slices.Contains(textPaths, path) {
+					t.Run("invalid text "+path, func(t *testing.T) {
+						for _, value := range []any{"", "  ", 1} {
+							changed := withField(valid, path, value)
+							assertProblems(t, role.Validate(encode(t, changed), Context{}), path)
+						}
+					})
+				}
+			}
+			switch tc.action {
+			case "existing":
+				changed := withField(valid, "blocked_by", []int{})
+				assertProblems(t, role.Validate(encode(t, changed), Context{}), "blocked_by")
+			case "design":
+				changed := withField(valid, "draft.defect_pull_request", 13)
+				assertProblems(t, role.Validate(encode(t, changed), Context{}), "draft.defect_pull_request")
+			}
+		})
+	}
+	for _, action := range []any{nil, "spike"} {
+		changed := withField(base, "action", action)
+		assertProblems(t, role.Validate(encode(t, changed), Context{}), "action")
 	}
 }

@@ -66,6 +66,10 @@ values = ["retry", "design", "split"]
 when = { kind = ["handover"] }
 doc = "retry: another attempt could finish it. design: a decision is missing. split: the task is too big for one attempt."
 
+# Deliberate duplication: the statement group in roles/triager.md declares the
+# same categories and the missing, blocks, why and steps fields. Join them if a
+# third template declares these categories, the category set changes, or these
+# maintainer fields become their own group.
 [[group.need]]
 name = "category"
 type = "Choice"
