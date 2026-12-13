@@ -216,7 +216,7 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 			slog.Warn("commit delivery", "attempt", a.lease.GetAttemptId(), "error", outcome.commitErr)
 			return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeFailed, ""))
 		}
-		if err := r.finishPassingPush(a, outcome.commit, job.result); err != nil {
+		if err := r.finishPassingPush(a, outcome.commit, outcome.env.ID, job.result); err != nil {
 			return err
 		}
 		if a.result.GetOutcome() != string(measures.OutcomeDone) {

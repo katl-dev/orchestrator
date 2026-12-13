@@ -92,6 +92,9 @@ type Push struct {
 	Commit    string
 	Replaces  string
 	Kind      PushKind
+	// Environment is input to RecordPush. Pushes and pending pushes leave it
+	// empty. CommitEnvironment reads the recorded identity by commit.
+	Environment string
 }
 
 // PushOutcome records what happened to the WorkItem branch.
@@ -478,11 +481,22 @@ func (s *Store) RecordPush(ctx context.Context, push Push) (PushOutcome, bool, e
 	switch {
 	case newPush:
 		kind = push.Kind
+		now := time.Now().UnixNano()
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO attempt_pushes (attempt_id, number, commit_hash, replaces, kind, outcome, recorded_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, push.AttemptID, push.Number, push.Commit, push.Replaces, kind, PushPending, time.Now().UnixNano()); err != nil {
+		`, push.AttemptID, push.Number, push.Commit, push.Replaces, kind, PushPending, now); err != nil {
 			return "", false, err
+		}
+		if kind == PushPassing && push.Environment != "" {
+			// The push key detects a repeated report. The commit key keeps
+			// the first identity if a later push names the same commit.
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO commit_environments (commit_hash, environment, recorded_at) VALUES (?, ?, ?)
+				ON CONFLICT(commit_hash) DO NOTHING
+			`, push.Commit, push.Environment, now); err != nil {
+				return "", false, err
+			}
 		}
 	case err != nil:
 		return "", false, err
@@ -525,6 +539,16 @@ func (s *Store) RecordPush(ctx context.Context, push Push) (PushOutcome, bool, e
 		return "", false, err
 	}
 	return outcome, move, nil
+}
+
+// CommitEnvironment reads the first environment recorded by a passing push
+// for commit. known is false if no identity was recorded.
+func (s *Store) CommitEnvironment(ctx context.Context, commit string) (identity string, known bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT environment FROM commit_environments WHERE commit_hash = ?`, commit).Scan(&identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return identity, err == nil, err
 }
 
 func resolvePendingPush(ctx context.Context, tx *sql.Tx, attemptID string, number int64, outcome PushOutcome) (bool, error) {

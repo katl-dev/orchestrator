@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -352,6 +353,84 @@ printf 'mutated by the check\n' > passed`
 	}
 }
 
+// Recording the pre-fix shell or keeping the post-fix identity only in
+// memory would report the wrong identity after a restart.
+func TestDeliveryReportsPostFixEnvironmentAfterRestart(t *testing.T) {
+	const marker = "shell-input"
+	before, after := newFakeNix(t), newFakeNix(t)
+	if len(after.closure) < 2 {
+		t.Fatal("fixture requires two environment store paths")
+	}
+	after.id = after.closure[1]
+	after.vars["SHELL_VAR"] = "after fix"
+	script := workerScript(deliveryBody, passingCheck, true, "", 7)
+	check := "test \"$SHELL_VAR\" = 'after fix' || exit 2\n" + checkEditedFile
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 1, check, "", deliveryTestOptions{
+		fix: ": > " + marker,
+		configureRunner: func(r *Runner) {
+			r.nix = func(ctx context.Context, args []string, log io.Writer) ([]byte, error) {
+				switch args[0] {
+				case "print-dev-env":
+					source, err := url.Parse(args[len(args)-1])
+					if err != nil {
+						return nil, err
+					}
+					if _, err := os.Stat(filepath.Join(source.Path, marker)); err == nil {
+						return after.run(ctx, args, log)
+					} else if !errors.Is(err, os.ErrNotExist) {
+						return nil, err
+					}
+				case "path-info":
+					if slices.Contains(args[2:], after.id) {
+						return after.run(ctx, args, log)
+					}
+				}
+				return before.run(ctx, args, log)
+			}
+		},
+	})
+	f.round(t)
+
+	r := f.p.r
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := testRunner(t, r.cfg)
+	restarted.pushProtocols = r.pushProtocols
+	f.p.r = restarted
+	f.finishPush(t)
+
+	id := f.p.lease.GetAttemptId()
+	commit := f.p.remoteRefs(t)[f.p.ref()]
+	if head, _ := f.branch.state(); commit == "" || head != commit {
+		t.Fatalf("branch = %q, pushed commit = %q, want the checked commit on both refs", head, commit)
+	}
+	assertEnvironment := func() {
+		t.Helper()
+		if identity, known, err := f.sys.store.CommitEnvironment(t.Context(), commit); err != nil || !known || identity != after.id {
+			t.Fatalf("environment for %s = (%q, %t, %v), want %s", commit, identity, known, err, after.id)
+		}
+	}
+	assertEnvironment()
+
+	// Losing the acknowledgement causes the runner to resend the same report.
+	if _, err := restarted.db.Exec("UPDATE pushes SET state = ? WHERE attempt_id = ? AND number = 1", pushPushed, id); err != nil {
+		t.Fatal(err)
+	}
+	if reports := requestOnce(t, restarted).GetPushes(); len(reports) != 1 ||
+		reports[0].GetCommit() != commit || reports[0].GetEnvironment() != after.id {
+		t.Fatalf("replayed reports = %v, want one for %s with environment %s", reports, commit, after.id)
+	}
+	syncOnce(t, restarted)
+	if reports := requestOnce(t, restarted).GetPushes(); len(reports) != 0 {
+		t.Fatalf("reports after replay acknowledgement = %v, want none", reports)
+	}
+	if pushes, err := f.sys.store.Pushes(t.Context(), id); err != nil || len(pushes) != 1 || pushes[0].Commit != commit {
+		t.Fatalf("recorded pushes after replay = (%+v, %v), want one for %s", pushes, err, commit)
+	}
+	assertEnvironment()
+}
+
 // Neutralising Markdown or joining the arguments into a flat shell string
 // loses executable names, empty arguments, and escaped characters.
 func assertFocusedArguments(t *testing.T, brief string) {
@@ -461,14 +540,19 @@ func TestDeliveryPersistsPassingResultAndPushTogether(t *testing.T) {
 	}
 	result := &apiv1.AttemptResult{Outcome: "done", UsageSequence: 1}
 	commit := strings.Repeat("b", 64)
-	if err := r.finishPassingPush(a, commit, result); err == nil || a.phase != started {
+	const environment = "checked-shell"
+	if err := r.finishPassingPush(a, commit, environment, result); err == nil || a.phase != started {
 		t.Fatalf("finishing a refused result changed the attempt: %s, %v", a.phase, err)
 	}
 	assertNoPush(t, r)
+	var count int
+	if err := r.db.QueryRow("SELECT count(*) FROM push_environments").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("environments after refusing result = %d, %v, want none", count, err)
+	}
 	if _, err := r.db.Exec("DROP TRIGGER refuse_result"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.finishPassingPush(a, commit, result); err != nil {
+	if err := r.finishPassingPush(a, commit, environment, result); err != nil {
 		t.Fatal(err)
 	}
 	restarted := testRunner(t, r.cfg)
@@ -478,6 +562,10 @@ func TestDeliveryPersistsPassingResultAndPushTogether(t *testing.T) {
 	var recorded string
 	if err := restarted.db.QueryRow("SELECT commit_hash FROM pushes WHERE attempt_id = ?", lease.GetAttemptId()).Scan(&recorded); err != nil || recorded != commit {
 		t.Fatalf("durable push = %q, %v, want %s", recorded, err, commit)
+	}
+	if err := restarted.db.QueryRow("SELECT environment FROM push_environments WHERE attempt_id = ? AND number = 1",
+		lease.GetAttemptId()).Scan(&recorded); err != nil || recorded != environment {
+		t.Fatalf("durable push environment = %q, %v, want %s", recorded, err, environment)
 	}
 }
 
@@ -509,7 +597,7 @@ func TestDeliveryRecoversIndexForRecordedPassingHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.finishPassingPush(a, commit, &apiv1.AttemptResult{Outcome: "done"}); err != nil {
+	if err := r.finishPassingPush(a, commit, "", &apiv1.AttemptResult{Outcome: "done"}); err != nil {
 		t.Fatal(err)
 	}
 	next := testLease("next", commit)

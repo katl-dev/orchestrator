@@ -396,7 +396,10 @@ type PushReport struct {
 	// branch was last moved to. All zeros when the branch must not exist yet.
 	Replaces string `protobuf:"bytes,5,opt,name=replaces,proto3" json:"replaces,omitempty"`
 	// "passing" for a round that passed its checks, "salvage" otherwise.
-	Kind          string `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
+	Kind string `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
+	// The identity of the environment the passing check ran in. Empty for a
+	// salvage push or a push recorded before the runner kept this identity.
+	Environment   string `protobuf:"bytes,7,opt,name=environment,proto3" json:"environment,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -469,6 +472,13 @@ func (x *PushReport) GetReplaces() string {
 func (x *PushReport) GetKind() string {
 	if x != nil {
 		return x.Kind
+	}
+	return ""
+}
+
+func (x *PushReport) GetEnvironment() string {
+	if x != nil {
+		return x.Environment
 	}
 	return ""
 }
@@ -3503,7 +3513,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x0eRemovalFailure\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1c\n" +
-	"\tleftovers\x18\x03 \x03(\tR\tleftovers\"\xab\x01\n" +
+	"\tleftovers\x18\x03 \x03(\tR\tleftovers\"\xcd\x01\n" +
 	"\n" +
 	"PushReport\x12\x1d\n" +
 	"\n" +
@@ -3514,7 +3524,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x06number\x18\x03 \x01(\x03R\x06number\x12\x16\n" +
 	"\x06commit\x18\x04 \x01(\tR\x06commit\x12\x1a\n" +
 	"\breplaces\x18\x05 \x01(\tR\breplaces\x12\x12\n" +
-	"\x04kind\x18\x06 \x01(\tR\x04kind\"\x9c\x01\n" +
+	"\x04kind\x18\x06 \x01(\tR\x04kind\x12 \n" +
+	"\venvironment\x18\a \x01(\tR\venvironment\"\x9c\x01\n" +
 	"\x10PlanUsageReading\x12\x12\n" +
 	"\x04pool\x18\x01 \x01(\tR\x04pool\x12;\n" +
 	"\vobserved_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +

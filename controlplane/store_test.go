@@ -222,6 +222,32 @@ func TestOpenReportsPersistedStoreIdentity(t *testing.T) {
 	}
 }
 
+// A new column on attempt_pushes would be absent from an existing store.
+// Opening it must preserve its push history and let new reports add identities.
+func TestOpenLegacyStoreKeepsPushesAndRecordsEnvironments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seter.db")
+	store := openStore(t, path)
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
+	old := Push{AttemptID: id, Number: 1, Commit: "old", Kind: PushPassing}
+	assertPushReport(t, store, old, PushPending, true)
+	if _, err := store.db.ExecContext(t.Context(), "DROP TABLE commit_environments"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = reopenStore(t, path, "o/r")
+	want := []PushRecord{{Push: old, Outcome: PushPending}}
+	if pushes, err := store.Pushes(t.Context(), id); err != nil || !slices.Equal(pushes, want) {
+		t.Fatalf("reopened pushes = (%+v, %v), want %+v", pushes, err, want)
+	}
+	assertCommitEnvironment(t, store, old.Commit, "")
+	next := Push{AttemptID: id, Number: 2, Commit: "new", Kind: PushPassing, Environment: "checked-shell"}
+	assertPushReport(t, store, next, PushPending, true)
+	assertCommitEnvironment(t, store, next.Commit, next.Environment)
+}
+
 // Replace is for a held store and must leave its sidecars with the preserved copy.
 func TestInitKeepsWorkingStoreAndReplacesHeldStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "seter.db")

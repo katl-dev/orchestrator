@@ -609,6 +609,46 @@ func TestSyncHandsAPushTokenOnlyToARunnerThatAsksForOne(t *testing.T) {
 	}
 }
 
+// Sync must forward the identity and accept passing reports from runners
+// that have no identity recorded.
+func TestSyncRecordsPassingPushEnvironmentWhenPresent(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "1", Role: "author", WritesBranch: true, Branch: "wi-1", StartHead: "start"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sync := syncWithLeases(t, leases)
+	granted := sync(&apiv1.SyncRequest{}).GetGranted()
+	if len(granted) != 1 {
+		t.Fatalf("granted %d leases, want 1", len(granted))
+	}
+	lease := granted[0]
+	reports := []*apiv1.PushReport{
+		{
+			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 1,
+			Commit: "one", Replaces: "start", Kind: "passing", Environment: "checked-shell",
+		},
+		{
+			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Number: 2,
+			Commit: "two", Replaces: "one", Kind: "passing",
+		},
+	}
+	sync(&apiv1.SyncRequest{Pushes: reports})
+	pushes, err := store.Pushes(t.Context(), lease.GetAttemptId())
+	if err != nil || len(pushes) != 2 || pushes[0].Commit != "one" || pushes[1].Commit != "two" {
+		t.Fatalf("recorded pushes = (%+v, %v), want both passing reports", pushes, err)
+	}
+	for _, report := range reports {
+		want := report.GetEnvironment()
+		identity, known, err := store.CommitEnvironment(t.Context(), report.GetCommit())
+		if err != nil || identity != want || known != (want != "") {
+			t.Errorf("environment for %s = (%q, %t, %v), want (%q, %t, nil)", report.GetCommit(), identity, known, err, want, want != "")
+		}
+	}
+}
+
 func TestSyncWithoutPushTokensHandsNone(t *testing.T) {
 	store := testSyncStore(t)
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})

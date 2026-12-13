@@ -166,6 +166,13 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 	if head, updates := e.branch.state(); head != one || updates != 1 {
 		t.Fatalf("branch = %q after %d updates, want %s after one", head, updates, one)
 	}
+	// A passing report without an identity still moves the branch. A missing
+	// identity must be distinguishable from a known one for either commit.
+	for _, commit := range []string{p.start, one} {
+		if identity, known, err := e.sys.store.CommitEnvironment(t.Context(), commit); err != nil || known || identity != "" {
+			t.Errorf("environment for %s = (%q, %t, %v), want unknown", commit, identity, known, err)
+		}
+	}
 	if pushes, _ := e.sys.store.Pushes(t.Context(), e.id); len(pushes) != 1 {
 		t.Fatalf("recorded pushes = %+v, want round 2 unreported until round 1 is acknowledged", pushes)
 	}
@@ -288,5 +295,20 @@ func TestPushFromAnAttemptNoLongerOpenIsSalvage(t *testing.T) {
 	var moved bool
 	if err := p.r.db.QueryRow("SELECT state, moved FROM pushes WHERE number = 1").Scan(&state, &moved); err != nil || state != pushAcked || moved {
 		t.Fatalf("push row = (%q, %v, %v), want acknowledged as not moved", state, moved, err)
+	}
+
+	salvage := p.commit(t, "salvage copy")
+	if err := p.r.push(p.lease, salvage, pushSalvage); err != nil {
+		t.Fatal(err)
+	}
+	p.pushPending(t)
+	syncOnce(t, p.r)
+	pushes, err := e.sys.store.Pushes(t.Context(), e.id)
+	if err != nil || len(pushes) != 2 || pushes[1].Commit != salvage ||
+		pushes[1].Kind != controlplane.PushSalvage || pushes[1].Outcome != controlplane.PushHeld {
+		t.Fatalf("recorded pushes = (%+v, %v), want the salvage commit held", pushes, err)
+	}
+	if identity, known, err := e.sys.store.CommitEnvironment(t.Context(), salvage); err != nil || known || identity != "" {
+		t.Fatalf("salvage environment = (%q, %t, %v), want unknown", identity, known, err)
 	}
 }

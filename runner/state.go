@@ -35,6 +35,15 @@ const roundFilesTable = `CREATE TABLE IF NOT EXISTS round_files (
 	PRIMARY KEY (attempt_id, round, name)
 )`
 
+// pushEnvironmentsTable keeps the checked environment with each passing push.
+// It is a table of its own because an existing runner.db is not migrated.
+const pushEnvironmentsTable = `CREATE TABLE IF NOT EXISTS push_environments (
+	attempt_id TEXT NOT NULL,
+	number INTEGER NOT NULL,
+	environment TEXT NOT NULL,
+	PRIMARY KEY (attempt_id, number)
+)`
+
 // workItemsTable records each work item the runner holds a directory for, so the
 // disk reconcile pass can tell a released item from an open one. It is a table of
 // its own because an existing runner.db is not migrated.
@@ -127,6 +136,9 @@ func openState(path string) (*sql.DB, error) {
 		moved INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY (attempt_id, number)
 	)`)
+	if err == nil {
+		_, err = db.Exec(pushEnvironmentsTable)
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err

@@ -79,14 +79,14 @@ type pushRow struct {
 func (r *Runner) push(lease *apiv1.Lease, commit, kind string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := writePush(r.db, lease, commit, kind); err != nil {
+	if err := writePush(r.db, lease, commit, kind, ""); err != nil {
 		return err
 	}
 	r.wakePusher()
 	return nil
 }
 
-func writePush(db stateWriter, lease *apiv1.Lease, commit, kind string) error {
+func writePush(db stateWriter, lease *apiv1.Lease, commit, kind, environment string) error {
 	id, item := lease.GetAttemptId(), lease.GetWorkItem()
 	if !attemptIDPattern.MatchString(id) || !pathComponent(item) || commit == "" ||
 		(kind != pushPassing && kind != pushSalvage) {
@@ -110,13 +110,20 @@ func writePush(db stateWriter, lease *apiv1.Lease, commit, kind string) error {
 	`, id, number+1, lease.GetGeneration(), item, commit, lease.GetStartHead(), kind, pushIntent); err != nil {
 		return err
 	}
+	if kind == pushPassing && environment != "" {
+		_, err := db.Exec(`
+			INSERT INTO push_environments (attempt_id, number, environment) VALUES (?, ?, ?)
+		`, id, number+1, environment)
+		return err
+	}
 	return nil
 }
 
-// finishPassingPush persists the checked commit and its successful result
-// together. Recovery can publish that same push and replay the ended attempt.
+// finishPassingPush persists the checked commit, its environment and its
+// successful result together. Recovery can publish that same push and replay
+// the ended attempt.
 // The caller holds mu and writePush detects a repeat of the same commit.
-func (r *Runner) finishPassingPush(a *attempt, commit string, result *apiv1.AttemptResult) error {
+func (r *Runner) finishPassingPush(a *attempt, commit, environment string, result *apiv1.AttemptResult) error {
 	result, valid := r.screenResult(a, result)
 	if !valid {
 		return r.saveEndedAttempt(a, result)
@@ -126,7 +133,7 @@ func (r *Runner) finishPassingPush(a *attempt, commit string, result *apiv1.Atte
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := writePush(tx, a.lease, commit, pushPassing); err != nil {
+	if err := writePush(tx, a.lease, commit, pushPassing, environment); err != nil {
 		return err
 	}
 	updated := *a
@@ -340,8 +347,9 @@ func (r *Runner) pushReports() ([]*apiv1.PushReport, error) {
 		SELECT p.attempt_id, p.number, p.generation, p.commit_hash, p.kind, COALESCE((
 			SELECT m.commit_hash FROM pushes m
 			WHERE m.attempt_id = p.attempt_id AND m.number < p.number AND m.kind = ? AND m.state = ? AND m.moved = 1
-			ORDER BY m.number DESC LIMIT 1), p.start_head)
+			ORDER BY m.number DESC LIMIT 1), p.start_head), COALESCE(e.environment, '')
 		FROM pushes p
+		LEFT JOIN push_environments e ON e.attempt_id = p.attempt_id AND e.number = p.number
 		WHERE p.state = ? AND NOT EXISTS (
 			SELECT 1 FROM pushes q WHERE q.attempt_id = p.attempt_id AND q.number < p.number AND q.state <> ?)
 		ORDER BY p.attempt_id, p.number
@@ -353,7 +361,7 @@ func (r *Runner) pushReports() ([]*apiv1.PushReport, error) {
 	var reports []*apiv1.PushReport
 	for rows.Next() {
 		report := &apiv1.PushReport{}
-		if err := rows.Scan(&report.AttemptId, &report.Number, &report.Generation, &report.Commit, &report.Kind, &report.Replaces); err != nil {
+		if err := rows.Scan(&report.AttemptId, &report.Number, &report.Generation, &report.Commit, &report.Kind, &report.Replaces, &report.Environment); err != nil {
 			return nil, err
 		}
 		reports = append(reports, report)
