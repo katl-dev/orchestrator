@@ -3,6 +3,7 @@ package control
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -11,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/katl-dev/orchestrator/internal/filelock"
 	_ "modernc.org/sqlite"
 )
 
@@ -651,13 +652,13 @@ func lockState(stateDir string) (*os.File, error) {
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(stateDir, "kindling.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	path := filepath.Join(stateDir, "kindling.lock")
+	f, err := filelock.Acquire(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("another kindling holds %s: %w", f.Name(), err)
+		if errors.Is(err, filelock.ErrHeld) {
+			return nil, fmt.Errorf("another kindling holds %s: %w", path, err)
+		}
+		return nil, fmt.Errorf("lock kindling state: %w", err)
 	}
 	return f, nil
 }
