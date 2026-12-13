@@ -38,6 +38,7 @@ type Client struct {
 	baseURL, owner, repo string
 	http                 *http.Client
 	auth                 *appTransport
+	appID                int64
 
 	accountMu   sync.Mutex
 	accountSlug string
@@ -59,7 +60,7 @@ func NewClient(baseURL, repository, appID string, privateKey []byte) (*Client, e
 		return nil, err
 	}
 	return &Client{
-		baseURL: auth.baseURL, owner: owner, repo: repo, auth: auth,
+		baseURL: auth.baseURL, owner: owner, repo: repo, auth: auth, appID: id,
 		http: &http.Client{Timeout: requestTimeout, Transport: auth, CheckRedirect: noRedirect},
 	}, nil
 }
