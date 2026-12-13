@@ -67,6 +67,14 @@ func (d *diskLayout) reportsDir(item, attempt string) string {
 	return filepath.Join(d.workDir(item), "reports", attempt)
 }
 
+func (d *diskLayout) docsDir(item, attempt string) string {
+	return filepath.Join(d.workDir(item), "docs", attempt)
+}
+
+func (d *diskLayout) worldReportsDir(item, attempt string) string {
+	return filepath.Join(d.reportsDir(item, attempt), "world")
+}
+
 func (d *diskLayout) mirror() string      { return filepath.Join(d.root, "mirror", "target.git") }
 func (d *diskLayout) trustedMain() string { return filepath.Join(d.root, "trusted", "main") }
 func (d *diskLayout) trustedHome() string { return filepath.Join(d.root, "trusted", "home") }
@@ -388,6 +396,19 @@ var gitWaitDelay = 5 * time.Second
 
 func runGit(ctx context.Context, args ...string) (string, error) {
 	return runGitEnv(ctx, nil, args...)
+}
+
+// temporaryGitIndex keeps Git's transient metadata outside mounted work paths.
+func (d *diskLayout) temporaryGitIndex() ([]string, func(), error) {
+	if err := os.MkdirAll(d.envTemp(), 0o700); err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp(d.envTemp(), ".index-")
+	if err != nil {
+		return nil, nil, err
+	}
+	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	return env, func() { d.cleanup(dir) }, nil
 }
 
 // runGitEnv runs git with the supplied environment, inheriting it if env is nil.

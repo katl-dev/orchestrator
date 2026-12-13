@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 const maxEventData = 256 << 10
@@ -57,7 +58,17 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 			r.running.Go(func() { r.layout.cleanup(scratch) })
 		}
 	}()
-	for _, dir := range []string{out, scratch, r.layout.cacheDir(item)} {
+	cache, mirror, cacheVariable := r.layout.cacheDir(item), r.layout.mirror(), lease.GetEnvironment().GetCacheVariable()
+	var records string
+	dirs := []string{out, scratch}
+	if usesWorld(p.role) {
+		cache, mirror, cacheVariable = "", "", ""
+		records = r.layout.worldReportsDir(item, id)
+		dirs = append(dirs, records)
+	} else {
+		dirs = append(dirs, cache)
+	}
+	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return r.finishAttempt(a, measures.OutcomeFailed)
 		}
@@ -95,10 +106,15 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	box := sandbox.Box{
 		Env: p.env, Tools: r.cfg.Sandbox, Profile: sandbox.Agent,
 		Work: p.worktree, WorkWrite: p.role.Access == agent.Write,
-		Cache: r.layout.cacheDir(item), Scratch: scratch, Etc: r.layout.etcDir(),
-		Mirror: r.layout.mirror(), Launch: p.launchDir, Out: out, Services: services,
+		Cache: cache, Scratch: scratch, Etc: r.layout.etcDir(),
+		Mirror: mirror, Launch: p.launchDir, Out: out, Services: services,
 		Harness: p.harnessClosure, SignIns: signIns,
-		ExtraEnv: p.launch.Env, CacheVariable: lease.GetEnvironment().GetCacheVariable(),
+		ExtraEnv: p.launch.Env, CacheVariable: cacheVariable,
+	}
+	if records != "" {
+		box.RunnerBin = r.executable
+		box.RunnerCommands = []string{sandboxlayout.WorldCommand}
+		box.WorldRecords = records
 	}
 	argv, err := box.Argv(p.launch.Argv)
 	if err != nil {

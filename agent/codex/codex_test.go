@@ -231,3 +231,27 @@ func TestSignInSecrets(t *testing.T) {
 		t.Fatal("accepted malformed credentials")
 	}
 }
+
+func TestPrepareReadOnlyRunnerCommands(t *testing.T) {
+	// Using read-only for these roles prevents access to the runner socket.
+	h := codex.New("/tools/codex", "/state/codex")
+	spec := agent.Spec{
+		ModelID: "model", Profile: agent.Profile{Effort: "low"},
+		LaunchDir: t.TempDir(), Access: agent.ReadOnly, ResultSchema: json.RawMessage(`{}`),
+		Dirs: []agent.Dir{{Path: "/work", Access: agent.ReadOnly}},
+	}
+	const network = "sandbox_workspace_write.network_access=true"
+	for _, withCommands := range []bool{false, true} {
+		spec.RunnerCommands = withCommands
+		launch, err := h.Prepare(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := launch.Argv
+		if slices.Contains(args, network) != withCommands || slices.Contains(args, "workspace-write") != withCommands ||
+			slices.Contains(args, "sandbox_workspace_write.writable_roots=[]") != withCommands ||
+			slices.Contains(args, "read-only") == withCommands || slices.Contains(args, "--add-dir") {
+			t.Errorf("runner commands = %v: argv = %q", withCommands, args)
+		}
+	}
+}

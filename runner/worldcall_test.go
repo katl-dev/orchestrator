@@ -1,0 +1,499 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http/httputil"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/agent"
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/runnerclient"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
+)
+
+func worldOutput(t *testing.T, docs []string, positions ...target.Position) string {
+	t.Helper()
+	data, err := json.Marshal(target.UpOutput{Docs: docs, Positions: positions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func vectorWorld(t *testing.T, r *Runner, lease *apiv1.Lease, id, identity string, docs []string) {
+	t.Helper()
+	lease.JourneyUp.Args = testWorldArgv(worldUpScript, worldOutput(t, docs, target.Position{
+		Name: "operator", Kind: target.KindUser, Tools: []string{"ping", "lines", "hold", "fail"},
+		Exec: testWorldArgv(`
+case $2 in
+	ping) printf '%s\0' "$@"; cat ;;
+	lines) for ((i=1; i<=100; i++)); do printf 'stdout:%s\n' "$i"; done
+	       printf 'stderr\n' >&2 ;;
+	hold) while [[ ! -e "$HOME/release" ]]; do sleep .02; done
+	      printf 'completed\n' ;;
+	fail) printf 'exited\n'; exit 3 ;;
+esac
+`, identity),
+	}, target.Position{
+		Name: "setup", Kind: target.KindSetup, Tools: []string{"other"}, Exec: []string{"false"},
+	}))
+	if _, err := r.startWorld(t.Context(), lease, testWorldInput(id)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func worldSocket(t *testing.T, r *Runner, lease *apiv1.Lease) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	dir, err := r.startServices(ctx, lease, &roles.Template{Role: "journey-runner"})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		r.running.Wait()
+	})
+	return filepath.Join(dir, filepath.Base(sandboxlayout.ServicesSocket))
+}
+
+func sendWorldRequest(t *testing.T, path, input string, args ...string) (*net.UnixConn, *bufio.Reader, string) {
+	t.Helper()
+	conn := dialService(t, path)
+	raw := make([][]byte, len(args))
+	for i, arg := range args {
+		raw[i] = []byte(arg)
+	}
+	if _, err := fmt.Fprintln(conn, sandboxlayout.WorldCommand); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(raw); err != nil {
+		t.Fatal(err)
+	}
+	stdin := httputil.NewChunkedWriter(conn)
+	if _, err := fmt.Fprint(stdin, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	return conn, reader, readWorldCallHeader(t, reader)
+}
+
+func readWorldCallHeader(t *testing.T, reader *bufio.Reader) string {
+	t.Helper()
+	line, err := reader.ReadString('\n')
+	header, deadline, hasDeadline := strings.Cut(strings.TrimSpace(line), " deadline ")
+	number, ok := strings.CutPrefix(header, "call ")
+	_, parseNumber := strconv.ParseUint(number, 10, 64)
+	_, parseDeadline := time.Parse(time.RFC3339Nano, deadline)
+	if err != nil || !ok || !hasDeadline || parseNumber != nil || parseDeadline != nil {
+		t.Fatalf("call header %q: %v", line, err)
+	}
+	return number
+}
+
+func callWorld(t *testing.T, path, input string, args ...string) (string, runnerclient.WorldReply) {
+	t.Helper()
+	_, reader, number := sendWorldRequest(t, path, input, args...)
+	var reply runnerclient.WorldReply
+	if err := json.NewDecoder(reader).Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(reply.Output), "/world/"+number+".json\n") {
+		t.Fatalf("call %s record path missing from %q", number, reply.Output)
+	}
+	return number, reply
+}
+
+func readWorldCall(t *testing.T, dir, number string) worldCall {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, number+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var call worldCall
+	if err := json.Unmarshal(data, &call); err != nil {
+		t.Fatal(err)
+	}
+	return call
+}
+
+func TestWorldCommand(t *testing.T) {
+	// Reject argument re-parsing, loose allowlists, selecting a world by position,
+	// treating a command exit as a fault, and saving only the capped reply.
+	u := newProcessUnits(t)
+	r, _ := worldFixture(t, u)
+	clean := filepath.Join(t.TempDir(), "clean")
+	one, two := worldLease(t, r, "one", clean), worldLease(t, r, "two", clean)
+	vectorWorld(t, r, one, "first-vm", "first", []string{})
+	vectorWorld(t, r, two, "second-vm", "second", []string{})
+	first := worldSocket(t, r, one)
+	second := worldSocket(t, r, two)
+	none := worldSocket(t, r, worldLease(t, r, "none", clean))
+	dir := r.layout.worldReportsDir(one.WorkItem, one.AttemptId)
+
+	args := []string{"operator", "ping", "with space", "double\" and single'", "$HOME", "", "a\nb"}
+	number, reply := callWorld(t, first, "input\n", args...)
+	want := strings.Join(append([]string{"first"}, args[1:]...), "\x00") + "\x00input\n"
+	if reply.Status != 0 || !strings.HasPrefix(string(reply.Output), want) {
+		t.Fatalf("vector reply = %+v, want %q", reply, want)
+	}
+	record := readWorldCall(t, dir, number)
+	if record.World != "first-vm" || record.Kind != "user" || !slices.Equal(record.Arguments, args[2:]) || record.End == nil {
+		t.Fatalf("vector record = %+v", record)
+	}
+	assertWorldText(t, filepath.Join(dir, number+".in"), "input\n")
+	if got := u.spec(vmPrefix + "first-vm." + number).Runtime.Milliseconds(); got != one.GetJourneyTimeoutMillis() {
+		t.Errorf("world call timeout = %d ms, want journey timeout %d ms", got, one.GetJourneyTimeoutMillis())
+	}
+	_, reply = callWorld(t, second, "", "operator", "ping")
+	if reply.Status != 0 || !strings.HasPrefix(string(reply.Output), "second\x00ping\x00") {
+		t.Fatalf("second world's reply = %+v", reply)
+	}
+	// The selected identifier may be reused between the lookup and unit start.
+	// The command boundary must still reject an identifier owned by a sibling.
+	if _, _, err := r.runWorldCommand(t.Context(), "second-vm", one.AttemptId, "stale",
+		[]string{"false"}, nil, dir, millis(one.GetJourneyTimeoutMillis())); err == nil ||
+		u.startCount(vmPrefix+"second-vm.stale") != 0 {
+		t.Fatalf("stale caller started a sibling world command: %v", err)
+	}
+
+	starts := len(u.startOrder())
+	for _, tc := range []struct {
+		position, tool, reason string
+	}{
+		{"missing\nposition", "ping", "unknown position"},
+		{"operator", "other", "not allowed"},
+		{"operator", "pin", "not allowed"},
+		{"operator", "./ping", "not allowed"},
+		{"operator", "/bin/ping", "not allowed"},
+		{"operator", "ping\xff", "invalid systemd argument"},
+	} {
+		number, reply := callWorld(t, first, "refused input", tc.position, tc.tool)
+		record := readWorldCall(t, dir, number)
+		if reply.Status != 2 || !strings.Contains(record.Refusal, tc.reason) || strings.Count(string(reply.Output), "\n") != 2 || record.End == nil {
+			t.Errorf("refusal = %q, record %+v", reply.Output, record)
+		}
+		assertWorldText(t, filepath.Join(dir, number+".in"), "refused input")
+	}
+	_, reply = callWorld(t, none, "", "operator", "ping")
+	if reply.Status != 2 || !strings.Contains(string(reply.Output), "no ready world") || len(u.startOrder()) != starts {
+		t.Fatalf("refusals started a unit or returned the wrong result: %q, %+v", reply.Output, u.startOrder())
+	}
+
+	number, reply = callWorld(t, first, "", "operator", "fail")
+	record = readWorldCall(t, dir, number)
+	if reply.Status != 3 || !strings.HasPrefix(string(reply.Output), "exited\n") || record.Error != "" || record.ExitStatus == nil || *record.ExitStatus != 3 {
+		t.Fatalf("nonzero exit: reply %q, status %d, record %+v", reply.Output, reply.Status, record)
+	}
+	number, reply = callWorld(t, first, "", "operator", "lines")
+	data, err := os.ReadFile(filepath.Join(dir, number+".out"))
+	output := string(reply.Output)
+	if err != nil || strings.Count(string(data), "\n") != 100 || strings.Count(output, "\n")+1 > 40 ||
+		!strings.Contains(output, "stdout:100\nstderr\n") || !strings.Contains(output, "output truncated\n") {
+		t.Fatalf("capped reply = %q, record has %d bytes, %v", output, len(data), err)
+	}
+	vectorWorld(t, r, one, "ambiguous-vm", "ambiguous", []string{})
+	starts = len(u.startOrder())
+	_, reply = callWorld(t, first, "", "operator", "ping")
+	if reply.Status != 2 || !strings.Contains(string(reply.Output), "more than one ready world") || len(u.startOrder()) != starts {
+		t.Fatalf("ambiguous world reply = %q, unit starts = %v", reply.Output, u.startOrder())
+	}
+}
+
+func TestWorldCommandInputLimits(t *testing.T) {
+	// Reject silently dropping bytes and running the shortened request.
+	const valid = "[\"b3BlcmF0b3I=\",\"cGluZw==\"]\n"
+	for _, test := range []struct {
+		name, message string
+		packet        string
+		inputSize     int
+		rawSize       int
+	}{
+		{"argument line", "argument line exceeds", strings.Repeat("x", worldArgsLimit+512) + "\n5\r\nstdin\r\n0\r\n", 5, worldArgsLimit},
+		{"stdin", "standard input exceeds", valid + fmt.Sprintf("%x\r\n%s\r\n0\r\n", runnerclient.WorldInputLimit+1, strings.Repeat("x", runnerclient.WorldInputLimit+1)), runnerclient.WorldInputLimit, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var call worldCall
+			input := readWorldRequest(strings.NewReader(test.packet), &call)
+			if !strings.Contains(call.Refusal, test.message) || len(input) != test.inputSize || len(call.RawRequest) != test.rawSize {
+				t.Errorf("refusal %q, recorded %d stdin bytes and %d argument bytes", call.Refusal, len(input), len(call.RawRequest))
+			}
+		})
+	}
+}
+
+func TestWorldCommandRefusesIncompleteUploads(t *testing.T) {
+	// Reject running an allowlisted command after a client closes without
+	// completing its input, or leaving a stalled upload without a record.
+	u := newProcessUnits(t)
+	r, _ := worldFixture(t, u)
+	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
+	vectorWorld(t, r, lease, "held", "active", []string{})
+	service := r.cfg.Services[sandboxlayout.WorldCommand]
+	service.Serve = func(ctx context.Context, caller Caller, conn net.Conn) {
+		r.serveWorldWithin(ctx, caller, conn, 500*time.Millisecond)
+	}
+	r.cfg.Services[sandboxlayout.WorldCommand] = service
+	path := worldSocket(t, r, lease)
+	reports := r.layout.worldReportsDir(lease.WorkItem, lease.AttemptId)
+	starts := len(u.startOrder())
+	const args = "[\"b3BlcmF0b3I=\",\"cGluZw==\"]\n"
+	for _, test := range []struct {
+		name, upload, input, reason string
+		closeWrite                  bool
+	}{
+		{"disconnect before completion", args + "6\r\nprefix\r\n", "prefix", "incomplete standard input upload", true},
+		{"stall in stdin", args + "a\r\nprefix", "prefix", "i/o timeout", false},
+		{"stall in arguments", "[", "", "i/o timeout", false},
+		{"oversized arguments without delimiter", strings.Repeat("x", worldArgsLimit+512), "", "argument line exceeds 1 MiB", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn := dialService(t, path)
+			if _, err := fmt.Fprint(conn, "world\n"+test.upload); err != nil {
+				t.Fatal(err)
+			}
+			if test.closeWrite {
+				if err := conn.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := bufio.NewReader(conn)
+			number := readWorldCallHeader(t, reader)
+			var reply runnerclient.WorldReply
+			if err := json.NewDecoder(reader).Decode(&reply); err != nil || reply.Status != 2 {
+				t.Fatalf("refusal = %q, status %d, error %v", reply.Output, reply.Status, err)
+			}
+			record := readWorldCall(t, reports, number)
+			if record.End == nil || !strings.Contains(record.Refusal, test.reason) {
+				t.Fatalf("upload record %s refusal = %q, end = %v", number, record.Refusal, record.End)
+			}
+			assertWorldText(t, filepath.Join(reports, number+".in"), test.input)
+		})
+	}
+	if got := len(u.startOrder()); got != starts {
+		t.Errorf("incomplete requests started %d host units", got-starts)
+	}
+}
+
+func TestWorldCommandRetainsNumberAndFinishesAfterHangup(t *testing.T) {
+	// Reject stopping on socket hang-up and numbering only in process memory.
+	u := newProcessUnits(t)
+	r, _ := worldFixture(t, u)
+	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
+	vectorWorld(t, r, lease, "held", "active", []string{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	role := &roles.Template{Role: "journey-runner"}
+	dir, err := r.startServices(ctx, lease, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.Base(sandboxlayout.ServicesSocket))
+	conn, _, held := sendWorldRequest(t, path, "", "operator", "hold")
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var calls sync.WaitGroup
+	numbers := make(chan string, 3)
+	for range 3 {
+		// Keep these in flight together, while the first call holds its unit.
+		calls.Go(func() {
+			conn, err := net.Dial("unix", path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			// A malformed request is enough to reserve and finish a distinct record.
+			if _, err := fmt.Fprint(conn, "world\n[]\n0\r\n"); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := conn.(*net.UnixConn).CloseWrite(); err != nil {
+				t.Error(err)
+				return
+			}
+			reader := bufio.NewReader(conn)
+			header, err := reader.ReadString('\n')
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var reply runnerclient.WorldReply
+			if err := json.NewDecoder(reader).Decode(&reply); err != nil || reply.Status != 2 {
+				t.Errorf("parallel refusal %q, %v", reply.Output, err)
+				return
+			}
+			call, _, _ := strings.Cut(strings.TrimSpace(header), " deadline ")
+			numbers <- strings.TrimPrefix(call, "call ")
+		})
+	}
+	calls.Wait()
+	close(numbers)
+	got := []string{held}
+	for number := range numbers {
+		got = append(got, number)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"1", "2", "3", "4"}) {
+		t.Errorf("parallel call numbers %q", got)
+	}
+	waitUntil(t, "world command starts after client disconnects", func() bool {
+		return u.startCount(vmPrefix+"held."+held) == 1
+	})
+	writeTestFile(t, filepath.Join(r.layout.worldDir("held"), "home", "release"), "")
+	reports := r.layout.worldReportsDir(lease.WorkItem, lease.AttemptId)
+	waitUntil(t, "disconnected call records its end", func() bool { return readWorldCall(t, reports, held).End != nil })
+	record := readWorldCall(t, reports, held)
+	if record.ExitStatus == nil || *record.ExitStatus != 0 {
+		t.Fatalf("disconnected call status: %+v", record)
+	}
+	assertWorldText(t, filepath.Join(reports, held+".out"), "completed\n")
+
+	cancel()
+	r.running.Wait()
+	if r.runtimeLock != nil {
+		if err := r.runtimeLock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r.runtimeLock = nil
+	}
+	restarted, err := New(r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.db.Close() })
+	path = worldSocket(t, restarted, lease)
+	number, _ := callWorld(t, path, "", "missing", "ping")
+	if number != "5" {
+		t.Fatalf("after restart call number = %s, want 5", number)
+	}
+}
+
+func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
+	// Reject mounting any worktree, the mirror, a cache or the world's state.
+	gate, release := gateDecode(t, buildHarness(t))
+	cfg := runnerConfig(t, &uploadClient{}, "token", gate)
+	cfg.Root = servicesRoot(t)
+	cfg.RuntimeRoot = t.TempDir()
+	var err error
+	cfg.Sandbox.Env, err = exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRunner(t, cfg)
+	r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
+	repo := testRepo(t)
+	base := repo.commit(t, "main", map[string]string{"manual[1]": "trusted documentation\n", "source": "private\n"})
+	start := repo.commit(t, "feature", map[string]string{"manual[1]": "candidate documentation\n"})
+	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
+	lease.Role, lease.StartHead, lease.ConfigCommit = "journey-runner", start, base
+	vectorWorld(t, r, lease, "journey", "journey", []string{"manual[1]"})
+	prepared := r.prepareAttempt(t.Context(), lease)
+	if prepared.err != nil {
+		t.Fatal(prepared.err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		release()
+		cancel()
+		r.running.Wait()
+	})
+	r.mu.Lock()
+	a := r.attempts[lease.AttemptId]
+	a.prepared = prepared.prepared
+	err = r.startAttempt(ctx, a)
+	r.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, gate.started)
+	u := r.units.(*processUnits)
+	args := u.spec(unitPrefix + lease.AttemptId).Argv
+	docs := r.layout.docsDir(lease.WorkItem, lease.AttemptId)
+	for _, mount := range []struct{ source, dest string }{
+		{docs, sandboxlayout.WorkDir},
+		{r.executable, sandboxlayout.RunnerBinDir + "/world"},
+		{r.layout.worldReportsDir(lease.WorkItem, lease.AttemptId), sandboxlayout.WorldDir},
+	} {
+		i := slices.Index(args, mount.dest)
+		if i < 2 || args[i-2] != "--ro-bind" || args[i-1] != mount.source {
+			t.Fatalf("missing read-only bind for %+v in %q", mount, args)
+		}
+	}
+	for _, forbidden := range []string{r.layout.worldDir("journey"), r.layout.mirror(), r.layout.worktree(lease.WorkItem), sandboxlayout.CacheDir, "TEST_CACHE"} {
+		if strings.Contains(strings.Join(args, "\n"), forbidden) {
+			t.Errorf("sandbox sees %q", forbidden)
+		}
+	}
+	entries, err := os.ReadDir(docs)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "manual[1]" {
+		t.Fatalf("docs = %v, %v", entries, err)
+	}
+	assertWorldText(t, filepath.Join(docs, "manual[1]"), "trusted documentation\n")
+	_, reply := callWorld(t, boundSocket(t, u, lease.AttemptId), "", "operator", "ping")
+	if reply.Status != 0 {
+		t.Fatalf("agent socket: %s", reply.Output)
+	}
+}
+
+func TestPrepareValidatesDeviceObjects(t *testing.T) {
+	// Reject accepting a service socket or filesystem object merely because
+	// its path is under /dev, or holding the shell for the resulting failure.
+	dir, err := os.MkdirTemp("/dev/shm", "seter-device-")
+	if err != nil {
+		t.Skipf("no writable /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "socket")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	file := filepath.Join(dir, "file")
+	writeTestFile(t, file, "")
+	r, _ := worldFixture(t, newProcessUnits(t))
+	r.cfg.Harnesses = map[string]agent.Harness{"test": buildHarness(t)}
+	r.cfg.Agent = &agent.Config{Models: map[string]string{"test/m": "model-a"}}
+	for _, path := range []string{socket, dir, file} {
+		lease := worldLease(t, r, "invalid-device", filepath.Join(t.TempDir(), "clean"))
+		lease.Environment.Paths = []string{path}
+		outcome := r.prepareAttempt(t.Context(), lease)
+		if outcome.err == nil || !strings.Contains(outcome.err.Error(), "configuration error: environment.paths") {
+			t.Fatalf("device %q: preparation = %+v", path, outcome)
+		}
+		a := r.attempts[lease.AttemptId]
+		if err := r.finishPrepare(a, outcome); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(r.layout.reports(lease.WorkItem, lease.AttemptId).log)
+		if err != nil || !strings.Contains(string(data), "configuration error: environment.paths") || r.hold != nil {
+			t.Fatalf("device %q: log = %q, %v, hold = %v", path, data, err, r.hold)
+		}
+	}
+}

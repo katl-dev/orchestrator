@@ -73,6 +73,7 @@ type Spec struct {
 	LaunchPath   string          // where the process sees LaunchDir; empty when it sees LaunchDir itself
 	Dirs         []Dir           // worktree and report folders, each read-only or read-write
 	Access       Access          // ReadOnly or Write
+	RunnerCommands bool          // local commands that connect to the attempt services socket
 	ResultSchema json.RawMessage // JSON Schema the result must satisfy
 	Web          bool            // the harness's own web search and fetch are on; off unless the role template asks
 	Resume       *Session        // reference from the previous End event, nil starts a fresh session

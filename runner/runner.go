@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -66,6 +67,7 @@ type Config struct {
 
 // Runner supervises leased attempts and persists their state across restarts.
 type Runner struct {
+	executable  string
 	cfg         Config
 	layout      diskLayout
 	db          *sql.DB
@@ -199,16 +201,19 @@ func New(cfg Config) (_ *Runner, err error) {
 	if cfg.RuntimeRoot != "" {
 		runtimeRoot = filepath.Join(cfg.RuntimeRoot, "seter-runner")
 	}
+	executable, err := os.Executable()
+	if err == nil {
+		executable, err = filepath.EvalSymlinks(executable)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find runner executable: %w", err)
+	}
 	var walk []string
 	if cfg.Unshare != "" {
-		executable, err := os.Executable()
-		if err != nil {
-			return nil, fmt.Errorf("find runner executable for subordinate-ID removal: %w", err)
-		}
 		walk = []string{executable, "remove-tree"}
 	}
 	r := &Runner{
-		cfg: cfg, poll: time.Second, recheckEvery: time.Minute,
+		cfg: cfg, executable: executable, poll: time.Second, recheckEvery: time.Minute,
 		layout: diskLayout{
 			root: root, cacheRoot: cfg.CacheRoot, runtimeRoot: runtimeRoot,
 			unshare: cfg.Unshare, hostPath: cfg.HostPath, walk: walk,
@@ -225,6 +230,10 @@ func New(cfg Config) (_ *Runner, err error) {
 		releasing:         make(map[string]bool),
 		diskOrphans:       map[string]int64{workItemOwner: 0, reviewOwner: 0, worldOwner: 0},
 	}
+	if r.cfg.Services == nil {
+		r.cfg.Services = make(map[string]Service)
+	}
+	r.cfg.Services[sandboxlayout.WorldCommand] = Service{Uses: usesWorld, Serve: r.serveWorld}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}

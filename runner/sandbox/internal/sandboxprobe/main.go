@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -120,7 +121,18 @@ func run(args []string) error {
 			}
 		}
 	case "kvm":
-		return kvm()
+		return kvm("")
+	case "kvm-serve":
+		return kvm(args[1])
+	case "kvm-step":
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", args[1])
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, err = io.Copy(os.Stdout, conn)
+		return err
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

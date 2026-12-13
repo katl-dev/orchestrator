@@ -236,3 +236,15 @@ func TestWriteEtc(t *testing.T) {
 		}
 	}
 }
+
+func TestArgvOmitsAbsentDevices(t *testing.T) {
+	box := fixtureBox(t, Check)
+	box.Devices = []string{"/dev/seter-absent", "/dev/null"}
+	args, err := box.Argv([]string{"true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(args, box.Devices[0]) || !slices.Contains(args, box.Devices[1]) {
+		t.Errorf("device binds in %q", args)
+	}
+}

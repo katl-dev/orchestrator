@@ -856,3 +856,21 @@ func TestParseRejectsReleaseKeyVariants(t *testing.T) {
 		t.Fatalf("Parse error = %v, want %q", err, want)
 	}
 }
+
+func TestParseEnvironmentDevicePaths(t *testing.T) {
+	data, err := os.ReadFile("testdata/example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/etc", "/run/x.sock", "/dev/../etc/passwd", "/dev/seter-absent"} {
+		source := strings.Replace(string(data), `"/dev/kvm"`, `"`+path+`"`, 1)
+		_, err := Parse([]byte(source))
+		if path == "/dev/seter-absent" {
+			if err != nil {
+				t.Errorf("parse missing device: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "environment.paths") {
+			t.Errorf("parse %q = %v, want configuration error", path, err)
+		}
+	}
+}

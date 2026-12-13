@@ -2,6 +2,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -76,24 +77,27 @@ type Bind struct {
 // runner-owned inputs. A caller must select the work item's paths before making
 // the box.
 type Box struct {
-	Env           Env
-	Tools         Tools
-	Profile       Profile
-	Work          string
-	WorkWrite     bool
-	Cache         string
-	Scratch       string
-	Etc           string
-	Mirror        string
-	Launch        string
-	Out           string
-	Output        string // operation evidence, writable at the same absolute path
-	Services      string
-	Harness       []string
-	SignIns       []Bind
-	Devices       []string
-	ExtraEnv      []string
-	CacheVariable string
+	Env            Env
+	Tools          Tools
+	Profile        Profile
+	Work           string
+	WorkWrite      bool
+	Cache          string
+	Scratch        string
+	Etc            string
+	Mirror         string
+	Launch         string
+	Out            string
+	Output         string // operation evidence, writable at the same absolute path
+	Services       string
+	RunnerBin      string
+	RunnerCommands []string
+	WorldRecords   string
+	Harness        []string
+	SignIns        []Bind
+	Devices        []string
+	ExtraEnv       []string
+	CacheVariable  string
 }
 
 // Argv returns the full argv, including the launcher. Runner units do not
@@ -192,16 +196,31 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if b.Services != "" {
 		args = append(args, "--bind", b.Services, sandboxlayout.ServicesDir)
 	}
+	for _, name := range b.RunnerCommands {
+		args = append(args, "--ro-bind", b.RunnerBin, filepath.Join(sandboxlayout.RunnerBinDir, name))
+	}
+	if b.WorldRecords != "" {
+		args = append(args, "--ro-bind", b.WorldRecords, sandboxlayout.WorldDir)
+	}
 	for _, signIn := range b.SignIns {
 		args = append(args, "--bind", signIn.Host, signIn.Sandbox)
 	}
 	for _, device := range b.Devices {
-		args = append(args, "--dev-bind", device, device)
+		present, err := DevicePresent(device)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			args = append(args, "--dev-bind", device, device)
+		}
 	}
 	args = append(args, "--chdir", sandboxlayout.WorkDir, "--clearenv")
 	vars, err := commandEnv(b.Env.Vars, sandboxlayout.HomeDir, sandboxlayout.User, caBundle, sandboxlayout.CacheDir, b.CacheVariable, b.ExtraEnv)
 	if err != nil {
 		return nil, err
+	}
+	if len(b.RunnerCommands) != 0 {
+		vars["PATH"] = sandboxlayout.RunnerBinDir + ":" + vars["PATH"]
 	}
 	for _, key := range slices.Sorted(maps.Keys(vars)) {
 		args = append(args, "--setenv", key, vars[key])
@@ -210,7 +229,8 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 }
 
 func (b Box) validate(p permissions) error {
-	if !p.attempt && (b.Launch != "" || b.Out != "" || b.Services != "" || len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
+	if !p.attempt && (b.Launch != "" || b.Out != "" || b.Services != "" || b.WorldRecords != "" ||
+		b.RunnerBin != "" || len(b.RunnerCommands)+len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
 		return fmt.Errorf("%s profile does not allow attempt mounts or adapter environment variables", b.Profile)
 	}
 	if !p.devices && len(b.Devices) != 0 {
@@ -244,13 +264,15 @@ func (b Box) validate(p permissions) error {
 		{"out", b.Out, false},
 		{"output", b.Output, false},
 		{"services", b.Services, false},
+		{"runner executable", b.RunnerBin, len(b.RunnerCommands) != 0},
+		{"world records", b.WorldRecords, false},
 	} {
 		if (field.required || field.path != "") && !absolutePath(field.path) {
 			return fmt.Errorf("%s path must be clean and absolute: %q", field.name, field.path)
 		}
 	}
 	if b.Mirror != "" {
-		for _, reserved := range []string{sandboxlayout.WorkDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.CacheDir, sandboxlayout.HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
+		for _, reserved := range []string{sandboxlayout.WorkDir, sandboxlayout.WorldDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.CacheDir, sandboxlayout.HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
 			if b.Mirror == reserved || within(b.Mirror, reserved) || within(reserved, b.Mirror) {
 				return fmt.Errorf("mirror path %q overlaps sandbox path %q", b.Mirror, reserved)
 			}
@@ -271,31 +293,38 @@ func (b Box) validate(p permissions) error {
 			return fmt.Errorf("sign-in source %q must be a directory", signIn.Host)
 		}
 	}
-	for _, device := range b.Devices {
-		if err := ValidateDevice(device); err != nil {
-			return err
+	for _, name := range b.RunnerCommands {
+		if !filepath.IsLocal(name) || name == "." || filepath.Base(name) != name || strings.ContainsRune(name, 0) {
+			return fmt.Errorf("invalid runner command name %q", name)
 		}
 	}
 	return nil
 }
 
-// ValidateDevice checks that path is a character device under /dev.
-func ValidateDevice(path string) error {
-	if !absolutePath(path) || !within(path, "/dev") {
-		return fmt.Errorf("device %q must be under /dev", path)
+// DevicePresent accepts an absent device and rejects paths to objects other than
+// character devices under /dev. It checks the spelling before resolving links.
+func DevicePresent(path string) (bool, error) {
+	if err := sandboxlayout.ValidateDevicePath(path); err != nil {
+		return false, err
 	}
-	target, err := filepath.EvalSymlinks(path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("resolve device %q: %w", path, err)
+		return false, fmt.Errorf("resolve device %q: %w", path, err)
 	}
-	fi, err := os.Stat(target)
+	fi, err := os.Stat(resolved)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("stat device %q: %w", path, err)
+		return false, fmt.Errorf("stat device %q: %w", path, err)
 	}
-	if !within(target, "/dev") || fi.Mode()&os.ModeCharDevice == 0 {
-		return fmt.Errorf("device %q must resolve to a character device under /dev", path)
+	if sandboxlayout.ValidateDevicePath(resolved) != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false, fmt.Errorf("device %q must resolve to a character device under /dev", path)
 	}
-	return nil
+	return true, nil
 }
 
 // CredentialBinds maps each adapter-declared credential's parent under sandboxlayout.HomeDir

@@ -103,7 +103,7 @@ change nothing in the repository.
 
 ## What you have
 
-- The worktree holds the user documentation the world's setup returned, and
+- `/work` holds the read-only user documentation the world's setup returned, and
   nothing else: no source, no diff. Use it and the tools' own help.
 - The brief gives the journey spec: the goal, the setup, the steps as actions,
   what the user should see, and the things to try that could go wrong. The
@@ -120,9 +120,11 @@ world <position> <tool> [args...]
 ```
 
 The command runs the position's tool with its arguments, records the call and
-prints the call's number with its output. A position accepts only the tools the
-brief lists for it. Cite calls by the number the command prints, in decimal
-and nothing else.
+prints the call's number first. It caps the output it prints and gives you the
+path to the complete record under `/world`. A call cut off by the harness keeps
+running, and its record shows the result when it finishes. A position accepts
+only the tools the brief lists for it. Cite calls by the number the command
+prints, in decimal and nothing else.
 
 - `user` positions run what the user runs, from where the user stands. Use
   them for every step the spec gives as the user's action.

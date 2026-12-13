@@ -179,6 +179,11 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
+	for _, path := range lease.GetEnvironment().GetPaths() {
+		if _, err := sandbox.DevicePresent(path); err != nil {
+			return prepareOutcome{err: fmt.Errorf("configuration error: environment.paths: %w", err)}
+		}
+	}
 	if err := apitransport.ValidateLeaseFiles(lease.GetFiles()); err != nil {
 		return prepareOutcome{err: err}
 	}
@@ -213,7 +218,12 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {
 		return prepareOutcome{err: err}
 	}
-	if p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit); err != nil {
+	if usesWorld(p.role) {
+		p.worktree, err = r.prepareWorldDocs(setup, lease)
+	} else {
+		p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit)
+	}
+	if err != nil {
 		return prepareOutcome{err: err}
 	}
 	if p.role.Access == agent.Write {
@@ -228,7 +238,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	env, outcome := r.prepareEnvironment(ctx, lease, tree, timeout)
+	env, outcome := r.prepareEnvironment(ctx, lease, tree, timeout, usesWorld(p.role))
 	if outcome.err != nil {
 		return outcome
 	}
@@ -254,7 +264,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 
 // prepareEnvironment realises the head's shell, classifies Nix failures by
 // ancestry and seeds the WorkItem's cache under the resulting identity.
-func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tree string, timeout time.Duration) (sandbox.Env, prepareOutcome) {
+func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tree string, timeout time.Duration, world bool) (sandbox.Env, prepareOutcome) {
 	env, err := r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 	if err != nil {
 		var envErr *envError
@@ -269,6 +279,10 @@ func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tre
 			return env, prepareOutcome{err: checkErr}
 		}
 		return env, prepareOutcome{err: err, defaultBranch: onDefault, tree: tree}
+	}
+	if world {
+		// A world's attempt has no cache of its own to seed.
+		return env, prepareOutcome{}
 	}
 	// Seeding has its own bound so the closure lookup keeps its full timeout.
 	seed, cancelSeed := context.WithTimeout(ctx, timeout)
@@ -305,17 +319,18 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 
 func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session) error {
 	spec := agent.Spec{
-		Profile:      p.profile,
-		ModelID:      p.model,
-		Brief:        brief,
-		LaunchDir:    p.launchDir,
-		LaunchPath:   sandboxlayout.LaunchDir,
-		Dirs:         []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
-		Access:       p.role.Access,
-		Resume:       resume,
-		Instructions: p.role.SandboxInstructions(),
-		Web:          p.role.Web,
-		ResultSchema: p.role.Schema(),
+		Profile:        p.profile,
+		ModelID:        p.model,
+		Brief:          brief,
+		LaunchDir:      p.launchDir,
+		LaunchPath:     sandboxlayout.LaunchDir,
+		Dirs:           []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
+		Access:         p.role.Access,
+		RunnerCommands: usesWorld(p.role),
+		Resume:         resume,
+		Instructions:   p.role.SandboxInstructions(),
+		Web:            p.role.Web,
+		ResultSchema:   p.role.Schema(),
 	}
 	launch, err := p.harness.Prepare(spec)
 	if err != nil {

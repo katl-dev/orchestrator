@@ -102,7 +102,13 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 	)
 	switch spec.Access {
 	case agent.ReadOnly:
-		argv = append(argv, "--sandbox", "read-only")
+		if spec.RunnerCommands {
+			// Runner mounts enforce read-only access while local commands reach the socket.
+			argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]",
+				"-c", "sandbox_workspace_write.network_access=true")
+		} else {
+			argv = append(argv, "--sandbox", "read-only")
+		}
 	case agent.Write:
 		argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]")
 		for _, dir := range spec.Dirs {
