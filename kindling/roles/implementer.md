@@ -27,8 +27,9 @@
   `## Done when` is not recognised, and a second Done-when becomes part of the
   first.
 - A follow-up whose work touches `kindling/` names `kindling/` in its title or
-  body, in exactly that form, so that kindling gives it priority `p0`. Write
-  the path in no other follow-up.
+  body, in exactly that form, so that kindling gives it priority `p1`, or
+  `p0` when it blocks an open issue other than an epic's acceptance task.
+  Write the path in no other follow-up.
 - A review's follow-up findings are filed as their own issues when the pull
   request merges. When you fix a review, do not act on them.
 - Search the tracker first and do not draft what an open issue already covers.

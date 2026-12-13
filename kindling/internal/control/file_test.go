@@ -1033,7 +1033,7 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	marked, ordinary, duplicate := leaseDraft(), tableDraft(), budgetDraft()
 	marked.Kind, marked.KindlingChange = draftDesign, true
 	duplicate.KindlingChange = true
-	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP1}}})
+	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP2}}})
 
 	filed := f.mustFile(marked, ordinary, duplicate)
 	ctx := context.Background()
@@ -1052,9 +1052,9 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 		}
 	}
 	n := filed[0].Issue.Number
-	labels(n, "kind/design", labelP0)
+	labels(n, "kind/design", labelP1)
 	labels(filed[1].Issue.Number, labelTask, "kindling")
-	labels(50, labelP1)
+	labels(50, labelP2)
 
 	// The maintainer may adjust a filed issue's labels before a replay.
 	f.edit(func(st *ghState) {
@@ -1064,9 +1064,91 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	})
 	f.mustFile(marked, ordinary, duplicate)
 	labels(n, "kind/design", labelP2)
-	labels(50, labelP1)
+	labels(50, labelP2)
 	if got := f.writes("POST issues"); got != 2 {
 		t.Errorf("created %d issues, want just the two new drafts", got)
+	}
+}
+
+func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
+	const (
+		ordinary   = 8
+		acceptance = 9
+		wrongEpic  = 10
+		high       = "priority/high"
+	)
+	tests := []struct {
+		name           string
+		kindling       bool
+		blocks         []int
+		defect         string
+		priorityLabels []string
+		want           []string
+	}{
+		{
+			// Reject p1 for every kindling draft.
+			name: "ordinary blocker", kindling: true, blocks: []int{ordinary},
+			want: []string{labelTask, "kindling", labelP0},
+		},
+		{
+			// Reject p0 from any nonempty blocks list or from ignoring REST parents.
+			name: "only an acceptance task", kindling: true, blocks: []int{acceptance},
+			want: []string{labelTask, "kindling", labelP1},
+		},
+		{
+			// Reject an acceptance task cancelling p0 when another issue is blocked.
+			name: "acceptance task and ordinary issue", kindling: true, blocks: []int{acceptance, ordinary},
+			want: []string{labelTask, "kindling", labelP0},
+		},
+		{
+			// Reject treating any Accepts line as an acceptance task.
+			name: "Accepts names a different epic", kindling: true, blocks: []int{wrongEpic},
+			want: []string{labelTask, "kindling", labelP0},
+		},
+		{
+			// Reject assigning a priority from blocks alone.
+			name: "ordinary change blocks an issue", blocks: []int{ordinary},
+			want: []string{labelTask, "kindling"},
+		},
+		{
+			// Reject appending both the configured label and p1.
+			name: "check failure", kindling: true, defect: defectFailsCheck,
+			priorityLabels: []string{high, labelP0},
+			want:           []string{labelBug, labelTask, "kindling", high},
+		},
+		{
+			// Reject p0 taking precedence over or joining the configured label.
+			name: "check failure and ordinary blocker", kindling: true, blocks: []int{ordinary}, defect: defectFailsCheck,
+			priorityLabels: []string{high, labelP0},
+			want:           []string{labelBug, labelTask, "kindling", high},
+		},
+		{
+			// Reject skipping the kindling priority when the defect has no configured label.
+			name: "check failure without configured priorities", kindling: true, defect: defectFailsCheck,
+			want: []string{labelBug, labelTask, "kindling", labelP1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFiling(t)
+			f.addEpic(40)
+			f.addEpic(41)
+			f.add(github.Issue{Number: ordinary, Title: "Other work"})
+			f.add(github.Issue{Number: acceptance, Body: "Show the epic works.\n\n**Accepts:** #40\n"})
+			f.add(github.Issue{Number: wrongEpic, Body: "Show the epic works.\n\n**Accepts:** #41\n"})
+			f.edit(func(st *ghState) {
+				st.Parents = map[int]int{acceptance: 40, wrongEpic: 40}
+			})
+			f.s.config().Issues.PriorityLabels = tt.priorityLabels
+			d := leaseDraft()
+			d.KindlingChange, d.Blocks, d.Defect = tt.kindling, tt.blocks, tt.defect
+
+			filed := f.mustFile(d)
+
+			if got := labelNames(filed[0].Issue); !slices.Equal(got, tt.want) {
+				t.Errorf("filed labels %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

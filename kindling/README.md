@@ -557,9 +557,8 @@ into its stored result types. For the implementer, the fields map as follows.
   `follow_ups[2].after[0]: "x" names no earlier follow-up`. `accepts` of `yes`
   makes the task its parent epic's acceptance task. The templates have no
   `kindling_change` field, so a follow-up whose title or body contains
-  `kindling/` is treated as expected to touch kindling and is filed
-  `priority/p0`; the supplement tells the agent to write the path only in a
-  follow-up that does.
+  `kindling/` is treated as expected to touch kindling for [filing](#filing).
+  The supplement tells the agent to write the path only in a follow-up that does.
 
 A result the template's validator refuses, or that has an unknown follow-up key,
 goes back to the same session with the problems and their paths, and the checks
@@ -897,13 +896,14 @@ merges.
 
 ### Filing
 
-Kindling labels a newly filed issue `priority/p0` when the draft describes work
-expected to touch `kindling/`, including mixed changes. The implementer's
-follow-ups have no field for it, so kindling reads their title and body for
-`kindling/`. This applies to work drafted by delivery, review, design, triage or
-grooming.
- An existing issue
-found by duplicate matching or by replaying a filing keeps its labels.
+Kindling assigns at most one priority label when it files an issue. A defect
+that fails the default branch's checks or the checks of several pull requests
+gets the first label in `issues.priority_labels` when configured. Otherwise,
+work expected to touch `kindling/`, including mixed changes, gets `priority/p1`.
+Any open issue explicitly named in the draft's `blocks` raises that priority to
+`priority/p0`. Acceptance tasks for their own parent epics are exempt from
+that count. The rule applies to every drafting role. An existing issue found
+by duplicate matching or by replaying a filing keeps its labels.
 
 Every issue kindling opens goes through one operation, triage's, the
 designer's and the follow-ups' included. The designer's drafts are filed after its
