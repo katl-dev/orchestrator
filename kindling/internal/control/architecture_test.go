@@ -523,6 +523,10 @@ func TestArchitecturalFollowUpsAreFiledOnceAtMerge(t *testing.T) {
 			continue
 		}
 		delete(want, i.Title)
+		wantP1 := i.Title == "Reuse the existing name resolver"
+		if i.HasLabel(labelP0) || i.HasLabel(labelP2) || i.HasLabel(labelP1) != wantP1 {
+			t.Errorf("%q labels %v, want p1 = %v and no other priority", i.Title, labelNames(i), wantP1)
+		}
 		for _, text := range append(evidence, "**Done when:**", "duplicate, present risk", "Divergence", "Cost", "Both callers need the current name.") {
 			if !strings.Contains(i.Body, text) {
 				t.Errorf("%q lacks %q in its body", i.Title, text)

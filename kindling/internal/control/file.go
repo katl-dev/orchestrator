@@ -277,7 +277,7 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 			}
 		}
 
-		i, err := s.createDraft(ctx, source, draftNote, d, parent)
+		i, err := s.createDraft(ctx, source, draftNote, d, parent, external)
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +515,7 @@ func hasDoneWhen(body string) bool {
 // createDraft opens the issue for d, which resolved to the parent numbered
 // parent. A repeat is detected by the next pass, which finds the origin marker
 // in the issue kindling authored.
-func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft, parent int) (github.Issue, error) {
+func (s *Kindling) createDraft(ctx context.Context, source int, note string, d draft, parent int, external map[int]github.Issue) (github.Issue, error) {
 	marker, err := encodeMarker(kindOrigin, origin{For: source, Key: d.originKey(), Generation: d.Generation})
 	if err != nil {
 		return github.Issue{}, err
@@ -540,11 +540,8 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	if d.Defect == defectMerged || d.Defect == defectFailsCheck {
 		labels = append(labels, labelBug)
 	}
-	if d.Defect == defectFailsCheck && len(s.config().Issues.PriorityLabels) > 0 {
-		labels = append(labels, s.config().Issues.PriorityLabels[0])
-	}
-	if d.KindlingChange {
-		labels = append(labels, labelP0)
+	if priority := s.draftPriority(d, external); priority != "" {
+		labels = append(labels, priority)
 	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
 		return l == labelActionNeeded || l == labelDuplicate
@@ -559,6 +556,23 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	}
 	text += fmt.Sprintf("%s\n\n%s\n", note, marker)
 	return s.gh.CreateIssue(ctx, neutralise(oneLine(d.Title, 200)), text, labels, typ)
+}
+
+func (s *Kindling) draftPriority(d draft, external map[int]github.Issue) string {
+	if priorities := s.config().Issues.PriorityLabels; d.Defect == defectFailsCheck && len(priorities) > 0 {
+		return priorities[0]
+	}
+	if !d.KindlingChange {
+		return ""
+	}
+	for _, n := range d.Blocks {
+		i := external[n]
+		parent := s.gh.ParentOf(i)
+		if parent == 0 || !acceptsRE(parent).MatchString(i.Body) {
+			return labelP0
+		}
+	}
+	return labelP1
 }
 
 // putUnderParents makes each issue filed for a draft a sub-issue of the parent

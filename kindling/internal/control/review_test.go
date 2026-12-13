@@ -1102,7 +1102,7 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 			}
 		}
 		if strings.Contains(issue.Body, "unconfirmed.go") || strings.Count(issue.Body, doneWhenHeading) != 1 ||
-			!issue.HasLabel(labelP0) {
+			!issue.HasLabel(labelP1) || issue.HasLabel(labelP0) {
 			t.Errorf("grouped draft has the wrong sites, Done-when or labels: %+v", issue)
 		}
 		origin, err := f.s.originOf(issue)

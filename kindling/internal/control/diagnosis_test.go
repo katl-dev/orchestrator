@@ -64,6 +64,9 @@ func TestDiagnosisFilesTheFixInsteadOfAHold(t *testing.T) {
 	if len(filed) != 1 || filed[0].Title != "Accept a partly edited range" {
 		t.Fatalf("filed %+v, want the fix", filed)
 	}
+	if !filed[0].HasLabel(labelP0) || filed[0].HasLabel(labelP1) {
+		t.Errorf("fix labels %v, want p0 and no p1", labelNames(filed[0]))
+	}
 	if next := f.next(); next.kind != actWait {
 		t.Errorf("next = %s (%s), want to wait for the fix", next.kind, next.reason)
 	}

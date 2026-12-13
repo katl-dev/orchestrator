@@ -40,8 +40,9 @@ exclude = ["kindling/skip"]
 # spike_label = "kind/spike"
 # Scheduling uses priority/p0, priority/p1 and priority/p2. Open waiters pass
 # their priority to blockers. Ready p0 can take a slot from lower-priority work.
-# Triage uses only the first entry below when it files a check-breaking defect.
-# Any new issue describing a change to kindling/ gets priority/p0.
+# Filing uses only the first entry below for a check-breaking defect.
+# Otherwise, a new issue about kindling/ gets priority/p1, or priority/p0 if
+# its draft lists an open issue in blocks. Epic acceptance tasks are exempt.
 # priority_labels = ["priority/p0"]
 
 [architecture]

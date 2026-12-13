@@ -311,10 +311,11 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	if got := slices.Sorted(slices.Values(edges[acceptance])); !slices.Equal(got, []int{first, second}) {
 		t.Errorf("the acceptance task is blocked by %v, want its siblings %v", got, []int{first, second})
 	}
-	// Only the follow-up that names kindling/ is p0.
+	// Only the follow-up that names kindling/ gets a priority.
 	for n, want := range map[int]bool{first: false, acceptance: true} {
-		if got := slices.Contains(labelNames(f.state().view(n)), labelP0); got != want {
-			t.Errorf("#%d p0 = %v, want %v", n, got, want)
+		i := f.state().view(n)
+		if i.HasLabel(labelP0) || i.HasLabel(labelP1) != want {
+			t.Errorf("#%d labels %v, want p1 = %v and no p0", n, labelNames(i), want)
 		}
 	}
 }
