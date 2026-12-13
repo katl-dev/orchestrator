@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/url"
@@ -74,6 +75,11 @@ func resolveReferences(ctx context.Context, client *api.GraphQLClient, repo stri
 	vars := map[string]any{"owner": owner, "name": name}
 	var declarations, selections strings.Builder
 	for _, ref := range refs {
+		// GraphQL Int is signed 32-bit. These numbers cannot name an issue
+		// or pull request, so they stay unresolved.
+		if ref.Number > math.MaxInt32 {
+			continue
+		}
 		alias := "n" + strconv.Itoa(ref.Number)
 		vars[alias] = ref.Number
 		fmt.Fprintf(&declarations, ", $%s: Int!", alias)
@@ -82,6 +88,9 @@ func resolveReferences(ctx context.Context, client *api.GraphQLClient, repo stri
 			... on Issue { issueState: state }
 			... on PullRequest { pullState: state }
 		}`, alias, alias)
+	}
+	if selections.Len() == 0 {
+		return nil
 	}
 	operation := `query GraphReferences($owner: String!, $name: String!` + declarations.String() + `) {
 		repository(owner: $owner, name: $name) { ` + selections.String() + ` }

@@ -43,6 +43,7 @@ func TestIssueGraphGitHub(t *testing.T) {
 	for _, issue := range []issues.GraphIssue{
 		{Number: 16, Title: "External links", Body: "Closes when: Other/Repo#202 merges and Other/Repo#203 closes."},
 		{Number: 17, Title: "Missing reference", Body: "Closes when: #102 closes."},
+		{Number: 18, Title: "References outside the GraphQL Int range", Body: "Closes when: #100 merges, #2147483648 closes, and Other/Missing#2147483648 closes."},
 	} {
 		issue.CreatedAt = snapshot.Issues[0].CreatedAt
 		issue.Labels = []string{"design"}
@@ -105,7 +106,7 @@ func TestIssueGraphGitHub(t *testing.T) {
 	if len(report.ConditionsMet) != 2 || report.ConditionsMet[0].Number != 5 || report.ConditionsMet[1].Number != 16 {
 		t.Fatalf("conditions met = %+v, want #5 and #16", report.ConditionsMet)
 	}
-	if len(report.Days) != 3 || report.Days[2].Date != "2026-01-15" || report.Days[2].Open != 13 || report.Days[2].Closed != 0 {
+	if len(report.Days) != 3 || report.Days[2].Date != "2026-01-15" || report.Days[2].Open != 14 || report.Days[2].Closed != 0 {
 		t.Fatalf("days = %+v, want the second-page reopen and no close on January 15", report.Days)
 	}
 }
