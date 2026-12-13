@@ -394,7 +394,7 @@ func TestRunnerStartsWithLeaseFiles(t *testing.T) {
 			}
 			const item = "1"
 			if err := sys.leases.Want(controlplane.Job{
-				Grant: controlplane.Grant{WorkItem: item, Role: "checker", Profile: testProfile, StartHead: testRepo(t).main},
+				Grant: controlplane.Grant{WorkItem: item, Role: "reviewer", Profile: testProfile, StartHead: testRepo(t).main},
 				Slots: map[string]int{"agent": 1}, Brief: "read the logs", Files: files,
 			}); err != nil {
 				t.Fatal(err)
