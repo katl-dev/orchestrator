@@ -177,15 +177,16 @@ const (
 	outcomeApprove       = "approve"        // reviewer
 	outcomeChanges       = "changes"        // reviewer
 	outcomeDesign        = "design"         // reviewer: the fix needs a decision; the issue goes to triage
-	outcomeNotMechanical = "not_mechanical" // resolver: the conflict needs the implementer's judgment
-	outcomeHolds         = "holds"          // rechecker: the review of the rebased-from head still applies
-	outcomeStale         = "stale"          // rechecker: the rebase changed what was reviewed
+	outcomeNotMechanical = "not_mechanical" // the mechanical job needs judgment
+	outcomeHolds         = "holds"          // rechecker: the review still applies to the rewritten head
+	outcomeStale         = "stale"          // rechecker: the rewrite could invalidate the review
 	outcomeStuck         = "stuck"          // not an attempt; see above
 	outcomeEscalated     = "escalated"      // not an attempt; see above
 	outcomeReleased      = "released"       // not an attempt; see above
 	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
 	outcomeRefused       = "refused"        // not an attempt: kindling could not carry out a triage decision
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
+	outcomeRestored      = "restored"       // kindling restored the approved head after failed nit CI
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
 )
 
@@ -239,6 +240,7 @@ type Attempt struct {
 	Filed      []int               `json:"filed,omitempty"`
 	Resumed    bool                `json:"resumed,omitempty"`
 	Need       *Need               `json:"need,omitempty"`
+	Nit        bool                `json:"nit,omitempty"`
 	Refused    bool                `json:"refused,omitempty"` // failed because kindling refused the result, not because the harness broke
 	Candidates int                 `json:"candidates,omitempty"`
 	Instances  []Instance          `json:"instances,omitempty"`
@@ -751,7 +753,7 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	for i := len(cur) - 1; i >= 0; i-- {
 		// A risk judge that cannot run leaves the change marked risky, so its
 		// failures never stop the issue. See judgedRisk.
-		if cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
+		if cur[i].Nit || cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
 			continue
 		}
 		// The finder completed its turn. The checker directly after it
@@ -816,7 +818,12 @@ func (l Ledger) trailingPushFailures() int {
 	n := 0
 	for i := len(cur) - 1; i >= 0; i-- {
 		a := cur[i]
+		if a.Nit {
+			continue
+		}
 		switch a.Outcome {
+		case outcomeRestored:
+			return n
 		case outcomePushFailed:
 			n++
 		case outcomeDone, outcomeRebased:
@@ -991,12 +998,21 @@ func lastAuthorIn(attempts []Attempt, role string) *Attempt {
 	return nil
 }
 
-// rewrote reports whether the attempt pushed Head as a rebase of From: by
-// kindling, or by the resolver or fixer, which change how the PR applies but
-// not what it does. The implementer's own resolution of a conflict is a new
-// change and records no From.
+// rewrote reports whether the attempt pushed a mechanical rewrite of From,
+// by rebasing the change or making its nits. The implementer's own conflict
+// resolution is a new change and records no From.
 func (a Attempt) rewrote() bool {
 	return !a.Unchanged && a.From != "" && a.Head != "" && (a.Outcome == outcomeRebased || a.Outcome == outcomeDone)
+}
+
+// nitDelivery returns the nit delivery whose approved start head can be restored.
+func (l Ledger) nitDelivery(head string) *Attempt {
+	for _, a := range slices.Backward(l.Attempts) {
+		if a.Nit && a.Role == config.RoleFixer && a.Outcome == outcomeDone && a.Head == head && a.From != "" {
+			return &a
+		}
+	}
+	return nil
 }
 
 // rebasedTo reports whether head is a pull request rebased onto its base.
@@ -1215,7 +1231,21 @@ type Review struct {
 	Author            string           `json:"author,omitempty"`
 	CheckerSameFamily bool             `json:"checker_same_family,omitempty"`
 	FilingWarning     string           `json:"filing_warning,omitempty"`
+	Nits              reviewNits       `json:"nits,omitzero"`
 	Carried           *carriedReview   `json:"carried,omitempty"`
+}
+
+type nitStatus string
+
+const (
+	nitPending nitStatus = "pending"
+	nitMade    nitStatus = "made"
+	nitDropped nitStatus = "dropped"
+)
+
+type reviewNits struct {
+	Status nitStatus `json:"status"`
+	Reason string    `json:"reason,omitempty"`
 }
 
 // carriedReview marks a review carried to a later head. Its comment links to
@@ -1282,7 +1312,8 @@ type Finding struct {
 	Carries     int                      `json:"carries,omitempty"` // the earlier finding it repeats, by number
 	Capped      bool                     `json:"capped,omitempty"`  // a later round recorded a new block as a follow-up
 	Verified    *verifiedFinding         `json:"verified,omitempty"`
-	Draft       *draft                   `json:"draft,omitempty"`      // the issue this finding starts at merge
+	Draft       *draft                   `json:"draft,omitempty"` // the issue this finding starts at merge
+	Edits       []templateLineEdit       `json:"edit,omitempty"`
 	CoveredBy   string                   `json:"covered_by,omitempty"` // another follow-up represents this finding
 }
 
@@ -1331,6 +1362,14 @@ func renderReview(r Review) string {
 		fmt.Fprintf(&b, "\n**Same model family.** This judgment comes from the model family of `%s`, which wrote the head, because kindling's configuration lists no profile of another family for this role that can run.\n", neutralise(r.Author))
 	case "unknown":
 		fmt.Fprintf(&b, "\n**Model family unknown.** The model family of `%s`, which wrote the head, is not in kindling's configuration, so this judgment may come from the same family.\n", neutralise(r.Author))
+	}
+	if r.Nits.Status == nitDropped {
+		fmt.Fprintf(&b, "\n\n### Dropped nits\n\n%s\n", neutralise(r.Nits.Reason))
+		for _, f := range r.Findings {
+			if len(f.Edits) > 0 {
+				fmt.Fprintf(&b, "\n- `%s:%d`\n\n%s\n", neutralise(f.Path), f.Line, neutralise(f.Body))
+			}
+		}
 	}
 	if r.Carried == nil {
 		if r.CheckerSameFamily {

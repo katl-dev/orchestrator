@@ -58,13 +58,12 @@ func CheckNitDiff(diff string, edits []LineEdit) error {
 		case strings.HasPrefix(line, "index "):
 			continue
 		case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "):
-			name := nitDiffPath(line[4:])
-			switch {
-			case line[0] == '-' && strings.HasPrefix(name, "a/") && len(name) > 2:
-				oldPath = name[2:]
-			case line[0] == '+' && strings.HasPrefix(name, "b/") && len(name) > 2:
-				newPath = name[2:]
-			default:
+			prefix, path := "a/", &oldPath
+			if line[0] == '+' {
+				prefix, path = "b/", &newPath
+			}
+			*path = DiffHeaderPath(line[4:], prefix)
+			if *path == "" {
 				return fmt.Errorf("%s: unsupported file header %q", fileHeader, line)
 			}
 		default:
@@ -75,13 +74,16 @@ func CheckNitDiff(diff string, edits []LineEdit) error {
 	return nil
 }
 
-// Deliberate duplication: kindling/internal/control/workspace.go's addedLines
-// parses the same diff file headers. Share header parsing when kindling imports
-// the nit parser in #573.
-func nitDiffPath(header string) string {
+// DiffHeaderPath reads a path from a Git file header after its "--- " or
+// "+++ " marker, and returns empty for a header without the required prefix.
+func DiffHeaderPath(header, prefix string) string {
+	// Git terminates unquoted names containing spaces with a tab.
 	header = strings.TrimSuffix(header, "\t")
 	if strings.HasPrefix(header, "\"") {
 		header, _ = strconv.Unquote(header)
 	}
-	return header
+	if path, ok := strings.CutPrefix(header, prefix); ok {
+		return path
+	}
+	return ""
 }

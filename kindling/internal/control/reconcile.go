@@ -100,7 +100,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	act := derive(o, s.config().Limits)
 	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
-		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk:
+		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
@@ -243,6 +243,10 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		return start("fix", func(ctx context.Context) error { return s.fixChecksJob(ctx, o, act) })
 	case actRebase:
 		return s.startFree(ctx, o, act, "rebase", func(ctx context.Context) error { return s.rebaseJob(ctx, o, act) })
+	case actNits:
+		return start("nits", func(ctx context.Context) error { return s.nitJob(ctx, o) })
+	case actRestoreNits:
+		return s.startFree(ctx, o, act, "restore-nits", func(ctx context.Context) error { return s.restoreNits(ctx, o) })
 	case actRecheck:
 		profile, err := s.independentProfile(o, config.RoleRechecker, o.ledger.lastProfile(config.RoleRechecker))
 		if err != nil {
@@ -263,8 +267,7 @@ func (s *Kindling) independentProfile(o observed, role, previous string) (string
 	return shared.SelectIndependent(s.config().Roles[role].Profiles, o.ledger.writer(o.pr.Head.SHA), previous, s.family)
 }
 
-func (s *Kindling) familyRelation(o observed, profile string) (relation, author string) {
-	writer := o.ledger.writer(o.pr.Head.SHA)
+func (s *Kindling) familyRelation(writer *string, profile string) (relation, author string) {
 	switch shared.RelateFamilies(writer, profile, s.family) {
 	case shared.SameFamily:
 		return "same", *writer

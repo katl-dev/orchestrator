@@ -77,7 +77,9 @@ func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, 
 			}
 		case reviewpolicy.FollowUp, reviewpolicy.ArchitectureFollowUp:
 			finding.Severity = severityFollowUp
-		case reviewpolicy.Nit, reviewpolicy.Structure:
+		case reviewpolicy.Nit:
+			finding.Severity, finding.Edits = severityNit, f.Edit
+		case reviewpolicy.Structure:
 			finding.Severity = severityNit
 		}
 		if fileFollowUps && finding.Severity == severityFollowUp {
