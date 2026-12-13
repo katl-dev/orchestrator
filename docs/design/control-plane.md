@@ -210,7 +210,7 @@ Every step is idempotent and keyed, so the orchestrator can crash, restart or re
 
 | Failure | Handling |
 | --- | --- |
-| Orchestrator pod restarts | Reopens its store and resyncs GitHub; runners re-register their running attempts within a grace period, so nothing restarts |
+| Control plane restarts, alone or with the runner beside it ([deployment.md](deployment.md#stopping-and-starting)) | Reopens its store and resyncs GitHub; runners re-register their running attempts within a grace period, so nothing restarts |
 | Store lost, empty or unreadable | Nothing is worked until the operator restores a backup or initialises a new store ([Starting on a store](#starting-on-a-store)); what changed after the backup is lost ([What a restore loses](#what-a-restore-loses)) |
 | Runner sleeps or goes offline | After a grace period set by priority, the attempt is rescheduled from the last push and last round's report; a runner that returns first resumes its own session |
 | Worker crashes or times out | Attempt marked failed; WorkItem retries once, then starts a debugger |

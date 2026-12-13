@@ -419,6 +419,10 @@ The branch holds only B's work, A's work stays on its ref until the item closes,
 
 A runner is a machine the maintainer runs it on: a laptop, a workstation, or a virtual machine on either, each with a systemd user manager. A runner is never a pod in the control plane's cluster.
 
+It runs there as `seter-runner`, or inside `seter local`, which puts a control plane beside it in the same process ([deployment.md](deployment.md#the-single-binary)). The runner is the same in both: it dials the API, keeps the same root and adopts the same units.
+
+**One runner per user.** At start the runner takes an exclusive lock on `$XDG_RUNTIME_DIR/seter-runner/lock`, and it fails when another process holds it. Unit names belong to the user manager, so a second runner under one user, whatever its root, would adopt or stop the first one's units. The kernel releases the lock when the process ends, so a crash leaves nothing to clean up.
+
 The runner rests on four things of the machine it runs on: a systemd user manager whose units outlive the runner ([Supervision](#runner)), unprivileged user namespaces in which `bwrap` and pasta build each sandbox ([Sandboxes](#sandboxes)), `/dev/kvm` and the host services the target's VM tests, image builds and journeys use ([Host units](#host-units)), and a local disk large enough for the target's image builds and their caches ([Disk lifecycle](#disk-lifecycle)). A pod has none of them by default, and the home cluster has no sandboxed runtime ([deployment.md](deployment.md)), so a runner pod would run code an agent wrote on a node's kernel beside the control plane, with the cluster's network around it.
 
 | Considered | Outcome |
