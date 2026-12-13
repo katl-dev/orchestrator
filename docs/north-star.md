@@ -46,7 +46,9 @@ These hold across every design. A design that needs to break one changes this do
 
 ## Shape
 
-The control plane runs in the maintainer's Kubernetes cluster and keeps the controllers and the store that holds their state. Runners on local machines dial out, take leases and run attempts through the agent layer. The maintainer talks to the API through a CLI or an MCP server.
+The control plane keeps the controllers and the store that holds their state. Runners on local machines dial out, take leases and run attempts through the agent layer. The maintainer talks to the API through a CLI or an MCP server.
+
+seter runs in two modes with the same parts. Distributed is the intended one: the control plane runs in the maintainer's Kubernetes cluster and orchestrates work across several runners, as drawn here. The other is a single binary that runs the control plane and a runner together on one machine, for testing and developing seter until it stabilises. The modes differ in how the parts are assembled and configured, and only one of them works the target repository at a time.
 
 ```mermaid
 flowchart LR
@@ -86,7 +88,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | Budget | [design/budget.md](design/budget.md) | Usage, pacing, caps, caching rules, measures |
 | Human interface | [design/human-interface.md](design/human-interface.md) | API, CLI, MCP server, Approvals, notifications |
 | Releases | [design/releases.md](design/releases.md) | The escalation set and its criterion, release planning, the cut, release evidence, found work and its admission, bounds on the loop, steering |
-| Deployment | [design/deployment.md](design/deployment.md) | Running the control plane in the home cluster |
+| Deployment | [design/deployment.md](design/deployment.md) | Running the control plane in the home cluster, the transport between the parts, and the single binary on one machine |
 | Migration | [design/migration.md](design/migration.md) | Mapping from today's team to the orchestrator |
 
 ## Decisions
@@ -95,7 +97,7 @@ Only runners call models. The control plane never holds a model credential, and 
 | --- | --- |
 | The project is named seter ([#61](https://github.com/katl-dev/orchestrator/pull/61)) and lives in its own repository, separate from `katl-dev/katl` | Decided; its commands are settled and renaming `katl-dev/orchestrator` to `katl-dev/seter` is proposed in [design/human-interface.md](design/human-interface.md#names) |
 | Written in Go | Decided |
-| The control plane runs in the maintainer's home cluster (`home-ops`) | Decided |
+| seter runs distributed, with the control plane in the maintainer's home cluster (`home-ops`) and several runners, and also as a single binary on one machine for testing and development ([#681](https://github.com/katl-dev/orchestrator/issues/681)) | Decided; the single binary's mechanism is proposed in [design/deployment.md](design/deployment.md#the-single-binary) |
 | The agent layer is harness and model agnostic behind an interface | Decided; mechanism proposed in [design/agent-layer.md](design/agent-layer.md) |
 | No CRDs: the orchestrator keeps its own state in its own store and reads GitHub's native constructs as inputs; a lost store is restored from backup and what changed since is lost ([#143](https://github.com/katl-dev/orchestrator/issues/143)) | Decided; mechanism proposed in [design/control-plane.md](design/control-plane.md#state-in-the-store) and [design/deployment.md](design/deployment.md#store-initialisation) |
 | Runners stay on local machines and are not pods | Assumed; not confirmed |

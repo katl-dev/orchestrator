@@ -1,6 +1,6 @@
 # Agent Guidelines
 
-seter (pronounced *SAY-ter*) replaces the long-lived agent team that develops `katl-dev/katl` with control loops in code, calling a model only for bounded jobs that need judgment. It is a control plane that runs in Kubernetes, runners on local machines, and an agent layer that drives existing harnesses behind one interface.
+seter (pronounced *SAY-ter*) replaces the long-lived agent team that develops `katl-dev/katl` with control loops in code, calling a model only for bounded jobs that need judgment. It is a control plane, which runs in Kubernetes or, for development, beside a runner on one machine ([docs/design/deployment.md](docs/design/deployment.md#the-single-binary)), runners on local machines, and an agent layer that drives existing harnesses behind one interface.
 
 Read [docs/north-star.md](docs/north-star.md) before changing anything; its principles bind every change. Each part has a design under [docs/design/](docs/design/).
 
