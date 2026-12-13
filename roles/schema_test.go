@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/agent"
 )
 
 type schemaNode struct {
@@ -72,6 +74,18 @@ func TestEveryTemplateLoads(t *testing.T) {
 			}
 			checkStrictSchema(t, schema)
 		})
+	}
+}
+
+func TestTriagerTemplate(t *testing.T) {
+	role := loadRole(t, "triager")
+	if role.Access != agent.ReadOnly || role.Web || role.DifferFromAuthor {
+		t.Errorf("triager access = %v, web = %t, differ from author = %t", role.Access, role.Web, role.DifferFromAuthor)
+	}
+	_, properties := orderedProperties(t, readSchema(t, role.Schema()).Properties)
+	want := []any{"retry", "existing", "task", "design", "change", "redo", "split", "close_issue", "maintainer"}
+	if got := readSchema(t, properties["action"]).Enum; !slices.Equal(got, want) {
+		t.Errorf("action enum = %v, want %v", got, want)
 	}
 }
 

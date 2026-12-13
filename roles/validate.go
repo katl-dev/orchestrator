@@ -77,6 +77,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
 	"journey-runner": journeyRunnerProblems,
+	"triager":        triagerProblems,
 	"washup":         washupProblems,
 }
 
@@ -300,6 +301,23 @@ func plannerProblems(doc document, _ Context) []Problem {
 			problems = append(problems, Problem{fmt.Sprintf("risk[%d].reason", i), "must give a reason"})
 		}
 	}
+	return problems
+}
+
+func triagerProblems(doc document, _ Context) []Problem {
+	var problems []Problem
+	check := func(object document, parent string, names ...string) {
+		for _, name := range names {
+			if text, ok := object[name].(string); ok && strings.TrimSpace(text) == "" {
+				problems = append(problems, Problem{propertyPath(parent, name), "must not be blank"})
+			}
+		}
+	}
+	check(doc, "", "reason", "guidance", "mode_reason", "evidence")
+	draft, _ := doc["draft"].(document)
+	check(draft, "draft", "title", "body")
+	statement, _ := doc["statement"].(document)
+	check(statement, "statement", "missing", "blocks", "why", "steps")
 	return problems
 }
 
