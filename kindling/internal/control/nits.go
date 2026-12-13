@@ -34,7 +34,8 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if report != "" {
 		return s.dropNits(ctx, o, "The development shell did not load: "+oneLine(report, 400))
 	}
-	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, nil)
+	patterns := s.config().Roles[config.RoleImplementer].Paths
+	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, globPathspecs(patterns))
 	if err != nil {
 		return err
 	}
@@ -70,7 +71,11 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 		}
 	}
 	if len(stray) != 0 {
-		return s.dropNits(ctx, o, "The nit edit touched files outside the approved change: "+strings.Join(stray, ", ")+".", edit)
+		bound := "the approved change"
+		if len(patterns) > 0 {
+			bound += " or the implementer's configured paths"
+		}
+		return s.dropNits(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
 	source := *o.review
 	source.Nits = reviewNits{Status: nitMade}

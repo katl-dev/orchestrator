@@ -75,6 +75,9 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 		scripts: []string{"", "", makeNit + "\necho 'another line in the same file' >> a.go"},
 	}
 	f, start := nitFixture(t, h)
+	implementer := f.s.config().Roles[config.RoleImplementer]
+	implementer.Paths = []string{"**/*.go"}
+	f.s.config().Roles[config.RoleImplementer] = implementer
 	author := f.lastAttempt(config.RoleImplementer)
 	f.seed(func(d *issueDocument) { d.addAttemptDrafts(7, author, []draft{tableDraft()}) })
 	if err := f.runReview(); err != nil {
@@ -163,6 +166,13 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			requireNext(t, f, actNits)
 			f.must()
 			f.s.jobs.Wait()
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.risk.unjudged {
+				t.Fatal("the ordinary risk judgment did not carry to the nit head")
+			}
 			requireNext(t, f, actMerge)
 			f.must()
 			fixed := f.mergedHead()
@@ -177,6 +187,43 @@ func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
 			requireNitFiling(t, f, fixed)
 		})
 	}
+}
+
+// Reject scouting a nit head when its source needed no scout. A trailing
+// comment edit counts as an added code line even after a comment-only PR.
+func TestNitEditDoesNotStartFirstScout(t *testing.T) {
+	nit := nitAt("a.go", 3)
+	nit.Body = "Capitalize the trailing comment."
+	raw := reviewResultJSON(outcomeApprove, nit)
+	raw = strings.Replace(raw, `"edit":[{"at":{"path":"a.go","line":3},"text":"line 3","replace":["Line 3"]}]`, `"edit":null`, 1)
+	h := &scriptedReviewer{
+		results: []string{raw, confirmReview(raw), doneResult(t)},
+		scripts: []string{"", "", "sed -i 's@// answer@// Answer@' a.go"},
+	}
+	f, _ := nitFixture(t, h)
+	const code = "package answer\n\nvar value = 42 // answer\n"
+	f.repo.commit("main", map[string]string{"a.go": code}, "add answer")
+	start := f.repo.commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
+	f.repo.run(f.repo.origin, "branch", "-f", branchName(7), start)
+	f.edit(func(st *ghState) { st.PR.Head.SHA = start })
+	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: start})
+	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
+	f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	requireNext(t, f, actReview)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	requireNext(t, f, actNits)
+	f.must()
+	f.s.jobs.Wait()
+	requireNext(t, f, actMerge)
+	f.must()
+	fixed := f.mergedHead()
+	if len(h.specs) != 3 || fixed == "" || fixed == start {
+		t.Fatalf("merged %q after %d launches, want the nit head after one implementer launch", fixed, len(h.specs))
+	}
+	requireNitFiling(t, f, fixed)
 }
 
 // Reject treating the display severity shared by structure findings as a nit.
@@ -196,6 +243,48 @@ func TestStructureFindingDoesNotStartNitJob(t *testing.T) {
 	f.must()
 	if f.mergedHead() != head || len(h.specs) != 2 {
 		t.Fatalf("merged %s after %d launches, want the reviewed head without a nit job", f.mergedHead(), len(h.specs))
+	}
+}
+
+// Reject letting an approved PR's file list override the implementer's globs.
+// A fix command that writes the same forbidden file must also drop the edit.
+func TestNitEditRespectsImplementerPaths(t *testing.T) {
+	const forbidden = "echo 'extra' >> README.md"
+	for _, fixCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fix-command=%t", fixCommand), func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
+			f, _ := nitFixture(t, h)
+			head := f.push(func(dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("Read me.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+			implementer := f.s.config().Roles[config.RoleImplementer]
+			implementer.Paths = []string{"**/*.go"}
+			f.s.config().Roles[config.RoleImplementer] = implementer
+			if fixCommand {
+				f.s.config().Commands.Fix = [][]string{{"bash", "-ec", forbidden}}
+			} else {
+				h.scripts[0] += "\n" + forbidden
+			}
+			f.seedPendingNit(head)
+			requireNext(t, f, actNits)
+			f.must()
+			f.s.jobs.Wait()
+			requireDroppedNit(t, f, head, `"README.md"`)
+			if got := f.postedReviews()[0].Nits.Reason; !strings.Contains(got, "configured paths") {
+				t.Fatalf("drop reason does not explain the role restriction: %s", got)
+			}
+			if len(h.specs) != 1 || strings.Contains(h.specs[0].Brief, `- "README.md"`) || !strings.Contains(h.specs[0].Brief, `- "a.go"`) {
+				t.Fatalf("expected only a.go in the allowed list of one attempt, got %+v", h.specs)
+			}
+			requireNext(t, f, actMerge)
+			f.must()
+			if f.mergedHead() != head {
+				t.Fatalf("merged %s, want the approved head %s", f.mergedHead(), head)
+			}
+			requireNitFiling(t, f, head)
+		})
 	}
 }
 

@@ -749,9 +749,7 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 		return 0, nil
 	}
 	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base + "..." + head, "--"}
-	for _, path := range code {
-		args = append(args, ":(glob)"+path)
-	}
+	args = append(args, globPathspecs(code)...)
 	for _, path := range tests {
 		args = append(args, ":(exclude,glob)"+path)
 	}
@@ -897,15 +895,20 @@ func (w *workspace) marked(ctx context.Context, rev, marker string) ([]Mark, err
 	return marks, nil
 }
 
+func globPathspecs(patterns []string) []string {
+	paths := make([]string, len(patterns))
+	for i, pattern := range patterns {
+		paths[i] = ":(glob)" + pattern
+	}
+	return paths
+}
+
 func (w *workspace) matching(ctx context.Context, dir string, patterns []string) (map[string]bool, error) {
 	paths := map[string]bool{}
 	if len(patterns) == 0 {
 		return paths, nil
 	}
-	args := []string{"ls-files", "-z", "--"}
-	for _, path := range patterns {
-		args = append(args, ":(glob)"+path)
-	}
+	args := append([]string{"ls-files", "-z", "--"}, globPathspecs(patterns)...)
 	out, err := w.gitRaw(ctx, dir, nil, args...)
 	for path := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
 		if path != "" {
