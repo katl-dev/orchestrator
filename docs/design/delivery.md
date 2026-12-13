@@ -75,7 +75,7 @@ An issue that meets none of them is small and decided, and goes to the implement
 - *The Designer* drafts every task to the plan's standard ([issues.md](issues.md#design-issues)), so the control loop applies the label to each task draft of a design without asking. This keeps the rule that a task the Designer drafted skips the Planner, and makes it visible and reversible.
 - *The maintainer* adds or removes the label on any issue. That is how a hand-written issue skips the Planner, and how a drafted one is sent back to it.
 
-The Groomer does not set it. It updates issues one at a time, on a cheap profile, from their text, and criteria 2 to 4 need the code read. An issue that intake resolves to an existing open issue keeps that issue's labels, as it does for priority.
+The Groomer does not set it. It updates issues one at a time, on a cheap profile, from their text, and criteria 2 to 4 need the code read. An issue that intake resolves to an existing open issue keeps that issue's labels, as it keeps its priority.
 
 **An unclassified issue is planned.** An issue without the label gets a plan. In practice it is one that the maintainer or another person wrote. The default follows from the unequal errors above and from who writes these issues: what a person writes by hand is mostly what needs thought, and katl's open backlog is of that kind. The saving comes from the issues the orchestrator files itself. Those are most of what an autonomous cycle works, and a role that has read the code classifies each one.
 
@@ -338,7 +338,7 @@ When no instance asks for a change and every record is present, the head goes to
 **A consolidation issue is found work, ordered by its Risk.** It is not worked ahead of other tasks by a rule of its own. Code gives it a priority from the instance's Risk, without a model call:
 
 - `present`, where the two already disagree on some input, gets the second priority. That is `release.admit_priority` to start, so it joins the release in work like other found work ([releases.md](releases.md#found-work)).
-- `latent` gets the configured default for found work.
+- `latent` gets `priority.found_work`, the configured default for found work.
 
 Beyond that, the ordinary rank of [issues.md](issues.md#states) orders it. An issue that other work waits on rises by that count. The Groomer may change the priority, as for any issue the App filed.
 
@@ -570,7 +570,7 @@ The posted fields, by the role that returns them:
 | Instance of a similar or duplicate way | Architecture reviewer | The fields of [What it answers](#what-it-answers) | A comment on the pull request; findings to the author for `consolidate`; a new issue for `issue` |
 | Cause, hypotheses ruled out | Debugger | Prose | A comment on the pull request |
 | Issue update | Groomer | Prose, with a Choice of label | A comment or an edit from the App, and a label |
-| Priority of found work | The role that drafts it; Groomer | Choice from the configured priorities without the top one | A label on the filed issue ([releases.md](releases.md#found-work)) |
+| Priority of found work | The role that drafts it; Groomer | Choice from the configured priorities without the top one | The filed issue's priority field ([issues.md](issues.md#priority), [releases.md](releases.md#found-work)) |
 | Release plan: issues and reasons | Release planner | Issue references, each with a Line | The release issue's body, rendered by code, and each issue's milestone ([releases.md](releases.md#planning)) |
 | Release summary | Release planner | Prose | The release issue's body, under a heading |
 | Washup draft | Washup | Choice of kind, Line for the title, Prose for the body, Choice of priority, Issue references to at least two distinct items of evidence, and for a task a Choice of `plan` or `direct` with a Line of reason | A new issue from the App, filed as found work with its evidence under a heading code writes ([releases.md](releases.md#the-washup)) |
