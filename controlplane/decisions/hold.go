@@ -58,7 +58,7 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := controlplane.Key{Kind: controlplane.Decision, ID: fmt.Sprintf("%s%d/%s/%s", holdPrefix, r.Number, r.Category, r.Cause)}
+	key := holdKey(r.Number, r.Category, r.Cause)
 	var record holdRecord
 	row, err := d.load(ctx, key, &record)
 	if err != nil {
@@ -76,12 +76,34 @@ func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Du
 
 	finished, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
 		number: record.Request.Number, pr: record.PR, kind: holdPost, pointerKind: holdPointer,
-		terminal: "released", body: d.renderHold(record.Request, record.PR),
+		terminal: string(Released), body: d.renderHold(record.Request, record.PR),
 	})
 	if finished {
 		return Released, after, err
 	}
 	return Held, after, err
+}
+
+func holdKey(number int, category HoldCategory, cause string) controlplane.Key {
+	return controlplane.Key{Kind: controlplane.Decision, ID: fmt.Sprintf("%s%d/%s/%s", holdPrefix, number, category, cause)}
+}
+
+// WatchReleasedHold advances comment cleanup without applying a hold or
+// checking its labels. A zero delay means its watch has finished.
+func (d *Decisions) WatchReleasedHold(ctx context.Context, number int, category HoldCategory, cause string) (time.Duration, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	key := holdKey(number, category, cause)
+	var record holdRecord
+	row, err := d.load(ctx, key, &record)
+	if err != nil || row.Phase != string(Released) {
+		return 0, err
+	}
+	_, after, err := d.stepLabelGate(ctx, key, row, &record, &record.Posts, labelGate{
+		number: record.Request.Number, pr: record.PR, terminal: string(Released),
+	})
+	return after, err
 }
 
 // labelGate describes one maintainer gate on an issue and, when one was open

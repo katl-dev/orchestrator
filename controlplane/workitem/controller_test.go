@@ -16,7 +16,9 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 	_ "modernc.org/sqlite"
 )
@@ -29,6 +31,7 @@ const (
 
 type fakeRepository struct {
 	state, cachedState  string
+	liveLabels          map[string]github.Attribution
 	cacheMissing        bool
 	prs                 []github.PR
 	prReads, freshReads int
@@ -54,7 +57,7 @@ func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, e
 
 func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
 	g.freshReads++
-	return github.Issue{Number: n, State: g.state}, nil
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels}, nil
 }
 
 func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
@@ -531,4 +534,67 @@ func TestReadyHeadUsesComputedFacts(t *testing.T) {
 			t.Fatalf("head computed ready from %+v: %d %q", snapshot, pr, head)
 		}
 	}
+}
+
+// Rejects relying only on stored holds or on the cached issue, and applying a
+// hold from a closed or merged PR. Checks and nits are supplied as facts.
+func TestMergeReadinessHonorsActionNeededLabels(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		issueLabel bool
+		prLabel    bool
+		prState    string
+		want       Phase
+	}{
+		{name: "live issue", issueLabel: true, prState: "OPEN", want: WaitMaintainer},
+		{name: "open PR", prLabel: true, prState: "OPEN", want: WaitMaintainer},
+		{name: "closed PR", prLabel: true, prState: "CLOSED", want: Ready},
+		{name: "merged PR", prLabel: true, prState: "MERGED", want: Done},
+		{name: "no label", prState: "OPEN", want: ReadyToMerge},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := setup(t)
+			f.repo.cachedState = "OPEN"
+			pr := github.PR{Number: 24, HeadOID: "head", State: test.prState}
+			if test.issueLabel {
+				f.repo.liveLabels = map[string]github.Attribution{issues.ActionNeededLabel: {}}
+			}
+			if test.prLabel {
+				pr.Labels = []string{issues.ActionNeededLabel}
+			}
+			f.repo.prs = []github.PR{pr}
+			if err := RecordReview(t.Context(), f.store, issueNumber, 1, pr.HeadOID, review.Approve); err != nil {
+				t.Fatal(err)
+			}
+			facts, err := f.observe(t.Context(), f.key, itemRecord{Issue: issueNumber}, "", 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.ChecksPassed, facts.NitsSettled = true, true
+			phase, _ := Compute(facts)
+			number, head := readyHead(facts)
+			if phase != test.want || (number != 0 && head != "") != (test.want == ReadyToMerge) {
+				t.Fatalf("phase %s, ready #%d at %q, want %s", phase, number, head, test.want)
+			}
+		})
+	}
+}
+
+// Rejects considering only the most recent removal when A is restored
+// after both A and B were removed from the queue.
+func TestRestoredHeadStillShowsItsUnsettledRemoval(t *testing.T) {
+	f := setup(t)
+	f.repo.prs = []github.PR{{Number: 24, HeadOID: "A", State: "OPEN"}}
+	record := MergeRecord{PR: 24, Head: "B", Removals: []MergeRemoval{
+		{PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "removal-a"}},
+		{PR: 24, Head: "B", RemovalEvent: queue.RemovalEvent{ID: "removal-b"}},
+	}}
+	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeRemoved, "", "queue removals"); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.phase(SettleRemoval)
+	f.repo.prs[0].HeadOID = "C"
+	f.pass()
+	f.phase(WaitChecks)
 }

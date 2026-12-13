@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -108,6 +109,14 @@ type MergeRecord struct {
 	Removals     []MergeRemoval `json:"removals,omitempty"`
 	Hold         string         `json:"hold,omitempty"`
 	HoldSequence int            `json:"hold_sequence,omitempty"`
+	HoldWatches  []int          `json:"hold_watches,omitempty"`
+}
+
+// HasUnsettledRemoval reports whether a removal holds this PR and head.
+func (m MergeRecord) HasUnsettledRemoval(pr int, head string) bool {
+	return slices.ContainsFunc(m.Removals, func(removal MergeRemoval) bool {
+		return removal.PR == pr && removal.Head == head
+	})
 }
 
 type MergeRemoval struct {

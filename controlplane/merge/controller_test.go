@@ -65,11 +65,11 @@ func (g *fakeRepo) Compare(_ context.Context, base, head string) (int, string, e
 	return g.behind, "group-base", g.baseErr
 }
 
-func (g *fakeRepo) CheckRuns(_ context.Context, commit string) ([]github.CheckRun, error) {
+func (g *fakeRepo) MergeCheckRuns(_ context.Context, commit string) ([]github.MergeCheckRun, error) {
 	if commit != "group-commit" {
 		return nil, errors.New("looked up checks for the wrong commit")
 	}
-	return []github.CheckRun{
+	return []github.MergeCheckRun{
 		{Name: "CI", URL: "https://example.com/ci", Conclusion: "failure"},
 		{Name: "VM", URL: "https://example.com/vm", Conclusion: "timed_out"},
 		{Name: "Image", URL: "https://example.com/image", Conclusion: "cancelled"},

@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	prefix          = "kindling"
-	actionNeeded    = prefix + "/action-needed"
+	prefix          = issues.ToolPrefix
+	actionNeeded    = issues.ActionNeededLabel
 	controlKind     = "control-issue"
 	controlKey      = "scope"
 	strayNoticeKind = "control-issue-duplicate"

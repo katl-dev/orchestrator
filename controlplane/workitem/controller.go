@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -169,11 +170,10 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			f.Queued = row.Phase == MergeQueued
 			f.PR.Merged = f.PR.Merged || row.Phase == MergeMerged
 		}
-		f.Hold = merge.Hold != ""
-		if row.Phase == MergeRemoved && len(merge.Removals) != 0 {
-			last := merge.Removals[len(merge.Removals)-1]
-			f.Removal.Unsettled = last.PR == pr.Number && last.Head == pr.HeadOID
-		}
+		f.Hold = merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
+			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
+		})
+		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 	}
 
 	read := r.issues.Issue
@@ -203,6 +203,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 	for label := range snapshot.Labels {
+		f.Hold = f.Hold || isActionNeeded(label)
 		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
 	}
 	if f.IssueClosed {
@@ -213,6 +214,10 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Reviews, err = itemReviews(ctx, r.store, key)
 	return f, err
+}
+
+func isActionNeeded(label string) bool {
+	return issues.SameLabel(label, issues.ActionNeededLabel)
 }
 
 func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {

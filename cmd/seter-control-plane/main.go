@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 )
@@ -389,7 +390,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				}()
 				defer func() { <-workItemsDone }()
 			}
-			holds, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: "kindling"})
+			holds, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
 			if err != nil {
 				log.Error("start decisions service", "error", err)
 			} else {

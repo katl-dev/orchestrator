@@ -782,7 +782,7 @@ func (c *Client) ReviewComments(ctx context.Context, n int) ([]ReviewComment, er
 // CreateComment adds a comment to an issue or pull request. It is not safe to
 // repeat by itself: a caller detects a repeat by reading the comments first.
 //
-// Deliberate duplication: CreateComment in controlplane/github/issues.go also
+// Deliberate duplication: CreateComment in controlplane/github/comments.go also
 // creates a conversation comment. Share it with a common REST transport.
 func (c *Client) CreateComment(ctx context.Context, n int, body string) (Comment, error) {
 	out, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})

@@ -145,20 +145,20 @@ func (c *Client) Compare(ctx context.Context, base, head string) (int, string, e
 	return *result.BehindBy, result.MergeBase.SHA, nil
 }
 
-type CheckRun struct {
+type MergeCheckRun struct {
 	Name       string `json:"name"`
 	URL        string `json:"html_url"`
 	Conclusion string `json:"conclusion"`
 }
 
-// CheckRuns reads all pages of check runs for one commit.
-func (c *Client) CheckRuns(ctx context.Context, commit string) ([]CheckRun, error) {
-	var checks []CheckRun
+// MergeCheckRuns reads all pages of check runs for one commit.
+func (c *Client) MergeCheckRuns(ctx context.Context, commit string) ([]MergeCheckRun, error) {
+	var checks []MergeCheckRun
 	first := c.repoURL("/commits/" + url.PathEscape(commit) + "/check-runs?filter=all&per_page=100")
 	err := c.restPages(first, 0, func(next string) (string, error) {
 		var page struct {
 			Runs []struct {
-				CheckRun
+				MergeCheckRun
 				DetailsURL string `json:"details_url"`
 				APIURL     string `json:"url"`
 			} `json:"check_runs"`
@@ -171,7 +171,7 @@ func (c *Client) CheckRuns(ctx context.Context, commit string) ([]CheckRun, erro
 			return "", errors.New("GitHub response lacks check runs")
 		}
 		for _, run := range page.Runs {
-			check := run.CheckRun
+			check := run.MergeCheckRun
 			if check.URL == "" {
 				check.URL = run.DetailsURL
 			}

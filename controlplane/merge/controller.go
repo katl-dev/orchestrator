@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +23,7 @@ type repository interface {
 	Enqueue(context.Context, string, string) error
 	SquashMerge(context.Context, int, string, string, string) error
 	Compare(context.Context, string, string) (int, string, error)
-	CheckRuns(context.Context, string) ([]github.CheckRun, error)
+	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 }
 
 type readiness func(context.Context, controlplane.Key) (int, string, error)
@@ -58,6 +57,16 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 		return 0, err
 	}
 	e := entry{key: key, row: row, record: record}
+	watchAfter, watchErr := r.watchReleasedHolds(ctx, &e)
+	after, err := r.step(ctx, e)
+	if watchAfter > 0 && (after == 0 || watchAfter < after) {
+		after = watchAfter
+	}
+	return after, errors.Join(watchErr, err)
+}
+
+func (r reconciler) step(ctx context.Context, e entry) (time.Duration, error) {
+	key, row, record := e.key, e.row, e.record
 	if record.Hold != "" {
 		return r.stepHold(ctx, e)
 	}
@@ -111,9 +120,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 	if err != nil {
 		return 0, err
 	}
-	removed := slices.ContainsFunc(record.Removals, func(removal workitem.MergeRemoval) bool {
-		return removal.PR == number && removal.Head == head
-	})
+	removed := record.HasUnsettledRemoval(number, head)
 	action, mismatches := queue.Decide(pr, settings, number, head, text, removed)
 	switch action {
 	case queue.WrongSettings:
@@ -157,8 +164,44 @@ func (r reconciler) stepHold(ctx context.Context, e entry) (time.Duration, error
 	if state != decisions.Released {
 		return after, nil
 	}
+	if after > 0 {
+		// Keep the released cause's watch durable while normal work resumes.
+		e.record.HoldWatches = append(e.record.HoldWatches, e.record.HoldSequence)
+	}
 	e.record.Hold = ""
-	return 0, r.write(ctx, e, e.row.Phase, "", "merge settings hold released")
+	return after, r.write(ctx, e, e.row.Phase, "", "merge settings hold released")
+}
+
+func (r reconciler) watchReleasedHolds(ctx context.Context, e *entry) (time.Duration, error) {
+	if len(e.record.HoldWatches) == 0 {
+		return 0, nil
+	}
+	issue, err := strconv.Atoi(e.key.ID)
+	if err != nil {
+		return 0, err
+	}
+	var after time.Duration
+	var pending []int
+	for _, seq := range e.record.HoldWatches {
+		next, watchErr := r.decisions.WatchReleasedHold(ctx, issue, decisions.HoldMergeSettings, strconv.Itoa(seq))
+		if watchErr != nil || next > 0 {
+			pending = append(pending, seq)
+		}
+		err = errors.Join(err, watchErr)
+		if next > 0 && (after == 0 || next < after) {
+			after = next
+		}
+	}
+	if len(pending) != len(e.record.HoldWatches) {
+		updated := *e
+		updated.record.HoldWatches = pending
+		if writeErr := r.write(ctx, updated, updated.row.Phase, "", "merge settings comment watches finished"); writeErr != nil {
+			return after, errors.Join(err, writeErr)
+		}
+		e.record.HoldWatches = pending
+		e.row.Revision++
+	}
+	return after, err
 }
 
 func (r reconciler) observe(ctx context.Context, e entry, pr queue.PullRequest) (bool, error) {
@@ -171,7 +214,7 @@ func (r reconciler) observe(ctx context.Context, e entry, pr queue.PullRequest) 
 	case queue.Removed:
 		removal := workitem.MergeRemoval{PR: e.record.PR, Head: e.record.Head, RemovalEvent: event}
 		if event.Group != "" {
-			checks, err := r.repo.CheckRuns(ctx, event.Group)
+			checks, err := r.repo.MergeCheckRuns(ctx, event.Group)
 			if err != nil {
 				return false, err
 			}

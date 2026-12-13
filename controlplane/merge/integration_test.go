@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,9 @@ type mergeAPI struct {
 	labels      map[int]string
 	comments    map[int][]map[string]any
 	nextComment int
+
+	loseCommentOn int
+	hiddenComment int
 }
 
 func fakeClient(t *testing.T) (*github.Client, *mergeAPI) {
@@ -102,6 +106,12 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"url":    fmt.Sprintf("https://example.com/comment/%d", g.nextComment),
 			"author": map[string]any{"__typename": "Bot", "databaseId": 42},
 		})
+		if number == g.loseCommentOn {
+			g.loseCommentOn = 0
+			g.hiddenComment = g.nextComment
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		g.reply(w, map[string]int{"id": g.nextComment})
 	case "/repos/o/r/issues/7/labels", "/repos/o/r/issues/24/labels":
 		number := itemNumber(r)
@@ -136,6 +146,15 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}})
 		}
 	default:
+		if id, ok := strings.CutPrefix(r.URL.Path, "/repos/o/r/issues/comments/"); ok && r.Method == http.MethodDelete {
+			for number, comments := range g.comments {
+				g.comments[number] = slices.DeleteFunc(comments, func(comment map[string]any) bool {
+					return comment["fullDatabaseId"] == id
+				})
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		g.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -180,8 +199,12 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		g.reply(w, map[string]any{"data": map[string]any{"enqueuePullRequest": map[string]any{"mergeQueueEntry": map[string]string{"id": "entry"}}}})
 		return
 	case strings.HasPrefix(in.Query, "query MergeSnapshot"):
-		for _, required := range []string{"mergeQueue { configuration { mergeMethod } }", "last: 1", "beforeCommit { oid }"} {
-			if !strings.Contains(in.Query, required) {
+		query := strings.Join(strings.Fields(in.Query), " ")
+		for _, required := range []string{
+			"mergeQueue { configuration { mergeMethod } }", "last: 1", "id reason beforeCommit { oid }",
+			"actor { login ... on User { databaseId } ... on Bot { databaseId } }",
+		} {
+			if !strings.Contains(query, required) {
 				g.t.Errorf("merge snapshot missing %q", required)
 			}
 		}
@@ -203,10 +226,10 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		repo["pullRequests"] = map[string]any{"nodes": []any{pr}}
 	case strings.HasPrefix(in.Query, "query IssueComments"):
 		if in.Variables.Number == issue {
-			repo["issue"] = map[string]any{"comments": map[string]any{"nodes": g.comments[issue]}}
+			repo["issue"] = map[string]any{"comments": map[string]any{"nodes": g.visibleComments(issue)}}
 		}
 	case strings.HasPrefix(in.Query, "query PRComments"):
-		repo["pullRequest"] = map[string]any{"comments": map[string]any{"nodes": g.comments[prNum]}}
+		repo["pullRequest"] = map[string]any{"comments": map[string]any{"nodes": g.visibleComments(prNum)}}
 	case strings.HasPrefix(in.Query, "query Issue("):
 		issueState := "OPEN"
 		if g.closed {
@@ -219,6 +242,12 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		return
 	}
 	g.reply(w, map[string]any{"data": map[string]any{"repository": repo}})
+}
+
+func (g *mergeAPI) visibleComments(number int) []map[string]any {
+	return slices.DeleteFunc(slices.Clone(g.comments[number]), func(comment map[string]any) bool {
+		return comment["fullDatabaseId"] == strconv.Itoa(g.hiddenComment)
+	})
 }
 
 func (g *mergeAPI) reply(w http.ResponseWriter, data any) {
@@ -346,6 +375,7 @@ func TestControllersShareMergeState(t *testing.T) {
 			case workitem.SettleRemoval:
 				record := mergeRecord(t, store, workitem.MergeRemoved)
 				if len(record.Removals) != 1 || record.Removals[0].ID != "new-event" || record.Removals[0].Base != "group-base" ||
+					record.Removals[0].Reason != "failed_checks" || record.Removals[0].ActorLogin != "operator" || record.Removals[0].ActorID != 50 ||
 					len(record.Removals[0].Checks) != 2 || record.Removals[0].Checks[1].URL != "https://example.com/vm" {
 					t.Fatalf("paged removal evidence: %+v", record.Removals)
 				}
@@ -400,5 +430,89 @@ func TestWrongSettingsHoldCanBeRaisedAgain(t *testing.T) {
 	if record.HoldSequence != 2 || len(fake.comments[issue]) != 2 || fake.labels[issue] != first || fake.enqueues != 0 {
 		t.Fatalf("wrong settings did not raise a new hold: %+v, statements %v, labels %v, enqueues %d",
 			record, fake.comments[issue], fake.labels, fake.enqueues)
+	}
+}
+
+// Rejects discarding the cleanup schedule on release, and keeping the
+// WorkItem blocked while the released statement or pointer is watched.
+func TestReleasedSettingsHoldStillRetiresStrayComments(t *testing.T) {
+	for _, target := range []struct {
+		name   string
+		number int
+	}{
+		{name: "statement", number: issue},
+		{name: "pointer", number: prNum},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			store := integrationStore(t)
+			client, fake := fakeClient(t)
+			fake.mu.Lock()
+			fake.method = "MERGE"
+			fake.loseCommentOn = target.number
+			fake.mu.Unlock()
+
+			now := time.Now()
+			newDecisions := func() *decisions.Decisions {
+				t.Helper()
+				service, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{
+					Prefix: "kindling", Now: func() time.Time { return now },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return service
+			}
+			r := reconciler{store: store, repo: client, ready: ready, decisions: newDecisions()}
+			step := func() time.Duration {
+				t.Helper()
+				after, err := r.reconcile(t.Context(), controlplane.IssueKey(issue))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return after
+			}
+			held := false
+			for range 20 {
+				after := step()
+				fake.mu.Lock()
+				held = fake.labels[issue] != "" && fake.labels[prNum] != ""
+				fake.mu.Unlock()
+				if held {
+					break
+				}
+				now = now.Add(max(after, time.Millisecond))
+			}
+
+			fake.mu.Lock()
+			count, stray := len(fake.comments[target.number]), fake.hiddenComment
+			clear(fake.labels)
+			fake.method = "SQUASH"
+			fake.mu.Unlock()
+			if !held || count != 2 || stray == 0 {
+				t.Fatalf("hold raised %t, comments %d, hidden comment %d", held, count, stray)
+			}
+
+			delay := step()
+			if delay <= 0 {
+				t.Fatal("release did not schedule further observations")
+			}
+			// The next pass can run with a fresh service and must enqueue
+			// while the original comment is still hidden.
+			r.decisions = newDecisions()
+			step()
+			mergeRecord(t, store, workitem.MergeQueued)
+
+			fake.mu.Lock()
+			fake.hiddenComment = 0
+			fake.mu.Unlock()
+			now = now.Add(delay)
+			step()
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			comments := fake.comments[target.number]
+			if len(comments) != 1 || comments[0]["fullDatabaseId"] == strconv.Itoa(stray) || fake.enqueues != 1 || len(fake.labels) != 0 {
+				t.Fatalf("comments = %v, enqueues = %d, labels = %v", comments, fake.enqueues, fake.labels)
+			}
+		})
 	}
 }
