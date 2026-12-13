@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -35,6 +36,34 @@ func testLeases(t *testing.T) (*Leases, *time.Duration) {
 	start := time.Now()
 	var offset time.Duration
 	return NewLeases(store, LeaseConfig{Now: func() time.Time { return start.Add(offset) }}), &offset
+}
+
+// Invalid files must be refused when demand is posted, before it can be granted.
+func TestWantRefusesInvalidLeaseFiles(t *testing.T) {
+	leases, _ := testLeases(t)
+	const name = "build.log"
+	data := make([]byte, apitransport.MaxLeaseFilesSize)
+	oversized := map[string][]byte{name: data}
+	overhead := apitransport.LeaseFilesSize(oversized) - len(data)
+	oversized[name] = data[:apitransport.MaxLeaseFilesSize+1-overhead]
+
+	job := Job{Grant: Grant{WorkItem: "1", Role: "author"}}
+	for _, name := range []string{"", "..", "dir/file.log", "check-1.log", strings.Repeat("a", 256)} {
+		job.Files = map[string][]byte{name: nil}
+		if err := leases.Want(job); err == nil {
+			t.Errorf("accepted lease file name %q", name)
+		}
+	}
+	job.Files = oversized
+	if size := apitransport.LeaseFilesSize(oversized); size != apitransport.MaxLeaseFilesSize+1 {
+		t.Fatalf("oversized fixture encodes to %d bytes, want %d", size, apitransport.MaxLeaseFilesSize+1)
+	}
+	if err := leases.Want(job); err == nil {
+		t.Error("accepted lease files one byte over the limit")
+	}
+	if grants := syncRunner(t, leases, "worker", SyncReport{}).Granted; len(grants) != 0 {
+		t.Fatalf("rejected demand yielded %d grants", len(grants))
+	}
 }
 
 func TestLeaseRequiresValidTarget(t *testing.T) {

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
 
 const (
@@ -68,13 +70,13 @@ func (r *Runner) reconcileWorkItems(ctx context.Context) {
 			continue
 		}
 		item, ok := strings.CutPrefix(entry.Name(), workItemPrefix)
-		if !ok || !pathComponent(item) {
+		if !ok || !apitransport.ValidPathComponent(item) {
 			item = ""
 		}
 		paths[filepath.Join(dir, entry.Name())] = item
 	}
 	for _, item := range items {
-		if pathComponent(item) {
+		if apitransport.ValidPathComponent(item) {
 			paths[r.layout.workDir(item)] = item
 		}
 	}

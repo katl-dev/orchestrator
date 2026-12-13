@@ -65,7 +65,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			return nil, status.Error(codes.InvalidArgument, "round files require a positive round and at least one file")
 		}
 		for name := range files {
-			if !apitransport.ValidRoundFileName(name) {
+			if !apitransport.ValidPathComponent(name) {
 				return nil, status.Error(codes.InvalidArgument, "round file names must be a single path component")
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -155,7 +156,7 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
-	if item := lease.GetWorkItem(); pathComponent(item) {
+	if item := lease.GetWorkItem(); apitransport.ValidPathComponent(item) {
 		work := r.layout.workDir(item)
 		if r.layout.removalPending(work) {
 			if err := r.layout.remove(work); err != nil {
@@ -166,6 +167,9 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	}
 	p, err := r.prepareRole(lease)
 	if err != nil {
+		return prepareOutcome{err: err}
+	}
+	if err := apitransport.ValidateLeaseFiles(lease.GetFiles()); err != nil {
 		return prepareOutcome{err: err}
 	}
 	p.brief = lease.GetBrief()
@@ -262,8 +266,8 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !attemptIDPattern.MatchString(id) || !pathComponent(item) ||
-		!pathComponent(profile.Harness) || !pathComponent(role) {
+	if !attemptIDPattern.MatchString(id) || !apitransport.ValidPathComponent(item) ||
+		!apitransport.ValidPathComponent(profile.Harness) || !apitransport.ValidPathComponent(role) {
 		return nil, fmt.Errorf("lease %q has an invalid identity", id)
 	}
 	tmpl, err := r.loadRole(role)
@@ -553,7 +557,7 @@ func (r *Runner) hostUnit(lease *apiv1.Lease, args []string, env sandbox.Env, tr
 }
 
 func validateCommandIdentity(id, item string) error {
-	if !attemptIDPattern.MatchString(id) || !pathComponent(item) {
+	if !attemptIDPattern.MatchString(id) || !apitransport.ValidPathComponent(item) {
 		return fmt.Errorf("lease %q has an invalid identity", id)
 	}
 	return nil

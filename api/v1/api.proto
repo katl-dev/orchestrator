@@ -205,6 +205,9 @@ message Lease {
   Command journey_up = 24;
   Command journey_clean = 25;
   int64 journey_timeout_millis = 26;
+  // The runner places these input files in the output folder before the
+  // first turn. They are not results.
+  map<string, bytes> files = 27;
 }
 
 message Command {

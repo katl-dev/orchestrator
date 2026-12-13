@@ -380,7 +380,7 @@ func (r *Runner) checkRound(ctx context.Context, a *attempt, round int64, messag
 	if errors.As(checkErr, &stop) {
 		return commandFailed(operation, checkErr)
 	}
-	name := op + ".log"
+	name := apitransport.CheckLogName(round)
 	out := r.layout.outDir(lease.GetWorkItem(), lease.GetAttemptId())
 	if err := publishCheckLog(out, name, logs); err != nil {
 		return couldNotRun("save check log", "write failed", err.Error())
@@ -612,7 +612,26 @@ func commandLogTail(path string) string {
 }
 
 func publishCheckLog(out, name string, logs []string) error {
-	temp, err := os.CreateTemp(filepath.Dir(out), ".check-log-")
+	return publishOutputFile(out, name, func(w io.Writer) error {
+		for _, log := range logs {
+			if log == "" {
+				continue
+			}
+			file, err := os.Open(log)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(w, file)
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func publishOutputFile(out, name string, write func(io.Writer) error) error {
+	temp, err := os.CreateTemp(filepath.Dir(out), ".output-")
 	if err != nil {
 		return err
 	}
@@ -620,24 +639,14 @@ func publishCheckLog(out, name string, logs []string) error {
 		_ = temp.Close()
 		_ = os.Remove(temp.Name())
 	}()
-	for _, log := range logs {
-		if log == "" {
-			continue
-		}
-		file, err := os.Open(log)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(temp, file)
-		if err := errors.Join(err, file.Close()); err != nil {
-			return err
-		}
+	if err := write(temp); err != nil {
+		return err
 	}
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	// A repeat replaces the same round's log without following a symlink
-	// at the destination, which is in the agent's writable output folder.
+	// A repeat replaces the same round's log or lease input without following
+	// a symlink at the destination in the agent's writable output folder.
 	return os.Rename(temp.Name(), filepath.Join(out, name))
 }
 

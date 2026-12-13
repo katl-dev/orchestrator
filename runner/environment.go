@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -124,7 +125,7 @@ func (r *Runner) worktreeGitArgs(ctx context.Context, worktree string) ([]string
 		return nil, err
 	}
 	rel, err := filepath.Rel(filepath.Join(r.layout.mirror(), "worktrees"), dir)
-	if err != nil || !pathComponent(rel) {
+	if err != nil || !apitransport.ValidPathComponent(rel) {
 		return nil, errors.New("the worktree has no linked metadata in the runner mirror")
 	}
 	return []string{"-C", worktree, "--git-dir", dir, "--work-tree", worktree}, nil

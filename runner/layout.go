@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 )
 
 type diskLayout struct {
@@ -36,10 +38,6 @@ type diskLayout struct {
 	// retryWait waits d between tries of a mirror fetch and returns the
 	// context's error when that ends first. Nil waits on a timer; tests replace it.
 	retryWait func(ctx context.Context, d time.Duration) error
-}
-
-func pathComponent(name string) bool {
-	return filepath.IsLocal(name) && filepath.Base(name) == name && name != "." && !strings.ContainsRune(name, 0)
 }
 
 func (d *diskLayout) roleDir(harness, role string) string {
@@ -266,7 +264,7 @@ func adjustModes(dir string, change func(fs.DirEntry, fs.FileMode) fs.FileMode) 
 }
 
 func (d *diskLayout) ensureWorktree(ctx context.Context, item, commit string) (string, error) {
-	if !pathComponent(item) {
+	if !apitransport.ValidPathComponent(item) {
 		return "", fmt.Errorf("invalid work item component %q", item)
 	}
 	d.mu.Lock()

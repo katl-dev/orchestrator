@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"golang.org/x/sys/unix"
 )
@@ -22,7 +23,7 @@ func (d *diskLayout) sharedCache(identity string) string {
 		return ""
 	}
 	name := filepath.Base(root)
-	if !pathComponent(name) {
+	if !apitransport.ValidPathComponent(name) {
 		return ""
 	}
 	return filepath.Join(d.cacheRoot, name)

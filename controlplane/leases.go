@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -43,6 +44,10 @@ type Job struct {
 	P0     bool
 	Order  int64
 	Rounds int
+
+	// Files are inputs to the first turn. Callers must not change their bytes
+	// after passing the job to Want.
+	Files map[string][]byte
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
@@ -139,6 +144,7 @@ type LeaseGrant struct {
 	Rounds       int
 	Gates        []LeaseGate
 	Journeys     target.Journeys
+	Files        map[string][]byte
 }
 
 // LeaseGate is a gate resolved from the target configuration.
@@ -198,6 +204,10 @@ func (l *Leases) Want(job Job) error {
 		}
 	}
 	job.Slots = maps.Clone(job.Slots)
+	if err := apitransport.ValidateLeaseFiles(job.Files); err != nil {
+		return err
+	}
+	job.Files = maps.Clone(job.Files)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -475,7 +485,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Fix: cfg.Commands.Fix,
 			Context: cfg.Commands.Context, Focused: cfg.Commands.Focused, Check: cfg.Commands.Check,
 			Timeout: cfg.Commands.Timeout.Duration, Flakes: cfg.Check.Flakes, Environment: cfg.Environment,
-			ConfigCommit: commit, Rounds: job.Rounds, Journeys: cfg.Journeys,
+			ConfigCommit: commit, Rounds: job.Rounds, Journeys: cfg.Journeys, Files: maps.Clone(job.Files),
 		}
 		// Only runner gates go on the lease because the runner never runs CI gates.
 		for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {

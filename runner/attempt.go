@@ -62,6 +62,18 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 			return r.finishAttempt(a, measures.OutcomeFailed)
 		}
 	}
+	if a.delivery == nil || a.delivery.round == 1 {
+		for name, data := range lease.GetFiles() {
+			err := publishOutputFile(out, name, func(w io.Writer) error {
+				_, err := w.Write(data)
+				return err
+			})
+			if err != nil {
+				slog.Warn("write lease file", "attempt", id, "file", name, "err", err)
+				return r.finishAttempt(a, measures.OutcomeFailed)
+			}
+		}
+	}
 	// Preparing a waiting attempt again replaces stdin with the same launch input.
 	if err := os.WriteFile(files.stdin, p.launch.Stdin, 0o600); err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)

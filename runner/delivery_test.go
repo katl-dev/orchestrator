@@ -113,6 +113,7 @@ type deliveryTestOptions struct {
 	refresh         string
 	advanceHead     bool
 	baseFiles       map[string]string
+	files           map[string][]byte
 	configure       func(*Config)
 	configureRunner func(*Runner)
 	afterGrant      func(*Runner, string)
@@ -196,7 +197,7 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 	})
 	if err := sys.leases.Want(controlplane.Job{
 		Grant: controlplane.Grant{WorkItem: "1", Role: "implementer", Profile: testProfile, WritesBranch: true, Branch: "wi-1", StartHead: p.start},
-		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, P0: true, Rounds: rounds,
+		Slots: map[string]int{"agent": 1}, Brief: deliveryBrief, P0: true, Rounds: rounds, Files: settings.files,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -399,6 +400,42 @@ exit 1`
 	assertFocusedArguments(t, brief)
 	if result := onlyReport(t, f.p.r).GetResult(); result.GetNeed() != "round_limit" {
 		t.Fatalf("result = %v, want it to reach the round limit", result)
+	}
+}
+
+// A fresh fix turn has no session to resume, but it must keep the existing input.
+func TestDeliveryKeepsLeaseFilesAcrossFreshTurns(t *testing.T) {
+	const name = "build.log"
+	script := workerScript(deliveryBody, failureReport(0, "broken"), false, "", 7)
+	f := startDelivery(t, fake.New(buildHarnessExecutable(t), script), 2, checkEditedFile, "",
+		deliveryTestOptions{files: map[string][]byte{name: []byte("original build log")}})
+	r, lease := f.p.r, f.p.lease
+	id := lease.GetAttemptId()
+	path := filepath.Join(r.layout.outDir(lease.GetWorkItem(), id), name)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original build log" {
+		t.Fatalf("first turn's input = %q (%v)", got, err)
+	}
+	// Let the first check finish while the fix turn waits for its agent slot.
+	r.held["agent"] = 1
+	f.round(t)
+	if a := r.attempts[id]; a.delivery.round != 2 || a.prepared.resume != nil {
+		t.Fatal("expected a fresh second turn after the failed check")
+	}
+	const edited = "updated after the first round"
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	r.units = &attemptStartObserver{units: r.units, beforeStart: func(id string) {
+		starts++
+		if got, err := os.ReadFile(path); err != nil || string(got) != edited {
+			t.Errorf("second turn's input = %q (%v), want %q", got, err, edited)
+		}
+	}}
+	r.held["agent"] = 0
+	f.round(t)
+	if starts != 1 {
+		t.Fatalf("fix turn started %d times, want once", starts)
 	}
 }
 
