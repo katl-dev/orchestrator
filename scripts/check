@@ -27,9 +27,12 @@ go test -race ./...
 # Probe the current host's namespace support on every run.
 go test -count=1 -tags runnerhost -run '^TestSandboxHidesHost$' -v ./runner/sandbox | tee "$generated/sandbox-hides-host"
 grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" && -c /dev/kvm ]]; then
+  go test -tags runnerhost -run '^TestWorldCommandOnRunner$' ./runner
+fi
 
 go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
-go build -trimpath -buildvcs=false -o "$generated/seter-runner" ./cmd/seter-runner
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$generated/seter-runner" ./cmd/seter-runner
 "$generated/seter" issue decide --target cmd/seter/testdata/target.toml \
   --corpus issues/testdata/intake.json --draft cmd/seter/testdata/draft.json \
   --decisions cmd/seter/testdata/decisions.json | jq -e '.file == true'

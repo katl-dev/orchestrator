@@ -76,8 +76,11 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
 	r.running.Go(func() {
 		onCancel := context.AfterFunc(ctx, stop)
-		defer stop()
 		defer onCancel()
+		var calls sync.WaitGroup
+		defer calls.Wait()
+		// Let accepted calls record their results before the runner closes its state.
+		defer stop()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -86,7 +89,7 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 				}
 				return
 			}
-			go serveCall(ctx, caller, services, conn)
+			calls.Go(func() { serveCall(ctx, caller, services, conn) })
 		}
 	})
 	return dir, nil

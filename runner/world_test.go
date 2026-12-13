@@ -42,7 +42,7 @@ func worldFixture(t *testing.T, u units) (*Runner, repoFixture) {
 	ca := filepath.Join(t.TempDir(), "ca")
 	writeTestFile(t, ca, "")
 	r, err := New(Config{
-		Root: t.TempDir(), RuntimeRoot: t.TempDir(),
+		Root: servicesRoot(t), RuntimeRoot: t.TempDir(),
 		Sandbox: sandbox.Tools{Env: env, CABundle: ca},
 	})
 	if err != nil {
@@ -166,7 +166,7 @@ kill -0 "$pid"
 	if results, err := r.pendingCommandResults(lease.AttemptId); err != nil || len(results) != 2 || !results[0].GetHost() {
 		t.Fatalf("recorded up results = %v, %v", results, err)
 	}
-	_, call, err := r.runWorldCommand(t.Context(), id, "read-input", testWorldArgv(`cat "$HOME/input"`),
+	_, call, err := r.runWorldCommand(t.Context(), id, lease.AttemptId, "read-input", testWorldArgv(`cat "$HOME/input"`),
 		nil, filepath.Join(dir, "units"), time.Second)
 	if err != nil {
 		t.Fatal(err)

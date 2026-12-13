@@ -9,17 +9,18 @@ import (
 
 // Spec is everything an adapter needs to prepare an attempt.
 type Spec struct {
-	Profile      Profile
-	ModelID      string // concrete model ID resolved from the profile by configuration
-	Instructions string // role instructions shared by all attempts for the role
-	Brief        string // per-job text, placed last
-	LaunchDir    string // fixed folder for the harness and role, where Prepare writes
-	LaunchPath   string // where the process sees LaunchDir; empty when it sees LaunchDir itself
-	Dirs         []Dir  // worktree and report folders
-	Access       Access
-	ResultSchema json.RawMessage
-	Web          bool     // the harness's own web search and fetch are on; off unless the role template asks
-	Resume       *Session // reference from the previous End event, nil starts a fresh session
+	Profile        Profile
+	ModelID        string // concrete model ID resolved from the profile by configuration
+	Instructions   string // role instructions shared by all attempts for the role
+	Brief          string // per-job text, placed last
+	LaunchDir      string // fixed folder for the harness and role, where Prepare writes
+	LaunchPath     string // where the process sees LaunchDir; empty when it sees LaunchDir itself
+	Dirs           []Dir  // worktree and report folders
+	Access         Access
+	RunnerCommands bool // local commands that connect to the attempt services socket
+	ResultSchema   json.RawMessage
+	Web            bool     // the harness's own web search and fetch are on; off unless the role template asks
+	Resume         *Session // reference from the previous End event, nil starts a fresh session
 }
 
 // LaunchSeen is the path at which the process sees the launch folder, and so

@@ -1,0 +1,384 @@
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/runnerclient"
+	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/sandboxlayout"
+)
+
+const (
+	worldArgsLimit = 1 << 20
+	worldLineBytes = 4096
+)
+
+func usesWorld(role *roles.Template) bool {
+	return role.Role == "journey-runner"
+}
+
+var (
+	errNoCallerWorld        = errors.New("the attempt has no ready world")
+	errMultipleCallerWorlds = errors.New("the attempt has more than one ready world")
+)
+
+func (r *Runner) callerWorld(ctx context.Context, attempt string) (worldRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostManagerTimeout)
+	defer cancel()
+	var w worldRecord
+	rows, err := r.db.QueryContext(ctx, selectWorlds+" WHERE attempt_id = ? AND released = 0 AND up_output IS NOT NULL LIMIT 2", attempt)
+	if err != nil {
+		return w, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return w, err
+		}
+		return w, errNoCallerWorld
+	}
+	if err := w.scan(rows); err != nil {
+		return w, err
+	}
+	if rows.Next() {
+		return w, errMultipleCallerWorlds
+	}
+	return w, rows.Err()
+}
+
+func (r *Runner) prepareWorldDocs(ctx context.Context, lease *apiv1.Lease) (string, error) {
+	w, err := r.callerWorld(ctx, lease.GetAttemptId())
+	if err != nil {
+		return "", err
+	}
+	up, err := w.allowlist()
+	if err != nil {
+		return "", err
+	}
+
+	dir := r.layout.docsDir(lease.GetWorkItem(), lease.GetAttemptId())
+	// Replace the whole snapshot on a repeat, including files no longer selected.
+	if err := r.layout.remove(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if len(up.Docs) == 0 {
+		return dir, nil
+	}
+	head, release, err := r.layout.useTrustedMain(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	env, releaseIndex, err := r.layout.temporaryGitIndex()
+	if err != nil {
+		return "", err
+	}
+	defer releaseIndex()
+	args := []string{
+		"--literal-pathspecs", "--git-dir=" + r.layout.mirror(), "--work-tree=" + dir,
+		"checkout", "--no-overlay", head, "--",
+	}
+	if _, err := runGitEnv(ctx, env, append(args, up.Docs...)...); err != nil {
+		return "", fmt.Errorf("check out journey docs: %w", err)
+	}
+	return dir, nil
+}
+
+type worldCall struct {
+	Number     uint64     `json:"number"`
+	World      string     `json:"world"`
+	Position   string     `json:"position"`
+	Kind       string     `json:"kind"`
+	Tool       string     `json:"tool"`
+	Arguments  []string   `json:"arguments"`
+	RawRequest []byte     `json:"raw_request,omitempty"`
+	Start      time.Time  `json:"start"`
+	End        *time.Time `json:"end,omitempty"`
+	ExitStatus *int       `json:"exit_status"`
+	TimedOut   bool       `json:"timed_out"`
+	Refusal    string     `json:"refusal,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
+// readWorldRequest keeps the invalid request bytes for evidence, and reads
+// stdin even when the arguments already require a refusal.
+func readWorldRequest(conn io.Reader, call *worldCall) []byte {
+	reader := bufio.NewReaderSize(conn, worldArgsLimit+1)
+	line, err := reader.ReadSlice('\n')
+	var args [][]byte
+	switch {
+	case errors.Is(err, bufio.ErrBufferFull):
+		call.Refusal = "argument line exceeds 1 MiB"
+		call.RawRequest = bytes.Clone(line[:worldArgsLimit])
+		// Find the delimiter without retaining any more argument bytes.
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = reader.ReadSlice('\n')
+		}
+	case err != nil || json.Unmarshal(line, &args) != nil:
+		call.Refusal = "expected a JSON argument line"
+		call.RawRequest = bytes.Clone(line)
+	default:
+		for i, arg := range args {
+			if call.Refusal == "" && (arg == nil || !utf8.Valid(arg) || bytes.ContainsRune(arg, 0)) {
+				call.Refusal = fmt.Sprintf("invalid systemd argument %d %q", i+1, arg)
+				call.RawRequest = bytes.Clone(line)
+			}
+			switch i {
+			case 0:
+				call.Position = string(arg)
+			case 1:
+				call.Tool = string(arg)
+			default:
+				call.Arguments = append(call.Arguments, string(arg))
+			}
+		}
+		if len(args) < 2 && call.Refusal == "" {
+			call.Refusal = "expected a position and a tool"
+		}
+	}
+	if err != nil {
+		call.refuse(fmt.Sprintf("read argument line: %q", err))
+		return nil
+	}
+	stdin, err := io.ReadAll(io.LimitReader(httputil.NewChunkedReader(reader), runnerclient.WorldInputLimit+1))
+	switch {
+	case len(stdin) > runnerclient.WorldInputLimit:
+		call.refuse("standard input exceeds 16 MiB")
+		return stdin[:runnerclient.WorldInputLimit]
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		call.refuse("incomplete standard input upload")
+	case err != nil:
+		call.refuse(fmt.Sprintf("read standard input: %q", err))
+	}
+	return stdin
+}
+
+func (c *worldCall) refuse(reason string) {
+	if c.Refusal != "" {
+		c.Refusal += ". "
+	}
+	c.Refusal += reason
+}
+
+func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCall) (worldRecord, []string) {
+	w, err := r.callerWorld(ctx, caller.Attempt)
+	if errors.Is(err, errNoCallerWorld) || errors.Is(err, errMultipleCallerWorlds) {
+		call.refuse(err.Error())
+		return w, nil
+	}
+	if err != nil {
+		call.Error = err.Error()
+		return w, nil
+	}
+	call.World = w.id
+	up, err := w.allowlist()
+	if err != nil {
+		call.Error = err.Error()
+		return w, nil
+	}
+	for _, position := range up.Positions {
+		if position.Name != call.Position {
+			continue
+		}
+		call.Kind = string(position.Kind)
+		if call.Refusal != "" {
+			return w, nil
+		}
+		if strings.Contains(call.Tool, "/") || !slices.Contains(position.Tools, call.Tool) {
+			call.refuse(fmt.Sprintf("tool %q is not allowed at position %q", call.Tool, call.Position))
+			return w, nil
+		}
+		argv := append(slices.Clone(position.Exec), call.Tool)
+		return w, append(argv, call.Arguments...)
+	}
+	if call.Refusal == "" {
+		call.refuse(fmt.Sprintf("unknown position %q", call.Position))
+	}
+	return w, nil
+}
+
+func claimWorldCall(dir string, call *worldCall) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var latest uint64
+	for _, entry := range entries {
+		if name, ok := strings.CutSuffix(entry.Name(), ".json"); ok {
+			if n, err := strconv.ParseUint(name, 10, 64); err == nil {
+				latest = max(latest, n)
+			}
+		}
+	}
+	for n := latest + 1; n != 0; n++ {
+		op := strconv.FormatUint(n, 10)
+		// The start record reserves the number across concurrent calls and
+		// restarts, including a crash between creation and its first write.
+		file, err := os.OpenFile(filepath.Join(dir, op+".json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		call.Number = n
+		return op, errors.Join(json.NewEncoder(file).Encode(call), file.Close())
+	}
+	return "", errors.New("world call numbers exhausted")
+}
+
+func (r *Runner) serveWorld(ctx context.Context, caller Caller, conn net.Conn) {
+	r.serveWorldWithin(ctx, caller, conn, serviceHeaderTimeout)
+}
+
+func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.Conn, uploadTimeout time.Duration) {
+	defer func() { _ = conn.Close() }()
+	call := worldCall{Start: time.Now().UTC(), Arguments: []string{}}
+	var input []byte
+	// One deadline covers the full upload, including discarding over-limit arguments.
+	if err := conn.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil {
+		call.refuse(fmt.Sprintf("set upload deadline: %q", err))
+	} else {
+		readDone := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+		input = readWorldRequest(conn, &call)
+		readDone()
+	}
+	w, argv := r.planWorldCall(ctx, caller, &call)
+	dir := r.layout.worldReportsDir(caller.WorkItem, caller.Attempt)
+	op, err := claimWorldCall(dir, &call)
+	if err != nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
+		_, _ = fmt.Fprintf(conn, "cannot record world call: %q\n", err)
+		slog.Warn("claim world call", "attempt", caller.Attempt, "err", err)
+		return
+	}
+
+	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
+	replyBy := time.Now().Add(serviceHeaderTimeout)
+	if argv != nil {
+		// Allow for shell preparation, the host unit's configured runtime,
+		// and the supervisor's start, observation and cleanup calls.
+		replyBy = replyBy.Add(millis(w.commandMillis)).Add(millis(w.cleanMillis)).Add(3 * hostManagerTimeout)
+	}
+	_, _ = fmt.Fprintf(conn, "call %s deadline %s\n", op, replyBy.Format(time.RFC3339Nano))
+	// The attempt's service context bounds the call, independent of the socket.
+	var spec unitSpec
+	if argv != nil {
+		var state unitState
+		state, spec, err = r.runWorldCommand(ctx, w.id, caller.Attempt, op, argv, input, dir, millis(w.cleanMillis))
+		call.TimedOut = state.TimedOut
+		if err == nil || state.ExitStatus > 0 || state.Exited && !state.Failed {
+			call.ExitStatus = &state.ExitStatus
+		}
+		if err != nil && state == (unitState{}) {
+			call.Error = err.Error()
+		}
+	}
+	if spec.Stdin == "" {
+		// Refusals and failures before unit preparation still have stream files.
+		if err := spec.writeStreams(dir, op, input); err != nil {
+			call.Error = err.Error()
+		}
+	}
+	// A refused call or an unstarted unit has no stdout. Exclusive creation
+	// leaves any output from the unit untouched.
+	stdout, err := os.OpenFile(spec.Stdout, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		err = stdout.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		call.Error = err.Error()
+	}
+
+	end := time.Now().UTC()
+	call.End = &end
+	name := op + ".json"
+	// The end replaces only this call's start record, even after cancellation.
+	if err := publishOutputFile(dir, name, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(call)
+	}); err != nil {
+		call.Error = fmt.Sprintf("cannot publish world record: %v", err)
+		slog.Warn("publish world call", "attempt", caller.Attempt, "call", op, "err", err)
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
+	_ = json.NewEncoder(conn).Encode(call.reply(spec, filepath.Join(sandboxlayout.WorldDir, name)))
+}
+
+func (c worldCall) reply(spec unitSpec, path string) runnerclient.WorldReply {
+	var output bytes.Buffer
+	status, label := 1, "unavailable"
+	if c.Refusal != "" {
+		status, label = 2, "refused"
+		writeWorldMessage(&output, c.Refusal)
+	} else {
+		// Leave room for the call number, truncation notice and status line.
+		budget := logTailLines - 3
+		if c.Error != "" {
+			budget--
+		}
+		writeWorldTail(&output, spec, budget)
+		if c.ExitStatus != nil {
+			status, label = *c.ExitStatus, strconv.Itoa(*c.ExitStatus)
+		}
+		if c.TimedOut {
+			label += " (timed out)"
+		}
+	}
+	if c.Error != "" {
+		writeWorldMessage(&output, fmt.Sprintf("world command failed: %q", c.Error))
+	}
+	_, _ = fmt.Fprintf(&output, "status %s, record %s\n", label, path)
+	return runnerclient.WorldReply{Output: output.Bytes(), Status: status}
+}
+
+func writeWorldTail(output *bytes.Buffer, spec unitSpec, budget int) {
+	stdout, stdoutCut := readCommandLogTail(spec.Stdout, true)
+	stderr, stderrCut := readCommandLogTail(spec.Stderr, true)
+	// Reserve some space for stderr, then give it whatever stdout does not use.
+	stdoutRoom := min(len(stdout), budget-min(len(stderr), budget/2))
+	stderrRoom := min(len(stderr), budget-stdoutRoom)
+	cut := stdoutCut || stderrCut || len(stdout) > stdoutRoom || len(stderr) > stderrRoom
+	for _, lines := range [][]string{stdout[len(stdout)-stdoutRoom:], stderr[len(stderr)-stderrRoom:]} {
+		for _, line := range lines {
+			if len(line) > worldLineBytes {
+				line = line[len(line)-worldLineBytes:]
+				cut = true
+			}
+			_, _ = fmt.Fprintln(output, line)
+		}
+	}
+	if cut {
+		_, _ = fmt.Fprintln(output, "output truncated")
+	}
+}
+
+func writeWorldMessage(output *bytes.Buffer, message string) {
+	const cut = "... (truncated)"
+	if len(message) > worldLineBytes {
+		message = message[:worldLineBytes-len(cut)] + cut
+	}
+	_, _ = fmt.Fprintln(output, message)
+}

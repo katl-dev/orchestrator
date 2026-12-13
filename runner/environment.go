@@ -139,15 +139,11 @@ func (r *Runner) worktreeGitArgs(ctx context.Context, worktree string) ([]string
 // worktree that are tracked or not ignored. A temporary index outside the
 // worktree leaves the worktree's own index and the files untouched.
 func (r *Runner) worktreeTree(ctx context.Context, worktreeGit []string) (string, error) {
-	if err := os.MkdirAll(r.layout.envTemp(), 0o700); err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp(r.layout.envTemp(), ".index-")
+	env, release, err := r.layout.temporaryGitIndex()
 	if err != nil {
 		return "", err
 	}
-	defer r.layout.cleanup(dir)
-	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	defer release()
 	var tree string
 	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}, {"write-tree"}} {
 		out, err := runGitEnv(ctx, env, append(slices.Clone(worktreeGit), args...)...)

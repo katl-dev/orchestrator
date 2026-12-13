@@ -217,7 +217,7 @@ func (r *Runner) beginWorldCommand(ctx context.Context, name string) (context.Co
 	}
 }
 
-func (r *Runner) runWorldCommand(ctx context.Context, id, call string, argv []string, input []byte, streams string, timeout time.Duration) (unitState, unitSpec, error) {
+func (r *Runner) runWorldCommand(ctx context.Context, id, owner, call string, argv []string, input []byte, streams string, timeout time.Duration) (unitState, unitSpec, error) {
 	if r.units == nil {
 		return unitState{}, unitSpec{}, errors.New("cannot run a world command without a supervisor")
 	}
@@ -236,8 +236,10 @@ func (r *Runner) runWorldCommand(ctx context.Context, id, call string, argv []st
 	name := vmPrefix + id + "." + call
 	r.mu.Lock()
 	var done func()
+	// An identifier may have been released and reused since the caller
+	// selected it. Check the owner under the gate before starting a unit.
 	switch {
-	case !r.worldLive(w) || w.output == nil:
+	case w.attempt != owner || !r.worldLive(w) || w.output == nil:
 		err = fmt.Errorf("world %s is not ready for commands", id)
 	case r.worldCommands[name].done != nil:
 		err = fmt.Errorf("world %s is already running command %s", id, call)

@@ -30,7 +30,9 @@ Build the maintainer's CLI with `nix develop path:. -c go build -o ~/.local/bin/
 
 The `seter issue graph --snapshot FILE [--target FILE] [--days N]` command reads a JSON snapshot and reports dependency cycles, parent and design closure findings, and issue counts by UTC date and milestone. It uses the target's `[labels]` and `[intake].required_section` configuration. The date window defaults to 14 days including the snapshot date. `scripts/check` runs the command on `issues/testdata/graph.json`.
 
-Build the runner with `nix develop path:. -c go build -o ~/.local/bin/seter-runner ./cmd/seter-runner`, which `scripts/check` also builds. `seter-runner` reads its configuration from the environment, as the user unit `seter-runner.service` sets it: `SETER_ADDRESS`, `SETER_RUNNER_TOKEN` (not the maintainer's `SETER_TOKEN`), `SETER_RUNNER_SLOTS` as `name=count,…`, and optionally `SETER_RUNNER_LABELS`, `SETER_RUNNER_ROOT`, `SETER_RUNNER_AGENT_CONFIG`, `SETER_RUNNER_CPU_QUOTA`, `SETER_RUNNER_MEMORY_MAX` and `SETER_RUNNER_TASKS_MAX`.
+Build the runner with `nix develop path:. -c env CGO_ENABLED=0 go build -o ~/.local/bin/seter-runner ./cmd/seter-runner`, which `scripts/check` also builds. `seter-runner` reads its configuration from the environment, as the user unit `seter-runner.service` sets it: `SETER_ADDRESS`, `SETER_RUNNER_TOKEN` (not the maintainer's `SETER_TOKEN`), `SETER_RUNNER_SLOTS` as `name=count,…`, and optionally `SETER_RUNNER_LABELS`, `SETER_RUNNER_ROOT`, `SETER_RUNNER_AGENT_CONFIG`, `SETER_RUNNER_CPU_QUOTA`, `SETER_RUNNER_MEMORY_MAX` and `SETER_RUNNER_TASKS_MAX`.
+
+Run the world command VM integration test with `nix develop path:. -c go test -tags runnerhost -run '^TestWorldCommandOnRunner$' ./runner` on a runner with a systemd user manager and usable `/dev/kvm`.
 
 For sandboxed execution, the runner reads `SETER_RUNNER_BWRAP`, `SETER_RUNNER_PASTA` and `SETER_RUNNER_CA_BUNDLE` as absolute paths from its pinned environment. `SETER_RUNNER_REMOTE` names the target Git remote used to create the runner's mirror.
 

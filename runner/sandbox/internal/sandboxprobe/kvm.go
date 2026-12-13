@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"time"
@@ -43,7 +44,7 @@ type memoryRegion struct {
 	userspace     uint64
 }
 
-func kvm() error {
+func kvm(socket string) error {
 	// KVM expects the vCPU ioctls on the thread that created the vCPU.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -72,10 +73,28 @@ func kvm() error {
 	switch runtime.GOARCH {
 	case "amd64":
 		page[0] = 0xf4 // hlt
+		if socket != "" {
+			// inc word [0x100]; hlt; jmp to the first instruction.
+			copy(page, []byte{0xff, 0x06, 0x00, 0x01, 0xf4, 0xeb, 0xf9})
+		}
 	case "arm64":
 		addr = armCodeAddress
 		binary.LittleEndian.PutUint32(page, 0xd2a80020)     // movz x0, #0x4001, lsl #16
 		binary.LittleEndian.PutUint32(page[4:], 0xb900001f) // str wzr, [x0]
+		if socket != "" {
+			code := []uint32{
+				0x10000801, // adr x1, 0x100
+				0xb9400022, // ldr w2, [x1]
+				0x11000442, // add w2, w2, #1
+				0xb9000022, // str w2, [x1]
+				0xd2a80020, // movz x0, #0x4001, lsl #16
+				0xb900001f, // str wzr, [x0]
+				0x17fffffa, // b to the first instruction
+			}
+			for i, instruction := range code {
+				binary.LittleEndian.PutUint32(page[4*i:], instruction)
+			}
+		}
 	default:
 		return fmt.Errorf("KVM probe has no guest code for %s", runtime.GOARCH)
 	}
@@ -103,6 +122,40 @@ func kvm() error {
 		return err
 	}
 	defer func() { _ = unix.Munmap(run) }()
+	if socket != "" {
+		return serveGuest(socket, vcpu, run, page)
+	}
+	exit, err := runGuest(vcpu, run)
+	if err == nil {
+		fmt.Println(exit)
+	}
+	return err
+}
+
+func serveGuest(socket string, vcpu int, run, page []byte) error {
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = listener.Close() }()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		_, err = runGuest(vcpu, run)
+		if err == nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			_, err = fmt.Fprintln(conn, binary.LittleEndian.Uint16(page[0x100:]))
+		}
+		_ = conn.Close()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func runGuest(vcpu int, run []byte) (string, error) {
 	// A process-level deadline also handles a guest which never exits.
 	timer := time.AfterFunc(5*time.Second, func() {
 		fmt.Fprintln(os.Stderr, "probe: KVM_RUN timed out")
@@ -117,20 +170,19 @@ func kvm() error {
 	}
 	timer.Stop()
 	if runErr != nil {
-		return fmt.Errorf("KVM_RUN: %w", runErr)
+		return "", fmt.Errorf("KVM_RUN: %w", runErr)
 	}
 	exit := binary.NativeEndian.Uint32(run[8:])
 	switch {
 	case runtime.GOARCH == "amd64" && exit == kvmExitHLT:
-		fmt.Println("KVM_EXIT_HLT")
+		return "KVM_EXIT_HLT", nil
 	case runtime.GOARCH == "arm64" && exit == kvmExitMMIO &&
 		binary.NativeEndian.Uint64(run[32:]) == armMMIOAddress &&
 		binary.NativeEndian.Uint32(run[48:]) == 4 && run[52] == 1:
-		fmt.Println("KVM_EXIT_MMIO")
+		return "KVM_EXIT_MMIO", nil
 	default:
-		return fmt.Errorf("unexpected KVM exit %d", exit)
+		return "", fmt.Errorf("unexpected KVM exit %d", exit)
 	}
-	return nil
 }
 
 // KVM's x86 special registers begin with the CS base and have the CS

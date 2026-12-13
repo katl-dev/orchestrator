@@ -650,21 +650,37 @@ func (r *Runner) flakeInput(ctx context.Context, lease *apiv1.Lease, failures []
 // bounds failure logs. Share the tailing code if both callers can use the same
 // streaming input and size limits while rendering for their own audiences.
 func commandLogTail(path string) string {
+	lines, _ := readCommandLogTail(path, false)
+	return strings.Join(lines, "\n")
+}
+
+func readCommandLogTail(path string, keepBlankLines bool) (lines []string, truncated bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil, false
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return ""
+		return nil, false
 	}
-	if _, err := file.Seek(max(0, info.Size()-logKeepBytes), io.SeekStart); err != nil {
-		return ""
+	skipped := max(0, info.Size()-logKeepBytes)
+	if _, err := file.Seek(skipped, io.SeekStart); err != nil {
+		return nil, false
 	}
-	var tail logTail
-	_, _ = io.Copy(&tail, file)
-	return tail.String()
+	data, err := io.ReadAll(io.LimitReader(file, logKeepBytes))
+	if err != nil || len(data) == 0 {
+		return nil, skipped != 0
+	}
+	tail := strings.TrimSuffix(string(data), "\n")
+	if !keepBlankLines {
+		tail = strings.TrimRight(tail, "\n")
+	}
+	lines = strings.Split(tail, "\n")
+	if extra := len(lines) - logTailLines; extra > 0 {
+		return lines[extra:], true
+	}
+	return lines, skipped != 0
 }
 
 func publishCheckLog(out, name string, logs []string) error {

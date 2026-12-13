@@ -209,7 +209,7 @@ printf '%s\n' "$2"
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("world process after up: %v", err)
 	}
-	_, spec, err := r.runWorldCommand(ctx, id, "exchange", testWorldArgv(`
+	_, spec, err := r.runWorldCommand(ctx, id, lease.AttemptId, "exchange", testWorldArgv(`
 printf 'ping\n' >"$1/request"
 while [[ ! -s "$1/reply" ]]; do sleep .02; done
 cat "$1/reply"

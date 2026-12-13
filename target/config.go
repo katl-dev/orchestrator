@@ -338,6 +338,11 @@ func (cfg Config) validate(metadata toml.MetaData) error {
 	if err := sandboxlayout.ValidateCacheVariable(cfg.Environment.CacheVariable); err != nil {
 		return err
 	}
+	for _, path := range cfg.Environment.Paths {
+		if err := sandboxlayout.ValidateDevicePath(path); err != nil {
+			return fmt.Errorf("environment.paths: %w", err)
+		}
+	}
 	if err := validateCommand("commands.check", cfg.Commands.Check); err != nil {
 		return err
 	}
