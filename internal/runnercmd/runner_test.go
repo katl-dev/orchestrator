@@ -1,4 +1,4 @@
-package main
+package runnercmd
 
 import (
 	"bytes"
@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,8 +22,13 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-func env(values map[string]string) func(string) string {
-	return func(key string) string { return values[key] }
+// Deliberate duplication: controlplanecmd's controlplane_test.go has the same
+// fixture lookup. Share it if another package needs the same test fixture.
+func env(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	}
 }
 
 func fakeHarnesses(getenv func(string) string) (map[string]agent.Harness, error) {
@@ -34,7 +38,7 @@ func fakeHarnesses(getenv func(string) string) (map[string]agent.Harness, error)
 	return map[string]agent.Harness{"test": fake.New("", nil)}, nil
 }
 
-func TestRunRegistersAndStopsOnSignal(t *testing.T) {
+func TestRunRegistersAndStopsOnCancellation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.db")
 	if _, err := controlplane.Init(t.Context(), path, "o/r", false); err != nil {
 		t.Fatal(err)
@@ -60,7 +64,7 @@ func TestRunRegistersAndStopsOnSignal(t *testing.T) {
 		},
 		harnesses: fakeHarnesses,
 	}
-	getenv := env(map[string]string{
+	lookup := env(map[string]string{
 		"SETER_ADDRESS":       "gateway.test:443",
 		"SETER_RUNNER_TOKEN":  "a-token",
 		"SETER_RUNNER_LABELS": "kvm",
@@ -70,7 +74,9 @@ func TestRunRegistersAndStopsOnSignal(t *testing.T) {
 
 	var stderr bytes.Buffer
 	exit := make(chan int, 1)
-	go func() { exit <- run(t.Context(), nil, getenv, &stderr, d) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { exit <- execute(ctx, nil, lookup, &stderr, d) }()
 
 	key := controlplane.Key{Kind: controlplane.Runner, ID: "a"}
 	deadline := time.After(10 * time.Second)
@@ -108,10 +114,7 @@ func TestRunRegistersAndStopsOnSignal(t *testing.T) {
 		t.Errorf("dialled %q", dialled)
 	}
 
-	// Registration shows run has installed its signal handler, so the signal stops only run.
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
+	cancel()
 	select {
 	case code := <-exit:
 		if code != 0 {
@@ -138,7 +141,7 @@ func TestConfigure(t *testing.T) {
 		"SETER_RUNNER_SLOTS": "agent=1",
 		"XDG_DATA_HOME":      "/xdg",
 	}
-	with := func(changes map[string]string) func(string) string {
+	with := func(changes map[string]string) func(string) (string, bool) {
 		values := map[string]string{}
 		for k, v := range base {
 			values[k] = v
@@ -215,7 +218,7 @@ func TestConfigure(t *testing.T) {
 
 	t.Run("positional argument", func(t *testing.T) {
 		var stderr bytes.Buffer
-		if code := run(context.Background(), []string{"vm"}, with(nil), &stderr, deps{harnesses: fakeHarnesses}); code != 2 {
+		if code := execute(context.Background(), []string{"vm"}, with(nil), &stderr, deps{harnesses: fakeHarnesses}); code != 2 {
 			t.Fatalf("exit %d, want 2", code)
 		}
 	})
@@ -236,20 +239,20 @@ func TestRunRemoveTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
-	if code := run(t.Context(), []string{"remove-tree", link}, nil, &stderr, deps{}); code != 1 || stderr.Len() == 0 {
+	if code := execute(t.Context(), []string{"remove-tree", link}, nil, &stderr, deps{}); code != 1 || stderr.Len() == 0 {
 		t.Fatalf("remove-tree symlink exit = %d, stderr = %q", code, &stderr)
 	}
 	if _, err := os.Lstat(filepath.Join(tree, "file")); err != nil {
 		t.Fatalf("symlink target changed: %v", err)
 	}
 	stderr.Reset()
-	if code := run(t.Context(), []string{"remove-tree", tree}, nil, &stderr, deps{}); code != 0 {
+	if code := execute(t.Context(), []string{"remove-tree", tree}, nil, &stderr, deps{}); code != 0 {
 		t.Fatalf("remove-tree exit = %d, stderr = %q", code, &stderr)
 	}
 	if _, err := os.Lstat(tree); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed tree still exists: %v", err)
 	}
-	if code := run(t.Context(), []string{"remove-tree"}, nil, &stderr, deps{}); code != 2 || strings.Contains(stderr.String(), "remove-tree") {
+	if code := execute(t.Context(), []string{"remove-tree"}, nil, &stderr, deps{}); code != 2 || strings.Contains(stderr.String(), "remove-tree") {
 		t.Fatalf("remove-tree without a path exit = %d, stderr = %q", code, &stderr)
 	}
 }
