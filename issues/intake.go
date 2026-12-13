@@ -3,6 +3,7 @@ package issues
 import (
 	"cmp"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -286,20 +287,8 @@ var issueHeading = regexp.MustCompile(`^#{1,6}[ \t]+(.+)`)
 // Copied from katl-dev/katl cmd/katl-queue/issueintake.go at bd9e9acf.
 func hasSection(body, name string) bool {
 	marker := "**" + name + ":**"
-	var fence string
 	inSection := false
-	for line := range strings.Lines(body) {
-		line = strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
-			continue
-		}
+	for line := range unfencedLines(body) {
 		if heading := issueHeading.FindStringSubmatch(line); heading != nil {
 			inSection = strings.EqualFold(strings.Trim(heading[1], " #"), name)
 			continue
@@ -313,4 +302,26 @@ func hasSection(body, name string) bool {
 		}
 	}
 	return false
+}
+
+func unfencedLines(body string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		var fence string
+		for line := range strings.Lines(body) {
+			line = strings.TrimSpace(line)
+			if fence != "" {
+				if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
+					fence = ""
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+				fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
+				continue
+			}
+			if !yield(line) {
+				return
+			}
+		}
+	}
 }

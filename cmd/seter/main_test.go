@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 func TestIssueDecide(t *testing.T) {
@@ -69,4 +71,53 @@ func TestIssueDecide(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming commands.chek", code, &stdout, &stderr)
 		}
 	})
+}
+
+// The graph uses the snapshot date and target configuration and rejects a
+// snapshot with a missing identity or time instead of inferring either.
+func TestIssueGraph(t *testing.T) {
+	args := []string{"issue", "graph", "--target", "testdata/target.toml"}
+	fixture := "../../issues/testdata/graph.json"
+	t.Run("fixture", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), append(args, "--snapshot", fixture), nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, &stderr)
+		}
+		var report issues.GraphReport
+		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Finished) != 1 || report.Finished[0].Number != 1 ||
+			len(report.ConditionsMet) != 1 || report.ConditionsMet[0].Number != 5 {
+			t.Fatalf("stdout = %s, want finished #1 and conditions met for #5", &stdout)
+		}
+		if report.Cycles == nil || len(report.Cycles) != 0 || len(report.Days) != 14 || report.Days[13].Date != "2026-01-15" {
+			t.Fatalf("stdout = %s, want an empty cycles list and 14 days ending on the snapshot date", &stdout)
+		}
+	})
+
+	t.Run("invalid days", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append(args, "--snapshot", fixture, "--days", "0"), nil, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, want exit 2 with no report", code, &stdout, &stderr)
+		}
+	})
+
+	for name, contents := range map[string]string{
+		"missing time":       `{"repository":"katl-dev/katl"}`,
+		"missing repository": `{"at":"2026-01-15T12:00:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "graph.json")
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, "--snapshot", path), nil, &stdout, &stderr)
+			if code != 1 || stdout.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want exit 1 with no report", code, &stdout, &stderr)
+			}
+		})
+	}
 }
