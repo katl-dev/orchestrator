@@ -221,6 +221,24 @@ message Lease {
   map<string, bytes> files = 27;
   // Present for a lease that runs one gate on start_head without a model.
   Gate run_gate = 29;
+  // When absent, the runner checks the result with no context.
+  ResultContext result_context = 30;
+}
+
+message ResultContext {
+  message Finding {
+    message Site {
+      string path = 1;
+      int64 line = 2;
+    }
+    repeated Site sites = 1;
+  }
+
+  bool later_round = 1;
+  int64 earlier_findings = 2;
+  // Each entry counts as a finding, even if it has no sites.
+  repeated Finding elsewhere = 3;
+  repeated string follow_up_keys = 4;
 }
 
 message Command {

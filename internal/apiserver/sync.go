@@ -199,7 +199,28 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		JourneyClean:         encodeCommand(journeys.Clean, true),
 		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),
 		Files:                lease.Files,
+		ResultContext:        encodeResultContext(lease.ResultContext),
 	}
+}
+
+func encodeResultContext(resultContext *controlplane.ResultContext) *apiv1.ResultContext {
+	if resultContext == nil {
+		return nil
+	}
+	encoded := &apiv1.ResultContext{
+		LaterRound:      resultContext.LaterRound,
+		EarlierFindings: int64(resultContext.EarlierFindings),
+		Elsewhere:       make([]*apiv1.ResultContext_Finding, len(resultContext.Elsewhere)),
+		FollowUpKeys:    resultContext.FollowUpKeys,
+	}
+	for i, sites := range resultContext.Elsewhere {
+		finding := &apiv1.ResultContext_Finding{Sites: make([]*apiv1.ResultContext_Finding_Site, 0, len(sites))}
+		for _, site := range sites {
+			finding.Sites = append(finding.Sites, &apiv1.ResultContext_Finding_Site{Path: site.Path(), Line: int64(site.Line())})
+		}
+		encoded.Elsewhere[i] = finding
+	}
+	return encoded
 }
 
 func encodeGate(gate controlplane.LeaseGate) *apiv1.Gate {

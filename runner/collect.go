@@ -3,15 +3,18 @@ package runner
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
 	"golang.org/x/sys/unix"
@@ -28,7 +31,12 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		slog.Warn("could not load the result template", "attempt", id)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
-	if err := template.Validate(result.GetBody(), roles.Context{}); err != nil {
+	resultContext, err := decodeResultContext(a.lease.GetResultContext())
+	if err != nil {
+		slog.Warn("invalid lease result context", "attempt", id, "error", err)
+		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
+	}
+	if err := template.Validate(result.GetBody(), resultContext); err != nil {
 		slog.Warn("invalid read-only result", "attempt", id)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
@@ -55,6 +63,47 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		result = deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind)
 	}
 	return r.saveEndedAttempt(a, result)
+}
+
+func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {
+	if message == nil {
+		return roles.Context{}, nil
+	}
+	earlier := message.GetEarlierFindings()
+	if earlier < 0 || earlier > math.MaxInt {
+		return roles.Context{}, errors.New("earlier_findings must be a nonnegative int")
+	}
+	if earlier > 0 && !message.GetLaterRound() {
+		return roles.Context{}, errors.New("earlier_findings must be zero in the first round")
+	}
+	resultContext := roles.Context{
+		LaterRound:      message.GetLaterRound(),
+		EarlierFindings: int(earlier),
+		Elsewhere:       make([][]field.Location, len(message.GetElsewhere())),
+		FollowUpKeys:    message.GetFollowUpKeys(),
+	}
+	// The checker only compares sites for equality, so it needs no head line counts.
+	anyFile := func(string) (int, bool) { return math.MaxInt, true }
+	for i, finding := range message.GetElsewhere() {
+		for j, site := range finding.GetSites() {
+			line := site.GetLine()
+			if line < math.MinInt || line > math.MaxInt {
+				return roles.Context{}, fmt.Errorf("elsewhere[%d].sites[%d].line is out of range", i, j)
+			}
+			location, err := field.NewLocation(site.GetPath(), int(line), anyFile)
+			if err != nil {
+				// NewLocation's error can contain a path supplied by the model.
+				return roles.Context{}, fmt.Errorf("elsewhere[%d].sites[%d] is not a valid location", i, j)
+			}
+			resultContext.Elsewhere[i] = append(resultContext.Elsewhere[i], location)
+		}
+	}
+	for i, key := range resultContext.FollowUpKeys {
+		if key == "" {
+			return roles.Context{}, fmt.Errorf("follow_up_keys[%d] is empty", i)
+		}
+	}
+	return resultContext, nil
 }
 
 // screenResultFiles screens a validated document before collecting its files.
