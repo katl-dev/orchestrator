@@ -374,6 +374,19 @@ func TestHeadGateClassifiesErrors(t *testing.T) {
 	}
 }
 
+// Returning Git's nil path list would encode an empty gate input as null.
+func TestGateChangedPathsReturnsEmptyList(t *testing.T) {
+	repo := testRepo(t)
+	r := &Runner{layout: diskLayout{root: t.TempDir()}}
+	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := r.gateChangedPaths(t.Context(), repo.main)
+	if err != nil || changed == nil || len(changed) != 0 {
+		t.Fatalf("gateChangedPaths = %#v, %v, want a non-nil empty list", changed, err)
+	}
+}
+
 // A deleted pathname still appears in the diff. Replacing invalid bytes
 // with Unicode replacement characters would send the wrong input to the gate.
 func TestHeadGateRefusesNonUTF8ChangedPath(t *testing.T) {

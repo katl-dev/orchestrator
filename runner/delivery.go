@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/gitdiff"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
@@ -559,23 +560,17 @@ func (r *Runner) fetchCheckDependencies(ctx context.Context, lease *apiv1.Lease,
 	if tree != want {
 		const message = "dependency setup left source files outside the candidate tree"
 		const pathLimit = 20
-		listing, err := runGit(restore, append(slices.Clone(gitArgs), "diff-tree", "-r", "--name-only", "-z", want, tree)...)
+		listing, err := gitdiff.Paths(func(args ...string) ([]byte, error) {
+			return runGitRawInput(restore, nil, nil, append(slices.Clone(gitArgs), args...)...)
+		}, want, tree)
 		if err != nil {
 			return unitSpec{}, errors.Join(errors.New(message), err)
 		}
 		var paths []string
-		var more int
-		for path := range strings.SplitSeq(listing, "\x00") {
-			if path == "" {
-				continue
-			}
-			if len(paths) == pathLimit {
-				more++
-				continue
-			}
+		for _, path := range listing[:min(len(listing), pathLimit)] {
 			paths = append(paths, strconv.Quote(path))
 		}
-		if more > 0 {
+		if more := len(listing) - pathLimit; more > 0 {
 			paths = append(paths, fmt.Sprintf("and %d more", more))
 		}
 		return unitSpec{}, fmt.Errorf("%s: %s", message, strings.Join(paths, ", "))

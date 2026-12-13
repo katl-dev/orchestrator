@@ -281,6 +281,29 @@ func TestConflictMarkers(t *testing.T) {
 	}
 }
 
+// A trimmed Git callback would strip the first path's leading space. A diff
+// from the base tip would include its new file, and ignoring pathspecs would
+// include files outside the glob.
+func TestWorkspaceChangesPreservesPathsFromMergeBase(t *testing.T) {
+	r := newGitRepo(t)
+	head := r.commit("topic", map[string]string{
+		" leading.txt": "leading space\n",
+		"nested/a.go":  "package a\n",
+		"nested/b.txt": "excluded by glob\n",
+	}, "topic changes")
+	base := r.commit("main", map[string]string{"base-only.go": "package base\n"}, "main advances")
+	r.fetch()
+
+	got, err := r.ws.changes(t.Context(), base, head, nil)
+	if want := []string{" leading.txt", "nested/a.go", "nested/b.txt"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("changes = %q, %v, want %q", got, err, want)
+	}
+	got, err = r.ws.changes(t.Context(), base, head, []string{":(glob)**/*.go"})
+	if want := []string{"nested/a.go"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("changes with a pathspec = %q, %v, want %q", got, err, want)
+	}
+}
+
 // The diff compares the earlier and current heads, so it includes the fix
 // and, after a rebase, changes from the base as well.
 func TestChangesSince(t *testing.T) {
