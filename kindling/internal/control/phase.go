@@ -68,6 +68,7 @@ type observed struct {
 	groupFailed     []github.Job // failing merge-group jobs for this head after removal
 	spawned         bool         // kindling filed this issue
 	generation      int          // triage filings in the chain that produced this issue
+	landedSplits    int          // applied splits whose parts are closed as completed
 	needsBuild      *rebuildNeed
 
 	scout                 *Attempt
@@ -388,10 +389,12 @@ func parent(o observed) action {
 // but not the prerequisite's own prerequisites.
 const maxTriageGeneration = 2
 
+const maxSplitCredits = 4
+
 // triageable reports whether triage may decide what kindling does: the issue
 // is within the generation bound and has triage allowance left.
 func triageable(o observed, limits config.Limits) bool {
-	return o.generation < maxTriageGeneration && o.ledger.triages() < limits.Triages
+	return o.generation < maxTriageGeneration && o.ledger.triages()-min(o.landedSplits, maxSplitCredits) < limits.Triages
 }
 
 // triaged follows the triager's latest attempt: its decision is carried out,

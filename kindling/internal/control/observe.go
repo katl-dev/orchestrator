@@ -88,6 +88,23 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	if pr != nil && (pr.State == "open" || pr.Merged) {
 		o.pr = pr
 	}
+	var splitParts map[int]github.Issue
+	if o.issue.State == "open" && !o.held() && o.generation < maxTriageGeneration && o.ledger.triages() >= s.config().Limits.Triages {
+		splitParts = make(map[int]github.Issue)
+		for _, n := range o.ledger.splitParts() {
+			part, read := splitParts[n]
+			if !read {
+				part, err = s.gh.Issue(ctx, n)
+				if err != nil && !github.IsNotFound(err) {
+					return o, fmt.Errorf("observe split part #%d: %w", n, err)
+				}
+				splitParts[n] = part
+			}
+			if part.State == "closed" && part.StateReason == "completed" {
+				o.landedSplits++
+			}
+		}
+	}
 	switch {
 	case o.spike(): // The investigation record owns spike follow-ups.
 	case pr != nil && pr.Merged:
@@ -126,9 +143,14 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				if slices.Contains(o.blockedBy, n) || slices.Contains(grant.ReleasedBlockers, n) {
 					continue
 				}
-				b, err := s.gh.Issue(ctx, n)
-				if err != nil {
-					return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
+				// A split part may also be a recorded blocker. Reuse the
+				// observation, including when GitHub no longer has the part.
+				b, read := splitParts[n]
+				if !read {
+					b, err = s.gh.Issue(ctx, n)
+					if err != nil {
+						return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
+					}
 				}
 				if b.State == "open" {
 					o.blockedBy = append(o.blockedBy, n)

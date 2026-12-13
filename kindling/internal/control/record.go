@@ -463,6 +463,7 @@ type replanCompletion struct {
 	TriageStarted time.Time `json:"triage_started"`
 	Blocker       int       `json:"blocker,omitempty"`
 	Blockers      []int     `json:"blockers,omitempty"`
+	SplitPart     int       `json:"split_part,omitempty"` // evidence even if the part never blocked the source
 }
 
 func (a *Attempt) recordedBlockers() []int {
@@ -543,22 +544,58 @@ func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int 
 	return base
 }
 
-// triages counts the triager's attempts since the maintainer last released the
-// issue, which deferrals do not reset, so triage cannot loop.
+// triages counts the triager's attempts since the last release or legacy final
+// hold, before credit for landed splits.
 func (l Ledger) triages() int { return l.runsSinceRelease(config.RoleTriager) }
+
+// splitParts returns the issue that stands for each applied split in the
+// triage window, once per triager attempt even if its completion was replayed.
+func (l Ledger) splitParts() []int {
+	partsByStart := map[time.Time]int{}
+	var parts []int
+	for _, a := range slices.Backward(l.triageWindow()) {
+		if c := a.Replan; c != nil {
+			key := c.TriageStarted.UTC()
+			if partsByStart[key] == 0 {
+				part := c.SplitPart
+				if part == 0 {
+					// Older completions identify a part only through a single blocker.
+					if blockers := a.recordedBlockers(); len(blockers) == 1 {
+						part = blockers[0]
+					}
+				}
+				partsByStart[key] = part
+			}
+		}
+		if a.Role == config.RoleTriager && a.Outcome == outcomeDone && a.Triage != nil && a.Triage.Action == triageSplit {
+			key := a.Started.UTC()
+			if part := partsByStart[key]; part > 0 {
+				parts = append(parts, part)
+				delete(partsByStart, key)
+			}
+		}
+	}
+	return parts
+}
 
 func (l Ledger) runsSinceRelease(role string) int {
 	n := 0
-	for i := len(l.Attempts) - 1; i >= 0; i-- {
-		a := l.Attempts[i]
-		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
-			break
-		}
+	for _, a := range l.triageWindow() {
 		if a.Role == role && !a.operatorStopped() {
 			n++
 		}
 	}
 	return n
+}
+
+func (l Ledger) triageWindow() []Attempt {
+	for i := len(l.Attempts) - 1; i >= 0; i-- {
+		a := l.Attempts[i]
+		if a.Outcome == outcomeReleased || a.Outcome == outcomeStuck && a.Final {
+			return l.Attempts[i+1:]
+		}
+	}
+	return l.Attempts
 }
 
 type Ledger struct {
