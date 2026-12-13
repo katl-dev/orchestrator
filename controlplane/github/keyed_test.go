@@ -216,3 +216,102 @@ func TestKeyedCreateLeavesIssueUnconfirmed(t *testing.T) {
 		t.Fatalf("issue after the observation window: progress %+v, fixture %+v", p, f)
 	}
 }
+
+// Reject ignoring the errors array, losing the top-level message if errors
+// has an unexpected shape, or treating other validation refusals as landed.
+func TestClassifyGitHubResponse(t *testing.T) {
+	api := fakeGitHub(t, false, nil)
+	for _, refusal := range []string{"A pull request already exists for this head", pendingRefusal} {
+		for _, template := range []string{
+			`{"message":%q,"errors":{"unexpected":"shape"}}`,
+			`{"message":"Validation failed","errors":[42,%q]}`,
+			`{"message":"Validation failed","errors":[{"code":"custom","message":%q}]}`,
+		} {
+			body := fmt.Sprintf(template, refusal)
+			t.Run(body, func(t *testing.T) {
+				checkCreateResponse(t, api, body, Landed)
+			})
+		}
+	}
+	checkCreateResponse(t, api, `{"message":"Validation failed","errors":[{"message":"Title is required"}]}`, Refused)
+}
+
+func checkCreateResponse(t *testing.T, api *fakeAPI, body string, want CreateEnding) {
+	t.Helper()
+	api.rest = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprint(w, body)
+	}
+	_, err := api.CreateIssue(t.Context(), "example", "example body")
+	if got := ClassifyCreate(err); got != want {
+		t.Fatalf("ClassifyCreate(%s) = %v, want %v (error %v)", body, got, want, err)
+	}
+	var status *StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusUnprocessableEntity || status.Error() != "HTTP 422" {
+		t.Fatalf("unexpected status error: %v", err)
+	}
+}
+
+func TestKeyedCreatePreparesBeforeIntent(t *testing.T) {
+	f := newKeyedFixture()
+	for _, start := range []KeyedCreate{
+		{},
+		{IntentAt: f.now.Add(-time.Minute), Refused: true},
+		{IntentAt: f.now.Add(-time.Minute), Unknown: true, EmptyLookups: emptyLimit - 1, NextAt: f.now},
+	} {
+		k := start
+		blocked := errors.New("preparation failed")
+		var prepared bool
+		scope := Scope{
+			Repeat: true,
+			Lookup: func(context.Context) ([]Keyed, error) { return nil, nil },
+			Prepare: func(context.Context) error {
+				prepared = true
+				return blocked
+			},
+			Save: func(context.Context) error {
+				t.Fatal("saved unprepared intent")
+				return nil
+			},
+			Create: func(context.Context) (int64, error) {
+				t.Fatal("created without preparation")
+				return 0, nil
+			},
+		}
+		if _, err := k.Step(t.Context(), f.now, "review", "key", scope); !errors.Is(err, blocked) || !prepared || k != start {
+			t.Fatalf("preparation with state %+v returned %v and left %+v", start, err, k)
+		}
+	}
+}
+
+func TestKeyedCreateObservesSharedRefusal(t *testing.T) {
+	f := newKeyedFixture()
+	var k KeyedCreate
+	creates := 0
+	scope := Scope{
+		Repeat:        true,
+		SharedRefusal: true,
+		Lookup:        func(context.Context) ([]Keyed, error) { return nil, nil },
+		Save:          func(context.Context) error { return nil },
+		Create: func(context.Context) (int64, error) {
+			creates++
+			if creates == 1 {
+				return 0, &StatusError{Status: http.StatusUnprocessableEntity, Message: pendingRefusal}
+			}
+			return 2, nil
+		},
+	}
+	if p, err := k.Step(t.Context(), f.now, "review", "key", scope); err != nil || p.Done ||
+		!k.Unknown || k.Landed || !k.NextAt.After(f.now) {
+		t.Fatalf("shared refusal progress = (%+v, %v), state %+v", p, err, k)
+	}
+	for i := 1; i <= emptyLimit; i++ {
+		p, err := k.Step(t.Context(), k.NextAt, "review", "key", scope)
+		if err != nil || p.Done != (i == emptyLimit) {
+			t.Fatalf("observation %d = (%+v, %v)", i, p, err)
+		}
+	}
+	if creates != 2 || k.ObjectID != 2 {
+		t.Fatalf("after observation: %d creates, state %+v", creates, k)
+	}
+}
