@@ -266,11 +266,11 @@ func (w *workspace) changedFrom(ctx context.Context, dir, base, pathspec string)
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := w.git(ctx, dir, nil, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", common, "--", pathspec)
+	tracked, err := w.gitRaw(ctx, dir, nil, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", common, "--", pathspec)
 	if err != nil {
 		return nil, err
 	}
-	untracked, err := w.git(ctx, dir, nil, "ls-files", "-z", "--others", "--exclude-standard", "--", pathspec)
+	untracked, err := w.gitRaw(ctx, dir, nil, "ls-files", "-z", "--others", "--exclude-standard", "--", pathspec)
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +727,7 @@ func (w *workspace) outside(ctx context.Context, dir string, patterns []string) 
 	for _, p := range patterns {
 		args = append(args, ":(exclude,glob)"+p)
 	}
-	out, err := w.git(ctx, dir, nil, args...)
+	out, err := w.gitRaw(ctx, dir, nil, args...)
 	paths := strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
 	slices.Sort(paths)
 	return slices.Compact(paths), err

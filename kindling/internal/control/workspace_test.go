@@ -304,6 +304,69 @@ func TestWorkspaceChangesPreservesPathsFromMergeBase(t *testing.T) {
 	}
 }
 
+func TestWorkspaceChangedFromPreservesPaths(t *testing.T) {
+	r := newGitRepo(t)
+	const tracked = " tracked.txt"
+	const untracked = " untracked.txt"
+	r.commit("main", map[string]string{tracked: "before\n"}, "add tracked path")
+	r.fetch()
+
+	ctx := t.Context()
+	work, err := r.ws.checkout(ctx, 1, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{tracked, untracked, "excluded.go"} {
+		if err := os.WriteFile(filepath.Join(work, path), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(work, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each listing starts with a space. Trimming either output corrupts its path.
+	got, err := r.ws.changedFrom(ctx, work, "origin/main", ":(glob)*.txt")
+	if want := []string{tracked, untracked}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("changedFrom = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestWorkspaceOutsidePreservesPaths(t *testing.T) {
+	// Git lists untracked paths first. Separate worktrees let the modified
+	// tracked path start the output in its case.
+	for _, tracked := range []bool{true, false} {
+		name := "untracked"
+		if tracked {
+			name = "tracked"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newGitRepo(t)
+			const path = " leading.txt"
+			if tracked {
+				r.commit("main", map[string]string{path: "before\n"}, "add tracked path")
+			}
+			r.fetch()
+
+			ctx := t.Context()
+			work, err := r.ws.checkout(ctx, 1, "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, changed := range []string{path, "a.txt"} {
+				if err := os.WriteFile(filepath.Join(work, changed), []byte("changed\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := r.ws.outside(ctx, work, []string{"a.txt"})
+			if want := []string{path}; err != nil || !slices.Equal(got, want) {
+				t.Fatalf("outside = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+}
+
 // The diff compares the earlier and current heads, so it includes the fix
 // and, after a rebase, changes from the base as well.
 func TestChangesSince(t *testing.T) {

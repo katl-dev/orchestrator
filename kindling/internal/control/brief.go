@@ -178,7 +178,7 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 	n := o.issue.Number
 	if fix == nil {
 		fmt.Fprintf(&b, "\n# Task\n\nInvestigate the question this spike asks. /work is a clean checkout of the default branch. Write the report as exactly one file `docs/spikes/%d-<slug>.md`.\n", n)
-		paths, err := s.ws.git(ctx, s.ws.issueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
+		paths, err := s.ws.gitRaw(ctx, s.ws.issueWorktree(n), nil, "ls-files", "-z", "--", spikeReportPattern(n))
 		if err != nil {
 			return "", nil, err
 		}
