@@ -360,7 +360,7 @@ func TestControllersShareMergeState(t *testing.T) {
 				return fake.enqueues == 1
 			})
 			cache := github.NewCache(client, nil, nil)
-			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), client, cache, nil, holds)
+			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), nil, client, cache, nil, holds)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -573,7 +573,7 @@ func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions
 
 func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
 	f.t.Helper()
-	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), f.client, f.cache, nil, holds)
+	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, nil, holds)
 	if err != nil {
 		f.t.Fatal(err)
 	}

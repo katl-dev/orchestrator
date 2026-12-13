@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
@@ -42,6 +43,7 @@ type repository interface {
 type reconciler struct {
 	store      *controlplane.Store
 	leases     *controlplane.Leases
+	budget     *budget.Budget
 	issues     issueSource
 	repo       repository
 	material   materialSource
@@ -50,14 +52,14 @@ type reconciler struct {
 }
 
 // NewController creates the controller for admitted WorkItems.
-func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions) (*controlplane.Controller, error) {
-	r := newReconciler(store, leases, gh, cache, admitter, holds)
+func NewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions) (*controlplane.Controller, error) {
+	r := newReconciler(store, leases, pacing, gh, cache, admitter, holds)
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
-func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
+func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
 	r := reconciler{
-		store: store, leases: leases, repo: repo, issues: issues, material: material, decisions: holds,
+		store: store, leases: leases, budget: pacing, repo: repo, issues: issues, material: material, decisions: holds,
 	}
 	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
 	return r
@@ -434,8 +436,16 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 }
 
 func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string) error {
+	profile, ok := r.budget.Choose(role, 0, nil)
+	if !ok {
+		r.leases.Withdraw(key.ID)
+		return nil
+	}
 	_, defaultHead, _ := r.store.Target()
-	grant := controlplane.Grant{WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead}
+	grant := controlplane.Grant{
+		WorkItem: key.ID, Role: role, Charged: []int{item.Issue}, StartHead: defaultHead,
+		Profile: profile.String(), Rates: r.budget.Rates(profile),
+	}
 	if role == implementer || role == debugger {
 		grant.WritesBranch, grant.Branch = true, Branch(item.Issue)
 		if f.PR != nil && rule != 3 && rule != 4 {
@@ -466,7 +476,7 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 		return err
 	}
 	job := controlplane.Job{
-		Grant: grant,
+		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation,
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that

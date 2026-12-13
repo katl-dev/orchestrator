@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
@@ -55,12 +57,21 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 		t.Fatal("admitted new work during the maintainer's hold")
 	}
 
-	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	pacing, err := budget.New(store, &agent.Config{
+		Roles:  map[string][]agent.Profile{"planner": {{Harness: "fixture", Model: "plan", Effort: "high"}}},
+		Models: map[string]string{"fixture/plan": "plan-model"},
+		Prices: map[string]agent.Price{"plan-model": {Input: 1}},
+		Pools:  map[string]agent.Pool{"plan-pool": {Harness: "fixture"}},
+	}, nil, budget.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{Admit: pacing.Admits})
 	holds, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{Prefix: "kindling"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := workitem.NewController(store, leases, client, cache, admitter, holds)
+	controller, err := workitem.NewController(store, leases, pacing, client, cache, admitter, holds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +88,9 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		reply, err := leases.Sync(ctx, "runner", controlplane.SyncReport{})
+		reply, err := leases.Sync(ctx, "runner", controlplane.SyncReport{
+			Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

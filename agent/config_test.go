@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -230,6 +231,13 @@ func TestCommittedRoles(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	committed, err := agent.CommittedConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(committed, config) {
+		t.Fatal("embedded configuration differs from roles.toml loaded with real capabilities")
 	}
 	if got := slices.Sorted(maps.Keys(config.Pools)); !slices.Equal(got, []string{"claude", "codex"}) {
 		t.Fatalf("pool names = %v, want [claude codex]", got)

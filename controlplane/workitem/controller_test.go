@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent/fake"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -131,7 +133,41 @@ type fixture struct {
 	reconciler
 }
 
+func fixtureAgents(primaryOff bool) *agent.Config {
+	limit := agent.Limit{
+		Window: "weekly", Length: 168 * time.Hour, Target: 90,
+		Anchor: time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC),
+	}
+	return &agent.Config{
+		Models: map[string]string{
+			"fixture/plan": "plan-model", "fixture/write": "write-model",
+			"fixture/debug": "debug-model", "alternate/plan": "fallback-model",
+		},
+		Prices: map[string]agent.Price{
+			"plan-model": {Input: 1}, "write-model": {Input: 2},
+			"debug-model": {Input: 3}, "fallback-model": {Input: 4},
+		},
+		Roles: map[string][]agent.Profile{
+			planner: {
+				{Harness: "fixture", Model: "plan", Effort: "high"},
+				{Harness: "alternate", Model: "plan", Effort: "low"},
+			},
+			implementer: {{Harness: "fixture", Model: "write", Effort: "medium"}},
+			debugger:    {{Harness: "fixture", Model: "debug", Effort: "high"}},
+		},
+		Pools: map[string]agent.Pool{
+			"primary":  {Harness: "fixture", Limits: []agent.Limit{limit}, Off: primaryOff},
+			"fallback": {Harness: "alternate", Limits: []agent.Limit{limit}},
+		},
+	}
+}
+
 func setup(t *testing.T) *fixture {
+	t.Helper()
+	return setupWithAgents(t, fixtureAgents(false))
+}
+
+func setupWithAgents(t *testing.T, agents *agent.Config) *fixture {
 	t.Helper()
 	ctx := t.Context()
 	const target = `
@@ -164,13 +200,20 @@ area_prefix = "area/"
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, key: key, repo: &fakeRepository{state: "OPEN"}, now: time.Now()}
-	f.store = store
-	f.reconciler = newReconciler(store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), nil)
+	pacing, err := budget.New(store, agents, nil, budget.Config{Now: func() time.Time { return f.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconciler = newReconciler(store, nil, pacing, f.repo, f.repo, fakeMaterial(true), nil)
+	f.leases = f.newLeases()
 	return f
 }
 
 func (f *fixture) newLeases() *controlplane.Leases {
-	return controlplane.NewLeases(f.store, controlplane.LeaseConfig{Now: func() time.Time { return f.now }})
+	return controlplane.NewLeases(f.store, controlplane.LeaseConfig{
+		Now: func() time.Time { return f.now }, Admit: f.budget.Admits,
+		RecordReading: f.budget.RecordReading,
+	})
 }
 
 func (f *fixture) pass() {
@@ -182,7 +225,14 @@ func (f *fixture) pass() {
 
 func (f *fixture) sync(reports ...controlplane.AttemptReport) controlplane.SyncAnswer {
 	f.t.Helper()
-	reply, err := f.leases.Sync(f.t.Context(), "worker", controlplane.SyncReport{Attempts: reports})
+	return f.syncReport(controlplane.SyncReport{
+		Attempts: reports, Labels: []string{"fixture", "alternate"}, FreeSlots: map[string]int{"agent": 1},
+	})
+}
+
+func (f *fixture) syncReport(report controlplane.SyncReport) controlplane.SyncAnswer {
+	f.t.Helper()
+	reply, err := f.leases.Sync(f.t.Context(), "worker", report)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -196,6 +246,19 @@ func (f *fixture) grant(role string, generation int64) controlplane.LeaseGrant {
 		f.t.Fatalf("grants = %+v, want one %s at generation %d", grants, role, generation)
 	}
 	return grants[0]
+}
+
+func (f *fixture) requireProfile(grant controlplane.LeaseGrant, profile, model string, price agent.Price) {
+	f.t.Helper()
+	record, err := f.store.Attempt(f.t.Context(), grant.ID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if grant.Profile != profile || !maps.Equal(grant.Slots, map[string]int{"agent": 1}) ||
+		!maps.Equal(record.Rates, map[string]agent.Price{model: price}) {
+		f.t.Fatalf("profile, slots, rates = %q, %v, %v, want %q, one agent slot and %s at %+v",
+			grant.Profile, grant.Slots, record.Rates, profile, model, price)
+	}
 }
 
 func (f *fixture) noGrant() {
@@ -251,6 +314,7 @@ func (f *fixture) uploadPlan(grant controlplane.LeaseGrant, text string) {
 
 // A restarted controller must respect a busy grant, settle each result only
 // once, and observe a merged PR and a recorded close before acting again.
+// Each role needs its own priced profile and only one agent slot.
 func TestWorkItemLifecycle(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
@@ -259,6 +323,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	f.pass()
 	f.phase(ToPlan)
 	plan := f.grant(planner, 1)
+	f.requireProfile(plan, "fixture/plan/high", "plan-model", agent.Price{Input: 1})
 	if plan.StartHead != defaultHead {
 		t.Fatalf("plan starts at %q, want the default branch commit", plan.StartHead)
 	}
@@ -286,6 +351,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 		t.Fatalf("stored plan = %+v, want generation %d, issue plan text and risks %v", item.Plans, plan.Generation, wantRisk)
 	}
 	author := f.grant(implementer, 2)
+	f.requireProfile(author, "fixture/write/medium", "write-model", agent.Price{Input: 2})
 	if !strings.Contains(author.Brief, "## Plan\n\n"+planText) {
 		t.Fatalf("implementer brief has no recorded plan: %q", author.Brief)
 	}
@@ -381,7 +447,7 @@ func TestWorkItemReplaysRecordedPlan(t *testing.T) {
 	if err := RecordPlan(t.Context(), f.store, issueNumber, plan); err != nil {
 		t.Fatal(err)
 	}
-	f.reconciler = newReconciler(f.store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), nil)
+	f.reconciler = newReconciler(f.store, f.newLeases(), f.budget, f.repo, f.repo, fakeMaterial(true), nil)
 	f.pass()
 	f.pass()
 	_, item := f.phase(ToImplement)
@@ -618,6 +684,79 @@ func TestWorkItemWithdrawsDemandOnHold(t *testing.T) {
 	f.noGrant()
 }
 
+// Dispatch must step past an off pool even when its profile comes first.
+func TestWorkItemDispatchUsesNextPool(t *testing.T) {
+	f := setupWithAgents(t, fixtureAgents(true))
+	if _, err := f.budget.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.requireProfile(f.grant(planner, 1), "alternate/plan/low", "fallback-model", agent.Price{Input: 4})
+}
+
+func TestWorkItemDispatchWaitsWhenAllPoolsAreOff(t *testing.T) {
+	agents := fixtureAgents(true)
+	fallback := agents.Pools["fallback"]
+	fallback.Off = true
+	agents.Pools["fallback"] = fallback
+	f := setupWithAgents(t, agents)
+	if _, err := f.budget.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.phase(ToPlan)
+	f.noGrant()
+}
+
+// A spent budget must withdraw an earlier demand. Let admission reopen
+// without a WorkItem pass so the lease filter cannot hide stale demand.
+func TestWorkItemDispatchWithdrawsWhenPoolsAreSpent(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	f.phase(ToPlan)
+	reset := f.now.Add(time.Minute)
+	for _, pool := range []string{"primary", "fallback"} {
+		err := f.budget.RecordReading(t.Context(), pool, f.now, agent.PlanUsage{Limits: []agent.LimitRow{
+			{Window: agent.WindowWeekly, Used: 100, ResetsAt: reset},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.budget.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.noGrant()
+
+	f.now = reset
+	if _, err := f.budget.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.noGrant()
+	f.pass()
+	f.grant(planner, 1)
+}
+
+// Either a missing slot requirement or a missing harness requirement would
+// let an unsuitable runner consume the pending job.
+func TestWorkItemDispatchRequiresAgentSlotAndHarness(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	for _, report := range []controlplane.SyncReport{
+		{Labels: []string{"fixture"}, FreeSlots: map[string]int{"build": 1}},
+		{Labels: []string{"alternate"}, FreeSlots: map[string]int{"agent": 1}},
+	} {
+		if grants := f.syncReport(report).Granted; len(grants) != 0 {
+			t.Fatalf("runner with labels %v and slots %v got grants %+v", report.Labels, report.FreeSlots, grants)
+		}
+	}
+	reply := f.syncReport(controlplane.SyncReport{Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1}})
+	if len(reply.Granted) != 1 || reply.Granted[0].Profile != "fixture/plan/high" {
+		t.Fatalf("matching runner got grants %+v, want one planner lease", reply.Granted)
+	}
+}
+
 // An expiry or an applied failure counts once against the job across phases
 // and restarts. A late fenced result does not count the same expiry again.
 func TestWorkItemRetriesFailureThenDispatchesDebugger(t *testing.T) {
@@ -658,7 +797,8 @@ func TestWorkItemRetriesFailureThenDispatchesDebugger(t *testing.T) {
 			if item.NextRole != debugger {
 				t.Fatalf("next role = %q, want %q", item.NextRole, debugger)
 			}
-			f.grant(debugger, 3)
+			grant := f.grant(debugger, 3)
+			f.requireProfile(grant, "fixture/debug/high", "debug-model", agent.Price{Input: 3})
 			f.leases = f.newLeases()
 			f.pass()
 			f.noGrant()
