@@ -43,6 +43,7 @@ type prepared struct {
 // prepareOutcome is how the preparing step of an attempt ended.
 type prepareOutcome struct {
 	prepared *prepared
+	gate     *apiv1.GateResult
 	err      error
 	// The old directory belongs to the remover, including its report paths.
 	blockedWorkDir bool
@@ -98,6 +99,11 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 
 // finishPrepare runs with mu held.
 func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
+	if outcome.gate != nil {
+		return r.endAttempt(a, &apiv1.AttemptResult{
+			Outcome: string(measures.OutcomeDone), UsageSequence: 1, Gate: outcome.gate,
+		})
+	}
 	if outcome.err == nil {
 		a.prepared = outcome.prepared
 		if a.prepared.role.Access == agent.Write {
@@ -165,6 +171,9 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 			r.layout.pruneReleasedWorktrees(ctx)
 		}
 	}
+	if lease.GetRunGate() != nil {
+		return r.prepareGate(ctx, lease)
+	}
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
@@ -218,28 +227,11 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	p.env, err = r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
-	if err != nil {
-		var envErr *envError
-		if !errors.As(err, &envErr) {
-			return prepareOutcome{err: err}
-		}
-		// A timed-out realisation still needs to classify the failure by ancestry.
-		ancestry, cancelAncestry := context.WithTimeout(ctx, timeout)
-		defer cancelAncestry()
-		onDefault, checkErr := r.isDefaultBranchCommit(ancestry, commit)
-		if checkErr != nil {
-			return prepareOutcome{err: checkErr}
-		}
-		return prepareOutcome{err: err, defaultBranch: onDefault, tree: tree}
+	env, outcome := r.prepareEnvironment(ctx, lease, tree, timeout)
+	if outcome.err != nil {
+		return outcome
 	}
-	// Seeding has its own bound so the closure lookup keeps its full timeout.
-	seed, cancelSeed := context.WithTimeout(ctx, timeout)
-	err = r.layout.seedCache(seed, lease.GetWorkItem(), p.env.ID)
-	cancelSeed()
-	if err != nil {
-		return prepareOutcome{err: err}
-	}
+	p.env = env
 	if p.role.Access == agent.Write {
 		if err := r.prepareDelivery(ctx, lease, p); err != nil {
 			return prepareOutcome{err: err}
@@ -257,6 +249,34 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 		}
 	}
 	return prepareOutcome{prepared: p}
+}
+
+// prepareEnvironment realises the head's shell, classifies Nix failures by
+// ancestry and seeds the WorkItem's cache under the resulting identity.
+func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tree string, timeout time.Duration) (sandbox.Env, prepareOutcome) {
+	env, err := r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
+	if err != nil {
+		var envErr *envError
+		if !errors.As(err, &envErr) {
+			return env, prepareOutcome{err: err}
+		}
+		// A timed-out realisation still needs to classify the failure by ancestry.
+		ancestry, cancelAncestry := context.WithTimeout(ctx, timeout)
+		defer cancelAncestry()
+		onDefault, checkErr := r.isDefaultBranchCommit(ancestry, lease.GetStartHead())
+		if checkErr != nil {
+			return env, prepareOutcome{err: checkErr}
+		}
+		return env, prepareOutcome{err: err, defaultBranch: onDefault, tree: tree}
+	}
+	// Seeding has its own bound so the closure lookup keeps its full timeout.
+	seed, cancelSeed := context.WithTimeout(ctx, timeout)
+	err = r.layout.seedCache(seed, lease.GetWorkItem(), env.ID)
+	cancelSeed()
+	if err != nil {
+		return env, prepareOutcome{err: err}
+	}
+	return env, prepareOutcome{}
 }
 
 // prepareRole resolves the lease's launch inputs before preparing its brief.
@@ -440,6 +460,18 @@ func (r *Runner) targetCommand(ctx context.Context, lease *apiv1.Lease, profile 
 }
 
 func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, command *apiv1.Command, input []byte, env sandbox.Env, worktree string) (unitState, unitSpec, error) {
+	return r.runSandboxCommand(ctx, lease, profile, op, command.GetArgs(), input, env, worktree, commandOptions{
+		timeout: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
+	})
+}
+
+type commandOptions struct {
+	timeout time.Duration
+	output  string
+	devices []string
+}
+
+func (r *Runner) runSandboxCommand(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string, options commandOptions) (unitState, unitSpec, error) {
 	if err := ctx.Err(); err != nil {
 		return unitState{}, unitSpec{}, err
 	}
@@ -450,7 +482,7 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		return unitState{}, unitSpec{}, err
 	}
-	spec, err := r.commandUnit(lease, profile, op, command.GetArgs(), input, env, worktree)
+	spec, err := r.commandUnit(lease, profile, op, args, input, env, worktree, options)
 	if err != nil {
 		r.layout.cleanup(scratch)
 		return unitState{}, unitSpec{}, err
@@ -485,7 +517,7 @@ func (r *Runner) runRecordedCommand(ctx context.Context, id, op string, spec uni
 // commandUnit describes the unit of one target command in the Fetch or Check
 // profile, run in env with the work item's worktree and cache writable. The
 // caller creates the scratch folder the box names and removes it when the unit ends.
-func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string) (unitSpec, error) {
+func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string, options commandOptions) (unitSpec, error) {
 	var prefix, slice string
 	switch profile {
 	case sandbox.Fetch:
@@ -504,6 +536,7 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op str
 		Work: worktree, WorkWrite: true,
 		Cache: r.layout.cacheDir(item), Scratch: r.layout.scratchDir(item, string(profile)+"-"+id), Etc: r.layout.etcDir(),
 		Mirror: r.layout.mirror(), CacheVariable: lease.GetEnvironment().GetCacheVariable(),
+		Output: options.output, Devices: options.devices,
 	}
 	argv, err := box.Argv(args)
 	if err != nil {
@@ -511,10 +544,15 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op str
 	}
 	spec := unitSpec{
 		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv,
-		Limits: r.cfg.Limits, Runtime: time.Duration(lease.GetCommandTimeoutMillis()) * time.Millisecond,
+		Limits: r.cfg.Limits, Runtime: options.timeout,
 	}
-	err = spec.writeStreams(r.layout.reportsDir(item, id), op, input)
+	err = r.commandFiles(lease, op, input, &spec)
 	return spec, err
+}
+
+// commandFiles puts the operation's files beside its outputs in the work item's reports.
+func (r *Runner) commandFiles(lease *apiv1.Lease, op string, input []byte, spec *unitSpec) error {
+	return spec.writeStreams(r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId()), op, input)
 }
 
 func (spec *unitSpec) writeStreams(dir, op string, input []byte) error {

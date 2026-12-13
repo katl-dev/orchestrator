@@ -14,6 +14,9 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 )
 
+// MaxGateReportBytes bounds gate documents sent as structured results.
+const MaxGateReportBytes = 512 << 10
+
 const (
 	reportEntries = 50
 	reportLines   = 40
@@ -24,16 +27,18 @@ const (
 )
 
 type Failure struct {
-	Name     string
-	location field.Location
-	message  field.Prose
+	Name       string
+	location   field.Location
+	message    field.Prose
+	rawMessage string
 }
 
 type CheckReport struct {
-	Passed   bool
-	Failures []Failure
-	Omitted  int
-	summary  field.Line
+	Passed     bool
+	Failures   []Failure
+	Omitted    int
+	summary    field.Line
+	rawSummary string
 }
 
 type FailingSet struct {
@@ -96,7 +101,9 @@ func ParseCheckReport(stdout []byte, exit int, lineCounts ...func(string) (int, 
 		}
 	}
 	slices.SortStableFunc(doc.Failures, func(a, b wireFailure) int { return cmp.Compare(a.Name, b.Name) })
-	report := CheckReport{Passed: exit == 0, summary: summary, Omitted: doc.Omitted + excess}
+	report := CheckReport{
+		Passed: exit == 0, summary: summary, rawSummary: *doc.Summary, Omitted: doc.Omitted + excess,
+	}
 	count := func(string) (int, bool) { return math.MaxInt, true }
 	if len(lineCounts) != 0 {
 		count = lineCounts[0]
@@ -109,9 +116,41 @@ func ParseCheckReport(stdout []byte, exit int, lineCounts ...func(string) (int, 
 			!strings.ContainsFunc(path, unicode.IsControl) {
 			location, _ = field.NewLocation(path, line, count)
 		}
-		report.Failures = append(report.Failures, Failure{Name: failure.Name, location: location, message: failure.parsed})
+		report.Failures = append(report.Failures, Failure{
+			Name: failure.Name, location: location, message: failure.parsed, rawMessage: *failure.Message,
+		})
 	}
 	return report, nil
+}
+
+// MarshalJSON writes the normalised report. Text stays in its source form
+// so each consumer applies Markdown neutralisation only when rendering.
+func (r CheckReport) MarshalJSON() ([]byte, error) {
+	type wireFailure struct {
+		Name    string `json:"name"`
+		Path    string `json:"path,omitempty"`
+		Line    int    `json:"line,omitempty"`
+		Message string `json:"message"`
+	}
+	doc := struct {
+		Status   string        `json:"status"`
+		Summary  string        `json:"summary"`
+		Failures []wireFailure `json:"failures"`
+		Omitted  int           `json:"omitted"`
+	}{Status: "fail", Summary: r.rawSummary, Failures: make([]wireFailure, 0, len(r.Failures)), Omitted: r.Omitted}
+	if r.Passed {
+		doc.Status = "pass"
+	}
+	for _, failure := range r.Failures {
+		doc.Failures = append(doc.Failures, wireFailure{
+			Name: failure.Name, Path: failure.location.Path(), Line: failure.location.Line(), Message: failure.rawMessage,
+		})
+	}
+	data, err := json.Marshal(doc)
+	if len(data) > MaxGateReportBytes {
+		return nil, fmt.Errorf("normalised check report exceeds %d bytes", MaxGateReportBytes)
+	}
+	return data, err
 }
 
 func (r CheckReport) Failing() FailingSet {

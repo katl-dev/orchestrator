@@ -37,6 +37,7 @@ type Job struct {
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
 
+	Gate   string
 	Brief  string
 	Labels []string
 	Slots  map[string]int
@@ -142,6 +143,7 @@ type LeaseGrant struct {
 	Environment  target.Environment
 	ConfigCommit string
 	Rounds       int
+	RunGate      *LeaseGate
 	Gates        []LeaseGate
 	Journeys     target.Journeys
 	Files        map[string][]byte
@@ -149,11 +151,12 @@ type LeaseGrant struct {
 
 // LeaseGate is a gate resolved from the target configuration.
 type LeaseGate struct {
-	Name    string
-	Command []string
-	Host    bool
-	Timeout time.Duration
-	Request *target.GateRequest
+	Name     string
+	Command  []string
+	Host     bool
+	Timeout  time.Duration
+	Request  *target.GateRequest
+	Requires []string
 }
 
 // Renewal reports the remaining grace on a lease.
@@ -183,7 +186,23 @@ func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 
 // Want posts or replaces demand for a WorkItem.
 func (l *Leases) Want(job Job) error {
-	if err := validateGrant(job.Grant); err != nil {
+	if job.GateRun != nil {
+		return errors.New("job cannot supply a resolved gate")
+	}
+	grant := job.Grant
+	if job.Gate != "" {
+		if job.StartHead == "" || job.Role != "" || job.Profile != "" || job.Brief != "" ||
+			job.WritesBranch || job.Branch != "" || job.InitialBranchHead != nil {
+			return errors.New("gate job requires a head and cannot carry model or branch write inputs")
+		}
+		cfg, commit, _ := l.store.Target()
+		resolved, err := resolveGate(cfg, commit, job.Gate)
+		if err != nil {
+			return err
+		}
+		grant.GateRun = resolved
+	}
+	if err := validateGrant(grant); err != nil {
 		return err
 	}
 	job.Rounds = cmp.Or(job.Rounds, 3)
@@ -432,6 +451,24 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	return ended, nil
 }
 
+func resolveGate(cfg target.Config, commit, name string) (*GateRun, error) {
+	if commit == "" {
+		return nil, errors.New("gate job requires a recorded target configuration")
+	}
+	gate, ok := cfg.Gates[name]
+	if !ok || len(gate.Command) == 0 {
+		return nil, fmt.Errorf("%q is not a configured runner gate", name)
+	}
+	return &GateRun{Name: name, Definition: gate, ConfigCommit: commit}, nil
+}
+
+func leaseGate(name string, gate target.Gate) LeaseGate {
+	return LeaseGate{
+		Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
+		Request: gate.Request, Requires: gate.Requires,
+	}
+}
+
 func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, now time.Time, answer *SyncAnswer) error {
 	cfg, commit, configured := l.store.Target()
 	if !configured {
@@ -458,6 +495,16 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 	})
 
 	for _, job := range jobs {
+		if job.Gate != "" {
+			resolved, err := resolveGate(cfg, commit, job.Gate)
+			if err != nil {
+				slog.Warn("drop gate job", "work_item", job.WorkItem, "error", err)
+				delete(l.demand, job.WorkItem)
+				continue
+			}
+			job.GateRun = resolved
+			job.Labels, job.Slots, job.Build = resolved.Definition.Requires, map[string]int{"build": 1}, true
+		}
 		if !job.fits(labels, free, report.BuildQueued) {
 			continue
 		}
@@ -480,23 +527,25 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			continue
 		}
 		lease := LeaseGrant{
-			WorkItem: job.WorkItem, Role: job.Role, Profile: job.Profile,
-			Brief: job.Brief, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
-			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Fix: cfg.Commands.Fix,
-			Context: cfg.Commands.Context, Focused: cfg.Commands.Focused, Check: cfg.Commands.Check,
-			Timeout: cfg.Commands.Timeout.Duration, Flakes: cfg.Check.Flakes, Environment: cfg.Environment,
-			ConfigCommit: commit, Rounds: job.Rounds, Journeys: cfg.Journeys, Files: maps.Clone(job.Files),
+			WorkItem: job.WorkItem, Slots: maps.Clone(job.Slots), TimeLeft: job.Grace, StartHead: job.StartHead,
+			Prepare: cfg.Commands.Prepare, Refresh: cfg.Commands.Refresh, Timeout: cfg.Commands.Timeout.Duration,
+			Environment: cfg.Environment, ConfigCommit: commit,
 		}
-		// Only runner gates go on the lease because the runner never runs CI gates.
-		for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
-			gate := cfg.Gates[name]
-			if len(gate.Command) == 0 {
-				continue
+		if job.GateRun != nil {
+			gate := leaseGate(job.GateRun.Name, job.GateRun.Definition)
+			lease.RunGate = &gate
+		} else {
+			lease.Role, lease.Profile, lease.Brief = job.Role, job.Profile, job.Brief
+			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
+			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
+			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
+			lease.Files = maps.Clone(job.Files)
+			for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
+				gate := cfg.Gates[name]
+				if len(gate.Command) != 0 {
+					lease.Gates = append(lease.Gates, leaseGate(name, gate))
+				}
 			}
-			lease.Gates = append(lease.Gates, LeaseGate{
-				Name: name, Command: gate.Command, Host: gate.Host, Timeout: gate.Timeout.Duration,
-				Request: gate.Request,
-			})
 		}
 		var stale bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {

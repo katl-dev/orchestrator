@@ -412,7 +412,7 @@ func TestCommandUnitsUseTheirProfiles(t *testing.T) {
 		sandbox.Fetch: {"seter-fetch-attempt", "seter-fetch.slice", true},
 		sandbox.Check: {"seter-check-attempt", "seter-check.slice", false},
 	} {
-		unit, err := r.commandUnit(lease, profile, "test", []string{"/bin/sh", "-c", "true"}, nil, env, r.layout.worktree(lease.GetWorkItem()))
+		unit, err := r.commandUnit(lease, profile, "test", []string{"/bin/sh", "-c", "true"}, nil, env, r.layout.worktree(lease.GetWorkItem()), commandOptions{timeout: time.Minute})
 		if err != nil {
 			t.Fatalf("%s: %v", profile, err)
 		}
@@ -425,7 +425,7 @@ func TestCommandUnitsUseTheirProfiles(t *testing.T) {
 			t.Errorf("%s unit does not bind the worktree writable: %q", profile, unit.Argv)
 		}
 	}
-	if _, err := r.commandUnit(lease, sandbox.Agent, "test", []string{"true"}, nil, env, r.layout.worktree(lease.GetWorkItem())); err == nil {
+	if _, err := r.commandUnit(lease, sandbox.Agent, "test", []string{"true"}, nil, env, r.layout.worktree(lease.GetWorkItem()), commandOptions{timeout: time.Minute}); err == nil {
 		t.Error("the agent profile started a command unit")
 	}
 }

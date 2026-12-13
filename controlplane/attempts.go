@@ -32,6 +32,7 @@ type Grant struct {
 	Charged           []int                  `json:"charged"`
 	StartHead         string                 `json:"start_head"`
 	Rates             map[string]agent.Price `json:"rates"`
+	GateRun           *GateRun               `json:"gate_run,omitempty"`
 }
 
 // AttemptRecord holds the lease and its result. Pushes are read separately.
@@ -58,7 +59,8 @@ type AttemptRecord struct {
 	Result              json.RawMessage                            `json:"result,omitempty"`
 	// EnvironmentError is the log of a default-branch shell that did not
 	// realise. Such an attempt never ran and counts against no limit.
-	EnvironmentError string `json:"environment_error,omitempty"`
+	EnvironmentError string      `json:"environment_error,omitempty"`
+	GateResult       *GateResult `json:"gate_result,omitempty"`
 }
 
 // AttemptResult is the final report from a runner.
@@ -75,6 +77,7 @@ type AttemptResult struct {
 	LoadsObserved       bool
 	Body                json.RawMessage
 	EnvironmentError    string
+	Gate                *GateResult
 }
 
 // PushKind distinguishes a passing round from a salvage copy.
@@ -214,7 +217,9 @@ func (s *Store) measureAttempts(ctx context.Context) ([]measures.Attempt, error)
 	}
 	var attempts []measures.Attempt
 	for _, record := range records {
-		attempts = append(attempts, record.Measure())
+		if record.GateRun == nil {
+			attempts = append(attempts, record.Measure())
+		}
 	}
 	return attempts, nil
 }
@@ -296,8 +301,8 @@ func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, e
 }
 
 func validateGrant(grant Grant) error {
-	if grant.WorkItem == "" || grant.Role == "" {
-		return errors.New("attempt grant requires a WorkItem and role")
+	if grant.WorkItem == "" || (grant.Role == "" && grant.GateRun == nil) {
+		return errors.New("attempt grant requires a WorkItem and a role or gate")
 	}
 	if grant.WritesBranch && grant.Branch == "" {
 		return errors.New("attempt grant that writes the branch requires its name")
@@ -409,6 +414,9 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 	record.LoadsObserved = result.LoadsObserved
 	record.Result = result.Body
 	record.EnvironmentError = result.EnvironmentError
+	if record.GateRun != nil && apply && result.Outcome == measures.OutcomeDone {
+		record.GateResult = result.Gate
+	}
 	// Expiry already sets the end time when a lease ends before its result arrives.
 	if record.Ended.IsZero() {
 		record.Ended = time.Now().UTC()

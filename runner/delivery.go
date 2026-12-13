@@ -425,19 +425,36 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	if err != nil {
 		return target.CheckReport{}, spec, err
 	}
+	report, err := readCheckReport(state, spec.Stdout, worktree, 0)
+	return report, spec, err
+}
+
+func readCheckReport(state unitState, stdout, worktree string, maxBytes int) (target.CheckReport, error) {
 	if state.TimedOut || state.Failed && state.ExitStatus == 0 {
-		return target.CheckReport{}, spec, errors.New("check did not exit normally")
+		return target.CheckReport{}, errors.New("check did not exit normally")
 	}
-	output, err := os.ReadFile(spec.Stdout)
+	file, err := os.Open(stdout)
 	if err != nil {
-		return target.CheckReport{}, spec, err
+		return target.CheckReport{}, err
+	}
+	defer func() { _ = file.Close() }()
+	var reader io.Reader = file
+	if maxBytes > 0 {
+		reader = io.LimitReader(file, int64(maxBytes)+1)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		return target.CheckReport{}, err
+	}
+	if maxBytes > 0 && len(output) > maxBytes {
+		return target.CheckReport{}, fmt.Errorf("check report exceeds %d bytes", maxBytes)
 	}
 	root, err := os.OpenRoot(worktree)
 	if err != nil {
-		return target.CheckReport{}, spec, err
+		return target.CheckReport{}, err
 	}
 	defer func() { _ = root.Close() }()
-	report, err := target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
+	return target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
 		info, err := root.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			return 0, false
@@ -449,7 +466,6 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 		}
 		return lines, err == nil
 	})
-	return report, spec, err
 }
 
 // fetchCheckDependencies runs the target's declared setup in each fresh
