@@ -344,7 +344,7 @@ func TestDeliveryScansRewrittenSignIn(t *testing.T) {
 	h := fake.New(bin, script).WithSignIn(signInFixturePath).WithPause(1, release)
 	f := startDelivery(t, h, 1, checkEditedFile, "", deliveryTestOptions{
 		configure: func(cfg *Config) { writeSignInFixture(t, cfg.Root, signInFixtureValue) },
-		afterGrant: func(r *Runner) {
+		afterGrant: func(r *Runner, _ string) {
 			waitUntil(t, "fake harness ready before refresh", func() bool {
 				_, err := os.Stat(filepath.Join(r.layout.worktree("1"), "ready"))
 				return err == nil

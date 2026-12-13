@@ -186,14 +186,18 @@ func systemdRunArgs(u unitSpec) []string {
 		"-p", "CPUQuota=" + u.Limits.CPUQuota,
 		"-p", "MemoryMax=" + u.Limits.MemoryMax,
 		"-p", "TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
-		"-p", "RuntimeMaxSec=" + strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64),
+	}
+	if u.Runtime != 0 {
+		args = append(args, "-p", "RuntimeMaxSec="+strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64))
+	}
+	args = append(args,
 		"-p", "KillMode=control-group",
 		// katl-dev-run runs rootless Podman in delegated scopes. Attempts on katl may need the same.
 		"-p", "Delegate=yes",
-		"-p", "StandardInput=file:" + u.Stdin,
-		"-p", "StandardOutput=truncate:" + u.Stdout,
-		"-p", "StandardError=append:" + u.Stderr,
-	}
+		"-p", "StandardInput=file:"+u.Stdin,
+		"-p", "StandardOutput=truncate:"+u.Stdout,
+		"-p", "StandardError=append:"+u.Stderr,
+	)
 	// Sandboxed and host commands clear their environment and carry their
 	// variables in argv.
 	for _, env := range u.Env {

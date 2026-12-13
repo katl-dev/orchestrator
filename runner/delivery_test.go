@@ -108,13 +108,14 @@ cat check-data
 test -f passed`
 
 type deliveryTestOptions struct {
-	prepare     string
-	fix         string
-	refresh     string
-	advanceHead bool
-	baseFiles   map[string]string
-	configure   func(*Config)
-	afterGrant  func(*Runner)
+	prepare         string
+	fix             string
+	refresh         string
+	advanceHead     bool
+	baseFiles       map[string]string
+	configure       func(*Config)
+	configureRunner func(*Runner)
+	afterGrant      func(*Runner, string)
 }
 
 func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flakes string, options ...deliveryTestOptions) deliveryFixture {
@@ -140,6 +141,9 @@ func startDelivery(t *testing.T, harness agent.Harness, rounds int, check, flake
 	}
 	if len(settings.baseFiles) != 0 {
 		_ = testRepo(t).commit(t, "main", settings.baseFiles)
+	}
+	if settings.configureRunner != nil {
+		settings.configureRunner(p.r)
 	}
 	h.worktree = p.worktree
 	p.start = strings.TrimSpace(fixtureGit(t, p.remote, "rev-parse", "main"))
@@ -201,7 +205,7 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 	}
 	p.lease = p.r.attempts[onlyReport(t, p.r).GetAttemptId()].lease
 	if settings.afterGrant != nil {
-		settings.afterGrant(p.r)
+		settings.afterGrant(p.r, p.lease.GetAttemptId())
 	}
 	waitForAttempts(t, p.r)
 	return deliveryFixture{p, sys, branch, h}
@@ -285,6 +289,9 @@ test -f passed || exit 1
 printf 'mutated by the check\n' > passed`
 	f := startDelivery(t, fake.New(buildHarnessExecutable(t), first).WithResume("fix", second), 3, check, "",
 		deliveryTestOptions{advanceHead: true, fix: ": > ignored/worker-only"})
+	if got := f.p.r.units.(*processUnits).spec(unitPrefix + f.p.lease.GetAttemptId()).Runtime; got != 4*time.Hour+30*time.Minute {
+		t.Errorf("implementer unit runtime = %s, want 4h30m", got)
+	}
 	f.round(t)
 	// The second turn ended, but its events never made it through upload.
 	// Replay must use both the persisted base and the original resume reference.

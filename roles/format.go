@@ -29,7 +29,8 @@ type Template struct {
 	CommonBody       string
 }
 
-// Limits holds starting limits for a role. Zero means no limit.
+// Limits holds starting limits for a role. Zero means no limit, except for
+// RequestRuntime, where zero allows no request time.
 type Limits struct {
 	TurnRuntime     time.Duration
 	RequestRuntime  time.Duration
