@@ -18,8 +18,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// NewServer registers the API on a server for the dedicated TCP listener
-// behind the internal gateway, which terminates TLS. current is consulted on
+// NewServer registers the API on a plaintext server for a Unix socket or
+// a TCP listener behind the internal gateway. current is consulted on
 // every call that passes authentication: while it reports an error, the call
 // fails with Unavailable naming that error. leases returns the runner lease
 // table once the controller has started.
