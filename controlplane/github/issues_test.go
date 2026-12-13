@@ -17,12 +17,13 @@ func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		if req.Variables.Branch != "seter/issue-7" ||
 			!strings.Contains(req.Query, "headRefName: $branch, states: [OPEN, CLOSED, MERGED]") ||
+			!strings.Contains(req.Query, "baseRefName") ||
 			!strings.Contains(req.Query, "isCrossRepository") {
 			t.Errorf("branch lookup = %q, %s", req.Variables.Branch, req.Query)
 		}
 		if req.Variables.After == nil {
 			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequests":{
-				"nodes":[{"number":41,"state":"OPEN","headRefOid":"one","isCrossRepository":false},
+				"nodes":[{"number":41,"state":"OPEN","baseRefName":"release/1","headRefOid":"one","isCrossRepository":false},
 					{"number":44,"state":"OPEN","headRefOid":"fork-open","isCrossRepository":true}],
 				"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}
 			}}}}`))
@@ -38,8 +39,67 @@ func TestBranchPullRequestsReadsAllStatesAndPages(t *testing.T) {
 		}}}}`))
 	})
 	prs, err := api.BranchPullRequests(t.Context(), "seter/issue-7")
-	if err != nil || len(prs) != 2 || prs[0].Number != 41 || prs[1].Number != 42 || !prs[1].Merged || prs[1].HeadOID != "two" {
+	if err != nil || len(prs) != 2 || prs[0].Number != 41 || prs[0].BaseRef != "release/1" ||
+		prs[1].Number != 42 || !prs[1].Merged || prs[1].HeadOID != "two" {
 		t.Fatalf("BranchPullRequests = (%+v, %v)", prs, err)
+	}
+}
+
+// Reject writing before the live read, comparing case-sensitively or treating a failed read as absent.
+func TestEnsureLabel(t *testing.T) {
+	for _, test := range []struct {
+		name, current           string
+		readStatus, writeStatus int
+		wantWrites              int32
+		wantError               bool
+	}{
+		{name: "present", current: "vmtest"},
+		{name: "present in different case", current: "VMtest"},
+		{name: "absent", current: "unrelated", wantWrites: 1},
+		{name: "failed read", readStatus: http.StatusServiceUnavailable, wantError: true},
+		{name: "failed write", writeStatus: http.StatusServiceUnavailable, wantWrites: 1, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api := fakeGitHub(t, false, nil)
+			var reads, writes atomic.Int32
+			api.rest = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/o/r/issues/41/labels" {
+					t.Errorf("unexpected label path %s", r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				switch r.Method {
+				case http.MethodGet:
+					reads.Add(1)
+					if test.readStatus != 0 {
+						w.WriteHeader(test.readStatus)
+						return
+					}
+					labels := []map[string]string{}
+					if test.current != "" {
+						labels = append(labels, map[string]string{"name": test.current})
+					}
+					reply(t, w, labels)
+				case http.MethodPost:
+					writes.Add(1)
+					var body struct{ Labels []string }
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+						!slices.Equal(body.Labels, []string{"vmtest"}) || reads.Load() != 1 {
+						t.Errorf("label POST sent after %d reads with body %+v, error %v", reads.Load(), body, err)
+					}
+					if test.writeStatus != 0 {
+						w.WriteHeader(test.writeStatus)
+					}
+				default:
+					t.Errorf("unexpected label method %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}
+			err := api.EnsureLabel(t.Context(), 41, "vmtest")
+			if (err != nil) != test.wantError || reads.Load() != 1 || writes.Load() != test.wantWrites {
+				t.Fatalf("EnsureLabel returned %v after %d reads and %d writes", err, reads.Load(), writes.Load())
+			}
+		})
 	}
 }
 

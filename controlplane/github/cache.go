@@ -59,6 +59,7 @@ type Issue struct {
 
 type PR struct {
 	Number                  int
+	BaseRef                 string
 	HeadRef, HeadOID, State string
 	Title, Body             string
 	Author                  Actor

@@ -78,7 +78,8 @@ func startPushedRound(t *testing.T) *pushedRound {
 		waitForAttempts(t, p.r)
 	})
 	branch := &fakeBranch{head: p.start, loseReplies: true}
-	controller, err := controlplane.NewController(sys.store, controlplane.WorkItem, time.Minute, controlplane.NewBranchStep(sys.store, branch))
+	step := controlplane.NewBranchStep(sys.store, branch, func(context.Context, string, string) error { return nil })
+	controller, err := controlplane.NewController(sys.store, controlplane.WorkItem, time.Minute, step)
 	if err != nil {
 		t.Fatal(err)
 	}

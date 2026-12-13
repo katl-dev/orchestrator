@@ -203,7 +203,8 @@ printf '%s\n' '{"files":[{"path":"flake.nix","reason":"dependency"},{"path":"abs
 		t.Fatal(err)
 	}
 	branch := &fakeBranch{head: p.start}
-	controller, err := controlplane.NewController(sys.store, controlplane.WorkItem, time.Minute, controlplane.NewBranchStep(sys.store, branch))
+	step := controlplane.NewBranchStep(sys.store, branch, func(context.Context, string, string) error { return nil })
+	controller, err := controlplane.NewController(sys.store, controlplane.WorkItem, time.Minute, step)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -364,6 +364,35 @@ app = "other-app"
 timeout = "1h"
 `
 
+// Reject treating ** as a single-segment wildcard or accepting a prefix match.
+func TestMatchPath(t *testing.T) {
+	for _, test := range []struct {
+		glob, name string
+		want       bool
+	}{
+		{"**/file", "a/b/file", true},
+		{"**/file", "file", true},
+		{"nodes/**/disk", "nodes/a/b/disk", true},
+		{"nodes/**/disk", "nodes/disk", true},
+		{"nodes/**", "nodes/a/b", true},
+		{"nodes/**", "nodes", true},
+		{"nodes/**", "nodes-x/a", false},
+		{"nodes/**", "other/nodes/a", false},
+		{"nodes/*", "nodes/a/b", false},
+		{"nodes/[ab]?", "nodes/a1", true},
+		{"nodes/*/disk", "nodes/a/disk/extra", false},
+		{"nodes/**x", "nodes/a/bx", false},
+		{"**/**/disk", "nodes/a/disk", true},
+	} {
+		if got := MatchPath([]string{"never-matches", test.glob}, test.name); got != test.want {
+			t.Errorf("MatchPath(%q, %q) = %t, want %t", test.glob, test.name, got, test.want)
+		}
+	}
+	if MatchPath(nil, "nodes/a") {
+		t.Fatal("an empty list matched a path")
+	}
+}
+
 func TestGateCheckResolvesFirstMatchingBase(t *testing.T) {
 	cfg, err := Parse([]byte(katlGates))
 	if err != nil {

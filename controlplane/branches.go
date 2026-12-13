@@ -32,8 +32,9 @@ type branchRefs interface {
 // push step of the WorkItem controller; the controller hands it one key at a
 // time, so one worker moves an item's branch.
 type workItemMover struct {
-	store *Store
-	refs  branchRefs
+	store      *Store
+	refs       branchRefs
+	beforeMove func(ctx context.Context, branch, commit string) error
 	// delay returns the wait before the nth retry of the same push.
 	delay func(retries int) time.Duration
 	now   func() time.Time
@@ -56,10 +57,10 @@ type pushRetry struct {
 
 // NewBranchStep reconciles each WorkItem's recorded pushes: for a
 // passing round that the lease fence still admits, it moves the branch.
-// Every pass reads the branch before it decides anything.
-func NewBranchStep(store *Store, refs branchRefs) func(context.Context, Key) (time.Duration, error) {
+// beforeMove prepares the admitted head after the branch compare succeeds.
+func NewBranchStep(store *Store, refs branchRefs, beforeMove func(context.Context, string, string) error) func(context.Context, Key) (time.Duration, error) {
 	mover := &workItemMover{
-		store: store, refs: refs, delay: pushBackoff, now: time.Now,
+		store: store, refs: refs, beforeMove: beforeMove, delay: pushBackoff, now: time.Now,
 		failed: make(map[pushKey]pushRetry),
 	}
 	return mover.reconcile
@@ -170,6 +171,16 @@ func (m *workItemMover) step(ctx context.Context, push PendingPush) (time.Durati
 	}
 	if head != expected {
 		return m.resolve(ctx, push, PushCompareFailed)
+	}
+	if err := m.beforeMove(ctx, push.Branch, push.Commit); err != nil {
+		return 0, fmt.Errorf("prepare branch move: %w", err)
+	}
+	// Preparing the head can take time. A label already applied stays, but
+	// the push must still be admitted before the branch can move.
+	if admitted, err := m.store.pushAdmitted(ctx, push.AttemptID, push.Number); err != nil {
+		return 0, err
+	} else if !admitted {
+		return m.hold(ctx, push)
 	}
 
 	// The call's error is not read as an outcome: a repeat of a completed

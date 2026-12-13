@@ -31,6 +31,8 @@ type issueSource interface {
 
 type repository interface {
 	BranchPullRequests(context.Context, string) ([]github.PR, error)
+	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
+	EnsureLabel(ctx context.Context, number int, label string) error
 	AppAccountID(context.Context) (int64, error)
 	CloseIssue(context.Context, int) error
 	BranchHead(context.Context, string) (string, error)
@@ -53,10 +55,11 @@ func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *g
 }
 
 func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource) reconciler {
-	return reconciler{
+	r := reconciler{
 		store: store, leases: leases, repo: repo, issues: issues, material: material,
-		moveBranch: controlplane.NewBranchStep(store, repo),
 	}
+	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
+	return r
 }
 
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {

@@ -68,7 +68,15 @@ func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
 
 func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
 	g.prReads++
-	return g.prs, nil
+	return slices.Clone(g.prs), nil
+}
+
+func (*fakeRepository) ChangedPaths(context.Context, string, string) (github.ChangedPaths, error) {
+	return github.ChangedPaths{}, errors.New("unexpected changed-path read")
+}
+
+func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
+	return errors.New("unexpected label write")
 }
 
 func (*fakeRepository) AppAccountID(context.Context) (int64, error) { return botAccount, nil }
