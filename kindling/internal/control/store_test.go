@@ -367,14 +367,29 @@ func TestImportIsAllOrNothing(t *testing.T) {
 
 func TestRunHoldsStateLock(t *testing.T) {
 	f := newFixture(t)
-	lock, err := lockState(f.s.config().StateDir)
+	stateDir := f.s.config().StateDir
+	lock, err := lockState(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Close() }()
 
-	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "kindling.lock") {
+	want := "another kindling holds " + filepath.Join(stateDir, "kindling.lock")
+	if err := f.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("run with the lock held = %v, want lock refusal", err)
+	}
+}
+
+func TestRunStateLockOpenFailure(t *testing.T) {
+	// Reject reporting a failure to open the lock file as contention.
+	f := newFixture(t)
+	path := filepath.Join(f.s.config().StateDir, "kindling.lock")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "lock kindling state") ||
+		!strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "another kindling") {
+		t.Fatalf("run with a directory at the lock path = %v, want lock failure at %s", err, path)
 	}
 }
 

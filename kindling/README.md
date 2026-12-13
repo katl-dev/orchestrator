@@ -723,11 +723,11 @@ and holds only the issues that need the newer build:
   establish its build commit, it logs a warning once and shows it in
   `kindling status`. The rebuild rule is off while the identity is unresolved.
 
-The paths the binary is built from are `kindling/` and the top-level packages it
-imports (`agent/`, `issues/`), with `go.mod`, `go.sum` and `flake.nix`, listed
-in `self.sources`. They are wider than `self.paths`, which only decide what you
-merge: a change to `issues/` that kindling merged itself still needs a newer
-build before kindling runs it.
+The paths the binary is built from are `kindling/` and shared packages it
+imports (`agent/`, `issues/`, `internal/filelock/`), with `go.mod`, `go.sum` and
+`flake.nix`, listed in `self.sources`. They are wider than `self.paths`, which
+only decide what you merge: a change to `issues/` that kindling merged itself
+still needs a newer build before kindling runs it.
 
 | Considered | Outcome |
 | --- | --- |

@@ -106,3 +106,17 @@ func TestRunnerRuntimeLockReleasedOnStateOpenFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRunnerRuntimeLockOpenFailure(t *testing.T) {
+	// Reject reporting a failure to open the lock file as contention.
+	runtimeDir := t.TempDir()
+	path := filepath.Join(runtimeDir, "seter-runner", "lock")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Config{Root: t.TempDir(), RuntimeRoot: runtimeDir})
+	if err == nil || !strings.Contains(err.Error(), "lock runner runtime") ||
+		!strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "another runner") {
+		t.Fatalf("start with a directory at the lock path = %v, want lock failure at %s", err, path)
+	}
+}
