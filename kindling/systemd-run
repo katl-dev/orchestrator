@@ -17,10 +17,18 @@
 # SIGTERM cancels the jobs:
 #   systemctl --user kill --kill-whom=main -s TERM kindling
 # Kindling that fails, as when GitHub is down while it starts, is started again
-# after a minute. A drain exits cleanly and stays stopped.
+# after a minute, on the build it last switched to. A drain exits cleanly and stays stopped.
 # Past TimeoutStopSec systemd kills everything, and the next start records the
 # attempts still running as abandoned.
 set -euo pipefail
+
+# Pinning the installed build would replace the one a running service goes
+# back to after a failure.
+state=$(systemctl --user show --value --property=ActiveState kindling)
+if [[ $state != inactive && $state != failed ]]; then
+	echo "kindling is already $state; stop it with: systemctl --user stop kindling" >&2
+	exit 1
+fi
 
 cd "$(dirname "$0")/.."
 
@@ -37,6 +45,8 @@ while IFS= read -r mount; do
 	properties+=("--property=$mount")
 done <<<"$mounts"
 
+start=$("$kindling" pin -config "$config")
+
 exec systemd-run --user --unit=kindling --description=kindling \
 	--working-directory=/ \
 	--setenv=PATH --setenv=NIX_CACHE_HOME="$cache" \
@@ -48,4 +58,4 @@ exec systemd-run --user --unit=kindling --description=kindling \
 	"${properties[@]}" \
 	--property=KillMode=mixed --property=TimeoutStopSec=50min \
 	--property=Restart=on-failure --property=RestartSec=1min \
-	"$kindling" run -config "$config" "$@"
+	"$start" run -config "$config" "$@"

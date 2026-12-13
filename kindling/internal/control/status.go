@@ -116,6 +116,7 @@ type Status struct {
 	Repo         string            `json:"repo"`
 	Build        string            `json:"build,omitempty"`
 	Behind       string            `json:"behind,omitempty"`
+	Warnings     []string          `json:"warnings,omitempty"` // what the configuration sets and this build ignores
 	Slots        int               `json:"slots"`
 	SlotsUsed    int               `json:"slots_used"`
 	Draining     bool              `json:"draining"`
@@ -167,7 +168,7 @@ func (s *Kindling) snapshot() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config()
-	st := Status{Repo: cfg.Repo, Behind: s.behind, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
+	st := Status{Repo: cfg.Repo, Behind: s.behind, Warnings: cfg.Warnings, Slots: cfg.Slots, SlotsUsed: s.held, Draining: s.draining, Synced: s.synced}
 	if len(cfg.Self.Sources) != 0 {
 		st.Build = s.buildWarning
 	}

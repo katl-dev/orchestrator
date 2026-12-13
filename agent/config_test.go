@@ -313,7 +313,7 @@ func TestCommittedRoles(t *testing.T) {
 			Price  agent.Price `toml:"price"`
 		} `toml:"models"`
 	}
-	if _, err := toml.DecodeFile("../kindling/kindling.example.toml", &example); err != nil {
+	if _, err := toml.DecodeFile("../kindling/internal/config/kindling.example.toml", &example); err != nil {
 		t.Fatal(err)
 	}
 	if len(example.Models) != len(config.Models) {

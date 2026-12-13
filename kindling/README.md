@@ -33,7 +33,7 @@ default branch.
 
 ```
 nix profile install path:.#kindling
-cp kindling/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
+cp kindling/internal/config/kindling.example.toml kindling/kindling.toml   # ignored by version control; edit it
 kindling run -config kindling/kindling.toml
 ```
 
@@ -43,10 +43,18 @@ The role instructions are part of the binary unless `roles.<role>.instructions`
 names a file. The built binary is what runs, so a merged change to `kindling/`
 or `roles/` takes effect only on a newer build, which kindling makes and
 switches to itself ([Running a newer build](#running-a-newer-build)). The
-configuration requires
-`[roles.risky-change-reviewer]`. Its profiles should span two model families. With one
+profiles of
+`[roles.risky-change-reviewer]` should span two model families. With one
 family in the list, every judgment comes from that family, and the review says
 when it is the writer's family.
+
+A role the configuration leaves out runs as the
+[example configuration](internal/config/kindling.example.toml) sets it, with the
+example's models where the configuration has none of the same name, on the
+harnesses the configuration signs in to. The risk judge and the diagnoser are
+off when left out. Kindling ignores a setting or a role that its build does not
+know and names it in the log and in `kindling status`, where a misspelt one shows
+up too.
 
 Set `self.sources` to the Git pathspecs the binary is built from, and
 `self.update` to have kindling build and switch to newer versions itself. With
@@ -59,7 +67,8 @@ has the tools below on `PATH`. It passes its arguments to `kindling run` and
 reads the configuration from `$KINDLING_CONFIG`, by default
 `kindling/kindling.toml`. Follow it with `journalctl --user -u kindling -f`;
 `systemctl --user stop kindling` drains it, as the first signal below does. The
-service starts kindling again a minute after it fails.
+service starts kindling again a minute after it fails, on the build it last
+switched to.
 
 The service runs code that only models reviewed, so it does not see the rest of
 your account. Its home and runtime folders are empty, its `/tmp` is its own, and
@@ -124,8 +133,6 @@ reports a missing harness, failed probe or version mismatch before taking jobs.
 When upgrading an installation that develops this repository, add
 `cache_variable = "SETER_CACHE"` under `[environment]`. The Go wrapper uses
 that path to keep modules fetched by preparation available to offline checks.
-Copy `[roles.checker]` from the example configuration and remove the former
-per-review follow-up setting. The build supplies the checker's instructions.
 
 Kindling logs to stdout. Use `kindling run -v` to also log each issue it
 observes. These commands query a running process.
@@ -677,11 +684,15 @@ at any point stops it and abandons the update.
 
 The harness versions and role instructions come from the build, so kindling
 refuses `[harnesses.<name>].version` and `roles.<role>.instructions` in the
-configuration while `self.update` is on. A change that needs a new setting fails
-the check until you add it.
+configuration while `self.update` is on. A change that adds a role or removes a
+setting needs no edit ([Running it](#running-it)). A change whose new setting has
+no default fails the check until you add it.
 
-The installed copy stays as you installed it. A start by hand, or by the service
-after a failure, runs that copy, which then updates itself. It refuses a store
+The installed copy stays as you installed it. `kindling/systemd-run` points
+`<state_dir>/update/current` at that copy and starts the service through the link,
+and each update that passes its check moves the link to the new build. The
+service therefore starts the newest checked build again after a failure. A start
+by hand runs the installed copy, which then updates itself. It refuses a store
 that a newer build has moved to another format, and `nix profile upgrade kindling`
 from a current checkout replaces it.
 
@@ -719,7 +730,9 @@ build before kindling runs it.
 
 | Considered | Outcome |
 | --- | --- |
-| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor, so no second program is needed, and the drain abandons no attempt. A build that passes the check and then fails at once stops kindling; the service starts the installed copy again. |
+| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor, so no second program is needed, and the drain abandons no attempt. A build that passes the check and then fails at once is started again every minute until you stop the service and install a working one. |
+| Have the service start the installed copy again after a failure | Rejected. That copy falls behind with every update, and may refuse the store or lack what the configuration now sets. |
+| Let kindling edit your configuration when a change needs it | Rejected. The file holds the limits you set on kindling. A change that needs a setting ships its default in the build instead. |
 | A supervisor beside kindling that builds, checks and restarts it | Rejected. It is a second program to build, test and keep working for what kindling can do before it exits. |
 | Print the steps and leave the rebuild to you | Kept only for `self.update = false`. It puts you in the path of work that needs no decision from you. It adds no review: with `self.maintainer_merges` off, the code you would build is the code kindling merged. |
 | Switch after every merge | Rejected. Each switch drains every slot, and most issues do not depend on the change. |
@@ -749,9 +762,7 @@ review. This is not a review: the ordinary reviewer still reviews the change in
 full. If the diff changes afterwards, the judge looks at it again.
 
 `[roles.risk-judge]` turns this on. Without it only `risk.paths` and
-`risk.label` mark a change; the planner no longer does. Add the role only once
-the installed kindling knows it, because an older one refuses an unknown role at
-startup.
+`risk.label` mark a change; the planner no longer does.
 
 ## Action needed
 
@@ -879,8 +890,7 @@ done, drafts with no recorded author and a closure under way. When the fix
 changes kindling, the issue waits for a build that contains it once it
 merges.
 
-`[roles.diagnoser]` turns this on. Add it only once the installed kindling
-knows the role, because an older one refuses an unknown role at startup.
+`[roles.diagnoser]` turns this on.
 
 ### Filing
 

@@ -1,6 +1,8 @@
 # Configuration for kindling. Copy it, adjust it and run:
 #   kindling run -config kindling.toml
 # Relative paths are resolved against this file's folder.
+# Kindling ignores a setting or role its build does not know, with a warning in
+# the log and in kindling status.
 
 repo = "katl-dev/orchestrator"
 state_dir = "~/.local/share/kindling"
@@ -171,6 +173,8 @@ id = "gpt-6.2-astra"
 family = "openai"
 price = { input = 8, output = 40, cache_read = 0.40, cache_write = 8 }
 
+# A role left out runs as it is configured here, except the risk judge and the
+# diagnoser, which are then off. Copy only the roles you change.
 [roles.implementer]
 web = true
 profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"] # escalation order

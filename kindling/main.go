@@ -10,6 +10,7 @@
 //	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
 //	kindling check -config kindling.toml  load the configuration and probe the runtime as run does, then exit
 //	kindling mounts -config kindling.toml  print the host paths a run needs, as systemd unit settings
+//	kindling pin -config kindling.toml  make this binary the one the user service starts and print the path to start it by
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 //	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
@@ -58,6 +59,8 @@ func main() {
 		err = check(*configPath)
 	case "mounts":
 		err = mounts(*configPath)
+	case "pin":
+		err = pin(*configPath)
 	case "status":
 		err = status(*configPath, *verbose)
 	case "resync":
@@ -74,7 +77,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling run|check|mounts|status|resync|reload [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|check|mounts|pin|status|resync|reload [-v] [-config kindling.toml]")
 	os.Exit(2)
 }
 
@@ -133,6 +136,25 @@ func mounts(configPath string) error {
 	for _, p := range read {
 		fmt.Println("BindReadOnlyPaths=" + p)
 	}
+	return nil
+}
+
+func pin(configPath string) error {
+	cfg, err := config.Load(configPath, agent.Known())
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	path, err := control.Pin(ctx, cfg.StateDir, self)
+	if err != nil {
+		return err
+	}
+	fmt.Println(path)
 	return nil
 }
 

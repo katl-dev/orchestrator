@@ -20,6 +20,9 @@ func printStatus(out io.Writer, st control.Status, verbose bool, now time.Time) 
 	if st.Behind != "" {
 		_, _ = fmt.Fprintln(out, st.Behind)
 	}
+	for _, w := range st.Warnings {
+		_, _ = fmt.Fprintln(out, w)
+	}
 	_, _ = fmt.Fprintf(out, "%s: %d of %d slots in use\n", st.Repo, st.SlotsUsed, st.Slots)
 	if st.Draining {
 		_, _ = fmt.Fprintln(out, "draining: running jobs finish, then kindling exits")

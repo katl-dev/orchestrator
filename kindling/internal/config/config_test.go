@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ var caps = map[string]agent.Capabilities{
 }
 
 func TestExampleLoads(t *testing.T) {
-	c, err := Load("../../kindling.example.toml", caps)
+	c, err := Load("kindling.example.toml", caps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,21 +85,83 @@ func TestExampleLoads(t *testing.T) {
 	}
 }
 
-// Silently ignoring the old gate leaves the operator with a misleading setting.
-func TestArchitectureRoundsRemoved(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kindling.toml")
-	if err := os.WriteFile(path, []byte("[limits]\narchitecture_rounds = 2\n"), 0o600); err != nil {
+// A file written for another build must still start this one. Reject refusing
+// it, hiding what is ignored, filling in a role without its web access and
+// paths, turning on a role that is off when left out, and replacing a role or a
+// model the operator did configure.
+func TestLoadsFileOfAnotherBuild(t *testing.T) {
+	const reviewer = "[roles.reviewer]\nprofiles = [\"claude/mine/low\"]\n"
+	file := strings.NewReplacer(
+		"[limits]\n", "[limits]\nretired_limit = 3\n",
+		"[roles.risky-change-reviewer]\n", "[roles.retired]\nprofiles = [\"claude/gone/low\"]\n",
+	).Replace(example[:strings.Index(example, "[models.")]) +
+		"[models.\"claude/mine\"]\nid = \"mine\"\nfamily = \"anthropic\"\nprice = { input = 1 }\n" +
+		"[models.\"claude/sonnet\"]\nid = \"my-sonnet\"\nfamily = \"anthropic\"\nprice = { input = 1 }\n" +
+		"[roles.retired]\nprofiles = [\"claude/gone/low\"]\n" + reviewer
+	load := func(t *testing.T, file string) *Config {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "kindling.toml")
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path, caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	want, err := Load("kindling.example.toml", caps)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(path, caps); err == nil || !strings.Contains(err.Error(), "delete limits.architecture_rounds") {
-		t.Fatalf("Load error = %v, want removal instructions", err)
+
+	c := load(t, file)
+
+	for _, role := range roles {
+		got, ok := c.Roles[role]
+		switch {
+		case slices.Contains(optionalRoles, role):
+			if ok {
+				t.Errorf("%s runs without being configured", role)
+			}
+		case role == RoleReviewer:
+			if !slices.Equal(got.Profiles, []string{"claude/mine/low"}) {
+				t.Errorf("reviewer profiles = %q, want the file's", got.Profiles)
+			}
+		case !reflect.DeepEqual(got, want.Roles[role]):
+			t.Errorf("%s = %+v, want the example's %+v", role, got, want.Roles[role])
+		case c.Instructions[role] == "":
+			t.Errorf("%s has no instructions", role)
+		}
 	}
+	if got := c.Models["claude/sonnet"].ID; got != "my-sonnet" {
+		t.Errorf("claude/sonnet = %q, want the file's model", got)
+	}
+	if _, ok := c.Roles["retired"]; ok {
+		t.Error("a role this build lacks is still configured")
+	}
+	if got := strings.Join(c.Warnings, "\n"); len(c.Warnings) != 2 || !strings.Contains(got, "limits.retired_limit") || !strings.Contains(got, "role retired") {
+		t.Errorf("warnings = %q, want one for the setting and one for the role", c.Warnings)
+	}
+	if len(want.Warnings) != 0 {
+		t.Errorf("the example warns: %q", want.Warnings)
+	}
+
+	// A harness without a sign-in cannot run a default, but another can.
+	t.Run("one harness", func(t *testing.T) {
+		file := strings.Replace(file, "[harnesses.codex]\nauth = \"~/.codex\"\n", "", 1)
+		file += "[roles.architecture]\nprofiles = [\"claude/mine/low\", \"claude/other/low\"]\n" +
+			"[models.\"claude/other\"]\nid = \"other\"\nfamily = \"other\"\nprice = { input = 1 }\n"
+		if got := load(t, file).Roles[RoleChecker].Profiles; !slices.Equal(got, []string{"claude/sonnet/low"}) {
+			t.Errorf("checker profiles = %q, want only the configured harness's", got)
+		}
+	})
 }
 
 // Reject treating a relative key path as relative to the working directory,
 // or checking only the spelling of a symlink that points into state_dir.
 func TestAppKeyLocation(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +207,7 @@ func TestAppKeyLocation(t *testing.T) {
 // A config without the key must preserve direct merges. An explicit true
 // must reach the controller through the same loader used for reloads.
 func TestMergeQueueSetting(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +240,7 @@ func TestMergeQueueSetting(t *testing.T) {
 }
 
 func TestReferenceCheckouts(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +296,7 @@ func TestReferenceCheckouts(t *testing.T) {
 
 // A deliberately free model has a configured price and must load as such.
 func TestExplicitZeroPriceLoads(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +319,7 @@ func TestExplicitZeroPriceLoads(t *testing.T) {
 }
 
 func TestValidateSettings(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +331,6 @@ func TestValidateSettings(t *testing.T) {
 		{"blank trusted login", `trusted = ["<your login>"]`, `trusted = ["a", " "]`, "github.trusted"},
 		{"legacy maintainer", "[github]", "[github]\nmaintainer = \"a\"", "github.maintainer and issues.authors were replaced by github.trusted"},
 		{"legacy authors", "[issues]", "[issues]\nauthors = [\"b\"]", "github.maintainer and issues.authors were replaced by github.trusted"},
-		{"misspelt trusted key", "[github]", "[github]\ntrustd = [\"a\"]", "unknown settings [github.trustd]"},
 		{"omitted App ID", "app_id = 123456", "", "github.app_id"},
 		{"omitted App key", `private_key = "~/.config/kindling/app.pem"`, "", "github.private_key is required"},
 		{"key under state dir", `private_key = "~/.config/kindling/app.pem"`, `private_key = "~/.local/share/kindling/app.pem"`, "github.private_key must be outside state_dir"},
@@ -297,12 +359,6 @@ func TestValidateSettings(t *testing.T) {
 		{"unknown harness", `"claude/opus/medium", "codex/sol/medium"]`, `"gemini/pro/low"]`, `unknown harness "gemini"`},
 		{"one reviewer family", `["claude/opus/medium", "codex/astra/medium"]`, `["claude/opus/medium", "claude/sonnet/low"]`, ""},
 		{"empty reviewer list", `["claude/opus/medium", "codex/astra/medium"]`, "[]", "role reviewer needs at least one profile"},
-		{
-			"missing risky reviewer",
-			"[roles.risky-change-reviewer]\n# The list should span two model families. If it lists only the author's\n# family, the review marks the same-family judgment.\nprofiles = [\"claude/fable/medium\", \"codex/astra/high\"]\n",
-			"",
-			"role risky-change-reviewer needs at least one profile",
-		},
 		{
 			"one risky reviewer family",
 			`["claude/fable/medium", "codex/astra/high"]`,
@@ -359,7 +415,7 @@ func TestValidateSettings(t *testing.T) {
 // The example binds each role kindling runs as the committed role
 // configuration does.
 func TestExampleMatchesCommittedRoles(t *testing.T) {
-	c, err := Load("../../kindling.example.toml", caps)
+	c, err := Load("kindling.example.toml", caps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +447,7 @@ func TestExampleMatchesCommittedRoles(t *testing.T) {
 // kindling's.
 
 func TestSelfPaths(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,9 +485,13 @@ func TestSelfPaths(t *testing.T) {
 		t.Errorf("maintainer_merges = false: self = %+v", c.Self)
 	}
 
-	// A misspelling must not leave maintainer_merges at its default.
-	if _, err := load("maintainer_merge = false"); err == nil || !strings.Contains(err.Error(), "self.maintainer_merge") {
-		t.Errorf("a misspelt key loaded with %v, want it named as unknown", err)
+	// A misspelling must not turn the maintainer's approval off, nor go unseen.
+	c, err = load("maintainer_merge = false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Self.MaintainerMerges || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "self.maintainer_merge") {
+		t.Errorf("misspelt key: maintainer_merges = %v, warnings = %q", c.Self.MaintainerMerges, c.Warnings)
 	}
 
 	for _, self := range []string{`paths = [":(exclude)kindling"]`, `paths = [""]`, "maintainer_merges = false\npaths = [\"kindling/\"]"} {
@@ -443,7 +503,7 @@ func TestSelfPaths(t *testing.T) {
 
 // Reject scratch configuration that cannot provide the named, scoped token.
 func TestScratchConfiguration(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +550,7 @@ func TestScratchConfiguration(t *testing.T) {
 // implementations: supplement first, the sandbox rendering that names /out,
 // and a role left on a schema of its own.
 func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
-	c, err := Load("../../kindling.example.toml", caps)
+	c, err := Load("kindling.example.toml", caps)
 	if err != nil {
 		t.Fatal(err)
 	}
