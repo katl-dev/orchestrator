@@ -627,6 +627,12 @@ or comment on the pull request after the request: the head goes back to the
 author with what you wrote, and a review's comments on lines of the diff are
 read through the tracker's `read_issue` tool.
 
+A wording change to a template under `roles/` needs the same approval as a
+change to what its attempts may reach or which family judges them, because
+telling the two apart would need a reading of the diff that no rule makes
+safely. Why a person approves these changes, and the alternatives that were
+rejected, are in [github-app.md](github-app.md#approval-and-merging).
+
 ### Running a newer build
 
 Kindling stays at stop-and-print: it never rebuilds, re-executes or restarts
@@ -636,8 +642,10 @@ branch, run `nix profile upgrade kindling`, and restart kindling as
 attempts in flight finish first. A merged change to kindling takes effect only
 then.
 
-The rule kindling applies while its build is behind is the orchestrator's, in
-[How a merged change takes effect](../docs/design/issues.md#how-a-merged-change-takes-effect):
+Kindling develops the repository it is built from, so a fix that triage files to
+unblock an issue can merge without unblocking anything until you run a build
+that contains it. While its build is behind, kindling says so, keeps working,
+and holds only the issues that need the newer build:
 
 - *Saying so.* Kindling uses the commit in the binary's Go build information
   when available. For a flake-built binary it finds the newest commit on the
@@ -665,7 +673,9 @@ before kindling runs it.
 | Considered | Outcome |
 | --- | --- |
 | A supervised rebuild: kindling drains and exits with a status reserved for "rebuild me", and a systemd user unit builds the merged default branch in a clean checkout, runs the checks and a start-up self-check, switches to the new binary, keeps the old one to switch back to, and stops at its start limit | Rejected. It is a second program to build, test and keep working beside kindling, for a step you already take: you merge every change under `self.paths`, so you are there when most rebuilds fall due, and the hold rule keeps the issues that need the newer build from spending attempts until you rebuild. The orchestrator itself puts a merged change in place through its deployment and runners, never through a supervisor of kindling, so the unit would teach it nothing. It would also run code under `agent/` and `issues/` that only a model reviewed, outside the sandbox and with your GitHub sign-in, unless `self.paths` grew to cover them and put you in the path of most of the orchestrator's work. |
-| Rebuild and re-execute in place | Rejected for the reason the orchestrator rejects it: nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts. |
+| Rebuild and re-execute in place | Rejected. Nothing outside the process checks the new build, keeps the old one or stops a loop of failed starts, and the attempts in flight would be abandoned. |
+| Carry on without saying that the build is behind | Rejected. The issue the fix was merged for is retried on the old build and spends its attempts on a failure that is already fixed. |
+| Stop all work until a newer build runs | Rejected. Most issues do not depend on the fix, and you would be in the path of work that needs nothing from you. |
 | Stop-and-print | Kept. A rebuild is one command you run, and an issue held for it waits on you and spends nothing. |
 
 [github-app.md](github-app.md) proposes that kindling act as its own GitHub

@@ -107,9 +107,24 @@ The check still reads the diff and never a label: whether the pull request touch
 
 **What the maintainer is asked.** `kindling/maintainer-merge` keeps its meaning: a display that the pull request changes kindling's own paths, written from the diff and never read. When such a pull request is approved by kindling's reviewer, green and up to date, kindling takes it out of draft and posts one comment asking the maintainer to approve it, with an approving review, and saying that kindling then merges it; merging it by hand is named as the other way. The comment is keyed by the author attempt and the change, so a rebase that keeps the change posts nothing further and one that alters it asks again. A request for changes in a review by a trusted login, or a comment by a trusted login after the ready comment, sends the head back to the author with what they wrote, as a comment does now.
 
-**Why the approval replaces the merge.** It keeps the property the maintainer's merge gave: no change to the code kindling runs from reaches the default branch without the maintainer having read and accepted that exact change. It removes the cost the merge carried: the maintainer no longer has to merge at a moment when the pull request is current, and kindling stays the only merger on the repository, so it merges what CI ran on the up-to-date head. A merge by hand still works and still has the old gap.
+**Why the approval replaces the merge.** It keeps the property the maintainer's merge gave: no change to the code kindling runs from reaches the default branch without the maintainer having read and accepted that exact change. A person stands there at all because this code and these instructions run outside the sandbox with kindling's authority, so a review by a model is not enough for them, and a finished, checked and reviewed change is the cheapest one to read. It removes the cost the merge carried: the maintainer no longer has to merge at a moment when the pull request is current, and kindling stays the only merger on the repository, so it merges what CI ran on the up-to-date head. A merge by hand still works and still has the old gap.
 
-**A check from outside the process.** The maintainer may add a ruleset that requires a code owner's review on kindling's own paths, with the maintainer as code owner and the App not on its bypass list. GitHub then refuses kindling's merge of such a pull request without the maintainer's approval whatever the running build does. Kindling neither requires nor reads such a ruleset.
+| Considered for the approval | Outcome |
+| --- | --- |
+| An approval counts only on the exact commit it was given on | Rejected. Every movement of the default branch would ask the maintainer again for a change they already read. |
+| An approval carried across any rebase | Rejected. A rebase that the resolver or the fixer changed is a change the maintainer has not read. |
+| Auto-merge turned on once the approval covers the head | Rejected. Auto-merge outlives the head it was turned on for, so the head that merges could be one the approval does not cover. |
+| The approving review, read on every pass and carried while the diff is unchanged, with the merge by hand kept | Chosen. |
+
+| Considered for the waiting pull request | Outcome |
+| --- | --- |
+| The issue becomes Action needed until the maintainer answers | Rejected by the maintainer. `kindling/action-needed` is terminal, so the pull request fell behind while it waited, and the maintainer removed the label once for every movement of the default branch. |
+| Kindling keeps rebasing under `kindling/action-needed` | Rejected. It makes that label mean "nothing happens, except sometimes". |
+| Only the comment, with no label | Rejected. A comment cannot be filtered on, so the maintainer could not list what waits for them. |
+| The label decides: kindling merges whatever does not carry it | Rejected. Removing a label, or kindling failing to set it, would then be all it takes to merge a change to kindling. |
+| A display label set from the diff, the regular flow kept, and one notifying comment when ready | Chosen. |
+
+**A check from outside the process.** The maintainer may add a ruleset that requires a code owner's review on kindling's own paths, with the maintainer as code owner and the App not on its bypass list. GitHub then refuses kindling's merge of such a pull request without the maintainer's approval whatever the running build does. Kindling neither requires nor reads such a ruleset. It would protect against a running build that does not enforce the rule and against a leaked App key. A ruleset that dismisses an approval on every push asks the maintainer again after each rebase, which kindling's own rule does not.
 
 ## Containment
 
@@ -119,4 +134,4 @@ The key acts only on the one repository the App is installed on, with the permis
 
 ## The orchestrator
 
-The orchestrator keeps its own Apps ([runner.md](../docs/design/runner.md#pushes-and-fencing)). When it takes over developing this repository from kindling, kindling's bot account becomes one more trusted account whose issues it admits, and kindling's App is uninstalled once kindling stops.
+The orchestrator keeps its own Apps ([runner.md](../docs/design/runner.md#pushes-and-fencing)). It never develops this repository ([target-repository.md](../docs/design/target-repository.md#requirement)), so it never takes over from kindling here, and kindling's App stays installed for as long as kindling runs.
