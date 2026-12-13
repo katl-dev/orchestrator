@@ -100,7 +100,31 @@ func (s *Kindling) build(ctx context.Context, commit string) (string, error) {
 	if out, err := proc.Command(ctx, binary, "check", "-config", cfg.Path).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("start-up check: %w: %s", err, outputTail(out))
 	}
+	if _, err := Pin(ctx, cfg.StateDir, binary); err != nil {
+		return "", err
+	}
 	return binary, nil
+}
+
+// Pin makes binary the kindling that the user service starts, also after a
+// failure, and returns the path the service starts it by. The path stays the
+// same while updates replace what it links to. It is separate from the link
+// that build writes, which can hold a build that failed its check. Pinning the
+// same binary again changes nothing.
+func Pin(ctx context.Context, stateDir, binary string) (string, error) {
+	root := proc.StoreRoot(binary)
+	if root == "" {
+		return "", fmt.Errorf("%s is not an installed kindling package", binary)
+	}
+	dir := filepath.Join(stateDir, "update")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	link := filepath.Join(dir, "current")
+	if out, err := proc.NixLocalBuild(ctx, "build", root, "--out-link", link).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("pin %s: %w: %s", root, err, outputTail(out))
+	}
+	return filepath.Join(link, "bin", "kindling"), nil
 }
 
 func outputTail(out []byte) string {

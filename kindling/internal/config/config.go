@@ -2,6 +2,7 @@
 package config
 
 import (
+	_ "embed"
 	"fmt"
 	"maps"
 	"os"
@@ -17,6 +18,13 @@ import (
 	rolefiles "github.com/katl-dev/orchestrator/kindling/roles"
 	roletemplates "github.com/katl-dev/orchestrator/roles"
 )
+
+// example is the configuration an operator starts from. It also supplies every
+// required role that the operator's file leaves out, so a build that adds a
+// role runs on a file written before it.
+//
+//go:embed kindling.example.toml
+var example string
 
 type Config struct {
 	Repo         string   `toml:"repo"`
@@ -50,6 +58,8 @@ type Config struct {
 	// from the binary. The role's result schema derives from it, and its
 	// Instructions begin with the template's text.
 	Templates map[string]*roletemplates.Template `toml:"-"`
+	// Warnings name what the file sets and this build ignores.
+	Warnings []string `toml:"-"`
 	// Path is the file the configuration was loaded from, which a reload
 	// reads again.
 	Path string `toml:"-"`
@@ -234,7 +244,8 @@ const (
 // mark a head risky.
 var optionalRoles = []string{RoleDiagnoser, RoleRiskJudge}
 
-// roles lists every role. Each must be configured unless it is optional.
+// roles lists every role. One that the file leaves out runs as the example
+// configures it, unless it is optional.
 var roles = []string{RoleImplementer, RoleReviewer, RoleRiskyReviewer, RoleChecker, RolePlanner, RoleResolver, RoleFixer, RoleRechecker, RoleDesigner, RoleInvestigator, RoleTriager, RoleScout, RoleArchitecture, RoleDiagnoser, RoleRiskJudge}
 
 type Duration struct{ time.Duration }
@@ -262,17 +273,24 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
-	// A misspelt key would otherwise leave its setting at the default unseen.
-	if unknown := meta.Undecoded(); len(unknown) > 0 {
-		for _, key := range unknown {
-			switch key.String() {
-			case "github.maintainer", "issues.authors":
-				return nil, fmt.Errorf("%s: github.maintainer and issues.authors were replaced by github.trusted", path)
-			case "limits.architecture_rounds":
-				return nil, fmt.Errorf("%s: delete limits.architecture_rounds, which has been removed", path)
-			}
+	// The file and the build change at different times, so a setting that only
+	// another build knows must not stop this one. The warning also shows a
+	// misspelt key, whose setting stays at the default.
+	for _, key := range meta.Undecoded() {
+		switch key.String() {
+		case "github.maintainer", "issues.authors":
+			return nil, fmt.Errorf("%s: github.maintainer and issues.authors were replaced by github.trusted", path)
 		}
-		return nil, fmt.Errorf("%s: unknown settings %v", path, unknown)
+		c.Warnings = append(c.Warnings, fmt.Sprintf("%s: this build has no setting %s and ignores it", path, key))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
+		if !slices.Contains(roles, name) {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: this build has no role %s and ignores it", path, name))
+			delete(c.Roles, name)
+		}
+	}
+	if err := c.addMissingRoles(); err != nil {
+		return nil, err
 	}
 	c.StateDir = expandHome(c.StateDir)
 	c.GitHub.PrivateKey, err = resolveConfigPath(path, c.GitHub.PrivateKey)
@@ -287,9 +305,6 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		}
 	}
 	for name, h := range c.Harnesses {
-		if meta.IsDefined("harnesses", name, "bin") {
-			return nil, fmt.Errorf("[harnesses.%s] replace bin with version and install the Kindling Nix package", name)
-		}
 		h.Auth = expandHome(h.Auth)
 		c.Harnesses[name] = h
 	}
@@ -332,6 +347,43 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		c.Instructions[name] = t.CommonBody + "\n\n" + t.Body + "\n\n" + c.Instructions[name]
 	}
 	return c, nil
+}
+
+// addMissingRoles configures each required role the file leaves out as the
+// example does, on the harnesses the file signs in to, with the example's
+// models where the file has none under the same alias.
+func (c *Config) addMissingRoles() error {
+	var defaults Config
+	if _, err := toml.Decode(example, &defaults); err != nil {
+		return fmt.Errorf("built-in configuration: %w", err)
+	}
+	for _, name := range roles {
+		if _, ok := c.Roles[name]; ok || slices.Contains(optionalRoles, name) {
+			continue
+		}
+		role := defaults.Roles[name]
+		role.Profiles = slices.DeleteFunc(role.Profiles, func(s string) bool {
+			p, err := agent.ParseProfile(s)
+			return err == nil && c.Harnesses[p.Harness].Auth == ""
+		})
+		for _, s := range role.Profiles {
+			p, err := agent.ParseProfile(s)
+			if err != nil {
+				return fmt.Errorf("built-in configuration: role %s: %w", name, err)
+			}
+			if _, ok := c.Models[p.ModelAlias()]; !ok {
+				if c.Models == nil {
+					c.Models = map[string]Model{}
+				}
+				c.Models[p.ModelAlias()] = defaults.Models[p.ModelAlias()]
+			}
+		}
+		if c.Roles == nil {
+			c.Roles = map[string]RoleSpec{}
+		}
+		c.Roles[name] = role
+	}
+	return nil
 }
 
 // checkUpdate refuses settings that a switch to a newer build would leave
@@ -522,9 +574,6 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
 		r := c.Roles[name]
-		if !slices.Contains(roles, name) {
-			return fmt.Errorf("unknown role %s", name)
-		}
 		// Deliberate duplication: roles/format.go checks the template's web and
 		// differ_from_author flags. This check guards Kindling's runtime settings.
 		// Revisit deriving this list from template metadata if it misses another

@@ -170,6 +170,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 	s.buildUpdate = s.build
 	s.queue = newQueue(s.before)
 	s.review, s.recheck = s.reviewJob, s.recheckJob
+	s.warnConfig(cfg)
 	s.built, s.builtTree = readBuildIdentity()
 	if s.built == "" && s.builtTree == "" {
 		s.setBuildWarning(noBuildIdentity)
@@ -224,7 +225,14 @@ func (s *Kindling) Reload() error {
 	s.grantLocked() // slots may have grown
 	s.mu.Unlock()
 	s.log.Info("configuration reloaded", "file", cur.Path)
+	s.warnConfig(next)
 	return nil
+}
+
+func (s *Kindling) warnConfig(cfg *config.Config) {
+	for _, w := range cfg.Warnings {
+		s.log.Warn(w)
+	}
 }
 
 // checkBuild runs in resync order so a head is compared and reported once per

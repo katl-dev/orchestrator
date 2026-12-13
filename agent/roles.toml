@@ -1,6 +1,6 @@
 # Role configuration: the table in docs/design/roles.md. Load it with
 # agent.LoadConfig. The model IDs, families and rates are also in
-# kindling/kindling.example.toml; a test holds the two files to each other.
+# kindling/internal/config/kindling.example.toml; a test holds the two files to each other.
 
 [models]
 "claude/haiku"  = "claude-haiku-5-5"
@@ -84,7 +84,7 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.checker]
-# Deliberate duplication: kindling/kindling.example.toml sets profiles for
+# Deliberate duplication: kindling/internal/config/kindling.example.toml sets profiles for
 # Kindling's separate checker role. Revisit if Kindling reads this role table.
 profiles = ["claude/sonnet/low", "codex/sol/low"]
 

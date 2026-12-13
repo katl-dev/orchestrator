@@ -21,7 +21,7 @@ type adapter struct{ agent.Harness }
 // file that changes what was fixed at start, or leaves part of a refused file
 // in force.
 func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
-	example, err := os.ReadFile("../../kindling.example.toml")
+	example, err := os.ReadFile("../config/kindling.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,22 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	}
 	if got := s.config().Instructions[config.RolePlanner]; got != "Plan it anew.\n" {
 		t.Errorf("planner instructions = %q after reload, want the file's new content", got)
+	}
+
+	// What the file sets and this build ignores must not look applied.
+	write("kindling.toml", strings.Replace(withSlots("5"), "slots = 5", "slots = 5\nretired = 1", 1))
+	if err := s.Reload(); err != nil {
+		t.Fatalf("Reload with a setting this build lacks: %v", err)
+	}
+	if got := s.snapshot().Warnings; len(got) != 1 || !strings.Contains(got[0], "retired") {
+		t.Errorf("status warnings = %q, want the ignored setting", got)
+	}
+	write("kindling.toml", withSlots("5"))
+	if err := s.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if got := s.snapshot().Warnings; len(got) != 0 {
+		t.Errorf("status warnings = %q after the setting is removed", got)
 	}
 
 	for _, tc := range []struct{ name, file, want string }{
