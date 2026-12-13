@@ -251,7 +251,7 @@ func (f gateFixture) push(number int64, before, commit string) {
 func (f gateFixture) pass(wantOutcome controlplane.PushOutcome, wantHead string, wantWrites ...string) {
 	f.t.Helper()
 	// Recreating the reconciler discards in-memory backoff between passes.
-	r := newReconciler(f.store, f.leases, f.client, nil, nil)
+	r := newReconciler(f.store, f.leases, f.client, nil, nil, nil)
 	wait, err := r.reconcile(f.t.Context(), f.key)
 	if err != nil || (wait > 0) != (wantOutcome == controlplane.PushPending) {
 		f.t.Fatalf("reconcile = (%v, %v), want outcome %q", wait, err, wantOutcome)

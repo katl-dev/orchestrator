@@ -7,10 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,8 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/queue"
 )
 
 type mergeAPI struct {
@@ -33,7 +37,7 @@ type mergeAPI struct {
 	queued      bool
 	merged      bool
 	closed      bool
-	removal     string
+	removal     queue.RemovalEvent
 	enqueues    int
 	labels      map[int]string
 	comments    map[int][]map[string]any
@@ -46,8 +50,9 @@ type mergeAPI struct {
 func fakeClient(t *testing.T) (*github.Client, *mergeAPI) {
 	t.Helper()
 	fake := &mergeAPI{
-		t: t, head: headA, method: "SQUASH", title: "PR_TITLE", body: "PR_BODY", removal: "earlier",
-		labels: make(map[int]string), comments: make(map[int][]map[string]any),
+		t: t, head: headA, method: "SQUASH", title: "PR_TITLE", body: "PR_BODY",
+		removal: queue.RemovalEvent{ID: "earlier", Reason: "failed_checks", ActorLogin: "operator", ActorID: 50, Group: "group-commit"},
+		labels:  make(map[int]string), comments: make(map[int][]map[string]any),
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -190,7 +195,7 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 	repo := make(map[string]any)
 	switch {
 	case strings.HasPrefix(in.Query, "mutation Enqueue"):
-		if in.Variables.ID != "PR-node" || in.Variables.Head != headA ||
+		if in.Variables.ID != "PR-node" || in.Variables.Head != g.head ||
 			!strings.Contains(in.Query, "expectedHeadOid: $head") || g.queued {
 			g.t.Errorf("unguarded or repeated enqueue %s", raw)
 		}
@@ -209,20 +214,24 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 			}
 		}
 		timestamp := "2026-12-12T11:00:00Z"
-		if g.removal != "earlier" {
+		if g.removal.ID != "earlier" {
 			// Identity is authoritative even when the new event's clock is earlier.
 			timestamp = "2026-12-12T10:00:00Z"
 		}
-		pr["timelineItems"] = map[string]any{"nodes": []map[string]any{{
-			"id": g.removal, "reason": "failed_checks", "createdAt": timestamp,
-			"beforeCommit": map[string]string{"oid": "group-commit"},
-			"actor":        map[string]any{"login": "operator", "databaseId": 50},
-		}}}
+		removal := map[string]any{"id": g.removal.ID, "reason": g.removal.Reason, "createdAt": timestamp}
+		if g.removal.Group != "" {
+			removal["beforeCommit"] = map[string]string{"oid": g.removal.Group}
+		}
+		if g.removal.ActorLogin != "" || g.removal.ActorID != 0 {
+			removal["actor"] = map[string]any{"login": g.removal.ActorLogin, "databaseId": g.removal.ActorID}
+		}
+		pr["timelineItems"] = map[string]any{"nodes": []map[string]any{removal}}
 		repo["pullRequest"] = pr
 		repo["defaultBranchRef"] = map[string]string{"name": "main"}
 		repo["squashMergeCommitTitle"], repo["squashMergeCommitMessage"] = g.title, g.body
 		repo["mergeQueue"] = map[string]any{"configuration": map[string]string{"mergeMethod": g.method}}
 	case strings.HasPrefix(in.Query, "query BranchPRs"):
+		pr["labels"] = g.graphLabels(prNum)
 		repo["pullRequests"] = map[string]any{"nodes": []any{pr}}
 	case strings.HasPrefix(in.Query, "query IssueComments"):
 		if in.Variables.Number == issue {
@@ -235,13 +244,21 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		if g.closed {
 			issueState = "CLOSED"
 		}
-		repo["issue"] = map[string]any{"number": issue, "state": issueState}
+		repo["issue"] = map[string]any{"number": issue, "state": issueState, "labels": g.graphLabels(issue)}
 	default:
 		g.t.Errorf("unexpected GraphQL query %s", raw)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	g.reply(w, map[string]any{"data": map[string]any{"repository": repo}})
+}
+
+func (g *mergeAPI) graphLabels(number int) map[string]any {
+	var nodes []map[string]string
+	if label := g.labels[number]; label != "" {
+		nodes = append(nodes, map[string]string{"name": label})
+	}
+	return map[string]any{"nodes": nodes}
 }
 
 func (g *mergeAPI) visibleComments(number int) []map[string]any {
@@ -256,7 +273,7 @@ func (g *mergeAPI) reply(w http.ResponseWriter, data any) {
 	}
 }
 
-func runController(t *testing.T, controller *controlplane.Controller) {
+func runController(t *testing.T, controller *controlplane.Controller) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -264,7 +281,9 @@ func runController(t *testing.T, controller *controlplane.Controller) {
 		defer close(done)
 		controller.Run(ctx)
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	stop := func() { cancel(); <-done }
+	t.Cleanup(stop)
+	return stop
 }
 
 func waitFor(t *testing.T, desc string, condition func() bool) {
@@ -341,7 +360,7 @@ func TestControllersShareMergeState(t *testing.T) {
 				return fake.enqueues == 1
 			})
 			cache := github.NewCache(client, nil, nil)
-			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), client, cache, nil)
+			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), client, cache, nil, holds)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +370,7 @@ func TestControllersShareMergeState(t *testing.T) {
 				fake.mu.Lock()
 				fake.queued = false
 				fake.merged = outcome == workitem.Done
-				fake.removal = "new-event"
+				fake.removal.ID = "new-event"
 				fake.mu.Unlock()
 				if err := RequeueEntries(t.Context(), store); err != nil {
 					t.Fatal(err)
@@ -515,4 +534,384 @@ func TestReleasedSettingsHoldStillRetiresStrayComments(t *testing.T) {
 			}
 		})
 	}
+}
+
+type removalFixture struct {
+	t      *testing.T
+	store  *controlplane.Store
+	client *github.Client
+	cache  *github.Cache
+	api    *mergeAPI
+	now    time.Time
+}
+
+func startRemovalFixture(t *testing.T) *removalFixture {
+	t.Helper()
+	client, api := fakeClient(t)
+	f := &removalFixture{
+		t: t, store: integrationStore(t), client: client, api: api,
+		cache: github.NewCache(client, nil, nil), now: time.Now(),
+	}
+	f.run(workitem.WaitChecks)
+	f.enqueues(1)
+	return f
+}
+
+func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions {
+	f.t.Helper()
+	if api == nil {
+		api = decisions.NewAppGitHub(f.client, workitem.Branch)
+	}
+	holds, err := decisions.New(f.store, api, nil, decisions.Config{
+		Prefix: issues.ToolPrefix, Now: func() time.Time { return f.now },
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return holds
+}
+
+func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
+	f.t.Helper()
+	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), f.client, f.cache, nil, holds)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return runController(f.t, items)
+}
+
+func (f *removalFixture) mergePasses(holds *decisions.Decisions) {
+	f.t.Helper()
+	// Supply the checked head once the phase allows it. ChecksPassed and
+	// NitsSettled have no producer in the WorkItem controller yet.
+	readiness := func(context.Context, controlplane.Key) (int, string, error) {
+		f.api.mu.Lock()
+		defer f.api.mu.Unlock()
+		return prNum, f.api.head, nil
+	}
+	r := reconciler{store: f.store, repo: f.client, ready: readiness, decisions: holds}
+	for range 3 {
+		pass(f.t, r)
+	}
+}
+
+func (f *removalFixture) run(want workitem.Phase) {
+	f.t.Helper()
+	holds := f.newDecisions(nil)
+	stop := f.startItems(holds)
+	waitFor(f.t, string(want), func() bool { return itemPhase(f.t, f.store, want) })
+	if want == workitem.WaitMaintainer {
+		waitFor(f.t, "open removal hold", func() bool {
+			views, err := decisions.ListHolds(f.t.Context(), f.store)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			return slices.ContainsFunc(views, func(view decisions.HoldView) bool {
+				return view.Number == issue && view.Category == decisions.HoldQueueRemoval && view.Phase == "open"
+			})
+		})
+	}
+	stop()
+	if want == workitem.WaitMaintainer {
+		f.api.mu.Lock()
+		labelled := f.api.labels[issue] == issues.ActionNeededLabel && f.api.labels[prNum] == issues.ActionNeededLabel
+		f.api.mu.Unlock()
+		if !labelled {
+			f.t.Fatal("open hold did not label both the issue and the pull request")
+		}
+	}
+	key := controlplane.IssueKey(issue)
+	row, err := f.store.Get(f.t.Context(), key)
+	if err != nil || row.Phase != string(want) {
+		f.t.Fatalf("phase = %q, want %q, error %v", row.Phase, want, err)
+	}
+	if row.Phase == string(workitem.WaitChecks) {
+		_, err := f.store.Write(f.t.Context(), key, controlplane.Change{
+			ExpectedRevision: row.Revision, Data: row.Data, Phase: string(workitem.ReadyToMerge), Cause: "checks and nits settled",
+		})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.mergePasses(holds)
+}
+
+func (f *removalFixture) remove(event queue.RemovalEvent) {
+	f.t.Helper()
+	f.api.mu.Lock()
+	f.api.queued, f.api.removal = false, event
+	f.api.mu.Unlock()
+	f.mergePasses(f.newDecisions(nil))
+	mergeRecord(f.t, f.store, workitem.MergeRemoved)
+}
+
+func (f *removalFixture) removeLabels() {
+	f.api.mu.Lock()
+	clear(f.api.labels)
+	f.api.mu.Unlock()
+	f.cache.InvalidateIssue(issue)
+	f.store.Requeue(controlplane.IssueKey(issue))
+}
+
+func (f *removalFixture) enqueues(want int) {
+	f.t.Helper()
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	if f.api.enqueues != want {
+		f.t.Fatalf("enqueues = %d, want %d", f.api.enqueues, want)
+	}
+}
+
+func (f *removalFixture) removal(id, want string) workitem.MergeRemoval {
+	f.t.Helper()
+	key := controlplane.IssueKey(issue)
+	record, _, err := workitem.LoadMerge(f.t.Context(), f.store, key)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, removal := range record.Removals {
+		if removal.ID == id {
+			if removal.Settled != want {
+				f.t.Fatalf("removal %s = %+v, want settlement %q", id, removal, want)
+			}
+			return removal
+		}
+	}
+	f.t.Fatalf("no removal for event %s", id)
+	return workitem.MergeRemoval{}
+}
+
+func (f *removalFixture) statement(want string) {
+	f.t.Helper()
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	comments := f.api.comments[issue]
+	if len(comments) != 1 || !strings.Contains(comments[0]["body"].(string), want) {
+		f.t.Fatalf("issue comments = %v, want one statement containing %q", comments, want)
+	}
+}
+
+type pausedHoldLookup struct{ decisions.GitHub }
+
+func (pausedHoldLookup) OpenPullRequest(context.Context, int) (int, error) {
+	return 0, errors.New("hold lookup paused until restart")
+}
+
+func (f *removalFixture) pauseAfterStatementDecided(eventID string) decisions.HoldRequest {
+	f.t.Helper()
+	stop := f.startItems(f.newDecisions(pausedHoldLookup{decisions.NewAppGitHub(f.client, workitem.Branch)}))
+	waitFor(f.t, "hold pending on the removal", func() bool { return itemPhase(f.t, f.store, workitem.WaitMaintainer) })
+	stop()
+	removal := f.removal(eventID, "")
+	if removal.Hold == "" {
+		f.t.Fatal("removal has no recorded hold text")
+	}
+	return decisions.HoldRequest{Number: issue, Category: decisions.HoldQueueRemoval, Cause: url.PathEscape(eventID), What: removal.Hold}
+}
+
+func (f *removalFixture) stepHold(holds *decisions.Decisions, request decisions.HoldRequest, want decisions.HoldState) time.Duration {
+	f.t.Helper()
+	state, after, err := holds.Hold(f.t.Context(), request)
+	if err != nil || state != want {
+		f.t.Fatalf("hold state = %q, want %q, error %v", state, want, err)
+	}
+	return after
+}
+
+// Rejects comparing logins, using a raw event ID as the key, and repeating
+// the statement, settlement, or enqueue after a restart at a hold checkpoint.
+func TestManualRemovalSettlesAfterRestart(t *testing.T) {
+	f := startRemovalFixture(t)
+	event := queue.RemovalEvent{ID: "manual/1", Reason: "manual", ActorID: 50, ActorLogin: "seter[bot]"}
+	f.remove(event)
+	request := f.pauseAfterStatementDecided(event.ID)
+	holds := f.newDecisions(nil)
+	f.stepHold(holds, request, decisions.Held) // Restart after deciding the statement text.
+	f.stepHold(holds, request, decisions.Held) // Stop after posting the statement.
+	f.statement("`seter[bot]` manually removed")
+	f.run(workitem.WaitMaintainer)
+	f.enqueues(1)
+	f.removeLabels()
+	f.stepHold(f.newDecisions(nil), request, decisions.Released) // Stop before recording settlement.
+	f.removal(event.ID, "")
+	f.mergePasses(f.newDecisions(nil))
+	f.enqueues(1)
+	f.run(workitem.WaitChecks)
+	f.removal(event.ID, "maintainer-release")
+	f.run(workitem.Queued)
+	f.enqueues(2)
+	f.statement("`seter[bot]` manually removed")
+	key := controlplane.Key{Kind: controlplane.Merge, ID: controlplane.IssueKey(issue).ID}
+	events, err := f.store.Events(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := slices.DeleteFunc(events, func(event controlplane.Event) bool {
+		return !strings.Contains(event.Cause, "removal settled")
+	})
+	if len(settled) != 1 {
+		t.Fatalf("settlement events = %v, want one", settled)
+	}
+}
+
+// Rejects stepping holds only for the current head, and losing the hold when
+// GitHub provides no readable actor.
+func TestUnknownRemovalActorHoldSurvivesHeadChange(t *testing.T) {
+	f := startRemovalFixture(t)
+	event := queue.RemovalEvent{ID: "unknown-actor", Reason: "manual"}
+	f.remove(event)
+	f.run(workitem.WaitMaintainer)
+	f.statement("the actor is unknown")
+	f.api.mu.Lock()
+	f.api.head = "revised-head"
+	f.api.mu.Unlock()
+	f.run(workitem.WaitMaintainer)
+	f.enqueues(1)
+	f.removeLabels()
+	f.run(workitem.WaitChecks)
+	f.removal(event.ID, "maintainer-release")
+	f.run(workitem.Queued)
+	f.enqueues(2)
+}
+
+// Rejects treating a GitHub event ID as a settlement checkpoint for another
+// event, whether the prefixed ID arrives before or after the unprefixed ID.
+func TestRemovalIDsCannotMaskAnotherEventOrSettlement(t *testing.T) {
+	for _, test := range []struct{ name, first, second string }{
+		{"prefixed ID second", "event", "settled:event"},
+		{"prefixed ID first", "settled:event", "event"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := startRemovalFixture(t)
+			f.remove(queue.RemovalEvent{ID: test.first, Reason: "unlisted"})
+			f.run(workitem.WaitChecks)
+			f.removal(test.first, "retry")
+			f.enqueues(2)
+
+			f.remove(queue.RemovalEvent{ID: test.second, Reason: "manual", ActorLogin: "operator"})
+			f.run(workitem.WaitMaintainer)
+			f.removal(test.second, "")
+			f.statement("`operator` manually removed")
+			f.enqueues(2)
+			f.removeLabels()
+			f.run(workitem.WaitChecks)
+			f.removal(test.second, "maintainer-release")
+			f.run(workitem.Queued)
+			f.enqueues(3)
+		})
+	}
+}
+
+// Rejects counting a manual removal against the unlisted retry, reusing the
+// retry on the same head, or carrying its limit forward to a new head.
+func TestUnlistedRemovalRetriesPerHead(t *testing.T) {
+	f := startRemovalFixture(t)
+	f.remove(queue.RemovalEvent{ID: "app-removal", Reason: "manual", ActorID: 42, ActorLogin: "former-app-login"})
+	f.run(workitem.WaitChecks)
+	f.removal("app-removal", "app")
+	f.enqueues(2)
+	f.remove(queue.RemovalEvent{ID: "first-unlisted"})
+	f.run(workitem.WaitChecks)
+	f.removal("first-unlisted", "retry")
+	f.run(workitem.Queued)
+	f.enqueues(3)
+	f.remove(queue.RemovalEvent{ID: "second-unlisted", Reason: "new_reason"})
+	f.run(workitem.WaitMaintainer)
+	f.removal("second-unlisted", "")
+	f.enqueues(3)
+	f.statement("with reason `new_reason`")
+	f.removeLabels()
+	f.run(workitem.WaitChecks)
+	f.removal("second-unlisted", "maintainer-release")
+	f.enqueues(4)
+	f.remove(queue.RemovalEvent{ID: "third-unlisted"})
+	f.run(workitem.WaitMaintainer)
+	f.enqueues(4)
+	f.api.mu.Lock()
+	comments := f.api.comments[issue]
+	f.api.head = "revised-head"
+	f.api.mu.Unlock()
+	if len(comments) != 2 || !strings.Contains(comments[1]["body"].(string), "gave no reason") {
+		t.Fatalf("issue comments = %v, want a separate statement for the missing reason", comments)
+	}
+	f.removeLabels()
+	f.run(workitem.WaitChecks)
+	f.enqueues(5)
+	f.remove(queue.RemovalEvent{ID: "first-unlisted-on-new-head", Reason: "new_reason"})
+	f.run(workitem.WaitChecks)
+	f.removal("first-unlisted-on-new-head", "retry")
+	f.run(workitem.Queued)
+	f.enqueues(6)
+}
+
+// Rejects settling by head and retrying removals that need a judge or rebase.
+func TestJudgedRemovalStaysUnsettled(t *testing.T) {
+	for _, reason := range []string{"merge_conflict", "failed_checks", "checks_timed_out"} {
+		t.Run(reason, func(t *testing.T) {
+			f := startRemovalFixture(t)
+			f.remove(queue.RemovalEvent{ID: "first-removal", Reason: "unlisted"})
+			f.run(workitem.WaitChecks)
+			f.removal("first-removal", "retry")
+			f.enqueues(2)
+			f.remove(queue.RemovalEvent{ID: "second-removal", Reason: reason})
+			f.run(workitem.SettleRemoval)
+			f.run(workitem.SettleRemoval)
+			f.removal("second-removal", "")
+			f.enqueues(2)
+			assertNoAttempts(t, f.store)
+		})
+	}
+}
+
+// Rejects discarding the cleanup schedule when a removal hold is released.
+func TestReleasedRemovalHoldStillRetiresStrayComment(t *testing.T) {
+	f := startRemovalFixture(t)
+	event := queue.RemovalEvent{ID: "removal", Reason: "manual"}
+	f.remove(event)
+	request := f.pauseAfterStatementDecided(event.ID)
+	f.api.mu.Lock()
+	f.api.loseCommentOn = issue
+	f.api.mu.Unlock()
+	holds := f.newDecisions(nil)
+	var stray int
+	for range 20 {
+		after := f.stepHold(holds, request, decisions.Held)
+		f.api.mu.Lock()
+		held := f.api.labels[prNum] == issues.ActionNeededLabel
+		stray = f.api.hiddenComment
+		f.api.mu.Unlock()
+		if held {
+			break
+		}
+		f.now = f.now.Add(max(after, time.Millisecond))
+	}
+	f.run(workitem.WaitMaintainer)
+	if stray == 0 {
+		t.Fatal("no stray comment was created")
+	}
+	f.removeLabels()
+	f.run(workitem.WaitChecks)
+	if !f.removal(event.ID, "maintainer-release").WatchHold {
+		t.Fatal("release discarded the comment watch")
+	}
+	f.enqueues(2)
+	f.api.mu.Lock()
+	f.api.hiddenComment = 0
+	f.api.mu.Unlock()
+	// Ask the released Decision when its next observation is due, then let
+	// a restarted WorkItem controller perform it from the saved watch flag.
+	f.now = f.now.Add(f.stepHold(f.newDecisions(nil), request, decisions.Released))
+	stop := f.startItems(f.newDecisions(nil))
+	waitFor(t, "stray statement retired", func() bool {
+		f.api.mu.Lock()
+		defer f.api.mu.Unlock()
+		comments := f.api.comments[issue]
+		return len(comments) == 1 && comments[0]["fullDatabaseId"] != strconv.Itoa(stray)
+	})
+	stop()
+	f.now = f.now.Add(2 * time.Hour)
+	stop = f.startItems(f.newDecisions(nil))
+	waitFor(t, "comment watch finished", func() bool { return !f.removal(event.ID, "maintainer-release").WatchHold })
+	stop()
+	f.enqueues(2)
 }

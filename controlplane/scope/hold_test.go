@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
@@ -55,7 +56,11 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	}
 
 	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
-	controller, err := workitem.NewController(store, leases, client, cache, admitter)
+	holds, err := decisions.New(store, decisions.NewAppGitHub(client, workitem.Branch), nil, decisions.Config{Prefix: "kindling"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, err := workitem.NewController(store, leases, client, cache, admitter, holds)
 	if err != nil {
 		t.Fatal(err)
 	}

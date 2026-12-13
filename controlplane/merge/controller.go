@@ -51,6 +51,8 @@ func activeEntry(phase string) bool {
 	return phase == workitem.MergeEnqueueing || phase == workitem.MergeQueued
 }
 
+// Deliberate duplication: workitem.reconcile also runs hold maintenance alongside
+// its main step. Share the scheduling when another controller needs both.
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	record, row, err := workitem.LoadMerge(ctx, r.store, key)
 	if err != nil {

@@ -123,6 +123,11 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 			steps = "Check whether the draft was filed. If two issues with the draft's title appear, close the later one as a duplicate."
 			release = "to permit one more lookup and, if it finds nothing, one more create"
 		}
+	case HoldQueueRemoval:
+		heading = "pull request was removed from the merge queue"
+		reason = "The removal gives no cause the orchestrator can act on."
+		steps = "Resolve why the pull request was removed from the merge queue."
+		release = "to release the item so its head is enqueued again once it is ready"
 	}
 	return fmt.Sprintf(statementHeadingPrefix+"%s\n\n"+
 		"**What blocks this issue.** %s\n\n"+
