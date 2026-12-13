@@ -27,8 +27,8 @@ func TestExampleLoads(t *testing.T) {
 	if c.Instructions[RoleImplementer] == "" || c.Instructions[RoleReviewer] == "" || c.Instructions[RolePlanner] == "" || c.Instructions[RoleInvestigator] == "" {
 		t.Error("role instructions not read")
 	}
-	if c.Instructions[RoleRiskyReviewer] == "" || c.Risk.Label != "risk" || len(c.Risk.Paths) != 0 {
-		t.Errorf("want risky reviewer instructions and risk label with empty paths, got risk = %+v", c.Risk)
+	if c.Instructions[RoleRiskyReviewer] == "" || c.Risk.Label != "risk" || len(c.Risk.Paths) == 0 {
+		t.Errorf("want risky reviewer instructions, risk label and risk paths, got risk = %+v", c.Risk)
 	}
 	// The example equips authoring roles and leaves web tools off for judges.
 	for _, role := range roles {
@@ -306,7 +306,7 @@ func TestValidateSettings(t *testing.T) {
 			`["claude/fable/medium", "claude/opus/medium"]`,
 			"",
 		},
-		{"risk path excludes files", "[risk]\npaths = []", "[risk]\npaths = [\":(exclude)x\"]", "risk.paths"},
+		{"risk path excludes files", "[risk]\npaths = [\n  \"runner/sandbox/\",", "[risk]\npaths = [\":(exclude)x\",\n  \"runner/sandbox/\",", "risk.paths"},
 		{"source path excludes files", `sources = ["kindling/",`, `sources = [":(exclude)x",`, "self.sources"},
 		{"one id with two families", `id = "gpt-6.2-astra"`, `id = "claude-opus-5-5"`, "share the id"},
 		{
