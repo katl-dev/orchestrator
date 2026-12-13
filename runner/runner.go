@@ -66,13 +66,14 @@ type Config struct {
 
 // Runner supervises leased attempts and persists their state across restarts.
 type Runner struct {
-	cfg      Config
-	layout   diskLayout
-	db       *sql.DB
-	units    units
-	poll     time.Duration
-	failures chan error
-	pushWake chan struct{}
+	cfg         Config
+	layout      diskLayout
+	db          *sql.DB
+	runtimeLock *os.File
+	units       units
+	poll        time.Duration
+	failures    chan error
+	pushWake    chan struct{}
 	// pushProtocols are the git transports a push may use. Production pushes
 	// to GitHub over HTTPS only.
 	pushProtocols []string
@@ -164,9 +165,10 @@ type attempt struct {
 	clock         *turnClock    // In-memory timing for the current turn.
 }
 
-// New loads held leases from Root. Sandboxed execution requires bwrap, pasta
-// and the CA bundle.
-func New(cfg Config) (*Runner, error) {
+// New locks the configured user runtime directory until Run returns and
+// loads held leases from Root. Sandboxed execution requires bwrap, pasta and
+// the CA bundle.
+func New(cfg Config) (_ *Runner, err error) {
 	if cfg.Root == "" {
 		return nil, errors.New("runner root is required")
 	}
@@ -227,6 +229,17 @@ func New(cfg Config) (*Runner, error) {
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}
 	}
+	if runtimeRoot != "" {
+		r.runtimeLock, err = r.layout.acquireRuntimeLock()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				_ = r.runtimeLock.Close()
+			}
+		}()
+	}
 	r.db, err = openState(r.layout.stateDB())
 	if err != nil {
 		return nil, fmt.Errorf("open runner state: %w", err)
@@ -239,7 +252,7 @@ func New(cfg Config) (*Runner, error) {
 }
 
 // Run adopts existing units and syncs until ctx is cancelled. It waits for
-// watchers and closes the local state database when the sync loop exits.
+// watchers before closing the local state database and releasing the runtime lock.
 func (r *Runner) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	r.mu.Lock()
@@ -253,6 +266,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.running.Wait()
 		r.pushing.Wait()
 		_ = r.db.Close()
+		if r.runtimeLock != nil {
+			_ = r.runtimeLock.Close()
+		}
 	}()
 	r.layout.removeAbandoned()
 	r.running.Go(func() { r.drainLoop(ctx) })

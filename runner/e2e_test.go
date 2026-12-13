@@ -87,11 +87,22 @@ func runnerConfig(t *testing.T, client apiv1.APIClient, token string, harness ag
 	}
 }
 
+// testRunner builds a runner whose steps a test usually drives without Run.
+// Each has its own simulated unit manager, and a test may build a second one
+// from the same Config to stand in for another machine or a restart. The
+// fixture therefore gives up the per-user lock, which otherwise only Run
+// releases. Tests of the lock call New.
 func testRunner(t *testing.T, cfg Config) *Runner {
 	t.Helper()
 	r, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if r.runtimeLock != nil {
+		if err := r.runtimeLock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r.runtimeLock = nil
 	}
 	r.units = newProcessUnits(t)
 	r.nix = newFakeNix(t).run

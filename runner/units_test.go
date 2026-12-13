@@ -88,8 +88,11 @@ func TestHostSweepObservesUnitAfterStopTimeout(t *testing.T) {
 
 func TestHostSweepRemovesRuntimeDirectories(t *testing.T) {
 	// Reject relying on systemd or a plain unlink to empty a read-only tree,
-	// and leaving runtime directories for units the manager no longer knows.
+	// leaving runtime directories for units the manager no longer knows, and
+	// removing the runner's lock while sweeping its runtime directory.
 	d := diskLayout{root: t.TempDir(), runtimeRoot: filepath.Join(t.TempDir(), "seter-runner")}
+	lockPath := filepath.Join(d.runtimeRoot, "lock")
+	writeTestFile(t, lockPath, "")
 	listed, gone := d.hostRuntime(orphanHostUnit), d.hostRuntime("seter-host-gone")
 	locked := filepath.Join(listed, "locked")
 	writeTestFile(t, filepath.Join(locked, "file"), "runtime state")
@@ -115,6 +118,9 @@ func TestHostSweepRemovesRuntimeDirectories(t *testing.T) {
 	d.drain(t.Context())
 	if entries, err := os.ReadDir(trash); err != nil || len(entries) != 0 {
 		t.Errorf("runtime trash after drain = %v, %v, want empty", entries, err)
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Errorf("runner lock after host sweep and drain: %v", err)
 	}
 }
 
