@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/field"
 )
 
 func renderDecision(record decisionRecord) string {
 	q := record.Question
 	body := fmt.Sprintf("## Decision (%s)\n\n%s\n\nOptions: %s\n\nDefault: %s\n\nDeadline: %s",
-		codeSpan(q.Rule), q.Text, renderOptions(q.Options), codeSpan(q.Default), record.deadline().UTC().Format(time.RFC3339Nano))
+		field.CodeSpan(q.Rule), q.Text, renderOptions(q.Options), field.CodeSpan(q.Default), record.deadline().UTC().Format(time.RFC3339Nano))
 	if len(q.Links) > 0 {
 		var links []string
 		for _, link := range q.Links {
@@ -23,13 +25,13 @@ func renderDecision(record decisionRecord) string {
 func renderOptions(options []string) string {
 	spans := make([]string, 0, len(options))
 	for _, option := range options {
-		spans = append(spans, codeSpan(option))
+		spans = append(spans, field.CodeSpan(option))
 	}
 	return strings.Join(spans, ", ")
 }
 
 func renderAnswer(record decisionRecord) string {
-	choice := codeSpan(record.Answer)
+	choice := field.CodeSpan(record.Answer)
 	switch record.AnswerCause {
 	case "maintainer":
 		return "The maintainer answered " + choice + "."
@@ -38,12 +40,12 @@ func renderAnswer(record decisionRecord) string {
 	case "unusable":
 		return "The answer was unusable. The default is " + choice + "."
 	default:
-		return "The decision attempt answered " + choice + ".\n\n" + codeBlock(record.Reason)
+		return "The decision attempt answered " + choice + ".\n\n" + field.CodeBlock(record.Reason)
 	}
 }
 
 func renderChoice(record decisionRecord) string {
-	return "The maintainer chose " + codeSpan(record.Choice) + "."
+	return "The maintainer chose " + field.CodeSpan(record.Choice) + "."
 }
 
 func (d *Decisions) renderEscalation(record decisionRecord) string {
@@ -57,7 +59,7 @@ func (d *Decisions) renderEscalation(record decisionRecord) string {
 		"**What to do.** Choose from %s and answer in a comment. The recommended choice is %s.\n\n"+
 		"**Then** remove the %s label.\n\n"+
 		"The decision attempt gave this reason.\n\n%s",
-		record.Question.Text, why, renderOptions(record.Question.Options), codeSpan(record.Question.Default), codeSpan(d.label()), codeBlock(record.Reason))
+		record.Question.Text, why, renderOptions(record.Question.Options), field.CodeSpan(record.Question.Default), field.CodeSpan(d.label()), field.CodeBlock(record.Reason))
 }
 
 // statementHeadingPrefix opens the first line of a statement comment. The
@@ -68,10 +70,10 @@ const statementHeadingPrefix = "## Action needed: "
 // pull request when that was labelled too.
 func (d *Decisions) thenRemove(pr int, purpose string) string {
 	if pr == 0 {
-		return fmt.Sprintf("**Then** remove the %s label %s.", codeSpan(d.label()), purpose)
+		return fmt.Sprintf("**Then** remove the %s label %s.", field.CodeSpan(d.label()), purpose)
 	}
 	return fmt.Sprintf("**Then** remove the %s label from this issue and from #%d %s. Work continues once neither carries it.",
-		codeSpan(d.label()), pr, purpose)
+		field.CodeSpan(d.label()), pr, purpose)
 }
 
 // renderPointer renders the comment on a pull request that points at the
@@ -87,7 +89,7 @@ func (d *Decisions) renderPointer(issue int, heading, url string) string {
 Work on this pull request has stopped until the maintainer acts: it is not rebased, fixed, reviewed or merged. What blocks it, why, and what to do are in [the statement on #%d](%s). Answer there: comments on the issue go into the next brief.
 
 `+"**Then** remove the %s label from this pull request and from #%d. Work continues once neither carries it.",
-		issue, heading, issue, url, codeSpan(d.label()), issue)
+		issue, heading, issue, url, field.CodeSpan(d.label()), issue)
 }
 
 func (d *Decisions) renderApproval(r ApprovalRequest, pr int) string {
@@ -96,7 +98,7 @@ func (d *Decisions) renderApproval(r ApprovalRequest, pr int) string {
 		"**Why the orchestrator cannot resolve it.** The head changes a protected section of the north star.\n\n"+
 		"**What to do.** Review the quoted change on this pull request.\n\n"+
 		"%s",
-		codeSpan(r.Requester), codeSpan(r.Head), codeBlock(r.Quote), d.thenRemove(pr, "to approve this head"))
+		field.CodeSpan(r.Requester), field.CodeSpan(r.Head), field.CodeBlock(r.Quote), d.thenRemove(pr, "to approve this head"))
 }
 
 func (d *Decisions) renderHold(r HoldRequest, pr int) string {
@@ -115,31 +117,4 @@ func authorises(r ApprovalRequest) string {
 	default:
 		return ""
 	}
-}
-
-func codeSpan(value string) string {
-	delimiter := backtickFence(value, 1)
-	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") ||
-		(strings.HasPrefix(value, " ") && strings.HasSuffix(value, " ") && strings.TrimSpace(value) != "") {
-		value = " " + value + " "
-	}
-	return delimiter + value + delimiter
-}
-
-func codeBlock(value string) string {
-	fence := backtickFence(value, 3)
-	return fence + "\n" + value + "\n" + fence
-}
-
-func backtickFence(value string, minimum int) string {
-	run, width := 0, minimum
-	for _, c := range value {
-		if c == '`' {
-			run++
-			width = max(width, run+1)
-		} else {
-			run = 0
-		}
-	}
-	return strings.Repeat("`", width)
 }

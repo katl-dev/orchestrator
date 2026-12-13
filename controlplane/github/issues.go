@@ -31,36 +31,23 @@ func (c *Client) AppIssuesSince(ctx context.Context, since time.Time) ([]Issue, 
 		"creator":  {slug + "[bot]"},
 		"per_page": {"100"},
 	}
-	next := c.issuesURL() + "?" + query.Encode()
+	type issueRow struct {
+		Number      int
+		Body, State string
+		User        struct{ ID int64 }
+		PullRequest json.RawMessage `json:"pull_request"`
+	}
 	var result []Issue
-	seen := make(map[string]bool)
-	for next != "" {
-		if seen[next] {
-			return nil, fmt.Errorf("GitHub issues pagination did not advance")
+	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) {
+		if item.PullRequest == nil && item.User.ID == id {
+			result = append(result, Issue{
+				Number: item.Number, Body: item.Body, State: strings.ToUpper(item.State),
+				Author: Actor{ID: id, Bot: true},
+			})
 		}
-		seen[next] = true
-		var page []struct {
-			Number      int
-			Body, State string
-			User        struct{ ID int64 }
-			PullRequest json.RawMessage `json:"pull_request"`
-		}
-		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range page {
-			if item.PullRequest == nil && item.User.ID == id {
-				result = append(result, Issue{
-					Number: item.Number, Body: item.Body, State: strings.ToUpper(item.State),
-					Author: Actor{ID: id, Bot: true},
-				})
-			}
-		}
-		next, err = c.nextRESTPage(link)
-		if err != nil {
-			return nil, err
-		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

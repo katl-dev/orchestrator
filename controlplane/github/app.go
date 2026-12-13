@@ -22,6 +22,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -308,5 +309,41 @@ func (a *appTransport) responseError(response *http.Response) error {
 		response.Header.Get("X-RateLimit-Remaining") == "0" {
 		return a.limit(response.Header)
 	}
-	return &StatusError{Status: response.StatusCode}
+	status := &StatusError{Status: response.StatusCode}
+	const errorBodyLimit = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(response.Body, errorBodyLimit))
+	if err == nil {
+		status.Message = errorMessage(body)
+	}
+	return status
+}
+
+func errorMessage(body []byte) string {
+	var result struct {
+		Message string
+		Errors  json.RawMessage
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return ""
+	}
+	var messages []string
+	if result.Message != "" {
+		messages = append(messages, result.Message)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(result.Errors, &entries); err == nil {
+		for _, entry := range entries {
+			var message string
+			if err := json.Unmarshal(entry, &message); err != nil {
+				var detail struct{ Message string }
+				if err := json.Unmarshal(entry, &detail); err == nil {
+					message = detail.Message
+				}
+			}
+			if message != "" {
+				messages = append(messages, message)
+			}
+		}
+	}
+	return strings.Join(messages, "\n")
 }

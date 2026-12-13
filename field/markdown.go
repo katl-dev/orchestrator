@@ -27,3 +27,32 @@ func Neutralise(s string) string {
 	s = mentionRE.ReplaceAllString(s, "@"+zeroWidthSpace+"$1")
 	return strings.ReplaceAll(s, commentOpener, "&lt;!--")
 }
+
+// CodeSpan renders literal single-line text in Markdown.
+func CodeSpan(value string) string {
+	delimiter := backtickFence(value, 1)
+	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") ||
+		(strings.HasPrefix(value, " ") && strings.HasSuffix(value, " ") && strings.TrimSpace(value) != "") {
+		value = " " + value + " "
+	}
+	return delimiter + value + delimiter
+}
+
+// CodeBlock renders literal text in a fenced Markdown block.
+func CodeBlock(value string) string {
+	fence := backtickFence(value, 3)
+	return fence + "\n" + value + "\n" + fence
+}
+
+func backtickFence(value string, minimum int) string {
+	run, width := 0, minimum
+	for _, c := range value {
+		if c == '`' {
+			run++
+			width = max(width, run+1)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", width)
+}

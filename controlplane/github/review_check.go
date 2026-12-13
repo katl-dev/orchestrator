@@ -15,24 +15,32 @@ func QueuedReviewCheck(prefix, head string, risky bool) Check {
 
 // ConcludedReviewCheck reports the verdict and links to the review in force.
 func ConcludedReviewCheck(prefix, head string, risky bool, verdict review.Verdict, reviewURL string) (Check, error) {
-	var conclusion string
-	switch verdict {
-	case review.Approve:
-		conclusion = "success"
-	case review.Changes, review.Design:
-		conclusion = "failure"
-	default:
-		return Check{}, fmt.Errorf("unknown review verdict %q", verdict)
+	title, err := reviewVerdictTitle(verdict)
+	if err != nil {
+		return Check{}, err
 	}
 	if reviewURL == "" {
 		return Check{}, fmt.Errorf("review verdict %q requires a review URL", verdict)
 	}
+	conclusion := "failure"
+	if verdict == review.Approve {
+		conclusion = "success"
+	}
 	return reviewCheck(prefix, head, risky, CheckState{
 		Status:     "completed",
 		Conclusion: conclusion,
-		Title:      "Review verdict: " + string(verdict),
+		Title:      title,
 		Summary:    fmt.Sprintf("[Review in force](%s)", reviewURL),
 	}), nil
+}
+
+func reviewVerdictTitle(verdict review.Verdict) (string, error) {
+	switch verdict {
+	case review.Approve, review.Changes, review.Design:
+		return "Review verdict: " + string(verdict), nil
+	default:
+		return "", fmt.Errorf("unknown review verdict %q", verdict)
+	}
 }
 
 // NoReviewNeededCheck reports that the head's risk class requires no review.
@@ -44,11 +52,14 @@ func NoReviewNeededCheck(prefix, head string, risky bool) Check {
 }
 
 func reviewCheck(prefix, head string, risky bool, state CheckState) Check {
-	class := "ordinary"
-	if risky {
-		class = "risky"
-	}
-	state.Title += " (" + class + ")"
+	state.Title += " (" + reviewRiskClass(risky) + ")"
 	name := prefix + "/review"
 	return Check{Head: head, Name: name, Key: head + "/" + name, CheckState: state}
+}
+
+func reviewRiskClass(risky bool) string {
+	if risky {
+		return "risky"
+	}
+	return "ordinary"
 }

@@ -87,3 +87,27 @@ func (c *Client) nextRESTPage(link string) (string, error) {
 	}
 	return match[1], nil
 }
+
+// readRESTList visits a REST collection in order, following its Link headers.
+func readRESTList[T any](ctx context.Context, c *Client, next string, visit func(T)) error {
+	seen := make(map[string]bool)
+	for next != "" {
+		if seen[next] {
+			return fmt.Errorf("GitHub REST pagination did not advance")
+		}
+		seen[next] = true
+		var page []T
+		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		if err != nil {
+			return err
+		}
+		for _, item := range page {
+			visit(item)
+		}
+		next, err = c.nextRESTPage(link)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

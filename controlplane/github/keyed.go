@@ -74,13 +74,15 @@ type Keyed struct {
 
 // Scope supplies fresh App-authored objects and persists changes to the intent.
 type Scope struct {
-	Lookup       func(context.Context) ([]Keyed, error)
-	Create       func(context.Context) (int64, error)
-	Delete       func(context.Context, int64) error
-	Repeat       bool
-	Checkpointed func(ctx context.Context, kind, key string) (id int64, intentAt time.Time, ok bool, err error)
-	Retired      func(ctx context.Context, kind, key string, id int64, delay time.Duration) error
-	Save         func(context.Context) error
+	Lookup        func(context.Context) ([]Keyed, error)
+	Prepare       func(context.Context) error // Before saving the intent for a POST.
+	Create        func(context.Context) (int64, error)
+	Delete        func(context.Context, int64) error
+	Repeat        bool
+	SharedRefusal bool // A duplicate refusal can refer to another key in this scope.
+	Checkpointed  func(ctx context.Context, kind, key string) (id int64, intentAt time.Time, ok bool, err error)
+	Retired       func(ctx context.Context, kind, key string, id int64, delay time.Duration) error
+	Save          func(context.Context) error
 }
 
 type Progress struct {
@@ -121,7 +123,7 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 	if err != nil {
 		return Progress{}, err
 	}
-	if err := retireOtherKeys(ctx, now, kind, key, objects, scope); err != nil {
+	if _, err := retireOtherKeys(ctx, now, kind, key, objects, scope); err != nil {
 		return Progress{}, err
 	}
 	if k.ObjectID != 0 {
@@ -164,14 +166,15 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 		return k.save(ctx, now, scope)
 	}
 
-	k.EmptyLookups++
-	if k.EmptyLookups < emptyLimit {
+	if k.EmptyLookups+1 < emptyLimit {
+		k.EmptyLookups++
 		k.schedule(now, min(2*k.Backoff, maxLookup))
 		return k.save(ctx, now, scope)
 	}
 	if scope.Repeat {
 		return k.create(ctx, now, scope, true)
 	}
+	k.EmptyLookups++
 	k.Unknown = false
 	k.Unconfirmed = true
 	k.NextAt, k.Backoff = time.Time{}, 0
@@ -179,6 +182,11 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 }
 
 func (k *KeyedCreate) create(ctx context.Context, now time.Time, scope Scope, repeat bool) (Progress, error) {
+	if scope.Prepare != nil {
+		if err := scope.Prepare(ctx); err != nil {
+			return Progress{}, err
+		}
+	}
 	if k.IntentAt.IsZero() {
 		k.IntentAt = now
 	}
@@ -197,7 +205,11 @@ func (k *KeyedCreate) create(ctx context.Context, now time.Time, scope Scope, re
 	if err == nil && id <= 0 {
 		err = fmt.Errorf("GitHub returned invalid ID %d for keyed create", id)
 	}
-	switch ClassifyCreate(err) {
+	ending := ClassifyCreate(err)
+	if scope.SharedRefusal && ending == Landed {
+		ending = Unknown
+	}
+	switch ending {
 	case Created:
 		k.checkpoint(now, id)
 	case Refused:
@@ -256,25 +268,27 @@ func (k *KeyedCreate) retireOwn(ctx context.Context, now time.Time, kind, key st
 	return nil
 }
 
-func retireOtherKeys(ctx context.Context, now time.Time, kind, key string, objects []Keyed, scope Scope) error {
+func retireOtherKeys(ctx context.Context, now time.Time, kind, key string, objects []Keyed, scope Scope) (map[int64]bool, error) {
 	if scope.Delete == nil || scope.Checkpointed == nil {
-		return nil
+		return nil, nil
 	}
+	retired := make(map[int64]bool)
 	for _, object := range objects {
 		if object.Kind == kind && object.Key == key {
 			continue
 		}
 		id, intentAt, ok, err := scope.Checkpointed(ctx, object.Kind, object.Key)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if ok && object.ID != id {
 			if err := retire(ctx, now, object, intentAt, scope); err != nil {
-				return err
+				return nil, err
 			}
+			retired[object.ID] = true
 		}
 	}
-	return nil
+	return retired, nil
 }
 
 func retire(ctx context.Context, now time.Time, object Keyed, intentAt time.Time, scope Scope) error {
