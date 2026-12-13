@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -212,6 +213,9 @@ func (s *Kindling) snapshot() Status {
 // serve answers the API on a Unix socket that only kindling's user can reach.
 func (s *Kindling) serve() (*http.Server, error) {
 	path := SocketPath(s.config().StateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
 	// The flock in Run proves no other kindling owns this socket.
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

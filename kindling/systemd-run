@@ -4,7 +4,13 @@
 # name go to `kindling run`.
 #
 # The service takes PATH from the caller to find git, nix, bwrap and coreutils.
-# It also forwards SSH_AUTH_SOCK when set.
+# A PATH entry below the home folder does not exist inside it.
+#
+# The service sees an empty home folder and runtime folder, apart from the paths
+# `kindling mounts` derives from the configuration. A configuration that names a
+# new path needs the service started again with this script. The session's
+# sockets are hidden because its systemd would run a command outside the
+# service for anyone who can reach it.
 #
 # KillMode=mixed sends the stop signal to kindling alone, which drains; its
 # children run in their own process groups and finish their attempts. A second
@@ -18,9 +24,28 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+config=$(realpath -s "${KINDLING_CONFIG:-kindling/kindling.toml}")
+# The profile that links to the binary is in the hidden home folder.
+kindling=$(readlink -f "$(command -v kindling)")
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/kindling"
+
+mounts=$("$kindling" mounts -config "$config")
+properties=()
+while IFS= read -r mount; do
+	# The state directory does not exist before the first run.
+	[[ $mount == BindPaths=* ]] && mkdir -p -- "${mount#*=}"
+	properties+=("--property=$mount")
+done <<<"$mounts"
+
 exec systemd-run --user --unit=kindling --description=kindling \
-	--working-directory="$PWD" \
-	--setenv=PATH --setenv=SSH_AUTH_SOCK \
+	--working-directory=/ \
+	--setenv=PATH --setenv=NIX_CACHE_HOME="$cache" \
+	--property=UnsetEnvironment=SSH_AUTH_SOCK \
+	--property=ProtectHome=tmpfs --property=PrivateTmp=yes \
+	--property=NoNewPrivileges=yes \
+	--property=RuntimeDirectory=kindling --property=CacheDirectory=kindling \
+	--property=BindPaths="$XDG_RUNTIME_DIR/kindling $cache" \
+	"${properties[@]}" \
 	--property=KillMode=mixed --property=TimeoutStopSec=50min \
 	--property=Restart=on-failure --property=RestartSec=1min \
-	"$(command -v kindling)" run -config "${KINDLING_CONFIG:-kindling/kindling.toml}" "$@"
+	"$kindling" run -config "$config" "$@"

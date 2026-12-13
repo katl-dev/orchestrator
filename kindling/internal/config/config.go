@@ -628,6 +628,38 @@ func (c *Config) Price(modelID string) (agent.Price, bool) {
 	return agent.Price{}, false
 }
 
+// HostPaths returns the paths outside the Nix store that a run with this
+// configuration writes and those it only reads. A folder stands for a file that
+// another program may replace by renaming, because a mount of the file itself
+// would keep showing the old one: a sign-in, and this configuration.
+func (c *Config) HostPaths() (write, read []string, err error) {
+	write = []string{c.StateDir}
+	for _, name := range c.UsedHarnesses() {
+		auth := c.Harnesses[name].Auth
+		info, err := os.Stat(auth)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s sign-in: %w", name, err)
+		}
+		if !info.IsDir() {
+			auth = filepath.Dir(auth)
+		}
+		write = append(write, auth)
+	}
+	read = []string{filepath.Dir(c.Path), c.GitHub.PrivateKey}
+	read = slices.AppendSeq(read, maps.Values(c.References))
+	read = slices.AppendSeq(read, maps.Values(c.Scratch.Tokens))
+
+	for _, paths := range [][]string{write, read} {
+		for i, p := range paths {
+			if paths[i], err = filepath.Abs(p); err != nil {
+				return nil, nil, err
+			}
+		}
+		slices.Sort(paths)
+	}
+	return slices.Compact(write), slices.Compact(read), nil
+}
+
 func resolveConfigPath(configPath, p string) (string, error) {
 	p = expandHome(p)
 	if p == "" || filepath.IsAbs(p) {

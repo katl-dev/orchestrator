@@ -61,6 +61,21 @@ reads the configuration from `$KINDLING_CONFIG`, by default
 `systemctl --user stop kindling` drains it, as the first signal below does. The
 service starts kindling again a minute after it fails.
 
+The service runs code that only models reviewed, so it does not see the rest of
+your account. Its home and runtime folders are empty, its `/tmp` is its own, and
+it cannot gain privileges. Bound back in are the paths that
+`kindling mounts -config kindling/kindling.toml` prints from the configuration:
+the state directory and the folder of each sign-in to write, and the folder of
+the configuration, the App key, the scratch tokens and the reference checkouts
+to read. Run `kindling/systemd-run` again after you add a path to the
+configuration; a reload does not change what the service sees.
+
+This limits what a mistake reaches and is not a defence against an attacker.
+Kindling still holds its App key and the model sign-ins, writes the whole
+folder a sign-in is in, has the network, and can use the Nix daemon, which
+gives a user in `trusted-users` the means to become root. `kindling run` in a
+terminal has none of these limits.
+
 `run` creates an empty local store if there is none, and otherwise uses the
 existing store for the configured repository.
 

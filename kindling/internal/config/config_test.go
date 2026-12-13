@@ -509,3 +509,42 @@ func TestTemplatedRolesRunOnTheirTemplates(t *testing.T) {
 		}
 	}
 }
+
+// Reject mounting a sign-in or the configuration as a file, which hides a
+// replacement by rename, and giving write access to what is only read.
+func TestHostPaths(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"claude", "codex", "etc"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn := filepath.Join(dir, "claude", "credentials.json")
+	if err := os.WriteFile(signIn, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{
+		Path:       filepath.Join(dir, "etc", "kindling.toml"),
+		StateDir:   filepath.Join(dir, "state"),
+		GitHub:     GitHub{PrivateKey: filepath.Join(dir, "app.pem")},
+		References: map[string]string{"katl": filepath.Join(dir, "katl")},
+		Scratch:    Scratch{Tokens: map[string]string{"one": filepath.Join(dir, "one.token")}},
+		Harnesses: map[string]Harness{
+			"claude": {Auth: signIn},
+			"codex":  {Auth: filepath.Join(dir, "codex")},
+			"unused": {Auth: filepath.Join(dir, "missing")},
+		},
+		Roles: map[string]RoleSpec{RolePlanner: {Profiles: []string{"claude/opus/medium", "codex/sol/medium"}}},
+	}
+
+	write, read, err := c.HostPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(dir, "claude"), filepath.Join(dir, "codex"), filepath.Join(dir, "state")}; !slices.Equal(write, want) {
+		t.Errorf("write = %q, want %q", write, want)
+	}
+	if want := []string{filepath.Join(dir, "app.pem"), filepath.Join(dir, "etc"), filepath.Join(dir, "katl"), filepath.Join(dir, "one.token")}; !slices.Equal(read, want) {
+		t.Errorf("read = %q, want %q", read, want)
+	}
+}
