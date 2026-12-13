@@ -65,6 +65,15 @@ type KeyedCreate struct {
 	Backoff      time.Duration `json:"backoff,omitempty"`
 	RepeatedAt   time.Time     `json:"repeated_at,omitzero"`
 	Unconfirmed  bool          `json:"unconfirmed,omitempty"`
+	Permitted    bool          `json:"permitted,omitempty"`
+}
+
+// Release permits one final observation and, if empty, one more create.
+// The caller persists the release together with clearing the hold.
+func (k *KeyedCreate) Release() {
+	if k.Unconfirmed {
+		k.Unconfirmed, k.Unknown, k.Permitted = false, true, true
+	}
 }
 
 type Keyed struct {
@@ -166,12 +175,12 @@ func (k *KeyedCreate) Step(ctx context.Context, now time.Time, kind, key string,
 		return k.save(ctx, now, scope)
 	}
 
-	if k.EmptyLookups+1 < emptyLimit {
+	if !k.Permitted && k.EmptyLookups+1 < emptyLimit {
 		k.EmptyLookups++
 		k.schedule(now, min(2*k.Backoff, maxLookup))
 		return k.save(ctx, now, scope)
 	}
-	if scope.Repeat {
+	if scope.Repeat || k.Permitted {
 		return k.create(ctx, now, scope, true)
 	}
 	k.EmptyLookups++
@@ -194,6 +203,7 @@ func (k *KeyedCreate) create(ctx context.Context, now time.Time, scope Scope, re
 		k.RepeatedAt = now
 	}
 	k.Refused, k.Unknown, k.Landed = false, false, false
+	k.Permitted = false
 	k.EmptyLookups, k.NextAt, k.Backoff = 0, time.Time{}, 0
 	// An intent with no recorded ending makes a retry observe the key before creating.
 	if err := scope.Save(ctx); err != nil {

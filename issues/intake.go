@@ -21,10 +21,11 @@ type Issue struct {
 	Text
 	Number int   `json:"number"`
 	Closed bool  `json:"closed"`
-	Bug    bool  `json:"bug"`    // It carries a bug label.
-	For    int   `json:"for"`    // The source issue from the origin marker, or zero.
-	Parent int   `json:"parent"` // Zero for no parent.
-	Audits []int `json:"audits"` // The bugs an audit covers.
+	Recent bool  `json:"recent,omitempty"` // Include this closed issue in the scorer's corpus.
+	Bug    bool  `json:"bug"`              // It carries a bug label.
+	For    int   `json:"for"`              // The source issue from the origin marker, or zero.
+	Parent int   `json:"parent"`           // Zero for no parent.
+	Audits []int `json:"audits"`           // The bugs an audit covers.
 }
 
 type Config struct {
@@ -64,12 +65,13 @@ type Audit struct {
 }
 
 type Outcome struct {
-	File    bool       `json:"file"`
-	Use     int        `json:"use"`
-	Refused string     `json:"refused"`
-	Pending []Match    `json:"pending"`
-	Reasons []Decision `json:"reasons"` // Non-duplicate decisions, strongest match first.
-	Audit   *Audit     `json:"audit"`
+	File      bool       `json:"file"`
+	Use       int        `json:"use"`
+	Refused   string     `json:"refused"`
+	Pending   []Match    `json:"pending"`
+	Reasons   []Decision `json:"reasons"` // Non-duplicate decisions, strongest match first.
+	Audit     *Audit     `json:"audit"`
+	Resembles int        `json:"resembles,omitempty"`
 }
 
 // Intake evaluates drafts against a snapshot of the target's issues.
@@ -90,7 +92,7 @@ func NewIntake(cfg Config, corpus []Issue) *Intake {
 	for _, issue := range corpus {
 		issue.Audits = slices.Clone(issue.Audits)
 		index[issue.Number] = issue
-		if !issue.Closed || (issue.Bug && len(issue.Audits) == 0) || issue.For != 0 {
+		if !issue.Closed || issue.Recent || (issue.Bug && len(issue.Audits) == 0) || issue.For != 0 {
 			texts[issue.Number] = issue.Text
 		}
 	}
@@ -195,7 +197,11 @@ func (in *Intake) Decide(d Draft, decisions []Decision) (Outcome, error) {
 		slices.Sort(earlier)
 		audit = &Audit{Number: number, Earlier: earlier}
 	}
-	return Outcome{File: true, Reasons: reasons, Audit: audit}, nil
+	outcome := Outcome{File: true, Reasons: reasons, Audit: audit}
+	if len(strong) > 0 && in.issues[strong[0].Number].Closed {
+		outcome.Resembles = strong[0].Number
+	}
+	return outcome, nil
 }
 
 func (in *Intake) validateDecisions(decisions []Decision, strong []Match, isBug bool) (map[int]Decision, error) {

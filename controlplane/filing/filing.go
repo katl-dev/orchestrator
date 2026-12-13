@@ -1,0 +1,257 @@
+// Package filing reconciles batches of issue drafts from a control-loop source.
+package filing
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+type Config struct {
+	MaxBatch int
+	Now      func() time.Time
+}
+
+type admitter interface {
+	IssueAdmitted(context.Context, github.Issue, string) (bool, error)
+}
+
+type Filer struct {
+	store    *controlplane.Store
+	gh       *github.Client
+	admitter admitter
+	gates    *decisions.Decisions
+	cfg      Config
+}
+
+func New(store *controlplane.Store, gh *github.Client, admitter admitter, gates *decisions.Decisions, cfg Config) (*Filer, error) {
+	if store == nil || gh == nil || admitter == nil || gates == nil || cfg.MaxBatch < 0 {
+		return nil, errors.New("invalid filing configuration")
+	}
+	if cfg.MaxBatch == 0 {
+		cfg.MaxBatch = 20
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Filer{store: store, gh: gh, admitter: admitter, gates: gates, cfg: cfg}, nil
+}
+
+type Batch struct {
+	Source int
+	Home   int // The issue whose parent the drafts inherit and where holds go.
+	Drafts []Draft
+}
+
+type Draft struct {
+	Key       string
+	Title     field.Line
+	Body      field.Prose
+	Kind      string
+	Defect    bool
+	Areas     []string
+	Decisions []issues.Decision
+}
+
+type State string
+
+const (
+	Filing  State = "filing"
+	Held    State = "held"
+	Filed   State = "filed"
+	Refused State = "refused"
+)
+
+type Result struct {
+	State  State
+	Issues []int // The standing issue for each draft in order, or zero if pending.
+}
+
+type draftRecord struct {
+	Match         int                `json:"match,omitempty"`
+	Resembles     int                `json:"resembles,omitempty"`
+	Reasons       []issues.Decision  `json:"reasons,omitempty"`
+	Labels        []string           `json:"labels,omitempty"`
+	Create        github.KeyedCreate `json:"create"`
+	Standing      int                `json:"standing,omitempty"`
+	ParentSettled bool               `json:"parent_settled,omitempty"`
+}
+
+type hold struct {
+	What     string `json:"what"`
+	DraftKey string `json:"draft_key,omitempty"` // Set only for an unconfirmed create.
+}
+
+type record struct {
+	Drafts          map[string]*draftRecord `json:"drafts,omitempty"`
+	Parent          github.IssueRef         `json:"parent"`
+	Hold            *hold                   `json:"hold,omitempty"`
+	HoldSequence    int                     `json:"hold_sequence,omitempty"`
+	RefusalReleased bool                    `json:"refusal_released,omitempty"`
+}
+
+type pass struct {
+	filer *Filer
+	batch Batch
+	now   time.Time
+	key   controlplane.Key
+	row   controlplane.Resource
+	record
+}
+
+// File advances a batch. Call it again with the same batch after a positive
+// delay, including after Filed while a repeated comment is watched for strays.
+// Use the calling controller's backoff after an error.
+func (f *Filer) File(ctx context.Context, batch Batch) (Result, time.Duration, error) {
+	if batch.Source <= 0 || batch.Home <= 0 {
+		return Result{}, 0, errors.New("filing requires positive source and home numbers")
+	}
+	key := controlplane.Key{Kind: controlplane.Filing, ID: strconv.Itoa(batch.Source)}
+	row, err := f.store.Get(ctx, key)
+	if err != nil {
+		return Result{}, 0, err
+	}
+	p := pass{filer: f, batch: batch, now: f.cfg.Now(), key: key, row: row}
+	if row.Revision != 0 {
+		if err := json.Unmarshal(row.Data, &p.record); err != nil {
+			return Result{}, 0, err
+		}
+	}
+	return p.step(ctx)
+}
+
+func (p *pass) step(ctx context.Context) (Result, time.Duration, error) {
+	if p.row.Phase == string(Refused) {
+		return p.result(Refused), 0, nil
+	}
+	if p.Hold != nil {
+		released, after, err := p.stepHold(ctx)
+		if err != nil || !released {
+			return p.result(Held), after, err
+		}
+	}
+
+	refusal := p.validate()
+	if refusal == "" {
+		var err error
+		refusal, err = p.decide(ctx)
+		if err != nil {
+			return p.result(p.activeState()), 0, err
+		}
+	}
+	if refusal != "" {
+		if p.RefusalReleased {
+			return p.result(Refused), 0, p.save(ctx, Refused, refusal)
+		}
+		return p.raise(ctx, hold{What: refusal})
+	}
+
+	var after time.Duration
+	for _, draft := range p.batch.Drafts {
+		rec := p.Drafts[draft.Key]
+		progress, err := p.writeDraft(ctx, draft, rec)
+		if err != nil {
+			return p.result(p.activeState()), 0, err
+		}
+		if progress.After > 0 && (after == 0 || progress.After < after) {
+			after = progress.After
+		}
+		if progress.Unconfirmed {
+			what := fmt.Sprintf("Draft %s (%s) has an unconfirmed create. Lookups read the App's open and closed issues updated since %s.",
+				field.CodeSpan(p.markerKey(draft.Key)), field.CodeSpan(draft.Title.Markdown()), rec.Create.IssueLookupSince().Format(time.RFC3339))
+			return p.raise(ctx, hold{What: what, DraftKey: draft.Key})
+		}
+		if !progress.Done {
+			return p.result(Filing), after, nil
+		}
+	}
+	if err := p.settleParents(ctx); err != nil {
+		return p.result(Filing), 0, err
+	}
+	if len(p.batch.Drafts) != 0 && p.row.Phase != string(Filed) {
+		if err := p.save(ctx, Filed, "batch filed"); err != nil {
+			return p.result(Filing), 0, err
+		}
+	}
+	return p.result(Filed), after, nil
+}
+
+func (p *pass) markerKey(key string) string {
+	return p.key.ID + "/" + key
+}
+
+func (p *pass) activeState() State {
+	if p.row.Phase == string(Filed) {
+		return Filed
+	}
+	return Filing
+}
+
+func (p *pass) result(state State) Result {
+	result := Result{State: state, Issues: make([]int, len(p.batch.Drafts))}
+	for i, draft := range p.batch.Drafts {
+		if rec := p.Drafts[draft.Key]; rec != nil {
+			result.Issues[i] = rec.Standing
+		}
+	}
+	return result
+}
+
+func (p *pass) save(ctx context.Context, state State, cause string) error {
+	data, err := json.Marshal(p.record)
+	if err != nil {
+		return err
+	}
+	changed, err := p.filer.store.Write(ctx, p.key, controlplane.Change{
+		ExpectedRevision: p.row.Revision, Phase: string(state), Data: data,
+		Cause: cause, RecordEvent: cause != "",
+	})
+	if changed {
+		p.row.Revision++
+		p.row.Phase = string(state)
+	}
+	return err
+}
+
+func (p *pass) raise(ctx context.Context, gate hold) (Result, time.Duration, error) {
+	p.Hold = &gate
+	p.HoldSequence++
+	// Persist the cause before asking Decisions to post the statement or set
+	// the label. A restart resumes the same hold rather than raising another.
+	if err := p.save(ctx, Held, gate.What); err != nil {
+		return p.result(Held), 0, err
+	}
+	_, after, err := p.stepHold(ctx)
+	return p.result(Held), after, err
+}
+
+func (p *pass) stepHold(ctx context.Context) (bool, time.Duration, error) {
+	gate := p.Hold
+	state, after, err := p.filer.gates.Hold(ctx, decisions.HoldRequest{
+		Number: p.batch.Home, Category: decisions.HoldFiling,
+		Cause: fmt.Sprintf("%d-%d", p.batch.Source, p.HoldSequence),
+		What:  gate.What, Unconfirmed: gate.DraftKey != "",
+	})
+	if err != nil || state != decisions.Released {
+		return false, after, err
+	}
+	if gate.DraftKey == "" {
+		p.RefusalReleased = true
+	} else {
+		p.Drafts[gate.DraftKey].Create.Release()
+	}
+	p.Hold = nil
+	if err := p.save(ctx, Filing, "filing hold released"); err != nil {
+		return false, 0, err
+	}
+	return true, 0, nil
+}

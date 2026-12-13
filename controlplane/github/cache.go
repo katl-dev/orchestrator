@@ -52,7 +52,7 @@ type Issue struct {
 	Assignees                             []Actor
 	Labels                                map[string]Attribution
 	BlockedBy, SubIssues                  []IssueRef
-	CreatedAt, UpdatedAt                  time.Time
+	CreatedAt, UpdatedAt, ClosedAt        time.Time
 	Author                                Actor
 	TitleEdit, BodyEdit                   Attribution
 }
@@ -332,11 +332,7 @@ func (c *Cache) resync(ctx context.Context, full bool) error {
 		prStates = append(prStates, "CLOSED", "MERGED")
 	}
 	issues := make(map[int]Issue)
-	issueHigh, err := scan(ctx, full, issueWater, func(after *string) (connection[graphIssue], error) {
-		data, err := graphQuery[struct{ Issues connection[graphIssue] }](ctx, c.client, issuesQuery,
-			map[string]any{"after": after, "states": issueStates})
-		return data.Issues, err
-	}, func(node graphIssue) time.Time { return node.UpdatedAt }, func(node graphIssue) error {
+	issueHigh, err := c.client.scanIssues(ctx, full, issueWater, issueStates, func(node graphIssue) error {
 		issue, err := c.client.issueSnapshot(ctx, node)
 		if err == nil {
 			issues[node.Number] = issue

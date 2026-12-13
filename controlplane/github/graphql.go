@@ -25,7 +25,7 @@ const (
 const timelineArgs = `itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT], last: 100`
 
 const issueFields = `
-	number state stateReason title body createdAt updatedAt lastEditedAt
+	number state stateReason title body createdAt updatedAt closedAt lastEditedAt
 	issueType { name } milestone { number title }
 	author ` + actorFields + ` editor ` + actorFields + `
 	assignees(first: 100) { nodes { databaseId } }
@@ -181,10 +181,15 @@ type graphIssueRef struct {
 	Repository struct{ NameWithOwner string }
 }
 
+func (r graphIssueRef) ref() IssueRef {
+	return IssueRef{Number: r.Number, Repository: r.Repository.NameWithOwner}
+}
+
 type graphIssue struct {
 	Number                             int
 	State, StateReason, Title, Body    string
 	CreatedAt, UpdatedAt, LastEditedAt time.Time
+	ClosedAt                           time.Time
 	Author, Editor                     graphActor
 	IssueType                          struct{ Name string }
 	Milestone                          Milestone
@@ -219,7 +224,7 @@ func (p graphPR) snapshot() PR {
 func issueRefs(items []graphIssueRef) []IssueRef {
 	var refs []IssueRef
 	for _, item := range items {
-		refs = append(refs, IssueRef{Number: item.Number, Repository: item.Repository.NameWithOwner})
+		refs = append(refs, item.ref())
 	}
 	return refs
 }
@@ -228,7 +233,7 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 	issue := Issue{
 		Number: node.Number, State: node.State, StateReason: node.StateReason,
 		Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
-		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, Author: node.Author.actor(),
+		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, ClosedAt: node.ClosedAt, Author: node.Author.actor(),
 		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
 		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
 		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
