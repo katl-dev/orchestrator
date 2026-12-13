@@ -2,14 +2,27 @@ package apitransport
 
 import (
 	"crypto/tls"
+	"net/url"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
-// Dial connects to the gateway at address over TLS, which the gateway
-// terminates, and retries unavailable calls with capped backoff.
+// Dial uses plaintext for a Unix socket and TLS for a network address.
+// Both transports retry unavailable calls with capped backoff.
 func Dial(address string) (*grpc.ClientConn, error) {
+	path, err := unixSocketPath(address)
+	if err != nil {
+		return nil, err
+	}
+	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	if path != "" {
+		// Pass the literal filesystem path through gRPC's URL parser.
+		target := url.URL{Scheme: "unix", Path: path}
+		address = target.String()
+		creds = insecure.NewCredentials()
+	}
 	const retry = `{
 		"methodConfig": [{
 			"name": [{}],
@@ -23,7 +36,7 @@ func Dial(address string) (*grpc.ClientConn, error) {
 		}]
 	}`
 	return grpc.NewClient(address,
-		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})),
+		grpc.WithTransportCredentials(creds),
 		grpc.WithDefaultServiceConfig(retry),
 	)
 }

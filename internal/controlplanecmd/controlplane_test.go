@@ -25,6 +25,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -322,6 +323,20 @@ func TestRunStoreReadiness(t *testing.T) {
 			if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
 				t.Fatalf("Ping with lookup token on ready store: %v", err)
 			}
+			if name == "valid" {
+				// The ready plaintext server just answered on loopback.
+				// Production Dial must still require TLS for that address.
+				conn, err := apitransport.Dial(startup.APIAddr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = conn.Close() }()
+				pingCtx, cancelPing := context.WithTimeout(auth, time.Second)
+				defer cancelPing()
+				if _, err := apiv1.NewAPIClient(conn).Ping(pingCtx, &apiv1.PingRequest{}); err == nil {
+					t.Fatal("Dial reached the plaintext API over TCP")
+				}
+			}
 			processAuth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer process-token")
 			if _, err := api.Ping(processAuth, &apiv1.PingRequest{}); status.Code(err) != codes.Unauthenticated {
 				t.Fatalf("Ping with process token = %v, want Unauthenticated", err)
@@ -453,6 +468,22 @@ func TestControlPlaneCommand(t *testing.T) {
 		dir := t.TempDir()
 		flagPath := filepath.Join(dir, "flag.db")
 		envPath := filepath.Join(dir, "env.db")
+		socketDir, err := os.MkdirTemp("/tmp", "seter-api-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+		socketPath := filepath.Join(socketDir, "api?#%.sock")
+		address := "unix:" + socketPath
+		// Leave the socket file an abruptly terminated process would leave.
+		stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale.SetUnlinkOnClose(false)
+		if err := stale.Close(); err != nil {
+			t.Fatal(err)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		init := exec.CommandContext(ctx, binary, "store", "init", "--store-path", flagPath, "--repository", "o/r")
@@ -461,7 +492,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		}
 		cmd := exec.CommandContext(ctx, binary, "--store-path", flagPath)
 		cmd.Env = append(os.Environ(),
-			"SETER_API_ADDR=127.0.0.1:0",
+			"SETER_API_ADDR="+address,
 			"SETER_METRICS_ADDR=127.0.0.1:0",
 			"SETER_WEBHOOK_ADDR=127.0.0.1:0",
 			"SETER_STORE_PATH="+envPath,
@@ -483,18 +514,34 @@ func TestControlPlaneCommand(t *testing.T) {
 		if response.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("webhook without credentials = %d, want 503", response.StatusCode)
 		}
-		api := pingClient(t, startup.APIAddr)
 		requests, stopRequests := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRequests()
 		httpClient := localHTTPClient(t)
 		waitForResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/readyz", http.StatusOK, "ready")
-		auth := metadata.AppendToOutgoingContext(requests, "authorization", "Bearer runner-token")
+		// A second bind must reject a live socket without unlinking it.
+		if second, err := apitransport.Listen(address); err == nil {
+			_ = second.Close()
+			t.Fatal("second listener replaced the live API socket")
+		}
+		conn, err := apitransport.Dial(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		api := apiv1.NewAPIClient(conn)
+		auth, cancelAuth := apitransport.CallContext(requests, "runner-token", false)
+		defer cancelAuth()
 		reply, err := api.Ping(auth, &apiv1.PingRequest{})
 		if err != nil || reply.GetRunnerName() != "workstation" {
 			t.Fatalf("runner Ping = %v, %v", reply, err)
 		}
 		if _, err := api.Ping(requests, &apiv1.PingRequest{}); status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("tokenless Ping error = %v, want Unauthenticated", err)
+		}
+		invalid, cancelInvalid := apitransport.CallContext(requests, "invalid-token", false)
+		defer cancelInvalid()
+		if _, err := api.Ping(invalid, &apiv1.PingRequest{}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("Ping with invalid token = %v, want Unauthenticated", err)
 		}
 
 		if _, contentType := getMetricsResource(t, requests, httpClient, "http://"+startup.MetricsAddr+"/metrics"); !strings.HasPrefix(contentType, "text/plain") {

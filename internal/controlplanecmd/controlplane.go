@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -98,7 +99,7 @@ func validateStore(path, repository string) error {
 func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL string) (Config, error) {
 	cfg := Config{storeRecheck: time.Minute}
 	flags := flag.NewFlagSet("seter-control-plane", flag.ContinueOnError)
-	flags.StringVar(&cfg.APIAddr, "api-addr", envDefault(lookup, "SETER_API_ADDR", ":50051"), "gRPC API listen address")
+	flags.StringVar(&cfg.APIAddr, "api-addr", envDefault(lookup, "SETER_API_ADDR", ":50051"), "gRPC API listen address (TCP or unix:/absolute/path)")
 	flags.StringVar(&cfg.MetricsAddr, "metrics-addr", envDefault(lookup, "SETER_METRICS_ADDR", ":9090"), "HTTP metrics listen address")
 	flags.StringVar(&cfg.WebhookAddr, "webhook-addr", envDefault(lookup, "SETER_WEBHOOK_ADDR", ":8080"), "HTTP GitHub webhook listen address (empty disables webhooks)")
 	cfg.addStoreFlags(flags, lookup)
@@ -244,7 +245,13 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 	if err != nil {
 		return err
 	}
-	apiListener, err := listen("tcp", cfg.APIAddr)
+	// The injected listen covers TCP; a Unix socket address goes to apitransport.
+	var apiListener net.Listener
+	if apitransport.IsUnixAddress(cfg.APIAddr) {
+		apiListener, err = apitransport.Listen(cfg.APIAddr)
+	} else {
+		apiListener, err = listen("tcp", cfg.APIAddr)
+	}
 	if err != nil {
 		return fmt.Errorf("bind API: %w", err)
 	}
