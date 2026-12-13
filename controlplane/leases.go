@@ -57,6 +57,7 @@ type SyncReport struct {
 	FreeSlots   map[string]int
 	BuildQueued bool
 	Attempts    []AttemptReport
+	WorkItems   []string // Work items the runner holds a directory for.
 	Pushes      []PushReport
 	Readings    []PlanUsageReading
 	// EnvironmentError is set while the runner's default-branch shell does not realise.
@@ -109,6 +110,7 @@ type SyncAnswer struct {
 	UsageSequences             map[string]int64
 	ReadPlanUsage              []string
 	MachineRecordsAcknowledged []string
+	Released                   []string
 	// Environment, CommandTimeout and ConfigCommit are the target
 	// configuration's current settings and commit. They are set only for a
 	// runner that reports an environment error, and while one is recorded.
@@ -289,10 +291,33 @@ func (l *Leases) Sync(ctx context.Context, runner string, report SyncReport) (Sy
 	if l.cfg.ReadingsDue != nil {
 		answer.ReadPlanUsage = l.cfg.ReadingsDue(runner, report.Labels)
 	}
+	// Grant admission sizes the answer with all release decisions included.
+	released, err := l.releasedWorkItems(ctx, report.WorkItems)
+	if err != nil {
+		return SyncAnswer{}, err
+	}
+	answer.Released = released
 	if err := l.grant(ctx, runner, report, now, &answer); err != nil {
 		return SyncAnswer{}, err
 	}
 	return answer, nil
+}
+
+func (l *Leases) releasedWorkItems(ctx context.Context, items []string) ([]string, error) {
+	var released []string
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		row, err := l.store.Get(ctx, Key{Kind: WorkItem, ID: item})
+		if err != nil {
+			return nil, err
+		}
+		if row.Revision == 0 || row.Phase == WorkItemDone {
+			released = append(released, item)
+		}
+	}
+	return released, nil
 }
 
 // reportPush records a reported push and acknowledges it once its outcome is

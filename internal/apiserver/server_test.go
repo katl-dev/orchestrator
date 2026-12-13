@@ -218,6 +218,24 @@ func syncWithLeases(t *testing.T, leases *controlplane.Leases) func(*apiv1.SyncR
 	}
 }
 
+func TestSyncReleasesListedDoneAndMissingWorkItems(t *testing.T) {
+	store := testSyncStore(t)
+	for id, phase := range map[string]string{"closed": controlplane.WorkItemDone, "open": "to-plan"} {
+		key := controlplane.Key{Kind: controlplane.WorkItem, ID: id}
+		if _, err := store.Write(t.Context(), key, controlplane.Change{Phase: phase, Cause: "test setup"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := syncWithLeases(t, controlplane.NewLeases(store, controlplane.LeaseConfig{}))
+	request := &apiv1.SyncRequest{WorkItems: []string{"closed", "open", "missing", ""}}
+	if got, want := sync(request).GetReleased(), []string{"closed", "missing"}; !slices.Equal(got, want) {
+		t.Fatalf("released = %q, want %q", got, want)
+	}
+	if got := sync(&apiv1.SyncRequest{}).GetReleased(); len(got) != 0 {
+		t.Fatalf("released with no listed items = %q, want empty", got)
+	}
+}
+
 func TestSyncCarriesTargetConfiguration(t *testing.T) {
 	store := testSyncStore(t)
 	data := []byte(`
@@ -341,10 +359,8 @@ func TestSyncMarksHostOperations(t *testing.T) {
 	}
 }
 
-func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
-	store := testSyncStore(t)
-	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
-	sync := syncWithLeases(t, leases)
+func queueLargeSyncBriefs(t *testing.T, leases *controlplane.Leases) string {
+	t.Helper()
 	brief := strings.Repeat("x", 300<<10)
 	for i := range 4 {
 		if err := leases.Want(controlplane.Job{
@@ -355,7 +371,14 @@ func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return brief
+}
 
+func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	brief := queueLargeSyncBriefs(t, leases)
 	request := &apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 4}}
 	first := sync(request).GetGranted()
 	if len(first) != 3 {
@@ -405,6 +428,30 @@ func TestSyncGrantsLeaseFilesAtTheLimit(t *testing.T) {
 			len(grant.GetFiles()) != 1 || !bytes.Equal(grant.GetFiles()[name], files[name]) {
 			t.Fatalf("unexpected grant for %q: item %q, generation %d, brief %q, %d files",
 				item, grant.GetWorkItem(), grant.GetGeneration(), grant.GetBrief(), len(grant.GetFiles()))
+		}
+	}
+}
+
+func TestSyncReservesReplySpaceForReleasedWorkItems(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	brief := queueLargeSyncBriefs(t, leases)
+	items := []string{strings.Repeat("a", 150<<10), strings.Repeat("b", 150<<10)}
+	first := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 4}, WorkItems: items})
+	if got := first.GetReleased(); !slices.Equal(got, items) {
+		t.Fatal("reply did not release all listed items")
+	}
+	if got := len(first.GetGranted()); got != 2 {
+		t.Fatalf("first reply granted %d leases, want 2 with the releases", got)
+	}
+	second := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"agent": 2}}).GetGranted()
+	if len(second) != 2 {
+		t.Fatalf("second reply granted %d leases, want 2 remaining", len(second))
+	}
+	for i, lease := range second {
+		if want := strconv.Itoa(i + 2); lease.GetWorkItem() != want || lease.GetGeneration() != 1 || lease.GetBrief() != brief {
+			t.Fatalf("remaining work item %q was not delivered as a first grant", want)
 		}
 	}
 }

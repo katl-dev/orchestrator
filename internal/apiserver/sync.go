@@ -36,6 +36,7 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
 		FreeSlots: make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
 		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
+		WorkItems: req.GetWorkItems(),
 	}
 	for _, failure := range req.GetRemovalFailures() {
 		report.RemovalFailures = append(report.RemovalFailures, controlplane.RemovalFailure{
@@ -134,6 +135,7 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	response := &apiv1.SyncResponse{
 		Stop: answer.Stop, Acknowledged: answer.Acknowledged, UsageSequence: answer.UsageSequences,
 		ReadPlanUsage: answer.ReadPlanUsage, MachineRecordsAcknowledged: answer.MachineRecordsAcknowledged,
+		Released: answer.Released,
 	}
 	for _, ack := range answer.PushAcks {
 		response.PushesAcknowledged = append(response.PushesAcknowledged, &apiv1.PushAck{

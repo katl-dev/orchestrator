@@ -30,18 +30,19 @@ const (
 )
 
 type fakeRepository struct {
-	state, cachedState  string
-	liveLabels          map[string]github.Attribution
-	cacheMissing        bool
-	prs                 []github.PR
-	prReads, freshReads int
-	closes              int
-	closeError          error
-	branch              string
-	moves               int
+	state, cachedState              string
+	liveLabels                      map[string]github.Attribution
+	cacheMissing                    bool
+	prs                             []github.PR
+	issueReads, prReads, freshReads int
+	closes                          int
+	closeError                      error
+	branch                          string
+	moves                           int
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
+	g.issueReads++
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState}, nil
 	}
@@ -424,6 +425,32 @@ func TestWorkItemObservesMergeAfterManualIssueClose(t *testing.T) {
 	if f.repo.closes != 0 {
 		t.Fatalf("reopened issue was closed %d times", f.repo.closes)
 	}
+}
+
+func TestSyncReleasesWorkItemFromStoredPhase(t *testing.T) {
+	f := setup(t)
+	items := []string{f.key.ID}
+	sync := func(runner string, want []string) {
+		t.Helper()
+		issueReads, prReads, freshReads := f.repo.issueReads, f.repo.prReads, f.repo.freshReads
+		reply, err := f.leases.Sync(t.Context(), runner, controlplane.SyncReport{WorkItems: items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(reply.Released, want) {
+			t.Fatalf("runner %s released %q, want %q", runner, reply.Released, want)
+		}
+		if f.repo.issueReads != issueReads || f.repo.prReads != prReads || f.repo.freshReads != freshReads {
+			t.Fatalf("sync for runner %s read GitHub", runner)
+		}
+	}
+
+	f.repo.state = "CLOSED"
+	sync("early", nil)
+	f.pass()
+	sync("late", items)
+	f.repo.state = "OPEN"
+	sync("late", items)
 }
 
 // A hold after posting demand must remove the old request before the runner
