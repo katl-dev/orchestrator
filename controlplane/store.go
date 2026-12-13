@@ -36,9 +36,10 @@ const (
 	Approval Kind = "approvals"
 	Runner   Kind = "runners"
 	Budget   Kind = "budgets"
+	Filing   Kind = "filings"
 )
 
-var tables = [...]Kind{Scope, WorkItem, Merge, Attempt, Review, Release, Decision, Approval, Runner, Budget}
+var tables = [...]Kind{Scope, WorkItem, Merge, Attempt, Review, Release, Decision, Approval, Runner, Budget, Filing}
 
 func (k Kind) valid() bool {
 	for _, table := range tables {

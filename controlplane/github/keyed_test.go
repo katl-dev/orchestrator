@@ -242,7 +242,7 @@ func checkCreateResponse(t *testing.T, api *fakeAPI, body string, want CreateEnd
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = fmt.Fprint(w, body)
 	}
-	_, err := api.CreateIssue(t.Context(), "example", "example body")
+	_, err := api.CreateIssue(t.Context(), "example", "example body", nil)
 	if got := ClassifyCreate(err); got != want {
 		t.Fatalf("ClassifyCreate(%s) = %v, want %v (error %v)", body, got, want, err)
 	}

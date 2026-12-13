@@ -1,0 +1,220 @@
+package filing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+const recentWindow = 30 * 24 * time.Hour
+
+var draftKeyPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+func (p *pass) validate() string {
+	if len(p.batch.Drafts) > p.filer.cfg.MaxBatch {
+		return fmt.Sprintf("The batch has %d drafts, above the cap of %d.", len(p.batch.Drafts), p.filer.cfg.MaxBatch)
+	}
+	seen := make(map[string]bool, len(p.batch.Drafts))
+	for i, draft := range p.batch.Drafts {
+		switch {
+		case len(draft.Key) > 64 || !draftKeyPattern.MatchString(draft.Key):
+			return fmt.Sprintf("Draft %d needs a key of lower-case words joined by hyphens, at most 64 characters.", i+1)
+		case seen[draft.Key]:
+			return fmt.Sprintf("Draft key %s occurs more than once.", field.CodeSpan(draft.Key))
+		case strings.TrimSpace(draft.Title.Markdown()) == "" || strings.TrimSpace(draft.Body.Markdown()) == "":
+			return fmt.Sprintf("Draft %s needs a title and body.", field.CodeSpan(draft.Key))
+		}
+		switch draft.Kind {
+		case "task", "design", "spike":
+		default:
+			return fmt.Sprintf("Draft %s must be a task, design or spike.", field.CodeSpan(draft.Key))
+		}
+		seen[draft.Key] = true
+	}
+	return ""
+}
+
+func (p *pass) decide(ctx context.Context) (refusal string, err error) {
+	var pending []Draft
+	for _, draft := range p.batch.Drafts {
+		if p.Drafts[draft.Key] == nil {
+			pending = append(pending, draft)
+		}
+	}
+	if len(pending) == 0 {
+		return "", nil
+	}
+	cfg, _, ok := p.filer.store.Target()
+	if !ok {
+		return "", errors.New("filing requires an active target configuration")
+	}
+	// Validate required sections before reading the corpus. Intake owns the
+	// rule, including the target's configured section name.
+	validation := issues.NewIntake(cfg.Intake, nil)
+	for _, draft := range pending {
+		outcome, err := validation.Decide(draft.intakeDraft(), nil)
+		if err != nil {
+			return "", err
+		}
+		if outcome.Refused != "" {
+			return draftRefusal(draft, outcome), nil
+		}
+	}
+
+	parent := p.Parent
+	if len(p.Drafts) == 0 {
+		parent, err = p.filer.gh.IssueParent(ctx, p.batch.Home)
+		if err != nil {
+			return "", fmt.Errorf("read default parent of #%d: %w", p.batch.Home, err)
+		}
+	}
+	corpus, err := p.corpus(ctx, cfg.Labels, cfg.Work.ReadyLabel, parent)
+	if err != nil {
+		return "", err
+	}
+
+	intake := issues.NewIntake(cfg.Intake, corpus)
+	planned := make(map[string]*draftRecord, len(pending))
+	var repoLabels []string
+	var readLabels bool
+	var events []string
+	for _, draft := range pending {
+		outcome, err := decideDraft(intake, draft)
+		if err != nil {
+			return "", err
+		}
+		if outcome.Refused != "" {
+			return draftRefusal(draft, outcome), nil
+		}
+		rec := &draftRecord{Match: outcome.Use, Resembles: outcome.Resembles, Reasons: outcome.Reasons}
+		if outcome.File {
+			rec.Labels, _ = cfg.Labels.KindLabels(draft.Kind, draft.Defect, nil)
+			if len(draft.Areas) != 0 {
+				if !readLabels {
+					repoLabels, err = p.filer.gh.RepositoryLabels(ctx)
+					if err != nil {
+						return "", fmt.Errorf("read filing labels: %w", err)
+					}
+					readLabels = true
+				}
+				areaLabels, dropped := cfg.Labels.Areas(draft.Areas, repoLabels)
+				rec.Labels = append(rec.Labels, areaLabels...)
+				if len(dropped) != 0 {
+					events = append(events, fmt.Sprintf("draft %s dropped unknown areas %q", draft.Key, dropped))
+				}
+			}
+		}
+		planned[draft.Key] = rec
+	}
+
+	// Commit the entire plan together. A retry must use the saved matches
+	// even if, for example, a matched issue has closed in the meantime.
+	p.Parent = parent
+	if p.Drafts == nil {
+		p.Drafts = planned
+	} else {
+		maps.Copy(p.Drafts, planned)
+	}
+	p.RefusalReleased = false
+	return "", p.save(ctx, Filing, strings.Join(append([]string{"drafts decided"}, events...), ". "))
+}
+
+func draftRefusal(draft Draft, outcome issues.Outcome) string {
+	return fmt.Sprintf("Draft %s was refused. %s.", field.CodeSpan(draft.Key), field.Neutralise(outcome.Refused))
+}
+
+func (d Draft) intakeDraft() issues.Draft {
+	// Parent and For are zero so a sibling under the default parent can
+	// match and an earlier closed issue can be named without a refusal.
+	return issues.Draft{
+		Text: issues.Text{Title: d.Title.Markdown(), Body: d.Body.Markdown()},
+		Kind: d.Kind, Defect: d.Defect,
+	}
+}
+
+func decideDraft(intake *issues.Intake, draft Draft) (issues.Outcome, error) {
+	d := draft.intakeDraft()
+	if len(draft.Decisions) != 0 {
+		choices := slices.Clone(draft.Decisions)
+		var invalid bool
+		for i, choice := range choices {
+			reason, err := field.NewLine(choice.Reason, field.LineCap)
+			if err != nil {
+				invalid = true
+				break
+			}
+			choices[i].Reason = reason.Markdown()
+		}
+		if !invalid {
+			outcome, err := intake.Decide(d, choices)
+			if err == nil && len(outcome.Pending) == 0 {
+				return outcome, nil
+			}
+		}
+	}
+	return intake.Decide(d, intake.Default(d))
+}
+
+func (p *pass) corpus(ctx context.Context, labels issues.Labels, ready string, parent github.IssueRef) ([]issues.Issue, error) {
+	found, err := p.filer.gh.IssuesForIntake(ctx, p.now.Add(-recentWindow))
+	if err != nil {
+		return nil, fmt.Errorf("read issues for filing intake: %w", err)
+	}
+	app, err := p.filer.gh.AppAccountID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	skip := map[int]bool{p.batch.Source: true, p.batch.Home: true}
+	if strings.EqualFold(parent.Repository, p.filer.store.Identity().Repository) {
+		skip[parent.Number] = true
+	}
+	batchKeys := make(map[string]bool, len(p.batch.Drafts))
+	for _, draft := range p.batch.Drafts {
+		batchKeys[p.markerKey(draft.Key)] = true
+		if rec := p.Drafts[draft.Key]; rec != nil && rec.Match == 0 {
+			skip[rec.Standing] = true
+		}
+	}
+
+	var corpus []issues.Issue
+	for _, issue := range found {
+		if skip[issue.Number] {
+			continue
+		}
+		facts := labels.Read(slices.Collect(maps.Keys(issue.Labels)), issue.Type)
+		if facts.Kind == "epic" {
+			continue
+		}
+		body := issue.Body
+		if issue.Author.ID == app {
+			if key, ok := issues.MarkerKey(body, issues.ToolPrefix, originKind); ok {
+				if batchKeys[key] {
+					continue
+				}
+				body = strings.TrimRight(body, "\r\n \t")
+				body = body[:strings.LastIndexByte(body, '\n')+1]
+			}
+		}
+		admitted, err := p.filer.admitter.IssueAdmitted(ctx, issue, ready)
+		if err != nil {
+			return nil, err
+		}
+		if admitted {
+			closed := issue.State == "CLOSED"
+			corpus = append(corpus, issues.Issue{
+				Number: issue.Number, Closed: closed, Recent: closed, Bug: facts.Defect,
+				Text: issues.Text{Title: issue.Title, Body: body},
+			})
+		}
+	}
+	return corpus, nil
+}

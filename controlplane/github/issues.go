@@ -13,10 +13,88 @@ import (
 )
 
 // CreateIssue opens an issue and returns its repository issue number.
-func (c *Client) CreateIssue(ctx context.Context, title, body string) (int64, error) {
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string) (int64, error) {
 	var result struct{ Number int64 }
-	_, err := c.restJSON(ctx, http.MethodPost, c.issuesURL(), map[string]string{"title": title, "body": body}, &result)
+	request := struct {
+		Title  string   `json:"title"`
+		Body   string   `json:"body"`
+		Labels []string `json:"labels,omitempty"`
+	}{Title: title, Body: body, Labels: labels}
+	_, err := c.restJSON(ctx, http.MethodPost, c.issuesURL(), request, &result)
 	return result.Number, err
+}
+
+// IssuesForIntake reads open issues and issues closed since the cutoff. A
+// recent update to an old closed issue does not put it back in the corpus.
+func (c *Client) IssuesForIntake(ctx context.Context, since time.Time) ([]Issue, error) {
+	var result []Issue
+	visit := func(node graphIssue) error {
+		issue, err := c.issueSnapshot(ctx, node)
+		if err == nil {
+			result = append(result, issue)
+		}
+		return err
+	}
+	if _, err := c.scanIssues(ctx, true, time.Time{}, []string{"OPEN"}, visit); err != nil {
+		return nil, err
+	}
+	// UPDATED_AT orders the scan and bounds how far back it has to read.
+	// CLOSED_AT alone decides inclusion, including equality at the cutoff.
+	_, err := c.scanIssues(ctx, false, since.Add(-time.Nanosecond), []string{"CLOSED"}, func(node graphIssue) error {
+		if node.ClosedAt.Before(since) {
+			return nil
+		}
+		return visit(node)
+	})
+	return result, err
+}
+
+func (c *Client) scanIssues(ctx context.Context, full bool, water time.Time, states []string, visit func(graphIssue) error) (time.Time, error) {
+	return scan(ctx, full, water, func(after *string) (connection[graphIssue], error) {
+		data, err := graphQuery[struct{ Issues connection[graphIssue] }](ctx, c, issuesQuery,
+			map[string]any{"after": after, "states": states})
+		return data.Issues, err
+	}, func(node graphIssue) time.Time { return node.UpdatedAt }, visit)
+}
+
+const issueParentQuery = `query IssueParent($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) {
+		issue(number: $number) { parent { number repository { nameWithOwner } } }
+	}
+}`
+
+// IssueParent reads the current parent. An existing issue without a parent
+// returns a zero reference, while a missing child returns ErrNotFound.
+func (c *Client) IssueParent(ctx context.Context, child int) (IssueRef, error) {
+	data, err := graphQuery[struct {
+		Issue *struct{ Parent *graphIssueRef }
+	}](ctx, c, issueParentQuery, map[string]any{"number": child})
+	if err != nil {
+		return IssueRef{}, err
+	}
+	if data.Issue == nil {
+		return IssueRef{}, ErrNotFound
+	}
+	if parent := data.Issue.Parent; parent != nil {
+		return parent.ref(), nil
+	}
+	return IssueRef{}, nil
+}
+
+// AddSubIssue links a child in the target repository without replacing any
+// existing parent. The caller reads the parent before writing and on retry.
+func (c *Client) AddSubIssue(ctx context.Context, parent IssueRef, child int) error {
+	id, err := c.issueDatabaseID(ctx, child)
+	if err != nil {
+		return err
+	}
+	owner, repo, ok := strings.Cut(parent.Repository, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return fmt.Errorf("invalid parent repository %q", parent.Repository)
+	}
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/sub_issues", url.PathEscape(owner), url.PathEscape(repo), parent.Number)
+	_, err = c.restJSON(ctx, http.MethodPost, c.baseURL+path, map[string]int64{"sub_issue_id": id}, nil)
+	return err
 }
 
 // AppIssuesSince lists the App's issues, including closed ones, updated since
@@ -53,6 +131,12 @@ func (c *Client) AppIssuesSince(ctx context.Context, since time.Time) ([]Issue, 
 	return result, nil
 }
 
+// IssueLookupSince allows for clock skew between the intent and GitHub when
+// looking up an issue after a lost response.
+func (k KeyedCreate) IssueLookupSince() time.Time {
+	return k.IntentAt.Add(-5 * time.Minute).UTC()
+}
+
 // CloseIssue sets the issue's state to closed as completed. The caller reads
 // the current state before writing and reads it again if the response is lost.
 //
@@ -65,14 +149,22 @@ func (c *Client) CloseIssue(ctx context.Context, n int) error {
 
 // CloseIssueAsDuplicate closes n as a duplicate of issue number of.
 func (c *Client) CloseIssueAsDuplicate(ctx context.Context, n, of int) error {
-	var canonical struct{ ID int64 }
-	if err := c.getJSON(ctx, c.issueURL(of), &canonical); err != nil {
-		return fmt.Errorf("read canonical issue #%d: %w", of, err)
+	id, err := c.issueDatabaseID(ctx, of)
+	if err != nil {
+		return err
 	}
-	if canonical.ID <= 0 {
-		return fmt.Errorf("canonical issue #%d has no usable database ID", of)
+	return c.patchIssue(ctx, n, issueState{State: "closed", Reason: "duplicate", DuplicateID: id})
+}
+
+func (c *Client) issueDatabaseID(ctx context.Context, n int) (int64, error) {
+	var issue struct{ ID int64 }
+	if err := c.getJSON(ctx, c.issueURL(n), &issue); err != nil {
+		return 0, fmt.Errorf("read issue #%d: %w", n, err)
 	}
-	return c.patchIssue(ctx, n, issueState{State: "closed", Reason: "duplicate", DuplicateID: canonical.ID})
+	if issue.ID <= 0 {
+		return 0, fmt.Errorf("issue #%d has no usable database ID", n)
+	}
+	return issue.ID, nil
 }
 
 // ReopenIssue sets the issue's state to open.
@@ -82,8 +174,17 @@ func (c *Client) ReopenIssue(ctx context.Context, n int) error {
 
 // Labels reads live label membership for an issue or pull request.
 func (c *Client) Labels(ctx context.Context, n int) ([]string, error) {
+	return c.listLabels(ctx, fmt.Sprintf("/issues/%d/labels?per_page=100", n))
+}
+
+// RepositoryLabels reads the label names available to an issue at creation.
+func (c *Client) RepositoryLabels(ctx context.Context) ([]string, error) {
+	return c.listLabels(ctx, "/labels?per_page=100")
+}
+
+func (c *Client) listLabels(ctx context.Context, path string) ([]string, error) {
 	var labels []string
-	err := c.restPages(c.repoURL(fmt.Sprintf("/issues/%d/labels?per_page=100", n)), 0, func(next string) (string, error) {
+	err := c.restPages(c.repoURL(path), 0, func(next string) (string, error) {
 		var page []struct{ Name string }
 		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
 		for _, label := range page {

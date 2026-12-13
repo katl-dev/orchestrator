@@ -1,0 +1,255 @@
+package filing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
+)
+
+// Rejects filing without labels on the create, using the home as parent,
+// accepting an unseen link, and restoring a parent removed after settlement.
+func TestFilesOrderedBatchAndSettlesParents(t *testing.T) {
+	f := setup(t, 0)
+	first := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
+	first.Kind = "design"
+	first.Areas = []string{"core", "missing"}
+	second := makeDraft(t, "disk", "Disk allocation", "The backing volume reclaims unused blocks.")
+	second.Defect = true
+	b := batch(first, second)
+
+	f.api.mu.Lock()
+	f.api.hideParent = true
+	f.api.mu.Unlock()
+	result, _, err := f.filer.File(t.Context(), b)
+	if err == nil || result.State == Filed {
+		t.Fatalf("unobserved parent counted as filed: %+v, %v", result, err)
+	}
+	f.api.mu.Lock()
+	f.api.hideParent = false
+	f.api.mu.Unlock()
+
+	for range 2 {
+		result, after := f.file(b)
+		if result.State != Filed || !slices.Equal(result.Issues, []int{100, 101}) || after != 0 {
+			t.Fatalf("File = %+v, %s", result, after)
+		}
+	}
+
+	f.api.mu.Lock()
+	want := []string{"issue", "issue", "parent-100", "parent-100", "parent-101"}
+	if !slices.Equal(f.api.writes, want) {
+		t.Errorf("writes = %v, want %v", f.api.writes, want)
+	}
+	for i, wantLabels := range [][]string{{"design", "area/Core"}, {"bug"}} {
+		got, draft := f.api.created[i], b.Drafts[i]
+		key, ok := issues.MarkerKey(got.Body, issues.ToolPrefix, originKind)
+		if !ok || key != fmt.Sprintf("%d/%s", source, draft.Key) ||
+			got.Title != draft.Title.Markdown() || !slices.Equal(got.Labels, wantLabels) ||
+			f.api.parents[got.Number] != (github.IssueRef{Number: epic, Repository: testRepo}) {
+			t.Errorf("created %+v, marker %q, parent %+v", got, key, f.api.parents[got.Number])
+		}
+	}
+	delete(f.api.parents, 100)
+	f.api.mu.Unlock()
+
+	f.reopen(0)
+	f.file(b)
+	f.api.mu.Lock()
+	if _, exists := f.api.parents[100]; exists || len(f.api.writes) != len(want) {
+		t.Errorf("settled parent was restored: %v", f.api.writes)
+	}
+	f.api.mu.Unlock()
+
+	events, err := f.store.Events(t.Context(), controlplane.Key{Kind: controlplane.Filing, ID: "90"})
+	if err != nil || !slices.ContainsFunc(events, func(e controlplane.Event) bool {
+		return strings.Contains(e.Cause, "dropped unknown areas") && strings.Contains(e.Cause, "missing")
+	}) {
+		t.Fatalf("dropped area was not recorded: %+v, %v", events, err)
+	}
+}
+
+// Rejects using the last GitHub response as the only record of a side effect.
+func TestFilingRecoversEachWriteAcrossRestart(t *testing.T) {
+	for _, write := range []string{"issue", "comment-21", "parent-100", "parent-101"} {
+		t.Run(write, func(t *testing.T) {
+			f := setup(t, 0)
+			first := makeDraft(t, "allocate", "Allocate stripes", "Arrange disk sectors into parity stripes.")
+			match := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop when the deadline expires.")
+			last := makeDraft(t, "archive", "Archive log entries", "Compress rotated journal files.")
+			f.seed(21, match, 1, time.Time{})
+			b := batch(first, match, last)
+			restore := f.failSaveAfter(write, "filings")
+			_, _, err := f.filer.File(t.Context(), b)
+			if err == nil || !strings.Contains(err.Error(), "lost save") {
+				t.Fatalf("expected a failed save after %s, got %v", write, err)
+			}
+			restore()
+			result, _ := f.until(b, filed)
+			f.file(b)
+			f.api.mu.Lock()
+			defer f.api.mu.Unlock()
+			if !slices.Equal(result.Issues, []int{100, 21, 101}) ||
+				!slices.Equal(f.api.writes, []string{"issue", "comment-21", "issue", "parent-100", "parent-101"}) {
+				t.Errorf("result = %+v, writes = %v", result, f.api.writes)
+			}
+		})
+	}
+}
+
+// Rejects scoring again after the first plan is durable and applying the
+// family exemption to a strong match already under the default parent.
+func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
+	f := setup(t, 0)
+	draft := makeDraft(t, "gateway", "Gateway request timeout", "HTTP gateway requests stop when the gateway deadline expires.")
+	existing := makeDraft(t, "existing", "Gateway request timeout handling", "HTTP gateway requests stop after the gateway deadline expires.")
+	f.seed(21, existing, 1, time.Time{})
+	f.api.mu.Lock()
+	f.api.parents[21] = github.IssueRef{Number: epic, Repository: testRepo}
+	f.api.mu.Unlock()
+	b := batch(draft)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := f.store.Subscribe(func(key controlplane.Key) {
+		if key.Kind == controlplane.Filing {
+			cancel()
+		}
+	})
+	_, _, err := f.filer.File(ctx, b)
+	unsubscribe()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected interruption after deciding: %v", err)
+	}
+
+	f.api.mu.Lock()
+	f.api.issues[0].state, f.api.issues[0].closedAt = "CLOSED", f.now
+	f.api.mu.Unlock()
+	f.reopen(0)
+	result, _ := f.until(b, filed)
+	f.file(b)
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	comments := f.api.comments[21]
+	if !slices.Equal(result.Issues, []int{21}) || !slices.Equal(f.api.writes, []string{"comment-21"}) ||
+		f.api.corpusScans != 2 || len(comments) != 1 || !strings.Contains(comments[0].body, draft.Body.Markdown()) {
+		t.Fatalf("result %+v, writes %v, corpus scans %d, comments %+v", result, f.api.writes, f.api.corpusScans, comments)
+	}
+	if key, ok := issues.MarkerKey(comments[0].body, issues.ToolPrefix, draftKind); !ok || key != "90/gateway" {
+		t.Errorf("draft comment marker = %q, %v", key, ok)
+	}
+}
+
+// Rejects letting a closed task fall out of intake, treating a recent
+// update as a recent close, or preferring a closed match to an open duplicate.
+func TestIntakeUsesAdmittedOpenAndRecentlyClosedIssues(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		recent, open  bool
+		want          int
+		wantResembles bool
+	}{
+		{name: "recent closed task", recent: true, want: 100, wantResembles: true},
+		{name: "old closed task and withheld open", want: 100},
+		{name: "open duplicate wins", recent: true, open: true, want: 24},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setup(t, 0)
+			draft := makeDraft(t, "gateway", "Gateway request timeout", "HTTP gateway requests stop when the gateway deadline expires.")
+			f.seed(21, draft, 1, f.now.Add(-31*24*time.Hour))
+			f.seed(22, draft, 2, time.Time{})
+			if tt.recent {
+				f.seed(23, draft, 1, f.now.Add(-24*time.Hour))
+			}
+			if tt.open {
+				neighbor := makeDraft(t, "neighbor", "Gateway request timeout handling", "HTTP gateway requests stop after the gateway deadline expires.")
+				f.seed(24, neighbor, 1, time.Time{})
+			}
+			result, _ := f.until(batch(draft), filed)
+			f.api.mu.Lock()
+			defer f.api.mu.Unlock()
+			if !slices.Equal(result.Issues, []int{tt.want}) {
+				t.Fatalf("result = %+v, writes = %v", result, f.api.writes)
+			}
+			if tt.open {
+				if !slices.Equal(f.api.writes, []string{"comment-24"}) {
+					t.Errorf("open match writes = %v", f.api.writes)
+				}
+				return
+			}
+			body := f.api.created[0].Body
+			if strings.Contains(body, "#21") || strings.Contains(body, "#22") ||
+				strings.Contains(body, "Resembles closed issue #23.") != tt.wantResembles {
+				t.Errorf("filed body = %s", body)
+			}
+		})
+	}
+}
+
+// Rejects treating the source, home, default parent, or another batch draft
+// as the issue that stands for a follow-up.
+func TestIntakeLeavesOutBatchAndItsSource(t *testing.T) {
+	f := setup(t, 0)
+	first := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	second := first
+	second.Key = "another-gateway"
+	third := makeDraft(t, "storage", "Storage reclaim", "Allocated blocks return to the free list.")
+	fourth := makeDraft(t, "network", "Network lease", "DHCP renewals preserve the address.")
+	f.seed(source, first, 1, time.Time{})
+	f.seed(home, third, 1, time.Time{})
+	f.seed(epic, fourth, 1, time.Time{})
+	result, _ := f.until(batch(first, second, third, fourth), filed)
+	if !slices.Equal(result.Issues, []int{100, 101, 102, 103}) {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// Rejects overwriting an intervening parent in another repository.
+func TestFilingKeepsMovedParent(t *testing.T) {
+	f := setup(t, 0)
+	f.api.mu.Lock()
+	f.api.afterWrite = func(write string) {
+		if write == "issue" {
+			f.api.parents[100] = github.IssueRef{Number: 55, Repository: "o/elsewhere"}
+		}
+	}
+	f.api.mu.Unlock()
+	f.until(batch(makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")), filed)
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	if !slices.Equal(f.api.writes, []string{"issue"}) || f.api.parents[100].Repository != "o/elsewhere" {
+		t.Errorf("unexpected writes or parent: %v, %+v", f.api.writes, f.api.parents[100])
+	}
+}
+
+// Rejects ignoring valid supplied decisions or publishing an invalid reason.
+func TestFilingDecisionsUseTypedReasons(t *testing.T) {
+	for _, reason := range []string{"@owner tracks a separate shutdown deadline.", "Invalid\nsecond line."} {
+		t.Run(reason, func(t *testing.T) {
+			f := setup(t, 0)
+			draft := makeDraft(t, "gateway", "Gateway request timeout", "HTTP gateway requests stop when the gateway deadline expires.")
+			existing := makeDraft(t, "existing", "Gateway request timeout handling", "HTTP gateway requests stop after the gateway deadline expires.")
+			f.seed(21, existing, 1, time.Time{})
+			draft.Decisions = []issues.Decision{{Number: 21, Choice: issues.ChoiceDistinct, Reason: reason}}
+			result, _ := f.until(batch(draft), filed)
+			f.api.mu.Lock()
+			defer f.api.mu.Unlock()
+			if strings.Contains(reason, "\n") {
+				if !slices.Equal(result.Issues, []int{21}) {
+					t.Fatalf("invalid reason did not fall back to duplicate: %+v", result)
+				}
+				return
+			}
+			if !slices.Equal(result.Issues, []int{100}) || !strings.Contains(f.api.created[0].Body, "Distinct from #21. "+field.Neutralise(reason)) {
+				t.Fatalf("valid distinct decision was lost: %+v, %+v", result, f.api.created)
+			}
+		})
+	}
+}

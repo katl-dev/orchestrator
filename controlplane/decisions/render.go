@@ -106,11 +106,23 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 	reason := "The spend limit prevents new attempts on this item."
 	steps := "Review the item's spend."
 	release := "to release the item and count its spend afresh"
-	if r.Category == HoldMergeSettings {
+	switch r.Category {
+	case HoldMergeSettings:
 		heading = "merge queue settings need correction"
 		reason = "Only an operator can change the target repository's merge settings."
 		steps = "Update the merge queue and repository settings listed above."
 		release = "to release the item and check the settings again"
+	case HoldFiling:
+		heading = "issue filing refused"
+		reason = "The batch failed validation before filing."
+		steps = "If the batch still fails validation when released, filing stops. File by hand any drafts that should become issues."
+		release = "to validate the batch once more"
+		if r.Unconfirmed {
+			heading = "issue filing outcome is unknown"
+			reason = "GitHub did not confirm the create and the lookups found no issue with its marker. A second issue could still appear."
+			steps = "Check whether the draft was filed. If two issues with the draft's title appear, close the later one as a duplicate."
+			release = "to permit one more lookup and, if it finds nothing, one more create"
+		}
 	}
 	return fmt.Sprintf(statementHeadingPrefix+"%s\n\n"+
 		"**What blocks this issue.** %s\n\n"+

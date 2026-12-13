@@ -50,7 +50,7 @@ func (f *fakeControlGitHub) AppIssuesSince(_ context.Context, since time.Time) (
 	return f.lookup, f.lookupError
 }
 
-func (f *fakeControlGitHub) CreateIssue(_ context.Context, title, body string) (int64, error) {
+func (f *fakeControlGitHub) CreateIssue(_ context.Context, title, body string, _ []string) (int64, error) {
 	n := controlNumber + len(f.created)
 	issue := markedIssue(n)
 	issue.Title, issue.Body = title, body

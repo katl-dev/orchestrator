@@ -236,7 +236,7 @@ func TestIssueAndCommentWritesUseRepositoryNumbers(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}
-	if number, err := api.CreateIssue(t.Context(), "Control", "Marker"); number != 7 || err != nil {
+	if number, err := api.CreateIssue(t.Context(), "Control", "Marker", nil); number != 7 || err != nil {
 		t.Fatalf("CreateIssue = (%d, %v)", number, err)
 	}
 	if id, err := api.CreateComment(t.Context(), 7, "Duplicate"); id != 5000000012 || err != nil {
