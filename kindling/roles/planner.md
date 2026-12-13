@@ -87,11 +87,12 @@ issue and designs leave open, stop with a `maintainer` need and state the decisi
 
 If the plan would rest on code that is not on the default branch, such as a
 type, function or file that an open pull request or another open issue adds,
-do not plan against it. Return `blocked` with a `question` that begins
-`Blocked by #N:`, where #N is the open issue whose change it needs (not the
-pull request), and say in one sentence what it needs from that change. Name
-each such issue. Kindling routes the result to triage, which links the issue
-so this one waits until that change merges.
+do not plan against it. Stop with a `prerequisite` need whose `summary` begins
+`Blocked by #N:`, or `Blocked by #N, #M:` for several, naming every open issue
+(not pull request) whose change the plan needs, then says in a few words what
+is needed, within 120 characters. Set `issue` to the first of them. Kindling
+routes the result to triage, which links the issues so this one waits until
+their changes merge.
 
 ## Length
 
@@ -126,10 +127,20 @@ When most of what you would plan exists to satisfy an existing contract, such as
 
 ## Result
 
-In `risk`, return each category the change falls in: `boot`, `disk`,
-`update`, `security` and `trust`. Give each category a one-line reason and
-return an empty list when none apply. Security includes code that parses
-input from outside the trust boundary, wherever that code lives.
+In `risk`, mark a category only when a plausible mistake in this change could
+leak a credential, give untrusted text authority, change what runs on the host
+or outside the sandbox, destroy data, or be hard to undo after merge. Being near
+such code is not enough. The categories:
+
+- `boot`: the target's machines or images fail to start. Not a process's own start-up.
+- `disk`: deletes or overwrites data that cannot be rebuilt, or removes trees by a computed path.
+- `update`: an upgrade or stored-format change that a running installation cannot read or roll back. Not every added field.
+- `security`: credentials, the sandbox boundary, admission of outside text into a brief or a decision, and any input, configuration included, that decides which commands run or where. Parsing or validation that decides none of these does not count.
+- `trust`: what lets a change merge, or what a role may approve, access, file or cause, including a role-instruction edit that changes any of those. A wording-only edit does not count, and neither does a file's being under `kindling/` or `roles/`.
+
+Give each marked category a one-line reason and return an empty list when none
+apply. When genuinely unsure whether to mark, mark: a missed mark costs more
+than a needless one.
 
 - `status`: `plan`, `stopped` or `met`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.

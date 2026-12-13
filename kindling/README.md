@@ -242,6 +242,15 @@ selected if it carries an explicit scheduling priority or blocks selected work.
 Both routes apply author admission and `issues.exclude`. Label an issue
 `kindling/skip` to keep kindling off it.
 
+**Planning.** Kindling plans an implementer issue before its first attempt
+unless the issue carries `kindling/no-plan`, and it reads no other input for
+that decision. The label sends the issue to the implementer directly, except
+when the issue also carries `risk.label`: no mark clears a risk, so it is
+planned. Kindling applies the label itself to each task of a merged design when
+it files them, since the designer drafts those to a plan's standard; it applies
+it to no other draft. You can add or remove it on any issue. An issue without it
+is planned, and a replan plans whatever the label.
+
 **Dead ends and cycles.** Status lists each open blocker that kindling cannot
 work as one dead end, with all the selected issues it holds up directly or
 through worked issues. A blocker with an open pull request or a job in flight
@@ -355,7 +364,8 @@ merges. A `leave` decision stays in the published review.
 | --- | --- |
 | The issue is an epic with a sub-issue, open or closed | Nothing is worked on it ([Sub-issues](#sub-issues)): wait while a sub-issue is open, close it once every one is done, or Action needed if one was closed as a duplicate or as not planned |
 | No pull request, and an issue GitHub records as blocking this one is still open, or blocks its parent | Wait; kindling closes the blocker once its merged PR's drafts are filed |
-| An implementer issue with no pull request and no plan in force, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Prerequisite and design needs go to triage, as does a planner's `split` need. Triage can file the independently deliverable part and rewrite the source issue for the remainder. Maintainer needs go directly to Action needed. A checked `met` result closes the issue with its evidence when there is no open pull request |
+| An implementer issue with no pull request and no plan in force, unless it carries `kindling/no-plan` and not `risk.label`, or a triage replan with its blockers closed | Plan: the planner reads the issue, the repository and the tracker tools, with web search, and posts its plan on the issue: the files or packages that change and the approach, the existing code to reuse, what is done as observable behaviour, the wrong implementation a test must reject, what is out of scope, and which risk categories apply and why. The plan is in force once posted and nobody reviews it. The profiles are escalated through when an attempt fails, and `limits.attempts` limits them. Prerequisite and design needs go to triage, as does a planner's `split` need. Triage can file the independently deliverable part and rewrite the source issue for the remainder. Maintainer needs go directly to Action needed. A checked `met` result closes the issue with its evidence when there is no open pull request |
+| An implementer issue that has never had a plan reaches a stop that means it did not converge: a `handover` suggesting `design` or `split`, spent author attempts, or reviews that reached `limits.review_rounds` or returned `design` | Plan it once instead of triage. Kindling records its own replan decision, which names the stop and keeps the open pull request, if any. It rewrites no issue body and comments nothing. The planner gets the stop, the handovers, the latest review and the pull request number, and its plan is delivered as for a triage replan. The issue has then had a plan, so a later stop goes to triage. A `prerequisite`, `design` or `maintainer` need, a harness or push failure, and a planner that spent its attempts are unchanged |
 | A replacement plan awaits its first delivery | Implement in a fresh session with that plan. Use the kept pull request's head or start from the default branch. A split waits for its blockers before either planning or delivery |
 | No pull request on `kindling/issue-<n>`, and a plan in force or a design issue | Implement, with the plan in the brief: worktree from the default branch, the prepare command, the implementer, then the refresh command, the fix commands and the check command, with up to `limits.rounds` fix rounds that resume the same session. Authoring attempts have the network and web tools by decision. The implementer compiles and runs focused tests during its turn so it hands over a change it has seen work. Kindling formats and runs the full checks offline. A checked `met` result closes the issue with its evidence when there is no open pull request |
 | Checks pass | Kindling commits with the agent's message, pushes the branch and opens a draft pull request |
@@ -373,7 +383,7 @@ merges. A `leave` decision stays in the published review.
 | Approved, green and up to date, changing kindling's own paths, and approved by a trusted login | Merge it as above, guarded by its head commit |
 | An author reports an `environment` need | Reload the shell and report which tools it provides. When reloads are spent, send a `prerequisite` need to triage |
 | A `handover` suggests `retry` | Start fresh on the next profile while attempts remain, otherwise triage |
-| Attempt limit, reviews that did not converge, a `prerequisite` or `design` need, a planner's `split` need, or a `handover` that suggests `design` or `split`, or a `met` result with unchecked evidence or an open pull request | Triage it (below) |
+| Attempt limit, reviews that did not converge (an issue that has never had a plan is first planned once, as above), a `prerequisite` or `design` need, a planner's `split` need, or a `handover` that suggests `design` or `split`, or a `met` result with unchecked evidence or an open pull request | Triage it (below) |
 | A `maintainer` need | Action needed with the attempt's statement |
 | Repeated harness failures or refused results, or triage cannot help | [Diagnose it](#diagnosis) where the diagnoser is configured, otherwise Action needed (below) |
 | Repeated rejected pushes | As the row above, with the branch, head and push error |
@@ -735,11 +745,18 @@ under the replacement plan or close it with a reason and delete its branch.
 A kept pull request gets a full review after delivery, even when the head
 is unchanged.
 
+The plan an unplanned issue gets before triage is recorded as a replan that
+kindling decided itself, and counts as one: it adds one planner attempt and one
+author attempt, and its replacement plan begins with zero rejecting reviews.
+
 Each completed replan adds one planner attempt. A change or redo adds one
 author attempt and a split adds two after the blocker closes. Spent attempts
 still count and the replacement plan begins with zero rejecting reviews.
 A maintainer release renews the budgets and preserves the accepted scope and
-disposition. Failed runs count toward the `limits.triages` allowance for
+disposition. When the hold came from a `prerequisite` need and an issue it
+names is still open, the released issue waits if GitHub records an open
+blocker, and otherwise goes to triage rather than back to the planner, which
+would stop for the same reason. Failed runs count toward the `limits.triages` allowance for
 ordinary decisions. Issues kindling filed are triaged like any other, but
 each issue carries a generation in its origin marker: the number of triage
 filings in the chain that produced it. Triage and closure filings get the

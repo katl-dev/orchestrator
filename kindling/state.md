@@ -50,7 +50,7 @@ The store belongs to one repository. A second machine with its own store would w
 | Plans | The issue's document | One comment per plan |
 | Reviews, with findings and follow-ups | The issue's document | One comment per review on the pull request |
 | An author attempt's drafts or follow-ups | The issue's document, in the attempt's record | One comment per attempt whose head was pushed, for every designer attempt and for any other that returned drafts |
-| Triage decisions, holds and their statements, releases | The issue's document | The statement comment and the comment saying what blocks the issue |
+| Triage decisions, holds and their statements, releases, and the replan decision kindling records itself to plan an unplanned issue once before triage | The issue's document | The statement comment and the comment saying what blocks the issue; none for the replan decision |
 | The request to approve a change, with its change ID, and when it was posted | The issue's document | The comment asking the maintainer to approve |
 | Which issue a draft was filed as | The key in the filed issue's body, and the source's document | The filed issue |
 

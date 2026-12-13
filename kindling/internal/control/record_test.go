@@ -33,7 +33,7 @@ func TestDeferralsGrantAttemptsWithoutResettingSpend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const base = 4
 			role := config.RoleImplementer
-			o := observed{blockedBy: tc.openBlockers}
+			o := observed{blockedBy: tc.openBlockers, plan: inForce}
 			failed := Attempt{Role: role, Outcome: outcomeChecksFailed}
 			// A model that reports a need spends an attempt. An operator
 			// stop below leaves the allowance intact.

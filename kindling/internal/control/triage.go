@@ -128,10 +128,18 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 // the last check report and review, the plan, the history and the open pull
 // request.
 func (s *Kindling) writeStop(b *strings.Builder, o observed) {
+	var need *Need
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
-		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(last.Need.Kind), neutralise(last.Need.What), neutralise(last.Need.Why))
-		if last.Need.Kind == needSplit {
-			fmt.Fprintf(b, "\n**Remains.** %s\n", neutralise(last.Need.State))
+		need = last.Need
+	} else if stop := o.releasedPrerequisite(); stop != nil && len(o.namedOpen) > 0 {
+		// The release starts the history below, so the need is shown here.
+		need = stop.Need
+		fmt.Fprintf(b, "\nThe maintainer released the hold while %s, which the need below names, remained open.\n", issueRefs(o.namedOpen))
+	}
+	if need != nil {
+		fmt.Fprintf(b, "\n**Need.** %s\n\n%s\n\n%s\n", neutralise(need.Kind), neutralise(need.What), neutralise(need.Why))
+		if need.Kind == needSplit {
+			fmt.Fprintf(b, "\n**Remains.** %s\n", neutralise(need.State))
 		}
 	}
 	writeHandovers(b, o.ledger, o.authorRole())

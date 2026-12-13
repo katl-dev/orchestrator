@@ -78,6 +78,11 @@ func (r ready) key() string {
 // maintainer removes it.
 const labelActionNeeded = "kindling/action-needed"
 
+// labelNoPlan sends an implementer issue to the implementer without a plan,
+// unless it also carries the risk label. Labels are the only input to that
+// decision.
+const labelNoPlan = "kindling/no-plan"
+
 // labelMaintainerMerge shows on a pull request that it changes kindling, so
 // it merges only once the maintainer approves it. Kindling writes it from the
 // changed paths and never decides anything from it.
@@ -406,6 +411,26 @@ func (t Triage) existingBlockers() []int {
 	return mergeBlockers(t.BlockedBy, t.Issue)
 }
 
+var (
+	blockedBySummary = regexp.MustCompile(`^Blocked by #\d+(, #\d+)*:`)
+	issueNumber      = regexp.MustCompile(`#(\d+)`)
+)
+
+// namedIssues are the issues the need says provide what it lacks: its Issue and
+// the numbers in a summary of the form "Blocked by #N, #M:", without the issue
+// that stopped.
+func (n Need) namedIssues(self int) []int {
+	var list []int
+	if prefix := blockedBySummary.FindString(n.Summary); prefix != "" {
+		for _, m := range issueNumber.FindAllStringSubmatch(prefix, -1) {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				list = append(list, v)
+			}
+		}
+	}
+	return slices.DeleteFunc(mergeBlockers(list, n.Issue), func(v int) bool { return v == 0 || v == self })
+}
+
 // mergeBlockers combines the list with any legacy singular fields, preserving
 // order and treating zero as unset only for the singular fields.
 func mergeBlockers(list []int, legacy ...int) []int {
@@ -459,8 +484,9 @@ func (l Ledger) replan() (decision, planned *Attempt) {
 	for i := len(l.Attempts) - 1; i >= 0; i-- {
 		a := &l.Attempts[i]
 		if a.Replan != nil {
-			for j := i - 1; j >= 0; j-- {
+			for j := i; j >= 0; j-- {
 				d := &l.Attempts[j]
+				// An entry can be its own decision: kindling's plan before triage.
 				if d.Triage != nil && d.Started.Equal(a.Replan.TriageStarted) {
 					return d, planned
 				}
@@ -649,6 +675,45 @@ func (l Ledger) lastIndex() int {
 func (l Ledger) last() *Attempt {
 	if i := l.lastIndex(); i >= 0 {
 		return &l.Attempts[i]
+	}
+	return nil
+}
+
+// beforeTriage is the ledger without the triage decisions and refusals that
+// end it, which is the history the stop being triaged left.
+func (l Ledger) beforeTriage() Ledger {
+	for i := l.lastIndex(); i >= 0; i = l.lastIndex() {
+		a := l.Attempts[i]
+		if a.Role != config.RoleTriager && a.Outcome != outcomeRefused {
+			break
+		}
+		l.Attempts = l.Attempts[:i]
+	}
+	return l
+}
+
+// releasedPrerequisite returns, when the ledger ends with the maintainer's
+// release of a hold, the attempt whose prerequisite need led to that hold.
+// Only the entries of the hold itself lie between them.
+func (l Ledger) releasedPrerequisite() *Attempt {
+	i := l.lastIndex()
+	if i < 0 || l.Attempts[i].Outcome != outcomeReleased {
+		return nil
+	}
+	for i--; i >= 0; i-- {
+		a := &l.Attempts[i]
+		switch {
+		case a.operatorStopped():
+		case a.Outcome == outcomeStopped:
+			if a.Need != nil && a.Need.Kind == needPrerequisite {
+				return a
+			}
+			return nil
+		case a.Outcome == outcomeEscalated || a.Outcome == outcomeRaised || a.Outcome == outcomeRefused ||
+			a.Role == config.RoleTriager || a.Role == config.RoleDiagnoser:
+		default:
+			return nil
+		}
 	}
 	return nil
 }

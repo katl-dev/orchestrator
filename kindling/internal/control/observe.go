@@ -44,6 +44,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	case planned != nil:
 		o.plan = doc.latestPlan(planned.Started)
 	}
+	risk := s.config().Risk.Label
+	o.noPlan = o.issue.HasLabel(labelNoPlan) && (risk == "" || !o.issue.HasLabel(risk))
 	o.spawned = s.trusts(o.issue.User.Login) && strings.Contains(o.issue.Body, markerPrefix(kindOrigin))
 	if o.spawned {
 		// An unreadable marker leaves the generation at zero.
@@ -133,6 +135,21 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		if o.issue.State == "open" && !o.held() {
 			if o.needsBuild, err = s.observeRebuild(ctx, o); err != nil {
 				s.log.Warn("check whether the blocker needs a rebuild", "issue", o.issue.Number, "err", err)
+			}
+		}
+	}
+	if stop := o.releasedPrerequisite(); stop != nil {
+		// A model wrote the numbers, so one that does not exist is not open.
+		for _, n := range stop.Need.namedIssues(o.issue.Number) {
+			b, err := s.gh.Issue(ctx, n)
+			if github.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
+			}
+			if b.State == "open" && b.PullRequest == nil {
+				o.namedOpen = append(o.namedOpen, n)
 			}
 		}
 	}

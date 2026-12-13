@@ -103,6 +103,11 @@ requirement costs and what relaxing it would allow.
   such as `## Done when` is not recognised, and a second Done-when becomes part
   of the first. A task's body says what to build
   and what is out of scope.
+- A `task` goes to its implementer without a separate plan, so its body decides
+  what a plan would. Read the code it touches, then name the files or packages
+  that change and the approach, the existing code to call or extend, and the
+  plausible wrong implementation a test must reject. Leave no design decision
+  to the implementer: draft a `design` issue for one that is still open.
 - Search the tracker first. Do not draft work that an open issue already
   covers: a task that needs it names that issue in `blocked_by`.
   An issue whose work builds on the change of another open issue that has not

@@ -606,6 +606,9 @@ func (s *Kindling) planBrief(ctx context.Context, o observed) (string, error) {
 		writeTriageGuidance(&b, o, config.RolePlanner)
 		return b.String(), nil
 	}
+	if o.replan.Role == roleKindling {
+		return s.stopPlanBrief(ctx, o, &b)
+	}
 	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a complete replacement plan for the issue above.\n")
 	t, target := o.replan.Triage, o.replan.TriageTarget
 	fmt.Fprintf(&b, "\n## Triage reason and guidance\n\n%s\n\n%s\n", t.Reason, t.Guidance)
@@ -704,4 +707,26 @@ func (s *Kindling) checkFixBrief(ctx context.Context, o observed, failure string
 Make the smallest change that makes the checks pass, such as repairing a
 broken link or a malformed table. Keep what the change decides and says.
 `, failure), nil
+}
+
+// stopPlanBrief completes the brief of a plan that kindling asked for, in place
+// of triage, because an issue that went to the implementer without a plan did
+// not converge.
+func (s *Kindling) stopPlanBrief(ctx context.Context, o observed, b *strings.Builder) (string, error) {
+	target := o.replan.TriageTarget
+	b.WriteString("\n# Task\n\n/work holds the default branch, read-only. Write a plan for the issue above. The issue went to an implementer without a plan and stopped before it converged, so plan with what that attempt found.\n")
+	fmt.Fprintf(b, "\n## Why it stopped\n\n%s\n", neutralise(target.Stop))
+	writeHandovers(b, o.ledger, o.authorRole())
+	if target.PR != 0 {
+		doc, err := s.store.load(o.issue.Number)
+		if err != nil {
+			return "", err
+		}
+		if review := doc.PullRequests[target.PR].latestReview(); review != nil {
+			b.WriteString("\n## Latest review of the prior work\n\n")
+			writeReview(b, review)
+		}
+		fmt.Fprintf(b, "\nPull request #%d holds the prior work and stays open; the implementer continues on it with your plan.\n", target.PR)
+	}
+	return b.String(), nil
 }

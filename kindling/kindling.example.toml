@@ -101,9 +101,23 @@ queue = false
 
 # A head is risky when its diff touches any of these paths, the issue or pull
 # request carries this label, or the plan marks it. The risky-change reviewer
-# takes the place of the reviewer for a risky head.
+# takes the place of the reviewer for a risky head. The paths are where a
+# mistake is always in a category: the sandbox, admission of outside text,
+# credentials and tokens, units run on the host, and removal of trees.
 [risk]
-paths = []
+paths = [
+  "runner/sandbox/",
+  "sandboxlayout/",
+  "kindling/internal/sandbox/",
+  "controlplane/admission/admission.go",
+  "controlplane/github/app.go",
+  "controlplane/github/runner_tokens.go",
+  "kindling/internal/github/app.go",
+  "runner/push.go",
+  "runner/remove.go",
+  "runner/signin.go",
+  "runner/units.go",
+]
 label = "risk"
 
 # Expose the issue and shell's writable /cache to the target tools.
