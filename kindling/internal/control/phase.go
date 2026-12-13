@@ -111,6 +111,10 @@ type observed struct {
 	// head has no recorded author.
 	unassignedDrafts []draft
 	closingRecorded  bool
+
+	// namedOpen holds the issues still open that the prerequisite need behind a
+	// released hold names, as releasedPrerequisite selects it.
+	namedOpen []int
 }
 
 type rebuildNeed struct {
@@ -209,6 +213,18 @@ const reasonActionNeeded = "action needed: remove the " + labelActionNeeded + " 
 func held(issue github.Issue, pr *github.PR) bool {
 	return issue.HasLabel(labelActionNeeded) ||
 		pr != nil && pr.State == "open" && !pr.Merged && pr.HasLabel(labelActionNeeded)
+}
+
+// releasedPrerequisite returns the stop behind a release that observation checks
+// the named issues of: the planner's, or another role's when no pull request is
+// open. An issue at the generation bound gets no ordinary triage to link them.
+func (o observed) releasedPrerequisite() *Attempt {
+	stop := o.ledger.beforeTriage().releasedPrerequisite()
+	if stop == nil || o.issue.State != "open" || o.generation >= maxTriageGeneration ||
+		stop.Role != config.RolePlanner && o.pr != nil && !o.pr.Merged {
+		return nil
+	}
+	return stop
 }
 
 func (o observed) held() bool { return held(o.issue, o.pr) }
@@ -444,13 +460,7 @@ func finalTriageEscalation(o observed, limits config.Limits, detail string) acti
 
 // stopReason is why the issue stopped before it was triaged.
 func stopReason(o observed, limits config.Limits) string {
-	for i := o.ledger.lastIndex(); i >= 0; i = o.ledger.lastIndex() {
-		a := o.ledger.Attempts[i]
-		if a.Role != config.RoleTriager && a.Outcome != outcomeRefused {
-			break
-		}
-		o.ledger.Attempts = o.ledger.Attempts[:i]
-	}
+	o.ledger = o.ledger.beforeTriage()
 	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStuck {
 		return last.Detail
 	}
@@ -504,6 +514,16 @@ func step(o observed, limits config.Limits) action {
 				return escalation(causeDelivery, reason, a.Detail)
 			}
 		}
+	}
+
+	// The maintainer released a hold on a prerequisite while it was still open, so
+	// planning would stop for the same reason. Triage links or splits.
+	if len(o.namedOpen) > 0 {
+		if len(o.blockedBy) > 0 {
+			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+		}
+		reason := "the maintainer released the hold while " + issueRefs(o.namedOpen) + ", which the stop names, remained open"
+		return escalation(causeStopped, reason, reason)
 	}
 
 	if o.replan != nil {

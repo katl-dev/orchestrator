@@ -739,7 +739,10 @@ Each completed replan adds one planner attempt. A change or redo adds one
 author attempt and a split adds two after the blocker closes. Spent attempts
 still count and the replacement plan begins with zero rejecting reviews.
 A maintainer release renews the budgets and preserves the accepted scope and
-disposition. Failed runs count toward the `limits.triages` allowance for
+disposition. When the hold came from a `prerequisite` need and an issue it
+names is still open, the released issue waits if GitHub records an open
+blocker, and otherwise goes to triage rather than back to the planner, which
+would stop for the same reason. Failed runs count toward the `limits.triages` allowance for
 ordinary decisions. Issues kindling filed are triaged like any other, but
 each issue carries a generation in its origin marker: the number of triage
 filings in the chain that produced it. Triage and closure filings get the

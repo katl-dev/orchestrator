@@ -136,6 +136,21 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			}
 		}
 	}
+	if stop := o.releasedPrerequisite(); stop != nil {
+		// A model wrote the numbers, so one that does not exist is not open.
+		for _, n := range stop.Need.namedIssues(o.issue.Number) {
+			b, err := s.gh.Issue(ctx, n)
+			if github.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
+			}
+			if b.State == "open" && b.PullRequest == nil {
+				o.namedOpen = append(o.namedOpen, n)
+			}
+		}
+	}
 	if isParent(o.issue) {
 		if err := s.observeSubIssues(ctx, &o); err != nil {
 			return o, err
