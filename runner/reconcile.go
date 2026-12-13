@@ -267,19 +267,22 @@ func (r *Runner) reconcileEnvironment(ctx context.Context, tree string, links []
 	if r.realising[tree] != nil {
 		return nil
 	}
-	var used, newest bool
+	var used bool
 	var id string
 	err := r.db.QueryRowContext(ctx, `SELECT
 		EXISTS (SELECT 1 FROM environment_uses WHERE tree = ?),
-		COALESCE((SELECT tree FROM environments ORDER BY rowid DESC LIMIT 1) = ?, 0),
-		COALESCE((SELECT id FROM environments WHERE tree = ?), '')`, tree, tree, tree).Scan(&used, &newest, &id)
-	if err != nil || used || newest {
+		COALESCE((SELECT id FROM environments WHERE tree = ?), '')`, tree, tree).Scan(&used, &id)
+	if err != nil || used {
 		return err
 	}
 	if cache := r.layout.sharedCache(id); cache != "" {
 		if _, err := os.Lstat(cache); !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	_, probeTree, err := r.newestEnvironment(ctx)
+	if err != nil || tree == probeTree {
+		return err
 	}
 	// Unlink the profile first, then its generations, then forget the row.
 	// A repeat after interruption sees only the remaining links and row.

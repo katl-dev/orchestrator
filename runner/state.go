@@ -106,7 +106,7 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(commandResultsSchema)
 	}
 	if err == nil {
-		_, err = db.Exec(environmentUsesTable)
+		err = initEnvironmentUses(db)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -132,6 +132,32 @@ func openState(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// initEnvironmentUses conservatively gives each held item a use of every
+// pre-existing environment. The old rows do not say which trees an item used
+// across its rounds. Forgetting the item drops its inferred uses along with
+// its recorded ones. The presence of the table detects a completed upgrade.
+func initEnvironmentUses(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS (
+		SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'environment_uses'
+	)`).Scan(&exists); err != nil || exists {
+		return err
+	}
+	if _, err := tx.Exec(environmentUsesTable); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO environment_uses (tree, work_item)
+		SELECT tree, work_item FROM environments CROSS JOIN work_items`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Runner) loadAttempts() error {

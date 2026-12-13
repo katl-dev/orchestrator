@@ -237,16 +237,16 @@ func TestNewestEnvironmentSkipsProfilesThatNoLongerResolve(t *testing.T) {
 	seedEnvironment(t, r, "old")
 	seedEnvironment(t, r, "new")
 	for _, want := range []string{"new", "old"} {
-		got, ok, err := r.newestEnvironment(t.Context())
-		if err != nil || !ok || got.Vars["TREE"] != want {
-			t.Fatalf("newest environment = %v, %v, %v; want tree %s", got, ok, err, want)
+		got, tree, err := r.newestEnvironment(t.Context())
+		if err != nil || tree != want || got.Vars["TREE"] != want {
+			t.Fatalf("newest environment = %v for %q, %v; want tree %s", got, tree, err, want)
 		}
 		if err := os.Remove(r.layout.envProfile(want)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, ok, err := r.newestEnvironment(t.Context()); ok || err != nil {
-		t.Fatalf("with no profile left, got ok=%v err=%v", ok, err)
+	if _, tree, err := r.newestEnvironment(t.Context()); tree != "" || err != nil {
+		t.Fatalf("with no profile left, got tree=%q err=%v", tree, err)
 	}
 }
 
@@ -258,8 +258,8 @@ func TestNewestEnvironmentIsTheOneStoredLast(t *testing.T) {
 	if err := r.storeEnvironment(t.Context(), "old", "default", old); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := r.newestEnvironment(t.Context())
-	if err != nil || !ok || got.Vars["TREE"] != "old" {
-		t.Fatalf("newest environment = %v, %v, %v; want the re-stored tree", got, ok, err)
+	got, tree, err := r.newestEnvironment(t.Context())
+	if err != nil || tree != "old" || got.Vars["TREE"] != "old" {
+		t.Fatalf("newest environment = %v for %q, %v; want the re-stored tree", got, tree, err)
 	}
 }

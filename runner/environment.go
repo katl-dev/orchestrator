@@ -385,25 +385,25 @@ func (r *Runner) cachedEnvironment(ctx context.Context, tree, shell string) (san
 }
 
 // newestEnvironment returns the environment stored last whose profile
-// still roots its result, for a unit that has no commit of its own. It reports
-// false when the runner holds none.
-func (r *Runner) newestEnvironment(ctx context.Context) (sandbox.Env, bool, error) {
+// still roots its result, for a unit that has no commit of its own. The tree
+// is empty when the runner holds none.
+func (r *Runner) newestEnvironment(ctx context.Context) (sandbox.Env, string, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT tree, id, vars, closure FROM environments ORDER BY rowid DESC")
 	if err != nil {
-		return sandbox.Env{}, false, err
+		return sandbox.Env{}, "", err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var tree, id string
 		var vars, closure []byte
 		if err := rows.Scan(&tree, &id, &vars, &closure); err != nil {
-			return sandbox.Env{}, false, err
+			return sandbox.Env{}, "", err
 		}
 		if env, ok := r.storedEnvironment(tree, id, vars, closure); ok {
-			return env, true, nil
+			return env, tree, nil
 		}
 	}
-	return sandbox.Env{}, false, rows.Err()
+	return sandbox.Env{}, "", rows.Err()
 }
 
 // storedEnvironment decodes a row of the environments table. It reports false

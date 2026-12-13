@@ -373,17 +373,29 @@ func (d *diskLayout) drain(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		d.drainTree(ctx, path, candidates[path])
-		if filepath.Dir(path) == d.envTemp() && strings.HasPrefix(filepath.Base(path), checkWorktreePrefix) {
-			// An in-place removal retry may have released the checkout.
+		retry := candidates[path]
+		d.drainTree(ctx, path, retry)
+		if !prune && retry.original != nil && d.removalMayPruneWorktree(path) {
+			// The checkout may have outlived the initial removal and prune.
 			_, err := os.Lstat(path)
-			prune = prune || errors.Is(err, fs.ErrNotExist)
+			prune = errors.Is(err, fs.ErrNotExist)
 		}
 	}
 	if prune {
 		d.pruneReleasedWorktrees(ctx)
 	}
 	d.measureTrash(ctx)
+}
+
+func (d *diskLayout) removalMayPruneWorktree(path string) bool {
+	switch filepath.Dir(path) {
+	case d.workRoot(), d.reviewRoot():
+		return true
+	case d.envTemp():
+		return strings.HasPrefix(filepath.Base(path), checkWorktreePrefix)
+	default:
+		return false
+	}
 }
 
 func (d *diskLayout) drainTree(ctx context.Context, path string, retry removalRetry) {
@@ -502,12 +514,8 @@ func (d *diskLayout) measureOwnedDisk(ctx context.Context) (map[string]int64, er
 		if path == "" || pending[path] {
 			continue
 		}
-		mounts := mountsUnder(table, path)
-		if owner == "runner" || owner == "cache" {
-			// A configured root may itself be a mount. Its nested mounts
-			// still belong to another filesystem or mount owner.
-			mounts = slices.DeleteFunc(mounts, func(mount string) bool { return mount == path })
-		}
+		// An owner's root may be mounted. Nested mounts are excluded.
+		mounts := slices.DeleteFunc(mountsUnder(table, path), func(mount string) bool { return mount == path })
 		bytes[owner] = allocatedBytes(ctx, path, mounts, excluded, true)
 	}
 	return bytes, ctx.Err()

@@ -243,7 +243,9 @@ Status: proposal
 | Attempt scratch | The attempt's unit stops | Nothing: the sandbox's `/tmp` is private to the unit |
 | World (`vm/<id>`, the unit `seter-vm-<id>`) | Its owner is gone: a journey has passed, or failed and its judge's attempt has ended or the world hold has passed; a development world's attempt has stopped or closed it. Then `journeys.clean` has run with the identifier no longer live, and the runner has stopped the unit ([Worlds on the host](#worlds-on-the-host)) | The VMs and their state |
 | Cache | It is the least recently used and the cache is over its limit, or its environment identity is no longer in use | Everything; deleting a cache never changes a result |
-| Environment root (`env/<tree>`) | No work item, review worktree or cache uses its environment, and it is no longer the one stored last for the usage probe | The profile and its links keep the store paths rooted ([Hermetic environment](#identity-and-caches)) |
+| Environment root (`env/<tree>`) | No work item, review worktree or cache uses its environment, and the usage probe has a newer usable environment or cannot use this one | The profile and its links keep the store paths rooted ([Hermetic environment](#identity-and-caches)) |
+
+When an upgrade introduces environment-use records, each held work item retains the runner's existing environment roots until the item is forgotten. The earlier records cannot identify every tree an item used across its rounds.
 
 **Disk pressure.** The runner reports free space and usage per owner in its heartbeat. Below a low watermark it stops advertising `mkosi` and `vm` capacity, so no new large work lands on it, and evicts in this order: caches by least recent use, review worktrees, then build outputs (`_build`) of work items with no running attempt. It never deletes a work item's worktree while the item is open. The source is small, and a worktree with unpushed commits would lose work. If the runner is still below the watermark after eviction, it reports `disk-pressure` and the orchestrator stops leasing to it.
 
@@ -292,7 +294,7 @@ Before step 3 the remover reads the host's mount table and refuses a tree that h
 | `review/<pr>-<sha>/` | The PR head | The head moves or the PR closes, or disk pressure |
 | `vm/<id>/` with its `home/` | The world ([Worlds on the host](#worlds-on-the-host)) | `journeys.clean` has released the identifier and the unit has stopped |
 | A host unit's runtime directory | The unit | The unit stops |
-| `env/<tree>` and its profile links | The work items and caches of its environment, and the usage probe for the one stored last | None of them uses it and it is no longer the one stored last |
+| `env/<tree>` and its profile links | The work items and caches of its environment, and the usage probe for the newest usable one | No work item or cache uses it and the probe has a newer usable environment or cannot use this one |
 | `env/.index-*`, `env/.src-*`, `env/.archive-*` and `mirror/target.git.partial` | The step that made it | The step ends, and any found while no such step runs |
 | `env/.candidate-*/` | One delivery check or flake rerun | The step ends, or startup has stopped its Fetch and Check units. Git prunes the registration after the checkout is released |
 | `~/.cache/seter-runner/<identity>/` | Its environment identity | Least recent use over the cache limit, or the identity is no longer in use |
@@ -498,7 +500,7 @@ Every agent turn and every target command that does not run as a host unit runs 
 | Fetch | `prepare`, `refresh` | The worktree, read-write | The work item's, read-write | The mirror read-only | As the Agent profile |
 | Check | `fix`, `context`, `check`, and a gate or `journeys.build` the target configuration does not mark `host`, with the builds of such operations from `trusted/main` that fill the shared cache | The worktree, read-write | The work item's, read-write; for a build from `trusted/main` only, the shared cache of its environment identity | The mirror read-only; the devices of `environment.paths` for a gate or build that requires them ([Devices](#devices)) | Loopback only |
 
-The usage probe has no commit, so it runs in the environment the runner stored last and is skipped until there is one. It receives only the sign-in paths its adapter declares and the adapter's own variables.
+The usage probe has no commit, so it runs in the most recently stored environment whose profile still roots it and whose record can be read. It is skipped when there is no such environment. It receives only the sign-in paths its adapter declares and the adapter's own variables.
 
 Every profile runs with no capability: `bwrap` is told to drop them all, because inside pasta's user namespace it starts as uid 0 and would otherwise hand the command a full ambient set, with which the command could remount a read-only bind of the mirror, `/launch` or a reading role's `/work` read-write. Those binds are how the runner's state stays out of reach, so they must be binds the kernel enforces, and one flag and a test that tries the remount cost little.
 

@@ -153,17 +153,20 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 // prepareAttempt makes the work item's worktree, realises the shell of the
 // start head and finds what the harness needs from the store. It runs outside mu.
 func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
+	// Finish any in-place release before a reopened item can write, including
+	// a log from a failed role lookup. The remover serializes with the drain.
+	if item := lease.GetWorkItem(); pathComponent(item) {
+		work := r.layout.workDir(item)
+		if r.layout.removalPending(work) {
+			if err := r.layout.remove(work); err != nil {
+				return prepareOutcome{err: err, blockedWorkDir: true}
+			}
+			r.layout.pruneReleasedWorktrees(ctx)
+		}
+	}
 	p, err := r.prepareRole(lease)
 	if err != nil {
 		return prepareOutcome{err: err}
-	}
-	// Finish any in-place release before the reopened item writes anything.
-	// The remover serializes this with the drain and clears the old retry.
-	work := r.layout.workDir(lease.GetWorkItem())
-	if r.layout.removalPending(work) {
-		if err := r.layout.remove(work); err != nil {
-			return prepareOutcome{err: err, blockedWorkDir: true}
-		}
 	}
 	p.brief = lease.GetBrief()
 	// A scratch folder left by an interrupted start holds nothing the next

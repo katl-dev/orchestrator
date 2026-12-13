@@ -126,6 +126,8 @@ func TestDiskReconcileClearsFailedRemovalBeforeReopen(t *testing.T) {
 		t.Fatalf("failed release changed work item: held=%v, marked=%v", held, marked)
 	}
 	earlyLease := testLease("still-blocked", testRepo(t).main)
+	// Even a failed profile lookup cannot leave a report for the drain to delete.
+	earlyLease.Profile = "missing/m/default"
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{earlyLease}})
 	waitForAttempts(t, r)
 	if got := onlyReport(t, r).GetResult().GetOutcome(); got != string(measures.OutcomeFailed) {
@@ -227,6 +229,134 @@ func TestDiskReconcileKeepsWorkIfRecordsUnavailable(t *testing.T) {
 	}
 }
 
+// A removed orphan has no row to lead a later disk pass back to its checkout.
+// The drain must prune its registration when an in-place retry succeeds.
+func TestDiskReconcilePrunesOrphansAfterDrainRetries(t *testing.T) {
+	r := removalTestRunner(t)
+	ctx := t.Context()
+	repo := testRepo(t)
+	if err := r.layout.ensureMirror(ctx, repo.remote); err != nil {
+		t.Fatal(err)
+	}
+	work, err := r.layout.ensureWorktree(ctx, "9", repo.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := filepath.Join(r.layout.reviewRoot(), "3-"+repo.main)
+	if _, err := r.layout.linkWorktree(ctx, review, repo.main); err != nil {
+		t.Fatal(err)
+	}
+	table := fmt.Sprintf("1 0 0:1 / %s rw\n2 0 0:2 / %s rw\n", work, review)
+	r.layout.mountinfo = func() (string, error) { return table, nil }
+	r.reconcileDisk(ctx)
+	for _, path := range []string{r.layout.workDir("9"), review} {
+		if !r.layout.removalPending(path) {
+			t.Fatalf("mounted orphan %s left no retry", path)
+		}
+		makeRemovalDue(&r.layout, path)
+	}
+	table = ""
+	r.layout.drain(ctx)
+	for _, path := range []string{r.layout.workDir("9"), review} {
+		assertRemovalAbsent(t, path)
+	}
+	list, err := runGit(ctx, "--git-dir", r.layout.mirror(), "worktree", "list", "--porcelain")
+	if err != nil || strings.Contains(list, work) || strings.Contains(list, review) {
+		t.Fatalf("mirror worktree registrations after retry = %q, %v", list, err)
+	}
+}
+
+// The first open of a legacy database must keep old profiles for idle work
+// and for work whose release still waits for an acknowledgement.
+func TestDiskReconcilePreservesLegacyEnvironmentUses(t *testing.T) {
+	r := removalTestRunner(t)
+	for _, item := range []string{"1", "2"} {
+		if err := recordWorkItem(r.db, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease := testLease("unacknowledged", "")
+	lease.WorkItem = "2"
+	if err := writeAttempt(r.db, &attempt{lease: lease, phase: ended, result: &apiv1.AttemptResult{Outcome: "done"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := markWorkItemReleased(r.db, "2"); err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Repeat("a", 40)
+	oldEnv := seedEnvironment(t, r, old)
+	seedEnvironment(t, r, strings.Repeat("b", 40))
+	profile := r.layout.envProfile(old)
+	if err := os.Symlink(oldEnv.ID, profile+"-1-link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("DROP TABLE environment_uses"); err != nil {
+		t.Fatal(err)
+	}
+
+	reopen := func(r *Runner) *Runner {
+		t.Helper()
+		if err := r.db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		next, err := New(r.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = next.db.Close() })
+		return next
+	}
+	ctx := t.Context()
+	r = reopen(r)
+	r.reconcileDisk(ctx)
+	assertCached := func() {
+		t.Helper()
+		if _, ok, err := r.cachedEnvironment(ctx, old, "default"); !ok || err != nil {
+			t.Fatalf("legacy environment cached=%v, error=%v", ok, err)
+		}
+		if _, err := os.Readlink(profile + "-1-link"); err != nil {
+			t.Fatalf("legacy generation link: %v", err)
+		}
+	}
+	assertCached()
+
+	// A later open must not give the legacy items new environment uses.
+	unused := strings.Repeat("c", 40)
+	seedEnvironment(t, r, unused)
+	seedEnvironment(t, r, strings.Repeat("d", 40))
+	r = reopen(r)
+	r.reconcileDisk(ctx)
+	assertRemovalAbsent(t, r.layout.envProfile(unused))
+	receiveOnce(t, r, &apiv1.SyncResponse{Released: []string{"1"}})
+	r.reconcileDisk(ctx)
+	assertCached()
+
+	receiveOnce(t, r, &apiv1.SyncResponse{Acknowledged: []string{lease.GetAttemptId()}})
+	r.reconcileDisk(ctx)
+	assertRemovalAbsent(t, profile)
+	assertRemovalAbsent(t, profile+"-1-link")
+}
+
+// Protecting the last row alone would discard the probe's last usable shell.
+func TestDiskReconcileKeepsProbeFallbackEnvironment(t *testing.T) {
+	r := removalTestRunner(t)
+	older, broken := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	seedEnvironment(t, r, older)
+	brokenEnv := seedEnvironment(t, r, broken)
+	if err := os.Remove(r.layout.envProfile(broken)); err != nil {
+		t.Fatal(err)
+	}
+	generation := r.layout.envProfile(broken) + "-1-link"
+	if err := os.Symlink(brokenEnv.ID, generation); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcileDisk(t.Context())
+	if _, tree, err := r.newestEnvironment(t.Context()); tree != older || err != nil {
+		t.Fatalf("probe environment after reconcile = %q, %v; want %s", tree, err, older)
+	}
+	assertRemovalAbsent(t, generation)
+}
+
 // A cached realisation records another use just like a fresh realisation.
 // Dropping either item alone cannot unroot the shared environment.
 func TestDiskReconcileReleasesUnusedEnvironments(t *testing.T) {
@@ -320,9 +450,10 @@ func TestDiskReconcileMeasuresUsageByOwner(t *testing.T) {
 	for _, dir := range []string{r.layout.workDir("1"), r.layout.reviewRoot(), r.layout.cacheRoot, r.layout.root} {
 		writeTestFile(t, filepath.Join(dir, "allocated"), strings.Repeat("x", 8192))
 	}
-	// Configured roots may be dedicated mounts.
+	// Each owner may start on a mount, but a mount below it is excluded.
 	r.layout.mountinfo = func() (string, error) {
-		return fmt.Sprintf("1 0 0:1 / %s rw\n2 0 0:2 / %s rw\n", r.layout.root, r.layout.cacheRoot), nil
+		return fmt.Sprintf("1 0 0:1 / %s rw\n2 0 0:2 / %s rw\n3 1 0:3 / %s rw\n4 1 0:4 / %s rw\n5 3 0:5 / %s rw\n",
+			r.layout.root, r.layout.cacheRoot, r.layout.workRoot(), r.layout.reviewRoot(), filepath.Join(r.layout.workDir("1"), "nested")), nil
 	}
 	r.measureDisk(t.Context())
 	before := requestOnce(t, r).GetDiskBytes()
@@ -333,6 +464,7 @@ func TestDiskReconcileMeasuresUsageByOwner(t *testing.T) {
 	}
 
 	pending := r.layout.workDir("9")
+	writeTestFile(t, filepath.Join(r.layout.workDir("1"), "nested", "file"), strings.Repeat("x", 8192))
 	writeTestFile(t, filepath.Join(pending, "file"), strings.Repeat("x", 8192))
 	info, err := os.Lstat(pending)
 	if err != nil {
@@ -348,11 +480,11 @@ func TestDiskReconcileMeasuresUsageByOwner(t *testing.T) {
 		t.Fatalf("trash usage = %d, want moved and in-place trees", after["trash"])
 	}
 	owners := []string{workItemOwner, reviewOwner, "cache", "runner"}
-	// The extra entries may grow their parent directories by a block. None
-	// of the three 8 KiB files belongs to a live owner.
+	// New entries may grow their parent directories by a block. The files
+	// under trash and the nested mount are excluded from live owner usage.
 	for _, owner := range owners {
 		if after[owner]-before[owner] >= 8192 {
-			t.Errorf("trash leaked into %s usage: before=%d, after=%d", owner, before[owner], after[owner])
+			t.Errorf("excluded files counted in %s usage: before=%d, after=%d", owner, before[owner], after[owner])
 		}
 	}
 }

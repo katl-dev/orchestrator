@@ -50,8 +50,8 @@ func (r *Runner) startProbe(ctx context.Context, pool string) {
 // the newest environment the runner holds; with none, there is no reading and
 // the controller asks again after a first attempt has been prepared.
 func (r *Runner) probeArgv(ctx context.Context, dir, harness string, launch agent.Launch) ([]string, bool) {
-	env, ok, err := r.newestEnvironment(ctx)
-	if err != nil || !ok {
+	env, tree, err := r.newestEnvironment(ctx)
+	if err != nil || tree == "" {
 		return nil, false
 	}
 	signIns, err := r.signInBinds(harness, launch.Needs)
