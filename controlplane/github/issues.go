@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 // CreateIssue opens an issue and returns its repository issue number.
@@ -90,6 +92,21 @@ func (c *Client) Labels(ctx context.Context, n int) ([]string, error) {
 		return link, err
 	})
 	return labels, err
+}
+
+// EnsureLabel adds a label if absent. The live label read detects a repeat,
+// including when the response to a successful write was lost.
+func (c *Client) EnsureLabel(ctx context.Context, n int, label string) error {
+	labels, err := c.Labels(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, current := range labels {
+		if issues.SameLabel(current, label) {
+			return nil
+		}
+	}
+	return c.AddLabel(ctx, n, label)
 }
 
 // AddLabel sets a label. Repeating the write preserves set membership.

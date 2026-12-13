@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -63,16 +62,12 @@ func (c *Client) reviewDiffLines(ctx context.Context, pr int, head string) (revi
 		return nil, fmt.Errorf("review of pull request %d needs a base ref and judged head", pr)
 	}
 	// Compare against the judged commit even if the PR head has moved.
-	target := fmt.Sprintf("%s/repos/%s/compare/%s...%s", c.baseURL, c.auth.repositoryPath,
-		url.PathEscape(pull.Base.Ref), url.PathEscape(head))
-	var compare struct {
-		Files []struct{ Filename, Patch string }
-	}
-	if err := c.getJSON(ctx, target, &compare); err != nil {
+	files, err := c.compareFiles(ctx, pull.Base.Ref, head)
+	if err != nil {
 		return nil, fmt.Errorf("read review diff for pull request %d at %s: %w", pr, head, err)
 	}
 	diff := make(reviewDiff)
-	for _, file := range compare.Files {
+	for _, file := range files {
 		for line := range strings.SplitSeq(file.Patch, "\n") {
 			match := reviewHunk.FindStringSubmatch(line)
 			if match == nil {

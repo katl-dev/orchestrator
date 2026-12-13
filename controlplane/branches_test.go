@@ -51,9 +51,11 @@ func (f *fakeBranches) movesCleanly(branch, before, after string) error {
 func newTestMover(leases *Leases, refs *fakeBranches) *workItemMover {
 	return &workItemMover{
 		store: leases.store, refs: refs, now: time.Now, failed: make(map[pushKey]pushRetry),
-		delay: func(int) time.Duration { return time.Millisecond },
+		delay: func(int) time.Duration { return time.Millisecond }, beforeMove: noopBeforeMove,
 	}
 }
+
+func noopBeforeMove(context.Context, string, string) error { return nil }
 
 type pushFixture struct {
 	leases *Leases
@@ -130,6 +132,80 @@ func TestPassingPushMovesBranchOnce(t *testing.T) {
 	f.reconcile(t)
 	if f.refs.heads["wi-A"] != "two" || len(f.refs.updates) != 2 {
 		t.Fatalf("branch = %q after %d updates, want two", f.refs.heads["wi-A"], len(f.refs.updates))
+	}
+}
+
+// Reject calling the hook after the update, passing the current branch head,
+// or settling a pending push when its preparation fails.
+func TestBranchMoveWaitsForPreparation(t *testing.T) {
+	f := newPushFixture(t)
+	f.report(t, 1, "one", "start", PushPassing)
+	var calls int
+	f.mover.beforeMove = func(_ context.Context, branch, commit string) error {
+		calls++
+		if branch != "wi-A" || commit != "one" || len(f.refs.updates) != 0 {
+			t.Fatalf("hook for %s at %s after %v", branch, commit, f.refs.updates)
+		}
+		if calls == 1 {
+			return errors.New("preparation failed")
+		}
+		return nil
+	}
+	if wait := f.reconcile(t); wait <= 0 {
+		t.Fatal("failed preparation did not request a retry")
+	}
+	pushes, err := f.leases.store.Pushes(t.Context(), f.id)
+	if err != nil || len(pushes) != 1 || pushes[0].Outcome != PushPending || len(f.refs.updates) != 0 {
+		t.Fatalf("pushes = (%+v, %v), updates = %v after failed preparation", pushes, err, f.refs.updates)
+	}
+	f.mover.now = func() time.Time { return time.Now().Add(time.Second) }
+	f.reconcile(t)
+	if calls != 2 || len(f.refs.updates) != 1 || f.refs.heads["wi-A"] != "one" {
+		t.Fatalf("hook calls = %d, updates = %v, head = %q after retry", calls, f.refs.updates, f.refs.heads["wi-A"])
+	}
+}
+
+// Reject preparing an inadmissible push or moving one after preparation
+// closes the lease fence.
+func TestBranchMoveFencesPreparation(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		wantHook bool
+		outcome  PushOutcome
+	}{
+		{"closed fence", false, PushHeld},
+		{"failed compare", false, PushCompareFailed},
+		{"fence closes during preparation", true, PushHeld},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPushFixture(t)
+			f.report(t, 1, "one", "start", PushPassing)
+			expire := func() {
+				if _, err := f.leases.store.ExpireAttempt(t.Context(), f.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch test.name {
+			case "closed fence":
+				expire()
+			case "failed compare":
+				f.refs.heads["wi-A"] = "unexpected"
+			}
+			called := false
+			f.mover.beforeMove = func(context.Context, string, string) error {
+				called = true
+				if test.wantHook {
+					expire()
+				}
+				return nil
+			}
+			f.reconcile(t)
+			pushes, err := f.leases.store.Pushes(t.Context(), f.id)
+			if err != nil || len(pushes) != 1 || pushes[0].Outcome != test.outcome ||
+				called != test.wantHook || len(f.refs.updates) != 0 {
+				t.Fatalf("pushes = (%+v, %v), hook called = %t, updates = %v", pushes, err, called, f.refs.updates)
+			}
+		})
 	}
 }
 
@@ -446,7 +522,7 @@ func TestResyncFindsItemsWithPendingPushesBeforeTheyHaveAResource(t *testing.T) 
 
 func TestWorkItemControllerMovesBranchOnRecord(t *testing.T) {
 	f := newPushFixture(t)
-	controller, err := NewController(f.leases.store, WorkItem, time.Minute, NewBranchStep(f.leases.store, f.refs))
+	controller, err := NewController(f.leases.store, WorkItem, time.Minute, NewBranchStep(f.leases.store, f.refs, noopBeforeMove))
 	if err != nil {
 		t.Fatal(err)
 	}

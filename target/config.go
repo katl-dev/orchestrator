@@ -572,6 +572,35 @@ func validateGlobs(key string, globs []string) error {
 	return nil
 }
 
+// MatchPath reports whether any glob matches the whole slash-separated path.
+// A whole ** segment matches zero or more segments. Other segments use path.Match.
+func MatchPath(globs []string, name string) bool {
+	segments := strings.Split(name, "/")
+	matched := make([]bool, len(segments)+1)
+	for _, glob := range globs {
+		clear(matched)
+		matched[0] = true
+		// matched[i] says the glob so far matches the first i path segments.
+		for pattern := range strings.SplitSeq(glob, "/") {
+			if pattern == "**" {
+				for i := 1; i < len(matched); i++ {
+					matched[i] = matched[i] || matched[i-1]
+				}
+				continue
+			}
+			for i := len(segments); i > 0; i-- {
+				ok, _ := path.Match(pattern, segments[i-1])
+				matched[i] = matched[i-1] && ok
+			}
+			matched[0] = false
+		}
+		if matched[len(segments)] {
+			return true
+		}
+	}
+	return false
+}
+
 // Clone returns a snapshot whose fields can be changed independently.
 func (cfg Config) Clone() Config {
 	cfg.Environment.Systems = slices.Clone(cfg.Environment.Systems)
