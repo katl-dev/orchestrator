@@ -183,6 +183,8 @@ func TestValidateReviewer(t *testing.T) {
 	withHead := Context{HeadLine: func(path string, line int) (string, bool) {
 		return "\treturn n  ", path == "main.go" && line == 2
 	}}
+	optionalEdit := withHead
+	optionalEdit.AllowCosmeticWithoutEdit = true
 	wrongText := strings.Replace(lineEdit, `"return n"`, `"return m"`, 1)
 	insertion := strings.Replace(lineEdit, `"return n"`, `null`, 1)
 	carry := func(number string) string {
@@ -197,9 +199,12 @@ func TestValidateReviewer(t *testing.T) {
 		{name: "defect with no edit", result: result},
 		{name: "cosmetic with an edit", result: reviewResult(withEdit(cosmetic, lineEdit))},
 		{name: "cosmetic with null edit", result: reviewResult(cosmetic), ctx: withHead, paths: []string{"findings[0].edit"}},
+		{name: "cosmetic with null edit without head data", result: reviewResult(cosmetic), paths: []string{"findings[0].edit"}},
+		{name: "cosmetic with permitted null edit", result: reviewResult(cosmetic), ctx: optionalEdit},
 		{name: "cosmetic with empty edit", result: reviewResult(withEdit(cosmetic, "[]")), ctx: withHead, paths: []string{"findings[0].edit"}},
 		{name: "cosmetic text matches trimmed head", result: reviewResult(withEdit(cosmetic, lineEdit)), ctx: withHead},
 		{name: "cosmetic text differs from head", result: reviewResult(withEdit(cosmetic, wrongText)), ctx: withHead, paths: []string{"findings[0].edit[0].text"}},
+		{name: "cosmetic text differs with optional edits", result: reviewResult(withEdit(cosmetic, wrongText)), ctx: optionalEdit, paths: []string{"findings[0].edit[0].text"}},
 		{name: "cosmetic text without head data", result: reviewResult(withEdit(cosmetic, wrongText))},
 		{name: "cosmetic line past end of file", result: reviewResult(withEdit(cosmetic, strings.Replace(lineEdit, `"line":2`, `"line":3`, 1))), ctx: withHead, paths: []string{"findings[0].edit[0].at"}},
 		{name: "cosmetic insertion after existing line", result: reviewResult(withEdit(cosmetic, insertion)), ctx: withHead},

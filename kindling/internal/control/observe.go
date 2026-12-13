@@ -222,7 +222,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		base := "origin/" + s.defaultBranch
 		// Without paths, git diff would list every changed file.
 		if len(s.config().Self.Paths) > 0 {
-			if o.own, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
+			if o.own, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Self.Paths); err != nil {
 				return o, err
 			}
 		}
@@ -233,7 +233,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		}
 		if !o.design() {
 			if len(s.config().Risk.Paths) > 0 {
-				if o.risk.paths, err = s.ws.changes(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
+				if o.risk.paths, err = s.ws.branchChanges(ctx, base, pr.Head.SHA, s.config().Risk.Paths); err != nil {
 					return o, err
 				}
 			}

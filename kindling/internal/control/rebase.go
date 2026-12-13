@@ -218,7 +218,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	return s.carryReview(ctx, n, o.pr.Number, *o.review, head, "kindling rebased it onto the base without conflicts.")
 }
 
-// mechanical runs a cheap role once on work and then check, and returns its
+// mechanical runs one agent attempt on work and then check, and returns its
 // ledger entry, with outcome done only when check passed. A need that kindling
 // can act on sends ordinary work to the implementer and drops a nit edit.
 func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string, env sandbox.Env, work, brief string,
@@ -238,7 +238,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	r := rounds{
 		max:       1,
 		role:      role,
-		canResume: !nit && s.canResume(profile),
+		canResume: s.canResume(profile),
 		reloads:   s.config().Limits.Reloads,
 		reload: func(tools []string) (string, error) {
 			return s.reloadEnvironment(ctx, n, work, &env, tools)
@@ -251,6 +251,13 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	if nit {
 		r.reloads = 0
 	}
+	if role == config.RoleImplementer {
+		template := s.config().Templates[role]
+		r.decode = func(raw json.RawMessage) (implementerResult, []string) {
+			return decodeImplementer(template, raw, nil)
+		}
+		r.refusalRound = true
+	}
 	// Only the fixer for an ordinary issue can add follow-ups. They
 	// join those in force, so a key in force may not be reused.
 	keeps := !nit && role == config.RoleFixer && !o.design() && !o.spike()
@@ -262,7 +269,8 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	}
 	res, err := r.run(rec, brief, "")
 	rec = res.record
-	if rec.Outcome == outcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != needMaintainer) {
+	if (rec.Outcome == outcomeStopped && rec.Need != nil && (nit || rec.Need.Kind != needMaintainer)) ||
+		(nit && rec.Outcome == outcomeMet) {
 		rec.Outcome = outcomeNotMechanical
 	}
 	if err != nil {

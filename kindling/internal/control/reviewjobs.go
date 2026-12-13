@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/sandbox"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // reviewJob reviews the pull request head and posts the verdict.
@@ -165,7 +166,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		review = judgeReview(result, nil, o.review != nil, added, !o.spike(), o.headFollowUps)
 	}
 
-	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return len(f.Edits) > 0 }) {
+	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
 		review.Nits.Status = nitPending
 	}
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()

@@ -169,7 +169,7 @@ type reviewerResult struct {
 }
 
 func reviewContext(earlier *Review) roles.Context {
-	c := roles.Context{LaterRound: earlier != nil}
+	c := roles.Context{LaterRound: earlier != nil, AllowCosmeticWithoutEdit: true}
 	if earlier != nil {
 		c.EarlierFindings = len(earlier.Findings)
 	}
@@ -190,9 +190,11 @@ func decodeReviewer(t *roles.Template, raw json.RawMessage, c roles.Context) (re
 		out.Summary += "\n\n" + *in.OpenDecision
 	}
 	for i, f := range in.Findings {
+		// Kindling makes cosmetic findings nits with or without line edits,
+		// including when the checker corrects the consequence to cosmetic.
 		facts := reviewpolicy.Facts{
 			Question: f.Question, Origin: f.Origin, Trigger: f.Trigger,
-			Consequence: f.Consequence, HasEdit: len(f.Edit) > 0,
+			Consequence: f.Consequence, HasEdit: true,
 		}
 		for j, site := range f.Elsewhere {
 			// The checker reads the cited sites. Here the cited line is

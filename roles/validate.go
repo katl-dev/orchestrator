@@ -28,6 +28,8 @@ type Context struct {
 	// HeadLine returns the text without the newline at a one-based line of the
 	// reviewed head. It returns false when the file or line does not exist.
 	HeadLine func(path string, line int) (string, bool)
+	// AllowCosmeticWithoutEdit permits null for a cosmetic finding's edit.
+	AllowCosmeticWithoutEdit bool
 	// Record lists the issue and pull request numbers in a washup's record.
 	Record []int
 	// Priorities lists the target's configured priorities, highest first.
@@ -311,8 +313,13 @@ func reviewerProblems(doc document, c Context) []Problem {
 		if !ok {
 			continue
 		}
-		if c.HeadLine != nil && finding["consequence"] == "cosmetic" {
-			problems = append(problems, cosmeticEditProblems(finding, i, c.HeadLine)...)
+		if finding["consequence"] == "cosmetic" {
+			if edit, present := finding["edit"]; present && edit == nil && !c.AllowCosmeticWithoutEdit {
+				problems = append(problems, Problem{fmt.Sprintf("findings[%d].edit", i), "must be non-null"})
+			}
+			if c.HeadLine != nil {
+				problems = append(problems, cosmeticEditProblems(finding, i, c.HeadLine)...)
+			}
 		}
 		carries, ok := finding["carries"].(string)
 		if !ok {
