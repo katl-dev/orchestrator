@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -153,34 +154,17 @@ type MergeCheckRun struct {
 
 // MergeCheckRuns reads all pages of check runs for one commit.
 func (c *Client) MergeCheckRuns(ctx context.Context, commit string) ([]MergeCheckRun, error) {
+	listed, err := c.listCheckRuns(ctx, commit, "")
+	if err != nil {
+		return nil, err
+	}
 	var checks []MergeCheckRun
-	first := c.repoURL("/commits/" + url.PathEscape(commit) + "/check-runs?filter=all&per_page=100")
-	err := c.restPages(first, 0, func(next string) (string, error) {
-		var page struct {
-			Runs []struct {
-				MergeCheckRun
-				DetailsURL string `json:"details_url"`
-				APIURL     string `json:"url"`
-			} `json:"check_runs"`
-		}
-		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
-		if err != nil {
-			return "", err
-		}
-		if page.Runs == nil {
-			return "", errors.New("GitHub response lacks check runs")
-		}
-		for _, run := range page.Runs {
-			check := run.MergeCheckRun
-			if check.URL == "" {
-				check.URL = run.DetailsURL
-			}
-			if check.URL == "" {
-				check.URL = run.APIURL
-			}
-			checks = append(checks, check)
-		}
-		return link, nil
-	})
-	return checks, err
+	for _, run := range listed {
+		checks = append(checks, MergeCheckRun{
+			Name:       run.Name,
+			URL:        cmp.Or(run.HTMLURL, run.DetailsURL, run.APIURL),
+			Conclusion: run.Conclusion,
+		})
+	}
+	return checks, nil
 }

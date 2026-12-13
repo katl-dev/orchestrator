@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,6 +33,7 @@ type checkFixture struct {
 	mu         sync.Mutex
 	runs       []fakeCheckRun
 	loseCreate bool
+	omitRuns   bool
 	creates    int
 	lists      int
 	updates    []int64
@@ -123,7 +125,11 @@ func (f *checkFixture) list(t *testing.T, w http.ResponseWriter, r *http.Request
 	head, suffix := strings.CutSuffix(head, "/check-runs")
 	query := r.URL.Query()
 	name := query.Get("check_name")
-	page, err := strconv.Atoi(query.Get("page"))
+	page := 1
+	var err error
+	if query.Has("page") {
+		page, err = strconv.Atoi(query.Get("page"))
+	}
 	const pageSize = 100
 	if !prefix || !suffix || head == "" || name == "" || query.Has("app_id") ||
 		query.Get("per_page") != "100" || err != nil || page < 1 {
@@ -131,7 +137,11 @@ func (f *checkFixture) list(t *testing.T, w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	var runs []map[string]any
+	if f.omitRuns {
+		reply(t, w, map[string]any{})
+		return
+	}
+	runs := make([]map[string]any, 0)
 	for i := len(f.runs) - 1; i >= 0; i-- {
 		run := f.runs[i]
 		if run.hidden || run.Head != head || !strings.EqualFold(run.Name, name) {
@@ -157,6 +167,10 @@ func (f *checkFixture) list(t *testing.T, w http.ResponseWriter, r *http.Request
 	}
 	begin := min((page-1)*pageSize, len(runs))
 	end := min(begin+pageSize, len(runs))
+	if end < len(runs) {
+		query.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, f.baseURL, r.URL.EscapedPath(), query.Encode()))
+	}
 	reply(t, w, map[string]any{"check_runs": runs[begin:end]})
 }
 
@@ -277,6 +291,67 @@ func TestKeepCheckAdoptsLostCreateAcrossPages(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.lists != 2 {
 		t.Fatalf("got %d list requests, want the two lookup pages reused by the set", f.lists)
+	}
+}
+
+// A missing listing must not count as an empty lookup and trigger a repeat.
+func TestKeepCheckRejectsMissingListing(t *testing.T) {
+	f := newCheckFixture(t, true)
+	var saved KeyedCreate
+	queued := QueuedReviewCheck("seter", checkHead, false)
+	if p := f.step(t, f.now, &saved, queued); p.Done || !saved.Unknown {
+		t.Fatalf("lost create: progress %+v, saved intent %+v", p, saved)
+	}
+	f.mu.Lock()
+	f.omitRuns = true
+	f.mu.Unlock()
+	before := saved
+	for range emptyLimit {
+		intent := saved
+		_, err := f.KeepCheck(t.Context(), saved.NextAt, &intent, queued, func(context.Context) error {
+			saved = intent
+			return nil
+		})
+		if err == nil || saved != before {
+			t.Fatalf("missing listing: error %v, saved intent %+v, want unchanged %+v", err, saved, before)
+		}
+		f.assertWrites(t, 1)
+	}
+	f.mu.Lock()
+	f.omitRuns = false
+	f.mu.Unlock()
+	if p := f.step(t, saved.NextAt, &saved, queued); !p.Done || saved.ObjectID != 1 {
+		t.Fatalf("observed create: progress %+v, saved intent %+v", p, saved)
+	}
+	f.assertWrites(t, 1)
+}
+
+// Reject validating only the first page or returning partial results on error.
+func TestCheckRunsRejectsInvalidLaterPage(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"missing", `{}`},
+		{"null", `{"check_runs":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := fakeGitHub(t, false, nil)
+			api.rest = func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Get("page") == "2" {
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				query.Set("page", "2")
+				w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, api.baseURL, r.URL.EscapedPath(), query.Encode()))
+				_, _ = w.Write([]byte(`{"check_runs":[{"id":1,"name":"review","app":{"id":42}}]}`))
+			}
+			const wantErr = "GitHub response lacks check runs"
+			if runs, err := api.CheckRuns(t.Context(), checkHead, "review"); runs != nil || err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("CheckRuns = (%+v, %v), want nil runs and %q", runs, err, wantErr)
+			}
+			if runs, err := api.MergeCheckRuns(t.Context(), checkHead); runs != nil || err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("MergeCheckRuns = (%+v, %v), want nil runs and %q", runs, err, wantErr)
+			}
+		})
 	}
 }
 

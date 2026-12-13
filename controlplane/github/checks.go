@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -44,48 +45,63 @@ func (state CheckState) payload() checkRunState {
 	}
 }
 
-// CheckRuns lists all runs of the given name on the head that belong to the App.
-//
-// Deliberate duplication: readRulesets in settings.go also reads numbered REST
-// pages until a short raw page. Keeping the loop here keeps the App and name
-// filters next to the listing. Share it when a third REST reader needs the same
-// pagination contract.
-func (c *Client) CheckRuns(ctx context.Context, head, name string) ([]CheckRun, error) {
-	const pageSize = 100
-	base := fmt.Sprintf("%s/repos/%s/commits/%s/check-runs", c.baseURL, c.auth.repositoryPath, url.PathEscape(head))
-	var runs []CheckRun
-	for page := 1; ; page++ {
-		var result struct {
-			Runs []struct {
-				ID   int64
-				Name string
-				Key  string `json:"external_id"`
-				App  *struct{ ID int64 }
-				checkRunState
-			} `json:"check_runs"`
-		}
-		// GitHub's default filter can hide a stray with the same name.
-		target := fmt.Sprintf("%s?check_name=%s&filter=all&per_page=%d&page=%d", base, url.QueryEscape(name), pageSize, page)
-		if err := c.getJSON(ctx, target, &result); err != nil {
-			return nil, fmt.Errorf("list check runs %q on %s page %d: %w", name, head, page, err)
-		}
-		for _, run := range result.Runs {
-			if run.App == nil || run.App.ID != c.appID || run.Name != name {
-				continue
-			}
-			runs = append(runs, CheckRun{
-				ID: run.ID, Key: run.Key,
-				CheckState: CheckState{
-					Status: run.Status, Conclusion: run.Conclusion,
-					Title: run.Output.Title, Summary: run.Output.Summary,
-				},
-			})
-		}
-		// Only the raw page size shows whether there is another page.
-		if len(result.Runs) < pageSize {
-			return runs, nil
-		}
+type listedCheckRun struct {
+	ID         int64
+	Name       string
+	Key        string `json:"external_id"`
+	App        *struct{ ID int64 }
+	HTMLURL    string `json:"html_url"`
+	DetailsURL string `json:"details_url"`
+	APIURL     string `json:"url"`
+	checkRunState
+}
+
+func (c *Client) listCheckRuns(ctx context.Context, commit, name string) ([]listedCheckRun, error) {
+	// GitHub's default filter can hide a stray with the same name.
+	first := c.repoURL("/commits/" + url.PathEscape(commit) + "/check-runs?filter=all&per_page=100")
+	if name != "" {
+		first += "&check_name=" + url.QueryEscape(name)
 	}
+	var runs []listedCheckRun
+	if err := c.restPages(first, 0, func(next string) (string, error) {
+		var page struct {
+			Runs []listedCheckRun `json:"check_runs"`
+		}
+		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		if err != nil {
+			return "", err
+		}
+		if page.Runs == nil {
+			return "", errors.New("GitHub response lacks check runs")
+		}
+		runs = append(runs, page.Runs...)
+		return link, nil
+	}); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+// CheckRuns lists all runs of the given name on the head that belong to the App.
+func (c *Client) CheckRuns(ctx context.Context, head, name string) ([]CheckRun, error) {
+	listed, err := c.listCheckRuns(ctx, head, name)
+	if err != nil {
+		return nil, fmt.Errorf("list check runs %q on %s: %w", name, head, err)
+	}
+	var runs []CheckRun
+	for _, run := range listed {
+		if run.App == nil || run.App.ID != c.appID || run.Name != name {
+			continue
+		}
+		runs = append(runs, CheckRun{
+			ID: run.ID, Key: run.Key,
+			CheckState: CheckState{
+				Status: run.Status, Conclusion: run.Conclusion,
+				Title: run.Output.Title, Summary: run.Output.Summary,
+			},
+		})
+	}
+	return runs, nil
 }
 
 // CreateCheckRun posts a run. KeepCheck saves its intent before the POST and
