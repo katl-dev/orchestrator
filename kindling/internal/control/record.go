@@ -754,11 +754,16 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 		if cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
 			continue
 		}
-		// The finder completed its turn. Its failure to produce a review
-		// is accounted for by the checker attempt directly after it.
-		if reviews(cur[i].Role) && cur[i].Outcome == outcomeFailed && cur[i].Detail == checkerFailedDetail &&
-			i+1 < len(cur) && cur[i+1].Role == config.RoleChecker && cur[i+1].Head == cur[i].Head {
-			continue
+		// The finder completed its turn. The checker directly after it
+		// accounts for the failed review, including when startup abandons
+		// both checkpoints from one verification.
+		if a := cur[i]; reviews(a.Role) && i+1 < len(cur) {
+			checker := cur[i+1]
+			if checker.Role == config.RoleChecker && checker.Head == a.Head && checker.PlanStarted.Equal(a.PlanStarted) &&
+				(a.Outcome == outcomeFailed && a.Detail == checkerFailedDetail ||
+					a.Outcome == outcomeAbandoned && checker.Outcome == outcomeAbandoned) {
+				continue
+			}
 		}
 		if !harnessFailure(cur[i].Outcome) || cur[i].Outcome == outcomeTimeout && cur[i].Need != nil {
 			break
@@ -1332,14 +1337,20 @@ func renderReview(r Review) string {
 			fmt.Fprintf(&b, "\n**Checker used the author's model family.** The checker shares the family of `%s`, which wrote the head.\n", neutralise(r.Author))
 		}
 		if r.FilingWarning != "" {
-			fmt.Fprintf(&b, "\n**Follow-up filing limit.** The combined author and review batch exceeds the limit (%s). Filing waits for a maintainer decision after merge if the batch remains over the limit.\n", r.FilingWarning)
+			fmt.Fprintf(&b, "\n**Follow-up filing limit.** The combined author, correctness and architectural drafts exceed the limit (%s). Filing waits for a maintainer decision after merge if the batch remains over the limit.\n", r.FilingWarning)
 		}
 		writeFindings(&b, r.Findings)
 		if len(r.Refuted) > 0 {
-			b.WriteString("\n\n### Findings that did not hold\n")
+			var refuted strings.Builder
+			refuted.WriteString("\n\n### Findings that did not hold\n")
 			for _, f := range r.Refuted {
-				fmt.Fprintf(&b, "\n- `%s:%d`: %s **Reason:** %s", f.Path, f.Line, neutralise(oneLine(f.Body, 2000)), neutralise(f.Reason))
+				path := truncateBytes(neutralise(f.Path), 512)
+				evidence := truncateBytes(neutralise(oneLine(f.Body, 400)), 400)
+				fmt.Fprintf(&refuted, "\n- `%s:%d`: %s **Reason:** %s", path, f.Line, evidence, neutralise(f.Reason))
 			}
+			// Reserve the complete refutation list and room for the display marker.
+			limit := max(0, maxCommentBody-1024-refuted.Len()-len("…"))
+			return truncateBytes(b.String(), limit) + refuted.String()
 		}
 	}
 	return b.String()

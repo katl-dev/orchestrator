@@ -367,39 +367,8 @@ the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
 	s.writeRisk(&b, o)
 	writePlan(&b, o.plan)
-	if o.spike() {
-		b.WriteString("\n## The investigation\n")
-		var briefed []int
-		if inv := o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator); inv != nil {
-			briefed = inv.Dependants
-			fmt.Fprintf(&b, "\nAnswer: %s\n", inv.Answer)
-			for i, f := range inv.Followups {
-				fmt.Fprintf(&b, "\n### %d. %s (%s, %s)\n\n%s\n\nBlocks: %v. After: %v.\n", i+1, f.Title, f.Key, f.Kind, f.Body, f.Blocks, f.After)
-			}
-		}
-		dependants, err := s.openDependants(ctx, o.issue.Number)
-		if err != nil {
-			return "", err
-		}
-		b.WriteString("\n## Dependants\n\n")
-		if len(dependants) == 0 {
-			b.WriteString("No open issue waits on this spike.\n")
-		}
-		for _, d := range dependants {
-			title, admitted := s.render(d.User.Login, d.Title)
-			fmt.Fprintf(&b, "- #%d", d.Number)
-			if admitted {
-				fmt.Fprintf(&b, " %s", title)
-			} else {
-				b.WriteString(" (its text is not passed on)")
-			}
-			if !slices.Contains(briefed, d.Number) {
-				b.WriteString(" (linked after the report was briefed)")
-			}
-			b.WriteByte('\n')
-		}
-	} else {
-		writeDrafts(&b, o.followUps, reviewDraftsNote)
+	if err := s.writeReviewSource(ctx, &b, o, reviewDraftsNote); err != nil {
+		return "", err
 	}
 	if len(o.judged) > 0 {
 		b.WriteString("\n## Architectural review\n\nThe decisions about similar or duplicate code are settled. Do not weigh duplication again.\n")
@@ -437,7 +406,9 @@ func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []find
 	b.WriteString(text)
 	fmt.Fprintf(&b, "\n# Task\n\nVerify the findings for pull request #%d at head %s. /work is read-only and /launch/diff.patch holds the change against the default branch.\n", o.pr.Number, o.pr.Head.SHA)
 	writePlan(&b, o.plan)
-	writeDrafts(&b, o.followUps, "These are the author's follow-ups in force. Cite the draft's key if a finding duplicates it.")
+	if err := s.writeReviewSource(ctx, &b, o, "These are the author's follow-ups that will be filed at merge. Cite the draft's key if a finding duplicates it."); err != nil {
+		return "", err
+	}
 	if o.review != nil {
 		b.WriteString("\n## Earlier review\n\nUse these numbers only to interpret `carries`.\n")
 		if haveChanges {
@@ -454,6 +425,45 @@ func (s *Kindling) checkerBrief(ctx context.Context, o observed, findings []find
 		fmt.Fprintf(&b, "\n### Finding %d\n\n```json\n%s\n```\n", i+1, data)
 	}
 	return b.String(), nil
+}
+
+// writeReviewSource gives the finder and checker the same source material.
+func (s *Kindling) writeReviewSource(ctx context.Context, b *strings.Builder, o observed, draftsNote string) error {
+	if o.spike() {
+		b.WriteString("\n## The investigation\n")
+		var briefed []int
+		if inv := o.ledger.author(o.pr.Head.SHA, config.RoleInvestigator); inv != nil {
+			briefed = inv.Dependants
+			fmt.Fprintf(b, "\nAnswer: %s\n", inv.Answer)
+			for i, f := range inv.Followups {
+				fmt.Fprintf(b, "\n### %d. %s (%s, %s)\n\n%s\n\nBlocks: %v. After: %v.\n", i+1, f.Title, f.Key, f.Kind, f.Body, f.Blocks, f.After)
+			}
+		}
+		dependants, err := s.openDependants(ctx, o.issue.Number)
+		if err != nil {
+			return err
+		}
+		b.WriteString("\n## Dependants\n\n")
+		if len(dependants) == 0 {
+			b.WriteString("No open issue waits on this spike.\n")
+		}
+		for _, d := range dependants {
+			title, admitted := s.render(d.User.Login, d.Title)
+			fmt.Fprintf(b, "- #%d", d.Number)
+			if admitted {
+				fmt.Fprintf(b, " %s", title)
+			} else {
+				b.WriteString(" (its text is not passed on)")
+			}
+			if !slices.Contains(briefed, d.Number) {
+				b.WriteString(" (linked after the report was briefed)")
+			}
+			b.WriteByte('\n')
+		}
+	} else {
+		writeDrafts(b, o.headFollowUps, draftsNote)
+	}
+	return nil
 }
 
 func (s *Kindling) scoutBrief(ctx context.Context, o observed, input scoutInput, marks []Mark, haveChanges bool) (string, error) {

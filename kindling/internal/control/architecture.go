@@ -331,7 +331,7 @@ func architectureDraft(key, head string, in Instance) draft {
 		doneWhenHeading, located(in.Added), locations(in.Existing), shortSHA(head))
 	// Leave room for filing's note, origin marker and fixed body text. Give
 	// each evidence field space so a long divergence cannot crowd out cost.
-	evidenceBytes := max(0, (maxCommentBody-1024-len(neutralise(criterion)))/4-len("…"))
+	evidenceBytes := max(0, (maxDraftBody-len(neutralise(criterion)))/4-len("…"))
 	evidence := func(text string) string {
 		return truncateBytes(neutralise(strings.Join(strings.Fields(clean(text)), " ")), evidenceBytes)
 	}
@@ -397,4 +397,47 @@ func renderArchitecture(a Attempt) string {
 		writeInstances(&b, a.Instances)
 	}
 	return neutralise(b.String())
+}
+
+// architectureDraftsForHead previews the drafts while reviewing and selects
+// the same surviving judgments at merge.
+func (s *Kindling) architectureDraftsForHead(ctx context.Context, o observed) ([]draft, error) {
+	head := o.pr.Head.SHA
+	synced := false
+	available := map[string]bool{}
+	return architectureFollowUps(o.ledger.Attempts, head, o.planScope(), func(rev, path string) ([]string, error) {
+		if _, checked := available[rev]; !checked {
+			found := s.ws.hasCommit(ctx, rev)
+			if !found && !synced {
+				if err := s.ws.sync(ctx); err != nil {
+					return nil, err
+				}
+				synced = true
+				if !s.ws.hasCommit(ctx, head) {
+					// The merged PR's branch can be gone after a squash.
+					// Its PR ref can also recover a legacy judged ancestor.
+					ref := fmt.Sprintf("refs/pull/%d/head", o.pr.Number)
+					if _, err := s.ws.git(ctx, s.ws.mirror(), nil, "fetch", "--no-write-fetch-head", "origin", ref); err != nil {
+						return nil, err
+					}
+				}
+				found = s.ws.hasCommit(ctx, rev)
+			}
+			if !found && rev == head {
+				return nil, fmt.Errorf("PR head %s is missing after fetching PR #%d", rev, o.pr.Number)
+			}
+			if !found {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				s.log.Warn("cannot recover architectural judgment's added lines", "issue", o.issue.Number, "head", rev)
+			}
+			available[rev] = found
+		}
+		if !available[rev] {
+			return nil, nil
+		}
+		lines, _, err := s.ws.blobLines(ctx, rev, path)
+		return lines, err
+	})
 }

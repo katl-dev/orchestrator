@@ -669,7 +669,7 @@ func TestLaterRoundWithoutADiffCapsNothing(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
-	got := judgeReview(result, checks, true, nil, true)
+	got := judgeReview(result, checks, true, nil, true, nil)
 	if got.Verdict != outcomeChanges || got.Findings[0].Capped {
 		t.Errorf("judged %+v, want the block kept", got)
 	}
@@ -840,6 +840,28 @@ func TestCheckerRefusalGetsOneRepair(t *testing.T) {
 	}
 }
 
+// Startup settles both checkpoints from an interrupted review. Counting them
+// separately would exhaust the allowance after one crash.
+func TestInterruptedCheckerLeavesOneReviewFailure(t *testing.T) {
+	f, head := reviewFixture(t, &scriptedReviewer{}, false, "")
+	for crash := range 2 {
+		started := time.Now()
+		for i, role := range []string{config.RoleReviewer, config.RoleChecker} {
+			if err := f.s.store.saveRunning(7, Attempt{Role: role, Head: head, Started: started.Add(time.Duration(i) * time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.reopenStore()
+		if n, _ := f.document().Ledger.trailingHarnessFailures(); n != crash+1 {
+			t.Fatalf("after %d crashes, counted %d failed reviews", crash+1, n)
+		}
+		if crash == 0 {
+			requireNext(t, f, actReview)
+		}
+	}
+	requireNext(t, f, actEscalate)
+}
+
 // Per-finding checks run before verification, even on a finding that would
 // block. An unfileable draft gets the finder a repair turn.
 func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
@@ -868,18 +890,146 @@ func TestFindingDraftRefusalGetsFinderRepair(t *testing.T) {
 func TestSpikeReviewDoesNotDraftFollowUpFindings(t *testing.T) {
 	raw := reviewResultJSON(outcomeApprove, followUpAt("a.go", 2, leaseDraft()))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
-	f, _ := reviewFixture(t, h, false, "")
+	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Issues.SpikeLabel = "kind/spike"
+	f.add(github.Issue{Number: 10, Title: "Release image"})
+	f.add(github.Issue{Number: 11, Title: "Publish cache metrics"})
 	f.edit(func(st *ghState) {
 		st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: "kind/spike"})
+		st.Edges = map[int][]int{10: {7}, 11: {7}}
+	})
+	followUps := spikeFollowups()
+	followUps[1].After = []int{1}
+	f.record(Attempt{
+		Role: config.RoleInvestigator, Outcome: outcomeDone, Head: head,
+		Answer: "The experiment established the limit.", Followups: followUps, Dependants: []int{10},
 	})
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
+	}
+	if len(h.specs) != 2 {
+		t.Fatalf("want a finder and checker turn, got %d launches", len(h.specs))
+	}
+	for _, want := range []string{
+		"The experiment established the limit.", followUps[0].Body, followUps[1].Body,
+		"Blocks: [10]. After: [].", "Blocks: []. After: [1].",
+		"#11 Publish cache metrics (linked after the report was briefed)",
+	} {
+		if !strings.Contains(h.specs[1].Brief, want) {
+			t.Errorf("checker brief lacks investigation evidence %q", want)
+		}
 	}
 	reviews := f.postedReviews()
 	if len(reviews) != 1 || len(reviews[0].Findings) != 1 || reviews[0].Findings[0].Disposition != reviewpolicy.FollowUp ||
 		len(followUpDrafts(reviews[0].Findings)) != 0 {
 		t.Fatalf("want one follow-up finding without a draft: %+v", reviews)
+	}
+}
+
+// An unchanged plan's draft cannot suppress a finding, and a collision with
+// the writer's key is resolved by Kindling without a finder repair.
+func TestReviewDuplicateAndGeneratedKeyUseTheMergedWritersDrafts(t *testing.T) {
+	raw := reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))
+	checks := reviewChecks(raw)
+	planOnly := "plan-only"
+	checks[0].Duplicate = &planOnly
+	h := &scriptedReviewer{results: []string{raw, checkResultJSON(checks...), confirmReview(raw)}}
+	f, head := reviewFixture(t, h, false, "")
+	started := time.Now()
+	unchanged := started.Add(time.Second)
+	f.record(
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started},
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: unchanged, Unchanged: true},
+	)
+	f.postDrafts(started, named(leaseDraft(), "review-finding-1", leaseDraft().Title))
+	f.postDrafts(unchanged, named(budgetDraft(), planOnly, budgetDraft().Title))
+
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.specs) != 3 || h.specs[1].Resume != "" || h.specs[2].Resume != "s1" ||
+		!strings.Contains(h.specs[1].Brief, "review-finding-1") || strings.Contains(h.specs[1].Brief, planOnly) ||
+		!strings.Contains(h.specs[2].Brief, "checks[0].duplicate") {
+		t.Fatal("only the checker should repair the citation, using the writer's filing drafts")
+	}
+	f.edit(func(st *ghState) { st.PR.State, st.PR.Merged = "closed", true })
+	f.must()
+	filed := f.created()
+	if len(filed) != 2 || filed[0].Title != leaseDraft().Title || filed[1].Title != tableDraft().Title {
+		t.Fatalf("want the writer's draft and the verified finding, got %+v", filed)
+	}
+	origin, err := f.s.originOf(filed[1])
+	if err != nil || origin == nil || origin.Key != "review-finding-1-2" {
+		t.Errorf("want a distinct generated origin key, got %+v, %v", origin, err)
+	}
+}
+
+// Oversized evidence must leave space for all group members' criteria and
+// sites. An existing issue standing for the draft must also get those sites.
+func TestGroupedReviewDraftFitsFilingAndNamesSitesOnMatches(t *testing.T) {
+	var members []draftFinding
+	for i := 1; i <= 9; i++ {
+		members = append(members, draftFinding{
+			number: i,
+			finding: templateFinding{
+				At:       Location{Path: "primary.go", Line: i},
+				Title:    "Repair lease failure",
+				DoneWhen: fmt.Sprintf("Lease case %d succeeds.", i),
+				Effect:   strings.Repeat("e", 4000),
+				Evidence: strings.Repeat("v", 4000),
+			},
+			elsewhere: []Location{{Path: "confirmed.go", Line: i}},
+		})
+	}
+	d := findingDraft(members...)
+	for _, match := range []bool{false, true} {
+		t.Run(fmt.Sprintf("match=%t", match), func(t *testing.T) {
+			f := newFiling(t)
+			if match {
+				f.add(github.Issue{Number: 50, Title: d.Title, Body: strings.ReplaceAll(d.Body, ", confirmed.go:", ", existing.go:")})
+			}
+			stood := f.mustFile(d)[0]
+			body := stood.Issue.Body
+			if match {
+				comments := f.commentsOn(50, markerPrefix(kindDraft))
+				if len(comments) != 1 {
+					t.Fatalf("want one match comment, got %d", len(comments))
+				}
+				body = comments[0]
+			}
+			if stood.Matched != match || len(body) > maxCommentBody || strings.Count(body, doneWhenHeading) != 1 {
+				t.Fatalf("match=%t, body size=%d, Done-when headings=%d", stood.Matched, len(body), strings.Count(body, doneWhenHeading))
+			}
+			for i := 1; i <= 9; i++ {
+				for _, want := range []string{fmt.Sprintf("primary.go:%d", i), fmt.Sprintf("confirmed.go:%d", i), fmt.Sprintf("Lease case %d succeeds.", i)} {
+					if !strings.Contains(body, want) {
+						t.Errorf("filing dropped %q", want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Publication used to clip the last refutations when the review filled the
+// display. Every checker reason must survive the actual comment limit.
+func TestPublishedReviewRetainsEveryRefutation(t *testing.T) {
+	r := Review{Summary: strings.Repeat("é", 2000)}
+	for i := 1; i <= 30; i++ {
+		r.Refuted = append(r.Refuted, refutedFinding{
+			Location: Location{Path: strings.Repeat("directory/", 84) + "file.go", Line: i},
+			Body:     strings.Repeat("文", 4000),
+			Reason:   fmt.Sprintf("The cited branch cannot reach operation %d.", i),
+		})
+	}
+	comment := (display{Body: renderReview(r), Marker: keyMarker(kindReview, "test")}).text()
+	if len(comment) > maxCommentBody || strings.Count(comment, "**Reason:**") != len(r.Refuted) {
+		t.Fatalf("comment is %d bytes and contains %d reasons", len(comment), strings.Count(comment, "**Reason:**"))
+	}
+	for _, finding := range r.Refuted {
+		if !strings.Contains(comment, finding.Reason) {
+			t.Errorf("comment lost reason %q", finding.Reason)
+		}
 	}
 }
 
@@ -1006,9 +1156,21 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	raw := reviewResultJSON(outcomeApprove, followUpAt("a.go", 1, tableDraft()))
 	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
 	f, head := reviewFixture(t, h, false, "")
-	f.s.config().Limits.FiledDrafts = 1
+	f.s.config().Limits.FiledDrafts = 2
 	started := time.Now()
-	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started})
+	kept := duplicateInstance()
+	kept.Added = Location{Path: "a.go", Line: 3}
+	kept.Decision = decisionIssue
+	removed := kept
+	removed.Added.Line = 4
+	f.record(
+		Attempt{Role: config.RoleImplementer, Outcome: outcomeDone, Head: head, Started: started},
+		Attempt{
+			Role: config.RoleArchitecture, Outcome: outcomeStructured, Head: head,
+			Started: started.Add(time.Second), Instances: []Instance{kept, removed},
+			JudgedLines: []string{"line 3", "line that no longer exists"},
+		},
+	)
 	f.postDrafts(started, leaseDraft())
 
 	if err := f.runReview(); err != nil {
@@ -1018,8 +1180,8 @@ func TestReviewWarnsBeforeMergeWhenCombinedDraftsExceedLimit(t *testing.T) {
 	if len(reviews) != 1 || reviews[0].Verdict != outcomeApprove || len(followUpDrafts(reviews[0].Findings)) != 1 {
 		t.Fatalf("want the review approved with its draft intact, got %+v", reviews)
 	}
-	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "2 drafts; the limit is 1") {
-		t.Fatalf("want a pre-merge notice for the combined batch of two, got %q", notes)
+	if notes := f.commentsOn(70, "**Follow-up filing limit.**"); len(notes) != 1 || !strings.Contains(notes[0], "3 drafts; the limit is 2") {
+		t.Fatalf("want a pre-merge notice including the surviving architectural draft, got %q", notes)
 	}
 	if got := f.next(); got.kind != actMerge {
 		t.Fatalf("review warning changed merge readiness to %s (%s)", got.kind, got.reason)

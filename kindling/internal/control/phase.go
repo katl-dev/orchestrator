@@ -81,6 +81,7 @@ type observed struct {
 	addedSince            int
 	minAdded              int
 	archFollowUps         []draft
+	headFollowUps         []draft // author drafts that would file if this open head merged
 	// own lists the paths of kindling's own that the open PR changes. Any
 	// makes the PR need the maintainer's approval before it merges.
 	own  []string

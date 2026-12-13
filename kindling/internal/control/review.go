@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,7 +24,7 @@ const (
 
 // judgeReview decides the verdict and drafts from the checker's verified facts.
 // The caller sets Head and Profile.
-func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, added map[string]map[int]bool, fileFollowUps bool) Review {
+func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, added map[string]map[int]bool, fileFollowUps bool, authorDrafts []draft) Review {
 	review := Review{Summary: result.Summary}
 	var dispositions []reviewpolicy.Disposition
 	type group struct {
@@ -99,6 +100,10 @@ func judgeReview(result reviewerResult, checks []findingCheck, laterRound bool, 
 	}
 	for _, group := range groups {
 		d := findingDraft(group.members...)
+		key := d.Key
+		for suffix := 2; slices.ContainsFunc(authorDrafts, func(a draft) bool { return a.Key == d.Key }); suffix++ {
+			d.Key = fmt.Sprintf("%s-%d", key, suffix)
+		}
 		review.Findings[group.first].Draft = &d
 	}
 	review.Verdict = string(reviewpolicy.VerdictOf(dispositions, result.OpenDecision))
@@ -134,24 +139,32 @@ type draftFinding struct {
 // from verified findings. Revisit if both sources need the same body layout
 // or a third role produces drafts.
 func findingDraft(members ...draftFinding) draft {
+	var criteria strings.Builder
+	criteria.WriteString(doneWhenHeading)
+	kindlingChange := false
+	for _, member := range members {
+		// Filing copies only the Done-when when a draft matches an open issue.
+		sites := append([]Location{member.finding.At}, member.elsewhere...)
+		fmt.Fprintf(&criteria, "\n- %s (Sites: %s)", strings.TrimSpace(member.finding.DoneWhen), locations(sites))
+		kindlingChange = kindlingChange || mentionsKindling(member.finding.Effect, member.finding.Evidence)
+	}
+	required := neutralise(criteria.String())
 	var body strings.Builder
-	for _, member := range members {
-		f := member.finding
-		prose := f.Effect + "\n\n" + f.Evidence
-		fmt.Fprintf(&body, "> %s\n\n", strings.ReplaceAll(prose, "\n", "\n> "))
-		fmt.Fprintf(&body, "- %s:%d\n", f.At.Path, f.At.Line)
-		for _, site := range member.elsewhere {
-			fmt.Fprintf(&body, "- %s:%d\n", site.Path, site.Line)
+	// Share the remaining space across effects and evidence from every member.
+	// The caller checks the result in case the sites and criteria alone overflow.
+	budget := (maxDraftBody-len(required))/(2*len(members)) - len("> \n\n…")
+	if budget > 0 {
+		for _, member := range members {
+			for _, prose := range []string{member.finding.Effect, member.finding.Evidence} {
+				quoted := strings.ReplaceAll(neutralise(prose), "\n", "\n> ")
+				fmt.Fprintf(&body, "> %s\n\n", truncateBytes(quoted, budget))
+			}
 		}
-		body.WriteByte('\n')
 	}
-	body.WriteString(doneWhenHeading)
-	for _, member := range members {
-		fmt.Fprintf(&body, "\n- %s", strings.TrimSpace(member.finding.DoneWhen))
-	}
+	body.WriteString(required)
 	first := members[0]
 	d := draft{Key: fmt.Sprintf("review-finding-%d", first.number), Title: first.finding.Title, Body: body.String(), Kind: draftTask}
-	d.KindlingChange = mentionsKindling(d.Title, d.Body)
+	d.KindlingChange = kindlingChange || mentionsKindling(d.Title, required)
 	return d
 }
 

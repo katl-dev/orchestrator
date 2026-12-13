@@ -29,6 +29,13 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		return err
 	}
 	files := map[string]string{"diff.patch": diff}
+	var archDrafts []draft
+	if !o.spike() {
+		archDrafts, err = s.architectureDraftsForHead(ctx, o)
+		if err != nil {
+			return fmt.Errorf("preview architectural follow-ups: %w", err)
+		}
+	}
 	haveChanges := false
 	var added map[string]map[int]bool
 	if o.review != nil {
@@ -97,9 +104,10 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		return s.appendAttempt(ctx, n, rec)
 	}
 
-	var checks []findingCheck
+	var review Review
 	var checker Attempt
-	if len(result.Findings) > 0 {
+	checked := len(result.Findings) > 0
+	if checked {
 		// Keep the finder's spend in its checkpoint while the checker runs.
 		if err := s.store.saveRunning(n, rec); err != nil {
 			return err
@@ -116,7 +124,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 		for _, f := range result.Findings {
 			c.Elsewhere = append(c.Elsewhere, f.Facts.Elsewhere)
 		}
-		for _, d := range o.followUps {
+		for _, d := range o.headFollowUps {
 			c.FollowUpKeys = append(c.FollowUpKeys, d.Key)
 		}
 		readChecks := func(run agentRun) ([]string, error) {
@@ -124,8 +132,16 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			if run.outcome != "" {
 				return nil, nil
 			}
-			var problems []string
-			checks, problems = decodeChecker(s.config().Templates[config.RoleChecker], run.result, c)
+			checks, problems := decodeChecker(s.config().Templates[config.RoleChecker], run.result, c)
+			if len(problems) > 0 {
+				return problems, nil
+			}
+			review = judgeReview(result, checks, o.review != nil, added, !o.spike(), o.headFollowUps)
+			for _, d := range followUpDrafts(review.Findings) {
+				if len(d.Body) > maxDraftBody {
+					problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
+				}
+			}
 			return problems, nil
 		}
 		err = s.runWithRepair(ctx, n, &checker, env, work, checkBrief, files, readChecks)
@@ -139,13 +155,14 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			}
 			return errors.Join(err, s.appendAttempt(ctx, n, rec), s.appendAttempt(ctx, n, checker))
 		}
+	} else {
+		review = judgeReview(result, nil, o.review != nil, added, !o.spike(), o.headFollowUps)
 	}
 
-	review := judgeReview(result, checks, o.review != nil, added, !o.spike())
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
 	review.Family, review.Author = s.familyRelation(o, profile)
-	if len(checks) > 0 {
+	if checked {
 		if family, author := s.familyRelation(o, checkerProfile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
@@ -153,7 +170,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	if !o.spike() {
 		// Surface the combined filing limit before merge. It does not decide
 		// the verdict, and filing checks it again against the merged batch.
-		count := len(o.followUps) + len(followUpDrafts(review.Findings))
+		count := len(o.headFollowUps) + len(followUpDrafts(review.Findings)) + len(archDrafts)
 		if err := s.checkDraftCount(count); err != nil {
 			review.FilingWarning = err.Error()
 		}
@@ -163,7 +180,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	// The ledger is written first: a crash before the review is recorded costs a
 	// repeated review, never an unrecorded spend.
 	err = s.appendAttempt(ctx, n, rec)
-	if len(checks) > 0 {
+	if checked {
 		checker.Outcome = outcomeVerified
 		err = errors.Join(err, s.appendAttempt(ctx, n, checker))
 	}
@@ -276,15 +293,15 @@ func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []fi
 		if strings.TrimSpace(f.DoneWhen) == "" {
 			problems = append(problems, path+".done_when: state the observable behaviour the follow-up requires")
 		}
+		if len(d.Body) > maxDraftBody {
+			problems = append(problems, path+": the sites and Done-when exceed the filing size limit")
+		}
 		if _, err := s.checkDrafts(ctx, o.issue.Number, drafts); err != nil {
 			var r refusal
 			if !errors.As(err, &r) {
 				return nil, err
 			}
 			problems = append(problems, path+": draft cannot be filed: "+r.Error())
-		}
-		if key, ok := reusedKey(drafts, o.followUps); ok {
-			problems = append(problems, fmt.Sprintf("%s: draft %q reuses the key of an author's follow-up in force", path, key))
 		}
 	}
 	return problems, nil

@@ -60,6 +60,9 @@ const (
 
 	doneWhenHeading = "**Done when:**"
 
+	// Leave space for filing's note and origin marker on generated drafts.
+	maxDraftBody = maxCommentBody - 1024
+
 	// recentlyClosed is how long a closed issue still counts as a duplicate of
 	// a draft: an older fix would otherwise stop its own regression from being
 	// filed.
