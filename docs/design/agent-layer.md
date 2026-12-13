@@ -196,7 +196,7 @@ The conformance suite gains recorded probe outputs. They must reject an adapter 
 
 ### Configuration
 
-Profiles and model aliases are configuration, loaded and validated when the runner and control plane start. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error, so a role cannot run on settings its harness would silently ignore.
+The runner loads and validates the agent configuration at start-up. A profile whose harness is unknown, whose model alias has no ID or price, or whose effort the harness does not list is a start-up error. The control plane loads the committed configuration embedded in its binary at start-up. The repository's checks validate the embedded configuration's harnesses and efforts because the control plane holds no adapters.
 
 The agent layer's loader takes the registered harness capabilities and reports invalid bindings by role and profile. The `models` table maps `harness/alias` to model ID, and the `prices` table maps model ID to rates in dollars per million tokens. Each referenced model needs at least one configured rate. Omitted rates are zero. `cache_write` is the rate for writes at standard retention and `cache_write_long` for an extended one. A model that states `cache_write` and omits `cache_write_long`, referenced by a role or not, is a start-up error. The `prices` table is the only place a rate is stated ([budget.md](budget.md#prices)).
 

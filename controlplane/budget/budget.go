@@ -119,6 +119,15 @@ func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, b
 	return chosen, best < noCandidate
 }
 
+// Rates returns the configured price of the profile's model to fix at grant.
+func (b *Budget) Rates(profile agent.Profile) map[string]agent.Price {
+	model := b.agents.Models[profile.ModelAlias()]
+	if price, ok := b.agents.Prices[model]; ok {
+		return map[string]agent.Price{model: price}
+	}
+	return nil
+}
+
 // Admits reports whether the last pass allows a new grant for this item and
 // profile. A concurrent usage update takes effect at the next pass.
 func (b *Budget) Admits(grant controlplane.Grant) bool {

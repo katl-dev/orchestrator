@@ -15,8 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
@@ -44,6 +46,7 @@ type Config struct {
 	storeRecheck    time.Duration
 	MaintainerToken string
 	RunnerTokens    map[string]string
+	agents          *agent.Config
 	// trustedAccounts are the maintainer's account IDs, whom admission trusts
 	// beside the App.
 	trustedAccounts []int64
@@ -168,6 +171,10 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 			}
 			cfg.RunnerTokens[name] = *token
 		}
+	}
+	cfg.agents, err = agent.CommittedConfig()
+	if err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
@@ -327,7 +334,15 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		if store == nil {
 			return
 		}
-		active := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+		pacing, err := budget.New(store, cfg.agents, nil, budget.Config{})
+		if err != nil {
+			ready.set(nil, err)
+			controllerDone <- err
+			return
+		}
+		active := controlplane.NewLeases(store, controlplane.LeaseConfig{
+			Admit: pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
+		})
 		controller, err := controlplane.NewRunnerController(store, active)
 		if err != nil {
 			ready.set(nil, err)
@@ -335,6 +350,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			return
 		}
 		leases.Store(active)
+		resyncs.Go(func() { pacing.Run(checkCtx) })
 		go func() {
 			controller.Run(checkCtx)
 			controllerDone <- nil
@@ -357,7 +373,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			if err != nil {
 				log.Error("start decisions service", "error", err)
 			} else {
-				workItems, err := workitem.NewController(store, active, cfg.githubClient, cache, issueAdmitter, holds)
+				workItems, err := workitem.NewController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, holds)
 				if err != nil {
 					log.Error("start WorkItem controller", "error", err)
 				} else {

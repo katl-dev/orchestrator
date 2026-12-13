@@ -1,8 +1,10 @@
 package agent
 
 import (
+	_ "embed"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -10,7 +12,10 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Config contains model aliases, prices, families, role bindings and pools validated by LoadConfig.
+//go:embed roles.toml
+var committedRoles string
+
+// Config contains model aliases, prices, families, role bindings and pools.
 type Config struct {
 	Models map[string]string // model IDs by "harness/alias"
 	Prices map[string]Price  // prices by model ID
@@ -137,6 +142,21 @@ func (f limitFile) parse(modelIDs map[string]struct{}) (Limit, error) {
 // LoadConfig loads and validates the agent configuration at startup. The
 // capabilities map contains the capabilities of each registered harness.
 func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load agent configuration %q: %w", path, err)
+	}
+	return parseConfig(path, string(data), capabilities, true)
+}
+
+// CommittedConfig loads the role configuration embedded in the control plane.
+// It skips harness registration and effort checks because the control plane
+// holds no adapters. TestCommittedRoles validates the same file with them.
+func CommittedConfig() (*Config, error) {
+	return parseConfig("roles.toml", committedRoles, nil, false)
+}
+
+func parseConfig(path, data string, capabilities map[string]Capabilities, checkCapabilities bool) (*Config, error) {
 	var file struct {
 		Models   map[string]string `toml:"models"`
 		Prices   map[string]Price  `toml:"prices"`
@@ -150,7 +170,7 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 			Off     bool        `toml:"off"`
 		} `toml:"pools"`
 	}
-	metadata, err := toml.DecodeFile(path, &file)
+	metadata, err := toml.Decode(data, &file)
 	if err != nil {
 		return nil, fmt.Errorf("load agent configuration %q: %w", path, err)
 	}
@@ -179,7 +199,7 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 				return nil, fmt.Errorf("%s: role %q: %w", path, role, err)
 			}
 			caps, ok := capabilities[profile.Harness]
-			if !ok {
+			if checkCapabilities && !ok {
 				return nil, fmt.Errorf("%s: role %q profile %q: unknown harness %q", path, role, text, profile.Harness)
 			}
 			alias := profile.ModelAlias()
@@ -194,7 +214,7 @@ func LoadConfig(path string, capabilities map[string]Capabilities) (*Config, err
 				!metadata.IsDefined("prices", id, "cache_write_long") {
 				return nil, fmt.Errorf("%s: role %q profile %q: model %q has no price", path, role, text, id)
 			}
-			if !slices.Contains(caps.Efforts, profile.Effort) {
+			if checkCapabilities && !slices.Contains(caps.Efforts, profile.Effort) {
 				return nil, fmt.Errorf("%s: role %q profile %q: unsupported effort %q", path, role, text, profile.Effort)
 			}
 			family := file.Families[id]

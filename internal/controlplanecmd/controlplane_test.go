@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
@@ -353,6 +354,10 @@ func TestRunServesBudgetMeasuresWithoutWebhook(t *testing.T) {
 	cfg := Config{
 		APIAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", StorePath: filepath.Join(t.TempDir(), "seter.db"),
 		Repository: "o/r", MaintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
+		RunnerTokens: map[string]string{"worker": "runner-token"},
+		agents: &agent.Config{Pools: map[string]agent.Pool{
+			"fixture-pool": {Harness: "fixture"},
+		}},
 	}
 	recordSettledAttempt(t, ctx, cfg)
 
@@ -388,8 +393,15 @@ func TestRunServesBudgetMeasuresWithoutWebhook(t *testing.T) {
 	baseURL := "http://" + startup.MetricsAddr
 	waitForResource(t, ctx, client, baseURL+"/readyz", http.StatusOK, "ready")
 	auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer maintainer-token")
-	if _, err := pingClient(t, startup.APIAddr).Ping(auth, &apiv1.PingRequest{}); err != nil {
+	api := pingClient(t, startup.APIAddr)
+	if _, err := api.Ping(auth, &apiv1.PingRequest{}); err != nil {
 		t.Fatalf("Ping with webhooks disabled: %v", err)
+	}
+	// The running leases must ask for plan usage even without GitHub.
+	runnerAuth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer runner-token")
+	reply, err := api.Sync(runnerAuth, &apiv1.SyncRequest{Labels: []string{"fixture"}})
+	if err != nil || !slices.Equal(reply.GetReadPlanUsage(), []string{"fixture-pool"}) {
+		t.Fatalf("runner Sync = %v, %v, want a plan usage request for fixture-pool", reply, err)
 	}
 	waitForResource(t, ctx, client, baseURL+"/metrics", http.StatusOK,
 		"katl_orchestrator_attempts{class=\"useful\",profile=\"fixture/model/high\",role=\"planner\",window=\"7d\"} 1\n")

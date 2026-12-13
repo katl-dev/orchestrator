@@ -1,5 +1,6 @@
 # Role configuration: the table in docs/design/roles.md. Load it with
-# agent.LoadConfig. The model IDs, families and rates are also in
+# agent.LoadConfig. The control plane embeds this file in its binary and loads it
+# with agent.CommittedConfig. The model IDs, families and rates are also in
 # kindling/internal/config/kindling.example.toml; a test holds the two files to each other.
 
 [models]
