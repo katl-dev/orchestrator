@@ -214,6 +214,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	}
 
 	var blockers []int
+	var splitPart int
 	var released []github.Issue
 	if t.Action == triageSplit || t.Action == triageExisting {
 		var err error
@@ -307,6 +308,9 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 			return err
 		}
 		b := filed[0].Issue
+		if t.Action == triageSplit {
+			splitPart = b.Number
+		}
 		if b.State != "open" && t.Action != triageSplit {
 			return refuse(fmt.Sprintf("The decision asked for an issue that repeats #%d, which is closed, so it unblocks nothing.", b.Number))
 		}
@@ -363,7 +367,7 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	completed := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
 	if t.replans() {
 		completed.Outcome = outcomeReplanned
-		completed.Replan = &replanCompletion{TriageStarted: last.Started, Blockers: blockers}
+		completed.Replan = &replanCompletion{TriageStarted: last.Started, Blockers: blockers, SplitPart: splitPart}
 	} else {
 		completed.Blockers = blockers
 	}

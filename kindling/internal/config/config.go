@@ -164,8 +164,8 @@ type Limits struct {
 	// goes to triage instead of the implementer trying again.
 	ReviewRounds   int      `toml:"review_rounds"`
 	AttemptTimeout Duration `toml:"attempt_timeout"` // runtime of one harness run
-	// Triages limits ordinary triage decisions between releases. Zero lets
-	// triage write only a statement for the maintainer.
+	// Triages limits ordinary triage attempts between releases after credit
+	// for up to four landed splits. Zero allows only final triage.
 	Triages int `toml:"triages"`
 	// FiledDrafts is the most drafts one filing may hold.
 	FiledDrafts int `toml:"filed_drafts"`
