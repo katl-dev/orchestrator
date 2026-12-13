@@ -245,6 +245,7 @@ func TestAttemptServices(t *testing.T) {
 	units := r.units.(*processUnits)
 	main := testRepo(t).main
 	a, b := testLease("first", main), testLease("second", main)
+	a.Role, b.Role = "checker", "checker"
 	b.WorkItem, b.Profile = "2", "another/m/default"
 	receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{a, b}})
 	t.Cleanup(func() {
@@ -338,7 +339,7 @@ func TestAttemptWithoutServices(t *testing.T) {
 
 // Adoption must preserve the inode behind the sandbox's directory bind.
 func TestAttemptServicesAfterRestart(t *testing.T) {
-	_, cfg, client, _ := pausedAttempt(t)
+	_, cfg, client, _ := pausedAttempt(t, "checker")
 	cfg.Root = servicesRoot(t)
 	callers := make(chan Caller, 1)
 	cfg.Services = map[string]Service{"echo": echoService(callers)}

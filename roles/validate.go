@@ -66,24 +66,10 @@ var roleRules = map[string]func(document, Context) []Problem{
 
 // Validate checks the document's shape, conditional fields, and role rules.
 func (t *Template) Validate(result []byte, c Context) error {
-	if !utf8.Valid(result) {
-		return &Invalid{Problems: []Problem{{"$", "expected valid UTF-8"}}}
+	doc, err := decodeDocument(result)
+	if err != nil {
+		return err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(result))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return &Invalid{Problems: []Problem{{"$", err.Error()}}}
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return &Invalid{Problems: []Problem{{"$", "expected exactly one JSON document"}}}
-	}
-	doc, ok := value.(document)
-	if !ok {
-		return &Invalid{Problems: []Problem{{"$", "expected an object"}}}
-	}
-
 	var invalid Invalid
 	t.validateObject(t.Result, doc, "", &invalid)
 	if rules := roleRules[t.Role]; rules != nil {
@@ -93,6 +79,98 @@ func (t *Template) Validate(result []byte, c Context) error {
 		return &invalid
 	}
 	return nil
+}
+
+func decodeDocument(result []byte) (document, error) {
+	if !utf8.Valid(result) {
+		return nil, &Invalid{Problems: []Problem{{"$", "expected valid UTF-8"}}}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(result))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, &Invalid{Problems: []Problem{{"$", err.Error()}}}
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, &Invalid{Problems: []Problem{{"$", "expected exactly one JSON document"}}}
+	}
+	doc, ok := value.(document)
+	if !ok {
+		return nil, &Invalid{Problems: []Problem{{"$", "expected an object"}}}
+	}
+	return doc, nil
+}
+
+// ValidateFiles checks the presence and content of files accompanying a result.
+// Call Validate separately to check the result document itself.
+func (t *Template) ValidateFiles(result []byte, files map[string][]byte) error {
+	doc, err := decodeDocument(result)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool)
+	t.activeFiles(t.Result, doc, active)
+	entries := t.Files()
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.File)
+	}
+	var invalid Invalid
+	for _, entry := range entries {
+		data, present := files[entry.File]
+		switch {
+		case !present && active[entry.File] && !entry.Optional:
+			invalid.Problems = append(invalid.Problems, Problem{entry.File, "required file is missing"})
+		case present && !active[entry.File]:
+			invalid.Problems = append(invalid.Problems, Problem{entry.File, "file must be absent when its condition does not hold"})
+		case present:
+			if _, err := field.NewFile(entry.File, names, string(data), entry.Cap()); err != nil {
+				invalid.Problems = append(invalid.Problems, Problem{entry.File, err.Error()})
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if !slices.Contains(names, name) {
+			invalid.Problems = append(invalid.Problems, Problem{name, "undeclared file"})
+		}
+	}
+	if len(invalid.Problems) != 0 {
+		return &invalid
+	}
+	return nil
+}
+
+func (t *Template) activeFiles(entries []Entry, doc document, active map[string]bool) {
+	for _, entry := range entries {
+		switch {
+		case entry.Type == fileType:
+			if entry.active(doc) {
+				active[entry.File] = true
+			}
+		case entry.Group != "" && entry.active(doc):
+			if entry.List > 0 {
+				items, _ := doc[entry.Name].([]any)
+				for _, item := range items {
+					if object, ok := item.(document); ok {
+						t.activeFiles(t.groups[entry.Group], object, active)
+					}
+				}
+			} else if object, ok := doc[entry.Name].(document); ok {
+				t.activeFiles(t.groups[entry.Group], object, active)
+			}
+		}
+	}
+}
+
+func (e Entry) active(doc document) bool {
+	for name, allowed := range e.When {
+		actual, ok := doc[name].(string)
+		if !ok || !slices.Contains(allowed, actual) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *Template) validateObject(entries []Entry, doc document, parent string, invalid *Invalid) {
@@ -109,14 +187,7 @@ func (t *Template) validateObject(entries []Entry, doc document, parent string, 
 			continue
 		}
 
-		active := true
-		for name, allowed := range entry.When {
-			actual, ok := doc[name].(string)
-			if !ok || !slices.Contains(allowed, actual) {
-				active = false
-				break
-			}
-		}
+		active := entry.active(doc)
 		switch {
 		case value == nil:
 			if active && !entry.Optional {

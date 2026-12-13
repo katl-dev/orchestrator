@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -554,6 +555,33 @@ func TestPrepareGivesTheAdapterTheHostFolderAndTheSandboxPath(t *testing.T) {
 	}
 	if len(specs) != 1 || specs[0].LaunchPath != "/launch" || specs[0].LaunchDir != r.layout.roleDir("test", "implementer") {
 		t.Fatalf("adapter specs = %+v, want the role folder and /launch", specs)
+	}
+}
+
+func TestPrepareLaunchUsesTheRoleTemplate(t *testing.T) {
+	harness := buildHarness(t)
+	for _, role := range []string{"washup", "implementer"} {
+		t.Run(role, func(t *testing.T) {
+			var specs []agent.Spec
+			r := testRunner(t, runnerConfig(t, &uploadClient{}, "a-token", specHarness{harness, &specs}))
+			lease := testLease("attempt", testRepo(t).main)
+			lease.Role = role
+			p, err := r.prepareRole(lease)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.prepareLaunch(p, lease.GetBrief(), nil); err != nil {
+				t.Fatal(err)
+			}
+			template, err := roles.Load(role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(specs) != 1 || specs[0].Access != template.Access || specs[0].Web != template.Web ||
+				specs[0].Instructions != template.SandboxInstructions() || !bytes.Equal(specs[0].ResultSchema, template.Schema()) {
+				t.Fatal("launch did not use the role's access, web setting, instructions and schema")
+			}
+		})
 	}
 }
 
