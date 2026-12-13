@@ -291,7 +291,9 @@ func SocketPath(stateDir string) string {
 		return filepath.Join(stateDir, "kindling.sock")
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(stateDir)))
-	return filepath.Join(runtime, "kindling-"+hex.EncodeToString(sum[:])[:12]+".sock")
+	// A folder of its own, so that the service can be given it without the
+	// session's other sockets.
+	return filepath.Join(runtime, "kindling", hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
 // Drain stops admission and resync. Admitted jobs can still take slots to

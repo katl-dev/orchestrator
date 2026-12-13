@@ -9,6 +9,7 @@
 //
 //	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
 //	kindling check -config kindling.toml  load the configuration and probe the runtime as run does, then exit
+//	kindling mounts -config kindling.toml  print the host paths a run needs, as systemd unit settings
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 //	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
@@ -55,6 +56,8 @@ func main() {
 		err = run(*configPath, *verbose)
 	case "check":
 		err = check(*configPath)
+	case "mounts":
+		err = mounts(*configPath)
 	case "status":
 		err = status(*configPath, *verbose)
 	case "resync":
@@ -71,7 +74,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling run|check|status|resync|reload [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|check|mounts|status|resync|reload [-v] [-config kindling.toml]")
 	os.Exit(2)
 }
 
@@ -112,6 +115,25 @@ func prepare(ctx context.Context, configPath string) (*startup, error) {
 func check(configPath string) error {
 	_, err := prepare(context.Background(), configPath)
 	return err
+}
+
+// mounts prints what a service that hides the home folder must bind back.
+func mounts(configPath string) error {
+	cfg, err := config.Load(configPath, agent.Known())
+	if err != nil {
+		return err
+	}
+	write, read, err := cfg.HostPaths()
+	if err != nil {
+		return err
+	}
+	for _, p := range write {
+		fmt.Println("BindPaths=" + p)
+	}
+	for _, p := range read {
+		fmt.Println("BindReadOnlyPaths=" + p)
+	}
+	return nil
 }
 
 func run(configPath string, verbose bool) error {
