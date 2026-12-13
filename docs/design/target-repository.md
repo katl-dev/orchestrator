@@ -115,9 +115,15 @@ design = ["kind/design"]            # at least one
 spike = ["kind/spike"]              # at least one
 epic = ["kind/epic"]                # absent means empty; the issue type Epic decides either way
 bug = ["bug"]                       # a defect in merged code; at least one; not a kind
-priorities = ["priority/p0", "priority/p1", "priority/p2"]   # highest first; the first is the top priority; an issue with none ranks after all
 area_prefix = "area/"               # every label with this prefix is an area
 exclude = []                        # labels that leave an issue unselected; absent means none
+
+# Where an issue's priority is (issues.md, Priority).
+[priority]
+field = "Priority"                  # a single-select issue field, by name
+options = ["p0", "p1", "p2", "p3"]  # highest first; at least one; the first is the top priority; an issue with none ranks after all
+found_work = "p2"                   # what found work gets when its result names none; never the first; absent means the last option
+pull_request_labels = ["priority/p0", "priority/p1", "priority/p2", "priority/p3"]   # optional: one per option, shown on pull requests and never read
 
 [intake]
 required_section = "Acceptance criteria"
@@ -309,7 +315,9 @@ A journey is a task kind built into the orchestrator: the sequence of [journeys.
 
 ### Intake and queue data
 
-`[labels]` names the target's labels for each kind, for a defect, for each priority in order, for areas by prefix, and for exclusion. It is all the orchestrator knows of the names of the labels that describe the work: no code and no design fixes one, and what each meaning does, what an issue with no kind or no priority is taken to be and what the control loop writes are in [issues.md](issues.md#labels). The table has no defaults beyond those the schema's comments give, the empty task, epic and excluded lists, because a default name would be one target's name made every target's.
+`[labels]` names the target's labels for each kind, for a defect, for areas by prefix, and for exclusion. It is all the orchestrator knows of the names of the labels that describe the work: no code and no design fixes one, and what each meaning does, what an issue with no kind is taken to be and what the control loop writes are in [issues.md](issues.md#labels). The table has no defaults beyond those the schema's comments give, the empty task, epic and excluded lists, because a default name would be one target's name made every target's.
+
+`[priority]` names the single-select issue field that holds an issue's priority and its options, highest first ([issues.md](issues.md#priority)). `field` and `options` are required, for the reason `[labels]` has no default names. No option may be empty or listed twice. `found_work` names the option for found work whose result gives no priority ([releases.md](releases.md#found-work)). It may not be the first option, since only the maintainer gives found work the top priority; absent, it is the last option, and a target with a single option files found work with none. `pull_request_labels` is either absent or holds exactly one label for each option, and each follows the rules for a label in `[labels]`: it is in no other list and does not begin with the area prefix. There is no key that lists priority labels for issues, so a configuration that has one is refused like any with an unknown key.
 
 `[intake]` carries the rest of what `katl-queue` fixed in code ([issues.md](issues.md#filing-an-issue)): the section a draft must contain and the scorer's two floors. The floors default to the values `katl-queue` was tuned with, and a target sets its own from a replay of its issues ([issues.md](issues.md#filing-an-issue)).
 
@@ -396,7 +404,7 @@ What stays allowed: workflows that act on events and not on text (a push runs CI
 
 The runner token never enters a sandbox, so what these settings guard against is a compromised runner host, not an agent. A repository that lacks one still works: the settings narrow what such a host could reach, and the work does not wait for them.
 
-**Who checks them.** The control plane reads the repository's rulesets, and whether immutable releases are enabled, at start and on every resync, with the orchestrator App's administration read permission. A confinement ruleset that is missing, not active, excludes a ref, leaves creation, update or deletion unrestricted, or whose bypass list names the runner App or cannot be read, and immutable releases that are off, are gaps. Each gap is a warning in the control plane's status and in `seter status`, and the maintainer is notified when the set of gaps changes ([human-interface.md](human-interface.md)). No gap withholds a runner token: runners keep pushing and rounds go on, and the fence and the admission rule still keep a branch write that the store does not record from being merged ([runner.md](runner.md#pushes-and-fencing)). It does not check the dispatch rule, for the reason it does not check the App's text rule: whether a workflow acts with authority is a reading of what the workflow does, which the orchestrator does not encode. The maintainer keeps it, when connecting the repository and when adding a workflow.
+**Who checks them.** The control plane reads the repository's rulesets, and whether immutable releases are enabled, at start and on every resync, with the orchestrator App's administration read permission. A confinement ruleset that is missing, not active, excludes a ref, leaves creation, update or deletion unrestricted, or whose bypass list names the runner App or cannot be read, and immutable releases that are off, are gaps. A priority field that is missing, lacks a configured option or has one the configuration does not list is shown as a gap too, and the first two also hold new work ([issues.md](issues.md#priority)). Each gap is a warning in the control plane's status and in `seter status`, and the maintainer is notified when the set of gaps changes ([human-interface.md](human-interface.md)). No gap withholds a runner token: runners keep pushing and rounds go on, and the fence and the admission rule still keep a branch write that the store does not record from being merged ([runner.md](runner.md#pushes-and-fencing)). It does not check the dispatch rule, for the reason it does not check the App's text rule: whether a workflow acts with authority is a reading of what the workflow does, which the orchestrator does not encode. The maintainer keeps it, when connecting the repository and when adding a workflow.
 
 | Considered | Outcome |
 | --- | --- |
