@@ -193,7 +193,7 @@ func designFixture(t *testing.T, repairs bool) (*fixture, *[]agent.Spec) {
 	cfg.Slots = 1
 	cfg.Instructions = map[string]string{
 		config.RoleDesigner: designerText, config.RoleFixer: fixerText, config.RoleReviewer: reviewerText,
-		config.RoleRiskyReviewer: reviewerText, config.RoleRechecker: reviewerText,
+		config.RoleRiskyReviewer: reviewerText, config.RoleChecker: reviewerText, config.RoleRechecker: reviewerText,
 	}
 	cfg.Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	// The check finds the link that the designer's file breaks until the fixer
@@ -306,7 +306,7 @@ func designMergesGreen(t *testing.T, review *Review) {
 func (f *fixture) hasReviewerEntry() bool {
 	for _, a := range f.ledger() {
 		switch a.Role {
-		case config.RoleReviewer, config.RoleRiskyReviewer, config.RoleRechecker:
+		case config.RoleReviewer, config.RoleRiskyReviewer, config.RoleChecker, config.RoleRechecker:
 			return true
 		}
 	}

@@ -14,12 +14,12 @@ name = "checks"
 group = "check"
 list = 30
 min = 1
-doc = "Exactly one entry per numbered finding in the brief."
+doc = "Exactly one entry per numbered finding in the current review."
 
 [[group.check]]
 name = "finding"
 type = "Line"
-doc = "The finding's number in the brief as a decimal string."
+doc = "The current review finding's number as a decimal string."
 
 [[group.check]]
 name = "holds"
@@ -64,7 +64,7 @@ doc = "The subset of the finder's elsewhere sites you confirmed, with their orig
 name = "duplicate"
 type = "Line"
 optional = true
-doc = "An earlier finding's number as a decimal string, or the key of an author follow-up in force."
+doc = "A lower finding number in this review as a decimal string, or the key of an author follow-up in force."
 
 [[group.check]]
 name = "group"
@@ -81,6 +81,10 @@ Return one check for each finding, with the reason it holds or fails. For a
 finding that holds, correct origin, trigger and consequence wherever the
 evidence differs. Confirm only the elsewhere sites the finder listed, using
 the exact path and line. Keep your result to checking the listed findings.
+
+Cite a duplicate only if another finding in this review or an author follow-up
+in force covers the same work. Use the earlier review's numbers only to
+interpret `carries`.
 
 Origin says whether the change introduced the behaviour or main already
 behaves this way. Consequence is the kind of harm. A cosmetic edit preserves

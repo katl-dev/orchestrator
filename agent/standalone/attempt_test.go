@@ -21,7 +21,7 @@ import (
 	"github.com/katl-dev/orchestrator/roles"
 )
 
-const validReview = `{"summary":"Ready to merge.","findings":[],"open_decision":null,"follow_ups":[]}`
+const validReview = `{"summary":"Ready to merge.","findings":[],"open_decision":null}`
 
 func reviewer(t *testing.T) *roles.Template {
 	t.Helper()
@@ -119,7 +119,7 @@ func testCosmeticEditRepair(t *testing.T, bin string) {
 		t.Fatal(err)
 	}
 
-	const valid = `{"summary":"One naming nit.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"none","consequence":"cosmetic","effect":"The comment is vague.","on_main":"The code has a clearer comment.","elsewhere":[],"evidence":"The return line lacks context.","edit":[{"at":{"path":"main.go","line":2},"text":"return n","replace":["return n // total items"]}],"title":"Clarify the return value","done_when":"The comment names the total.","carries":null}],"open_decision":null,"follow_ups":[]}`
+	const valid = `{"summary":"One naming nit.","findings":[{"question":"defect","at":{"path":"main.go","line":2},"origin":"change","trigger":"none","consequence":"cosmetic","effect":"The comment is vague.","on_main":"The code has a clearer comment.","elsewhere":[],"evidence":"The return line lacks context.","edit":[{"at":{"path":"main.go","line":2},"text":"return n","replace":["return n // total items"]}],"title":"Clarify the return value","done_when":"The comment names the total.","carries":null}],"open_decision":null}`
 	const validEdit = `"edit":[{"at":{"path":"main.go","line":2},"text":"return n"`
 	const resume = agent.Session("repair")
 	for _, tc := range []struct {

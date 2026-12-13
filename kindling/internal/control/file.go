@@ -60,6 +60,9 @@ const (
 
 	doneWhenHeading = "**Done when:**"
 
+	// Leave space for filing's note and origin marker on generated drafts.
+	maxDraftBody = maxCommentBody - 1024
+
 	// recentlyClosed is how long a closed issue still counts as a duplicate of
 	// a draft: an older fix would otherwise stop its own regression from being
 	// filed.
@@ -305,11 +308,18 @@ func (s *Kindling) fileDrafts(ctx context.Context, source, home int, note string
 	return stood, nil
 }
 
+func (s *Kindling) checkDraftCount(count int) error {
+	if limit := s.config().Limits.FiledDrafts; count > limit {
+		return refusal(fmt.Sprintf("%d drafts; the limit is %d", count, limit))
+	}
+	return nil
+}
+
 // checkDrafts refuses a batch that cannot be filed, before any write. It returns
 // the external issues the drafts name, including completed prerequisites.
 func (s *Kindling) checkDrafts(ctx context.Context, source int, drafts []draft) (map[int]github.Issue, error) {
-	if len(drafts) > s.config().Limits.FiledDrafts {
-		return nil, refusal(fmt.Sprintf("%d drafts; the limit is %d", len(drafts), s.config().Limits.FiledDrafts))
+	if err := s.checkDraftCount(len(drafts)); err != nil {
+		return nil, err
 	}
 	external := map[int]github.Issue{}
 	read := func(what string, n int, epic, completedOK bool) error {

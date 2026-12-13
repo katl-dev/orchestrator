@@ -60,7 +60,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 		return err
 	}
 	if err := s.repairResult(ctx, n, &rec, env, work, brief, "result", run, nil, problems, read); err != nil {
-		return err
+		return s.recordRepairError(ctx, n, rec, err)
 	}
 	if err := s.appendAttempt(ctx, n, rec); err != nil {
 		return err

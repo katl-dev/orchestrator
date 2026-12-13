@@ -15,7 +15,7 @@ import (
 )
 
 // reviewJob reviews the pull request head and posts the verdict.
-func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) error {
+func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerProfile string) error {
 	n, head := o.issue.Number, o.pr.Head.SHA
 	if last := o.ledger.incompleteArchitecture(head, o.planScope()); last != nil {
 		if err := s.recordArchitecture(ctx, n, o.pr.Number, *last); err != nil {
@@ -29,6 +29,13 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		return err
 	}
 	files := map[string]string{"diff.patch": diff}
+	var archDrafts []draft
+	if !o.spike() {
+		archDrafts, err = s.architectureDraftsForHead(ctx, o)
+		if err != nil {
+			return fmt.Errorf("preview architectural follow-ups: %w", err)
+		}
+	}
 	haveChanges := false
 	var added map[string]map[int]bool
 	if o.review != nil {
@@ -37,7 +44,7 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			if ctx.Err() != nil {
 				return err
 			}
-			s.log.Warn("read the changes since the earlier review; demoting nothing", "issue", n, "from", o.review.Head, "err", err)
+			s.log.Warn("read the changes since the earlier review without capping findings", "issue", n, "from", o.review.Head, "err", err)
 		} else {
 			files["changes.patch"] = changes
 			haveChanges = true
@@ -68,55 +75,116 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			return nil, nil
 		}
 		raw := run.result
+		var reason string
 		if o.returnable() {
-			rest, reason, problems := splitLowRisk(raw)
+			var problems []string
+			raw, reason, problems = splitLowRisk(raw)
 			if len(problems) > 0 {
 				return problems, nil
 			}
-			raw = rest
-			if reason != "" {
-				var left struct {
-					Findings  []json.RawMessage `json:"findings"`
-					FollowUps []json.RawMessage `json:"follow_ups"`
-				}
-				if err := json.Unmarshal(rest, &left); err != nil {
-					return []string{"$: " + err.Error()}, nil
-				}
-				if len(left.Findings)+len(left.FollowUps) > 0 {
-					return []string{lowRiskField + ": use null when you return findings or follow-ups, because handing the change back drops them"}, nil
-				}
-				// decodeReviewer reads a result without findings as an
-				// approval, and this change has had no review.
-				rec.Outcome, rec.Detail = outcomeLowRisk, reason
-				return nil, nil
-			}
 		}
 		var problems []string
-		result, problems = decodeReviewer(s.config().Templates[o.reviewRole()], raw, o.review)
+		result, problems = decodeReviewer(s.config().Templates[rec.Role], raw, o.review)
 		if len(problems) > 0 {
 			return problems, nil
 		}
-		rec.Outcome = result.Verdict
+		if reason != "" {
+			if len(result.Findings) > 0 || result.OpenDecision {
+				return []string{lowRiskField + ": use null when you return findings or an open decision"}, nil
+			}
+			rec.Outcome, rec.Detail = outcomeLowRisk, reason
+			return nil, nil
+		}
 		return s.reviewRefusals(ctx, o, result.Findings)
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read, schema...); err != nil {
-		return err
+		return s.recordRepairError(ctx, n, rec, err)
 	}
-	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {
+	if rec.Outcome != "" {
 		return s.appendAttempt(ctx, n, rec)
 	}
 
-	// A later round only shrinks: blocking findings outside the lines added since
-	// the earlier review, and carrying none of its findings, become nits.
-	review := settle(result, o.review, added)
+	var review Review
+	var checker Attempt
+	checked := len(result.Findings) > 0
+	if checked {
+		// Keep the finder's spend in its checkpoint while the checker runs.
+		if err := s.store.saveRunning(n, rec); err != nil {
+			return err
+		}
+		checker = Attempt{
+			Role: config.RoleChecker, Profile: checkerProfile, Head: head, EnvID: env.ID, Started: time.Now(),
+			PlanStarted: o.planScope(),
+		}
+		checkBrief, err := s.checkerBrief(ctx, o, result.Findings, haveChanges)
+		if err != nil {
+			return err
+		}
+		c := reviewContext(o.review)
+		for _, f := range result.Findings {
+			c.Elsewhere = append(c.Elsewhere, f.Facts.Elsewhere)
+		}
+		for _, d := range o.headFollowUps {
+			c.FollowUpKeys = append(c.FollowUpKeys, d.Key)
+		}
+		readChecks := func(run agentRun) ([]string, error) {
+			checker.Outcome, checker.Detail = run.outcome, run.detail
+			if run.outcome != "" {
+				return nil, nil
+			}
+			checks, problems := decodeChecker(s.config().Templates[config.RoleChecker], run.result, c)
+			if len(problems) > 0 {
+				return problems, nil
+			}
+			review = judgeReview(result, checks, o.review != nil, added, !o.spike(), o.headFollowUps)
+			for _, d := range followUpDrafts(review.Findings) {
+				if len(d.Body) > maxDraftBody {
+					problems = append(problems, fmt.Sprintf("%s: use separate group keys or null so the sites and Done-when fit in each draft", d.Key))
+				}
+			}
+			return problems, nil
+		}
+		err = s.runWithRepair(ctx, n, &checker, env, work, checkBrief, files, readChecks)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || checker.Outcome != "" {
+			rec.Outcome, rec.Detail = outcomeFailed, checkerFailedDetail
+			if err != nil {
+				checker.Outcome, checker.Detail = outcomeFailed, err.Error()
+			}
+			return errors.Join(err, s.appendAttempt(ctx, n, rec), s.appendAttempt(ctx, n, checker))
+		}
+	} else {
+		review = judgeReview(result, nil, o.review != nil, added, !o.spike(), o.headFollowUps)
+	}
+
 	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
 	review.Family, review.Author = s.familyRelation(o, profile)
+	if checked {
+		if family, author := s.familyRelation(o, checkerProfile); family == "same" {
+			review.CheckerSameFamily, review.Author = true, author
+		}
+	}
+	if !o.spike() {
+		// Surface the combined filing limit before merge. It does not decide
+		// the verdict, and filing checks it again against the merged batch.
+		count := len(o.headFollowUps) + len(followUpDrafts(review.Findings)) + len(archDrafts)
+		if err := s.checkDraftCount(count); err != nil {
+			review.FilingWarning = err.Error()
+		}
+	}
 	rec.Outcome = review.Verdict
 
 	// The ledger is written first: a crash before the review is recorded costs a
 	// repeated review, never an unrecorded spend.
-	if err := s.appendAttempt(ctx, n, rec); err != nil {
+	err = s.appendAttempt(ctx, n, rec)
+	if checked {
+		checker.Outcome = outcomeVerified
+		err = errors.Join(err, s.appendAttempt(ctx, n, checker))
+	}
+	if err != nil {
 		return err
 	}
 	return s.recordReview(ctx, n, o.pr.Number, review)
@@ -214,30 +282,27 @@ func (s *Kindling) family(profile string) string {
 	return m.Family
 }
 
-// reviewRefusals checks the follow-up limit, whether the drafts can be filed
-// in order, and whether a draft reuses the key of an author's follow-up.
-func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []Finding) ([]string, error) {
-	limit := s.config().Limits.ReviewFollowUps
-	problems := refusals(findings, limit)
-	drafts := followUpDrafts(findings)
-	if o.spike() {
-		for i := range drafts {
-			problems = append(problems, fmt.Sprintf("follow_ups[%d]: a spike's review asks for a missing follow-up as a blocking finding; it files nothing itself", i))
+// reviewRefusals checks every finding's draft before the checker runs, since
+// any of the findings could become a follow-up.
+func (s *Kindling) reviewRefusals(ctx context.Context, o observed, findings []finderFinding) ([]string, error) {
+	var problems []string
+	for i, f := range findings {
+		path := fmt.Sprintf("findings[%d]", i)
+		d := findingDraft(draftFinding{number: i + 1, finding: f.templateFinding, elsewhere: f.Elsewhere})
+		drafts := []draft{d}
+		if strings.TrimSpace(f.DoneWhen) == "" {
+			problems = append(problems, path+".done_when: state the observable behaviour the follow-up requires")
 		}
-		return problems, nil
-	}
-	if len(drafts) == 0 || len(drafts) > limit {
-		return problems, nil
-	}
-	if _, err := s.checkDrafts(ctx, o.issue.Number, drafts); err != nil {
-		var r refusal
-		if !errors.As(err, &r) {
-			return nil, err
+		if len(d.Body) > maxDraftBody {
+			problems = append(problems, path+": the sites and Done-when exceed the filing size limit")
 		}
-		problems = append(problems, "follow_ups: drafts cannot be filed: "+r.Error())
-	}
-	if key, ok := reusedKey(drafts, o.followUps); ok {
-		problems = append(problems, fmt.Sprintf("follow_ups: draft %q reuses the key of an author's follow-up in force; do not repeat it", key))
+		if _, err := s.checkDrafts(ctx, o.issue.Number, drafts); err != nil {
+			var r refusal
+			if !errors.As(err, &r) {
+				return nil, err
+			}
+			problems = append(problems, path+": draft cannot be filed: "+r.Error())
+		}
 	}
 	return problems, nil
 }
@@ -307,7 +372,7 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 		return validateCandidates(counts.counts, added, docs, result.Candidates), counts.err
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
-		return err
+		return s.recordRepairError(ctx, n, rec, err)
 	}
 	if rec.Outcome == outcomeDone {
 		rec.Candidates = len(result.Candidates)
@@ -413,7 +478,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 		return problems, counts.err
 	}
 	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
-		return err
+		return s.recordRepairError(ctx, n, rec, err)
 	}
 	if rec.Outcome != "" {
 		return s.appendAttempt(ctx, n, rec)

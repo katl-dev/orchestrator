@@ -81,6 +81,7 @@ func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
 func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) {
 	t.Helper()
 	f := newFixture(t)
+	f.s.config().Limits.FiledDrafts = 20
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
 	two := config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Roles[config.RoleRiskJudge] = two
@@ -168,16 +169,21 @@ func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
 	requireNext(t, f, actMerge)
 }
 
-// A null low_risk is a normal review, and the field must not reach the
-// template, which refuses fields it does not declare.
+// A null low_risk sends the findings to the checker. Applying the finder's
+// facts directly would request changes even though the checker refutes them.
 func TestRiskyReviewerCanKeepTheChange(t *testing.T) {
-	f, _ := riskFixture(t, riskyVerdict, lowRiskResult(t, nil, reviewResultJSON(outcomeApprove)))
+	raw := reviewResultJSON(outcomeChanges, blockingAt("file.txt", 1, groundRegression, 0))
+	check := `{"checks":[{"finding":"1","holds":"no","reason":"The branch is unreachable.","origin":null,"trigger":null,"consequence":null,"confirmed":null,"duplicate":null,"group":null}]}`
+	f, h := riskFixture(t, riskyVerdict, lowRiskResult(t, nil, raw), check)
 	f.judgeRisk()
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.postedReviews(); len(got) != 1 || !got[0].Risky || got[0].Verdict != outcomeApprove {
-		t.Fatalf("reviews = %+v, want one risky approval", got)
+	if got := f.postedReviews(); len(got) != 1 || !got[0].Risky || got[0].Verdict != outcomeApprove || len(got[0].Refuted) != 1 {
+		t.Fatalf("reviews = %+v, want one risky approval with a refuted finding, attempts = %+v", got, f.ledger())
+	}
+	if len(h.specs) != 3 || strings.Contains(string(h.specs[2].ResultSchema), `"low_risk"`) {
+		t.Fatal("want a checker turn with the checker schema")
 	}
 	requireNext(t, f, actMerge)
 }

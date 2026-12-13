@@ -124,6 +124,8 @@ reports a missing harness, failed probe or version mismatch before taking jobs.
 When upgrading an installation that develops this repository, add
 `cache_variable = "SETER_CACHE"` under `[environment]`. The Go wrapper uses
 that path to keep modules fetched by preparation available to offline checks.
+Copy `[roles.checker]` from the example configuration and remove the former
+per-review follow-up setting. The build supplies the checker's instructions.
 
 Kindling logs to stdout. Use `kindling run -v` to also log each issue it
 observes. These commands query a running process.
@@ -391,7 +393,7 @@ merges. A `leave` decision stays in the published review.
 | CI running | Wait |
 | A checked implementation head adds code matching the scout threshold | The scout reports similar sites. When it finds candidates, an independent architecture reviewer judges them before correctness review. If architectural results are still refused after retries, Kindling records why that review did not complete and starts correctness review. Harness failures still follow the normal escalation path. |
 | Head not reviewed and its change not judged, on an issue that is neither a design issue nor a spike, where `[roles.risk-judge]` is configured and neither `risk.paths` nor `risk.label` marks it | The [risk judge](#risk) decides which reviewer the change gets |
-| Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the [risk judge](#risk) marks the change. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and runs nothing, since kindling has already checked the head. A first review reports every finding as facts, and kindling applies the disposition rule to identify what blocks. A result the template validator refuses, for example for a missing trigger or an invalid `carries`, gets one repair turn in the same session. A later review gets the numbered earlier findings and the diff since it. A blocking finding must carry an earlier finding or lie on a line the head added; kindling records any other as a nit, says so in the review comment, and approves when no blocking finding is left. Return work worth an issue of its own that falls outside the Done-when in `follow_ups`. A review with follow-ups and no blocking finding is an approval. At most `limits.review_followups` (3) are allowed, and a result over the limit, with a draft that cannot be filed or with the key of an author's follow-up in force gets the same repair turn. A later round may return a finding it would record as a nit as a follow-up, and returns again each earlier follow-up that still applies, since only the last review of the merged head is filed at merge |
+| Head not reviewed, on an issue other than a design issue | A head is risky if its diff touches `risk.paths`, the issue or PR carries `risk.label`, or the [risk judge](#risk) marks the change. A risky head gets the risky-change reviewer in place of the ordinary reviewer. It requires a risky-change review even if an ordinary review already approved it. Both roles share `limits.review_rounds` for the plan. Keep the PR's previous profile for the selected role while its model family differs from the head writer's family. Otherwise use the first profile for that role whose family differs. When no profile of another family is configured, keep the previous profile if it is still configured or use the first profile. The review comment says when the reviewer comes from the writer's family. A head no attempt wrote gets the first profile. When the writer's model alias is no longer configured, the first profile reviews and the comment says the family is unknown. The reviewer reads the change and reports facts. When the reviewer reports findings, the checker verifies them on the same head using a profile chosen by the same independence rule. Both have web tools disabled. A refused result gets one repair turn in the same session. If the checker fails, the next pass repeats both attempts. Kindling derives the verdict from verified facts and lists refuted findings with their reasons. A later round gets the numbered earlier findings and the diff since that review. When the diff is available, a new finding that would block must carry an earlier finding or cite a line the head added. Kindling records any other as a follow-up. The finder carries each earlier follow-up that still applies. Kindling groups related follow-ups and drops duplicates covered by another draft. The review comment warns before merge when the author, correctness and architectural drafts together exceed the general filing batch limit. Kindling applies that limit when it files the merged head's batch |
 | Review asks for changes | Implement a fix, with the findings in the brief |
 | Reviews have asked for changes `limits.review_rounds` times, or the reviewer returns `design` | The reviews did not converge, so another attempt would repeat them. Triage can require a replacement plan even while the pull request is open |
 | Approved and green, but the default branch has moved since | With `merge.queue` on, proceed as for an up-to-date pull request. With it off, only the [head of the merge lane](#which-pull-request-rebases) rebases so CI can check exactly what would merge. The other pull requests wait and name the one ahead of them. If the merge check fails, the implementer gets the failing jobs and is told the failure may come from work merged since. The fix is reviewed again |
@@ -564,11 +566,12 @@ check. A change under `roles/` is merged by the maintainer, as one under
 
 For both reviewers, `at` supplies the finding's location. In a later round,
 `carries` cites an earlier finding by the number shown in the brief.
-Kindling stores `follow_ups` after the other findings and files the drafts from
-the merged head's last review. A refused result gets one repair turn in the same
-session with the problems and their paths.
+The checker returns one verification per finding. Kindling checks each finding's
+prospective draft before the checker runs, and renders the drafts it files from
+the merged head's last review. A refused finder or checker result gets one
+repair turn in the same session with the problems and their paths.
 
-The other roles keep the schemas and instructions that kindling holds.
+Roles without a shared template use the schemas and instructions Kindling holds.
 
 ## Tracker tools
 
@@ -728,8 +731,8 @@ App, after which your approving review, not your merge, approves such a change.
 The `web` setting under each role enables the harness's web search and fetch.
 The example enables it for the implementer, designer, planner, resolver and
 fixer. Copy those role settings into an existing configuration to enable the
-web tools there. Configuration rejects it for the reviewer, risk judge,
-rechecker, triager and diagnoser.
+web tools there. Configuration rejects it for the reviewers, checker, risk judge,
+rechecker, scout, architecture reviewer, triager and diagnoser.
 
 ## Risk
 

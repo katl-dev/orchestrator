@@ -258,7 +258,7 @@ func TestReviewerSchemaReportsFactsAndLineEdits(t *testing.T) {
 		}
 	}
 	keys, root := orderedProperties(t, readSchema(t, schema).Properties)
-	if !slices.Equal(keys, []string{"summary", "findings", "open_decision", "follow_ups"}) {
+	if !slices.Equal(keys, []string{"summary", "findings", "open_decision"}) {
 		t.Errorf("reviewer result fields = %v", keys)
 	}
 	_, finding := orderedProperties(t, readSchema(t, readSchema(t, root["findings"]).Items).Properties)

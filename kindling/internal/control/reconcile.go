@@ -232,7 +232,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		if risky {
 			kind = "risky-review"
 		}
-		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile) })
+		checker, err := s.independentProfile(o, config.RoleChecker, o.ledger.lastProfile(config.RoleChecker))
+		if err != nil {
+			return err
+		}
+		return start(kind, func(ctx context.Context) error { return s.review(ctx, o, profile, checker) })
 	case actJudgeRisk:
 		return start("risk", func(ctx context.Context) error { return s.judgeRiskJob(ctx, o) })
 	case actFix:

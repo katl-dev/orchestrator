@@ -42,7 +42,7 @@ const testProfile = "test/m/default"
 // or process the runner starts for an attempt may hold it.
 const testPushToken = "sentinel-runner-token-77ac"
 
-const reviewerResult = `{"summary":"The review.","findings":[],"open_decision":null,"follow_ups":[]}`
+const reviewerResult = `{"summary":"The review.","findings":[],"open_decision":null}`
 
 func buildHarness(t *testing.T) *fake.Harness {
 	t.Helper()

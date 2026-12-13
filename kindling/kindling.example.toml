@@ -62,7 +62,6 @@ review_rounds = 3        # reviews asking for changes before the issue goes to t
 triages = 2              # ordinary triage attempts before final triage
 filed_drafts = 20        # the most drafts one filing may hold; a longer batch is refused
 author_followups = 3     # the most follow-ups one implementer or fixer result may carry
-review_followups = 3     # the most follow-up findings one review may carry
 open_prs = 0              # open pull requests kindling merges itself at which no issue without a pull request starts; 0 is no cap
 attempt_timeout = "30m"  # one harness run, and one command run
 reloads = 2 # shell reloads per attempt; 0 disables them
@@ -211,6 +210,12 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 # one missed a change to how kindling signs in.
 [roles.risk-judge]
 profiles = ["claude/sonnet/low"]
+
+[roles.checker]
+# Verifies each reviewer finding, independently of the author of the head.
+# Deliberate duplication: agent/roles.toml sets profiles for the agent layer's
+# checker role. Revisit if Kindling reads that role table.
+profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.rechecker]
 # Decides whether a review still holds after the resolver or the fixer changed
