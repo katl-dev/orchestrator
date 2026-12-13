@@ -52,7 +52,8 @@ const workItemsTable = `CREATE TABLE IF NOT EXISTS work_items (
 	released INTEGER NOT NULL
 )`
 
-// The uses record every tree realised for an item until the item is forgotten.
+// The uses record every tree realised for a work item or world until its
+// owner is forgotten.
 const environmentUsesTable = `CREATE TABLE IF NOT EXISTS environment_uses (
 	tree TEXT NOT NULL,
 	work_item TEXT NOT NULL,
@@ -115,6 +116,9 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(commandResultsSchema)
 	}
 	if err == nil {
+		_, err = db.Exec(worldsTable)
+	}
+	if err == nil {
 		err = initEnvironmentUses(db)
 	}
 	if err != nil {
@@ -145,6 +149,18 @@ func openState(path string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+const worldsTable = `CREATE TABLE IF NOT EXISTS worlds (
+	id TEXT PRIMARY KEY NOT NULL,
+	attempt_id TEXT NOT NULL,
+	released INTEGER NOT NULL DEFAULT 0,
+	up_output BLOB,
+	clean_argv BLOB NOT NULL,
+	clean_timeout_millis INTEGER NOT NULL,
+	shell TEXT NOT NULL,
+	cache_variable TEXT NOT NULL,
+	command_timeout_millis INTEGER NOT NULL
+)`
 
 // initEnvironmentUses conservatively gives each held item a use of every
 // pre-existing environment. The old rows do not say which trees an item used

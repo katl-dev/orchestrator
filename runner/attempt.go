@@ -183,6 +183,9 @@ func (r *Runner) adopt(ctx context.Context) error {
 	if err := sweepHostUnits(ctx, r.units, &r.layout); err != nil {
 		return err
 	}
+	if err := r.adoptWorlds(ctx); err != nil {
+		return err
+	}
 	for _, prefix := range []string{fetchPrefix, checkPrefix} {
 		if err := sweepCommandUnits(ctx, r.units, prefix); err != nil {
 			return err

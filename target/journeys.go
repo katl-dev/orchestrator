@@ -25,6 +25,7 @@ const (
 // UpInput is the document journeys.up reads: what to bring up and why.
 type UpInput struct {
 	ID        string   `json:"id"`
+	StateDir  string   `json:"state_dir"`
 	Purpose   string   `json:"purpose"`
 	Artifacts []string `json:"artifacts"`
 	Setup     UpSetup  `json:"setup"`
@@ -51,9 +52,12 @@ type Position struct {
 	Tools []string `json:"tools"`
 }
 
-// Validate refuses an input whose purpose is unknown or whose source does not
-// match it: a development world names its worktree, a journey names none.
+// Validate requires an absolute state directory and a source appropriate to
+// the purpose. A development world names its worktree and a journey names none.
 func (in UpInput) Validate() error {
+	if !filepath.IsAbs(in.StateDir) {
+		return fmt.Errorf("state_dir must be an absolute path")
+	}
 	switch in.Purpose {
 	case PurposeJourney:
 		if in.Source != "" {

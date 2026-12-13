@@ -36,12 +36,13 @@ type unitSpec struct {
 	Stdin, Stdout, Stderr string
 	Limits                UnitLimits
 	Runtime               time.Duration
+	Remain                bool
 	Needs                 agent.SandboxNeeds
 }
 
 type unitState struct {
-	Active, TimedOut, Failed bool
-	ExitStatus               int
+	Active, Exited, TimedOut, Failed bool
+	ExitStatus                       int
 }
 
 const hostManagerTimeout = 10 * time.Second
@@ -116,7 +117,7 @@ func sweepHostUnitsOnce(ctx context.Context, u units, d *diskLayout) error {
 			slog.Warn("read host unit runtime directories", "path", d.hostRuntimes(), "error", err)
 		}
 		for _, entry := range entries {
-			if !slices.Contains(names, entry.Name()) {
+			if !strings.HasPrefix(entry.Name(), vmPrefix) && !slices.Contains(names, entry.Name()) {
 				d.cleanup(d.hostRuntime(entry.Name()))
 			}
 		}
@@ -172,6 +173,8 @@ const (
 	checkSlice   = "seter-check.slice"
 	hostPrefix   = "seter-host-"
 	hostSlice    = "seter-host.slice"
+	vmPrefix     = "seter-vm-"
+	vmSlice      = "seter-vm.slice"
 )
 
 var attemptIDPattern = regexp.MustCompile("^[0-9A-Za-z-]+$")
@@ -187,7 +190,9 @@ func systemdRunArgs(u unitSpec) []string {
 		"-p", "MemoryMax=" + u.Limits.MemoryMax,
 		"-p", "TasksMax=" + strconv.Itoa(u.Limits.TasksMax),
 	}
-	if u.Runtime != 0 {
+	if u.Remain {
+		args = append(args, "--remain-after-exit")
+	} else if u.Runtime != 0 {
 		args = append(args, "-p", "RuntimeMaxSec="+strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64))
 	}
 	args = append(args,
@@ -219,7 +224,7 @@ func (systemdUnits) start(ctx context.Context, u unitSpec) error {
 }
 
 func (systemdUnits) state(ctx context.Context, name string) (unitState, error) {
-	out, err := unitCommand(ctx, "show", "-p", "ActiveState,Result,ExecMainCode,ExecMainStatus", name+".service")
+	out, err := unitCommand(ctx, "show", "-p", "ActiveState,SubState,Result,ExecMainCode,ExecMainStatus", name+".service")
 	return parseUnitState(out), err
 }
 
@@ -269,6 +274,8 @@ func parseUnitState(out string) unitState {
 			}
 		case "ExecMainCode":
 			code = value
+		case "SubState":
+			state.Exited = value == "exited"
 		case "ExecMainStatus":
 			state.ExitStatus, _ = strconv.Atoi(value)
 		case "Result":
@@ -290,10 +297,23 @@ func (r *Runner) runCommand(ctx context.Context, spec unitSpec) (state unitState
 	if err := ctx.Err(); err != nil {
 		return unitState{}, err
 	}
-	call, cancel := context.WithTimeout(ctx, spec.Runtime+5*time.Second)
+	wait := spec.Runtime + 5*time.Second
+	if spec.Remain {
+		// A remaining unit has no systemd runtime limit. Only the wait
+		// for its main command is bounded here.
+		wait = spec.Runtime
+	}
+	call, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	exited := false
+	keep := false
 	defer func() {
+		if spec.Remain && !exited && !keep && ctx.Err() == nil && errors.Is(call.Err(), context.DeadlineExceeded) {
+			state, err = unitState{TimedOut: true, Failed: true}, nil
+		}
+		if keep {
+			return
+		}
 		// A lost start response can leave the named unit running. Stopping
 		// and releasing an absent unit are safe to repeat.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -336,6 +356,11 @@ func (r *Runner) runCommand(ctx context.Context, spec unitSpec) (state unitState
 		}
 		if !state.Active {
 			exited = true
+			state.Failed = state.Failed || spec.Remain
+			return state, nil
+		}
+		if spec.Remain && state.Exited && call.Err() == nil {
+			keep = !state.Failed && state.ExitStatus == 0
 			return state, nil
 		}
 		select {

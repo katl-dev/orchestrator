@@ -493,6 +493,7 @@ func (d *diskLayout) measureOwnedDisk(ctx context.Context) (map[string]int64, er
 	roots := map[string]string{
 		workItemOwner: filepath.Join(root, filepath.Base(d.workRoot())),
 		reviewOwner:   filepath.Join(root, filepath.Base(d.reviewRoot())),
+		worldOwner:    filepath.Join(root, filepath.Base(d.worldRoot())),
 		"runner":      root,
 		"cache":       "",
 	}

@@ -79,12 +79,14 @@ func TestUpInputValidate(t *testing.T) {
 		in      UpInput
 		wantErr bool
 	}{
-		{"journey", UpInput{Purpose: "journey"}, false},
-		{"develop with absolute source", UpInput{Purpose: "develop", Source: "/home/u/wt"}, false},
-		{"unknown purpose", UpInput{Purpose: "play"}, true},
-		{"develop without source", UpInput{Purpose: "develop"}, true},
-		{"develop with relative source", UpInput{Purpose: "develop", Source: "wt"}, true},
-		{"journey with source", UpInput{Purpose: "journey", Source: "/wt"}, true},
+		{"journey", UpInput{Purpose: "journey", StateDir: "/vm/1"}, false},
+		{"develop with absolute source", UpInput{Purpose: "develop", Source: "/home/u/wt", StateDir: "/vm/1"}, false},
+		{"unknown purpose", UpInput{Purpose: "play", StateDir: "/vm/1"}, true},
+		{"develop without source", UpInput{Purpose: "develop", StateDir: "/vm/1"}, true},
+		{"develop with relative source", UpInput{Purpose: "develop", Source: "wt", StateDir: "/vm/1"}, true},
+		{"journey with source", UpInput{Purpose: "journey", Source: "/wt", StateDir: "/vm/1"}, true},
+		{"journey without state directory", UpInput{Purpose: "journey"}, true},
+		{"develop with relative state directory", UpInput{Purpose: "develop", Source: "/wt", StateDir: "vm/1"}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := tt.in.Validate(); (err != nil) != tt.wantErr {
