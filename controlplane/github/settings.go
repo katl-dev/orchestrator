@@ -120,10 +120,6 @@ type refRuleset struct {
 	} `json:"bypass_actors"`
 }
 
-// Deliberate duplication: CheckRuns in checks.go also reads numbered REST
-// pages until a short raw page. Keeping the loop here keeps the ruleset detail
-// reads next to the listing. Share it when a third REST reader needs the same
-// pagination contract.
 func (c *Client) readRulesets(ctx context.Context) ([]refRuleset, error) {
 	const pageSize = 100
 	base := c.baseURL + "/repos/" + c.auth.repositoryPath + "/rulesets"
