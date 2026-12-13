@@ -118,12 +118,11 @@ func TestCleanRebaseRecordsTheProfileItsHeadIsJudgedAgainst(t *testing.T) {
 func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, approval, job, profile string
-		issueLabel, prLabel, planMark      bool
+		issueLabel, prLabel                bool
 	}{
 		{name: "path", path: "risky/x.go", job: "risky-review", profile: "two/d/low"},
 		{name: "issue label", issueLabel: true, job: "risky-review", profile: "two/d/low"},
 		{name: "PR label", prLabel: true, job: "risky-review", profile: "two/d/low"},
-		{name: "plan mark", planMark: true, job: "risky-review", profile: "two/d/low"},
 		{name: "ordinary", job: "review", profile: "one/b/low"},
 		{name: "ordinary approval", approval: "ordinary", issueLabel: true, job: "risky-review", profile: "two/d/low"},
 		{name: "risky approval", approval: "risky", issueLabel: true},
@@ -150,12 +149,6 @@ func TestRiskyHeadGetsTheRiskyChangeReviewer(t *testing.T) {
 					st.PR.Labels = append(st.PR.Labels, github.Label{Name: "risk"})
 				}
 			})
-			if tc.planMark {
-				f.seed(func(d *issueDocument) {
-					d.Plans = []displayRecord[Plan]{{Value: Plan{Risk: []riskMark{{Category: "security", Reason: "Parses external input."}}}}}
-				})
-			}
-
 			if tc.approval == "risky" {
 				requireNext(t, f, actMerge)
 			} else if job, profile := judged(f); job != tc.job || profile != tc.profile {

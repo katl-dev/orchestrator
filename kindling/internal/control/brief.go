@@ -365,20 +365,7 @@ Review pull request #%d, which implements this issue. /work holds its head
 (%s), read-only, and it has passed the repository's checks. The change against
 the default branch is in /launch/diff.patch.
 `, o.pr.Number, o.pr.Head.SHA)
-	if o.risk.risky() {
-		b.WriteString("\n## Risk\n\nThis change is among the hardest to undo.\n")
-		for _, path := range o.risk.paths {
-			fmt.Fprintf(&b, "- Changed risk path %q\n", path)
-		}
-		if o.risk.label {
-			fmt.Fprintf(&b, "- The issue or pull request carries the %q label\n", s.config().Risk.Label)
-		}
-		if len(o.risk.categories) > 0 {
-			for _, mark := range o.plan.Risk {
-				fmt.Fprintf(&b, "- The plan marks %s. %s\n", mark.Category, mark.Reason)
-			}
-		}
-	}
+	s.writeRisk(&b, o)
 	writePlan(&b, o.plan)
 	if o.spike() {
 		b.WriteString("\n## The investigation\n")

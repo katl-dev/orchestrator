@@ -38,7 +38,7 @@ func TestMetClosesWithEvidence(t *testing.T) {
 			claim := metClaim{Account: "The default branch covers both criteria. See @maintainer.", Refs: []string{head, "a.txt"}}
 			h := &scriptedReviewer{}
 			if tc.role == config.RolePlanner {
-				h.results = []string{mustJSON(plannerResult{Status: "met", Risk: []riskMark{}, Met: claim})}
+				h.results = []string{mustJSON(plannerResult{Status: "met", Met: claim})}
 			} else {
 				h.results = []string{templated(t, implementerResult{Status: outcomeMet, Met: claim})}
 

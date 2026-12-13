@@ -51,59 +51,6 @@ func requireNext(t *testing.T, f *fixture, want actionKind) {
 	}
 }
 
-// The risk mark must survive the planner result and reach the saved plan and
-// its display. The harness schema limits marks to the supported categories.
-func TestPlannerRecordsAndDisplaysRisk(t *testing.T) {
-	f := newFixture(t)
-	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	f.s.config().Roles[config.RolePlanner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
-	h := &scriptedReviewer{results: []string{
-		`{"status":"plan","plan":"Update the reader.","need":{},"risk":[{"category":"security","reason":"Input crosses the trust boundary. Ask @maintainer."}]}`,
-	}}
-	f.fakeDelivery(h)
-
-	ctx := context.Background()
-	o, err := f.s.observe(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.planJob(ctx, o); err != nil {
-		t.Fatal(err)
-	}
-	want := []riskMark{{Category: "security", Reason: "Input crosses the trust boundary. Ask @maintainer."}}
-	if p := f.document().latestPlan(); p == nil || !slices.Equal(p.Risk, want) {
-		t.Fatalf("saved plan = %+v, want risk marks %+v", p, want)
-	}
-	if got := f.commentsOn(7, "Risk: `security`, Input crosses the trust boundary. Ask @\u200bmaintainer."); len(got) != 1 {
-		t.Errorf("plan displays with the neutralised risk mark = %q, want one", got)
-	}
-
-	if len(h.specs) != 1 {
-		t.Fatalf("planner ran %d times, want one", len(h.specs))
-	}
-	var schema struct {
-		Required   []string
-		Properties struct {
-			Risk struct {
-				Items struct {
-					Properties struct {
-						Category struct{ Enum []string }
-					}
-				}
-			}
-		}
-	}
-	if err := json.Unmarshal(h.specs[0].ResultSchema, &schema); err != nil {
-		t.Fatal(err)
-	}
-	if got := schema.Properties.Risk.Items.Properties.Category.Enum; !slices.Equal(got, []string{"boot", "disk", "update", "security", "trust"}) {
-		t.Errorf("risk category enum = %q", got)
-	}
-	if !slices.Contains(schema.Required, "risk") {
-		t.Error("planner result schema does not require risk")
-	}
-}
-
 // A comment-backed fallback would replan, lose drafts, or treat a Kindling
 // display whose marker was removed as a fix request.
 func TestEditedDisplaysDoNotChangeWork(t *testing.T) {

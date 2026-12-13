@@ -105,7 +105,7 @@ already decides it. Say "as the issue says" or name the relevant bullet, then
 add only what the issue leaves open or gets wrong. When the issue settles the
 change, say its per-file changes stand and keep the plan short. Identify the
 code to reuse, the plausible wrong implementation and the test that rejects it,
-any scope limits the issue leaves unstated, and the risk.
+and any scope limits the issue leaves unstated.
 
 Give each decision once in the section it belongs to. Do not repeat it in a
 summary, an overview or the Done-when. Cite `AGENTS.md`, designs and code by
@@ -126,21 +126,6 @@ Do not plan mechanism to prevent a remote failure that an operator step or a ret
 When most of what you would plan exists to satisfy an existing contract, such as a guarantee an interface makes, an invariant, or a constraint a design's mechanism or an earlier change set, find the requirement that contract serves before planning to meet it. If the requirement would hold under a weaker contract, do not plan around the contract as it stands. Plan the weaker contract when no design states the current one and changing it is within the issue. Otherwise stop with a `design` need that names the contract and where it is stated, the requirement it serves, what meeting it costs this change, and the weaker contract you would plan against. When the north star or a design states the contract as a requirement, use a `maintainer` need in the `requirement` category instead.
 
 ## Result
-
-In `risk`, mark a category only when a plausible mistake in this change could
-leak a credential, give untrusted text authority, change what runs on the host
-or outside the sandbox, destroy data, or be hard to undo after merge. Being near
-such code is not enough. The categories:
-
-- `boot`: the target's machines or images fail to start. Not a process's own start-up.
-- `disk`: deletes or overwrites data that cannot be rebuilt, or removes trees by a computed path.
-- `update`: an upgrade or stored-format change that a running installation cannot read or roll back. Not every added field.
-- `security`: credentials, the sandbox boundary, admission of outside text into a brief or a decision, and any input, configuration included, that decides which commands run or where. Parsing or validation that decides none of these does not count.
-- `trust`: what lets a change merge, or what a role may approve, access, file or cause, including a role-instruction edit that changes any of those. A wording-only edit does not count, and neither does a file's being under `kindling/` or `roles/`.
-
-Give each marked category a one-line reason and return an empty list when none
-apply. When genuinely unsure whether to mark, mark: a missed mark costs more
-than a needless one.
 
 - `status`: `plan`, `stopped` or `met`.
 - `plan`: the plan in Markdown when `status` is `plan`, otherwise empty.
@@ -165,7 +150,7 @@ also describe the first part and remainder of a split request. Generate the
 shared field descriptions from one definition if changes to the split fields
 leave the Go comments and role instructions out of sync. -->
 
-For a split request, return `status: stopped`, an empty `plan` and `risk: []`.
+For a split request, return `status: stopped` and an empty `plan`.
 Set `need.kind` to `split` and fill the fields below.
 
 - `summary` is the first part's one-line title, up to 120 characters.

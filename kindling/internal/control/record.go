@@ -748,7 +748,9 @@ func (l Ledger) trailingHarnessFailures() (n int, onlyArchRefusals bool) {
 	cur := l.current()
 	onlyArchRefusals = true
 	for i := len(cur) - 1; i >= 0; i-- {
-		if cur[i].operatorStopped() {
+		// A risk judge that cannot run leaves the change marked risky, so its
+		// failures never stop the issue. See judgedRisk.
+		if cur[i].operatorStopped() || cur[i].Role == config.RoleRiskJudge {
 			continue
 		}
 		if !harnessFailure(cur[i].Outcome) || cur[i].Outcome == outcomeTimeout && cur[i].Need != nil {
@@ -1352,22 +1354,13 @@ func writeFindings(b *strings.Builder, findings []Finding) {
 // Plan is a plan for an issue. Started identifies the planner attempt that
 // wrote it, so the ledger can match that plan even after it is superseded.
 type Plan struct {
-	Started time.Time  `json:"started"`
-	Profile string     `json:"profile"`
-	Text    string     `json:"text"`
-	Risk    []riskMark `json:"risk,omitempty"`
-}
-
-type riskMark struct {
-	Category string `json:"category"`
-	Reason   string `json:"reason"`
+	Started time.Time `json:"started"`
+	Profile string    `json:"profile"`
+	Text    string    `json:"text"`
 }
 
 func renderPlan(p Plan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Kindling plan** by `%s`\n\n%s", p.Profile, neutralise(p.Text))
-	for _, mark := range p.Risk {
-		fmt.Fprintf(&b, "\n\nRisk: `%s`, %s", mark.Category, neutralise(mark.Reason))
-	}
 	return b.String()
 }

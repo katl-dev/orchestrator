@@ -52,6 +52,14 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 		Role: o.reviewRole(), Profile: profile, Head: head, EnvID: env.ID, Started: started,
 		PlanStarted: o.planScope(),
 	}
+	var schema []json.RawMessage
+	if o.returnable() {
+		extended, err := withLowRisk(s.config().Templates[rec.Role].Schema())
+		if err != nil {
+			return err
+		}
+		schema = append(schema, extended)
+	}
 	var result reviewerResult
 	// read takes the run's result into rec and returns what makes it unusable.
 	read := func(run agentRun) ([]string, error) {
@@ -59,15 +67,39 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile string) er
 			rec.Outcome, rec.Detail = run.outcome, run.detail
 			return nil, nil
 		}
+		raw := run.result
+		if o.returnable() {
+			rest, reason, problems := splitLowRisk(raw)
+			if len(problems) > 0 {
+				return problems, nil
+			}
+			raw = rest
+			if reason != "" {
+				var left struct {
+					Findings  []json.RawMessage `json:"findings"`
+					FollowUps []json.RawMessage `json:"follow_ups"`
+				}
+				if err := json.Unmarshal(rest, &left); err != nil {
+					return []string{"$: " + err.Error()}, nil
+				}
+				if len(left.Findings)+len(left.FollowUps) > 0 {
+					return []string{lowRiskField + ": use null when you return findings or follow-ups, because handing the change back drops them"}, nil
+				}
+				// decodeReviewer reads a result without findings as an
+				// approval, and this change has had no review.
+				rec.Outcome, rec.Detail = outcomeLowRisk, reason
+				return nil, nil
+			}
+		}
 		var problems []string
-		result, problems = decodeReviewer(s.config().Templates[o.reviewRole()], run.result, o.review)
+		result, problems = decodeReviewer(s.config().Templates[o.reviewRole()], raw, o.review)
 		if len(problems) > 0 {
 			return problems, nil
 		}
 		rec.Outcome = result.Verdict
 		return s.reviewRefusals(ctx, o, result.Findings)
 	}
-	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read); err != nil {
+	if err := s.runWithRepair(ctx, n, &rec, env, work, brief, files, read, schema...); err != nil {
 		return err
 	}
 	if rec.Outcome != outcomeApprove && rec.Outcome != outcomeChanges && rec.Outcome != outcomeDesign {

@@ -252,10 +252,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 			if label := s.config().Risk.Label; label != "" {
 				o.risk.label = o.issue.HasLabel(label) || pr.HasLabel(label)
 			}
-			if o.planInForce() {
-				for _, mark := range o.plan.Risk {
-					o.risk.categories = append(o.risk.categories, mark.Category)
-				}
+			if _, ok := s.config().Roles[config.RoleRiskJudge]; ok && !o.risk.risky() && !o.spike() {
+				o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk(pr.Head.SHA, o.planScope())
 			}
 			if o.risk.risky() {
 				o.review = nil

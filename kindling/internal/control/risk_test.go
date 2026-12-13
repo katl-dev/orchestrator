@@ -1,0 +1,262 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/config"
+)
+
+func verdict(outcome, head string) Attempt {
+	return Attempt{Role: config.RoleRiskJudge, Outcome: outcome, Head: head}
+}
+
+// Rejects a verdict that never expires, one that expires on a rebase that kept
+// the change, a risky mark that a fix drops, and a judge whose failures leave
+// the change unmarked or forever unjudged.
+func TestJudgedRisk(t *testing.T) {
+	returned := Attempt{Role: config.RoleRiskyReviewer, Outcome: outcomeLowRisk, Head: "h1"}
+	clean := Attempt{Outcome: outcomeRebased, From: "h1", Head: "h2"}
+	resolved := Attempt{Role: config.RoleResolver, Outcome: outcomeDone, From: "h1", Head: "h2"}
+	holds := Attempt{Role: config.RoleRechecker, Outcome: outcomeHolds, Head: "h2"}
+	stale := Attempt{Role: config.RoleRechecker, Outcome: outcomeStale, Head: "h2"}
+	released := Attempt{Outcome: outcomeReleased}
+	otherPlan := verdict(outcomeRisky, "h1")
+	otherPlan.PlanStarted = planStarted
+
+	for _, tt := range []struct {
+		name             string
+		head             string
+		ledger           []Attempt
+		marked, unjudged bool
+	}{
+		{"nothing yet", "h1", nil, false, true},
+		{"ordinary", "h1", []Attempt{verdict(outcomeOrdinary, "h1")}, false, false},
+		{"ordinary, then a fix", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), impl(outcomeDone, "h2", 1)}, false, true},
+		{"ordinary, then a clean rebase", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), clean}, false, false},
+		{"ordinary, then a resolved rebase whose review holds", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), resolved, holds}, false, false},
+		{"ordinary, then a resolved rebase whose review is stale", "h2", []Attempt{verdict(outcomeOrdinary, "h1"), resolved, stale}, false, true},
+		{"risky", "h1", []Attempt{verdict(outcomeRisky, "h1")}, true, false},
+		{"risky, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), impl(outcomeDone, "h2", 1)}, true, false},
+		{"risky, then released", "h2", []Attempt{verdict(outcomeRisky, "h1"), released, impl(outcomeDone, "h2", 1)}, true, false},
+		{"risky, then returned", "h1", []Attempt{verdict(outcomeRisky, "h1"), returned}, false, false},
+		{"returned, then a fix", "h2", []Attempt{verdict(outcomeRisky, "h1"), returned, impl(outcomeDone, "h2", 1)}, false, true},
+		{"returned, then risky again", "h2", []Attempt{verdict(outcomeRisky, "h1"), returned, verdict(outcomeRisky, "h2")}, true, false},
+		{"one failure", "h1", []Attempt{verdict(outcomeFailed, "h1")}, false, true},
+		{"repeated failures", "h1", []Attempt{verdict(outcomeFailed, "h1"), verdict(outcomeTimeout, "h1")}, true, false},
+		{"operator stops are not failures", "h1", []Attempt{verdict(outcomeStopped, "h1"), verdict(outcomeStopped, "h1")}, false, true},
+		{"failures on an earlier change", "h2", []Attempt{verdict(outcomeFailed, "h1"), verdict(outcomeFailed, "h1"), impl(outcomeDone, "h2", 1)}, false, true},
+		{"a verdict under another plan", "h1", []Attempt{otherPlan}, false, true},
+	} {
+		mark, unjudged := Ledger{Attempts: tt.ledger}.judgedRisk(tt.head, observed{}.planScope())
+		if (mark != nil) != tt.marked || unjudged != tt.unjudged {
+			t.Errorf("%s: marked %t, unjudged %t; want %t, %t", tt.name, mark != nil, unjudged, tt.marked, tt.unjudged)
+		}
+	}
+}
+
+// A judge's failures must reach the risky-change reviewer instead of stopping
+// the issue, alone or beside one failure of another role.
+func TestJudgeFailuresDoNotStopTheIssue(t *testing.T) {
+	failed := verdict(outcomeFailed, "h1")
+	reviewer := Attempt{Role: config.RoleRiskyReviewer, Outcome: outcomeFailed, Head: "h1"}
+	for name, ledger := range map[string][]Attempt{
+		"judge only":              {failed, failed},
+		"judge then one reviewer": {failed, failed, reviewer},
+	} {
+		o := observed{issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, ledger: Ledger{Attempts: ledger}}
+		o.risk.judged, o.risk.unjudged = o.ledger.judgedRisk("h1", o.planScope())
+		if got := derive(o, testLimits); got.kind != actReview || o.reviewRole() != config.RoleRiskyReviewer {
+			t.Errorf("%s: %v (%s) by %s, want a risky-change review", name, got.kind, got.reason, o.reviewRole())
+		}
+	}
+	o := observed{issue: openIssue(), pr: openPR("h1", false), ci: ciSuccess, ledger: Ledger{Attempts: []Attempt{reviewer, failed, reviewer}}}
+	if got := derive(o, testLimits); got.kind != actEscalate {
+		t.Errorf("two reviewer failures around a judge's: %v, want escalate", got.kind)
+	}
+}
+
+func riskFixture(t *testing.T, results ...string) (*fixture, *scriptedReviewer) {
+	t.Helper()
+	f := newFixture(t)
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	two := config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleRiskJudge] = two
+	f.s.config().Roles[config.RoleReviewer] = two
+	f.s.config().Roles[config.RoleRiskyReviewer] = two
+	f.s.config().Risk = config.Risk{Paths: []string{"risky/"}, Label: "risk"}
+	h := &scriptedReviewer{results: results}
+	f.fakeDelivery(h)
+	f.approvedPR(write(t, "file.txt"))
+	f.clearReviews()
+	return f, h
+}
+
+func (f *fixture) judgeRisk() {
+	f.t.Helper()
+	requireNext(f.t, f, actJudgeRisk)
+	o, err := f.s.observe(context.Background(), 7)
+	if err == nil {
+		err = f.s.judgeRiskJob(context.Background(), o)
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func lowRiskResult(t *testing.T, reason any, review string) string {
+	t.Helper()
+	var result map[string]any
+	if err := json.Unmarshal([]byte(review), &result); err != nil {
+		t.Fatal(err)
+	}
+	result[lowRiskField] = reason
+	return mustJSON(result)
+}
+
+const (
+	riskyVerdict    = `{"verdict":"risky","category":"trust","path":"file.txt","reason":"It could skip a review. Ask @maintainer."}`
+	ordinaryVerdict = `{"verdict":"ordinary","category":"","path":"","reason":"Only wording."}`
+)
+
+// The hand-back is not a review. Rejects reading its empty findings as an
+// approval, which merges an unreviewed change, offering it again or judging
+// again on the same head, and a repair turn that loses the field.
+func TestLowRiskGoesToTheOrdinaryReviewer(t *testing.T) {
+	finding := blockingAt("file.txt", 1, groundRegression, 0)
+	f, h := riskFixture(
+		t, riskyVerdict,
+		lowRiskResult(t, "Only wording changes.", reviewResultJSON(outcomeChanges, finding)),
+		lowRiskResult(t, "Only wording changes.", reviewResultJSON(outcomeApprove)),
+		reviewResultJSON(outcomeApprove),
+	)
+	f.judgeRisk()
+	requireNext(t, f, actReview)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.postedReviews(); len(got) != 0 {
+		t.Fatalf("the hand-back posted reviews %+v", got)
+	}
+	last := f.lastAttempt(config.RoleRiskyReviewer)
+	if last.Outcome != outcomeLowRisk || last.Detail != "Only wording changes." {
+		t.Fatalf("risky reviewer's attempt = %+v, want low_risk", last)
+	}
+	for _, i := range []int{1, 2} {
+		if !strings.Contains(string(h.specs[i].ResultSchema), `"low_risk"`) {
+			t.Errorf("risky review turn %d has no low_risk field", i)
+		}
+	}
+	if brief := h.specs[1].Brief; !strings.Contains(brief, "trust in file.txt: It could skip a review. Ask @\u200bmaintainer.") || !strings.Contains(brief, "set `low_risk`") {
+		t.Errorf("risky brief does not give the judge's reason and the hand-back:\n%s", brief)
+	}
+
+	requireNext(t, f, actReview)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 1 || reviews[0].Risky || reviews[0].Verdict != outcomeApprove {
+		t.Fatalf("reviews = %+v, want one ordinary approval", reviews)
+	}
+	if strings.Contains(string(h.specs[3].ResultSchema), `"low_risk"`) {
+		t.Error("the ordinary reviewer was offered low_risk")
+	}
+	requireNext(t, f, actMerge)
+}
+
+// A null low_risk is a normal review, and the field must not reach the
+// template, which refuses fields it does not declare.
+func TestRiskyReviewerCanKeepTheChange(t *testing.T) {
+	f, _ := riskFixture(t, riskyVerdict, lowRiskResult(t, nil, reviewResultJSON(outcomeApprove)))
+	f.judgeRisk()
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.postedReviews(); len(got) != 1 || !got[0].Risky || got[0].Verdict != outcomeApprove {
+		t.Fatalf("reviews = %+v, want one risky approval", got)
+	}
+	requireNext(t, f, actMerge)
+}
+
+func TestOrdinaryVerdictGetsTheOrdinaryReviewer(t *testing.T) {
+	f, h := riskFixture(t, ordinaryVerdict)
+	f.judgeRisk()
+	requireNext(t, f, actReview)
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.reviewRole() != config.RoleReviewer {
+		t.Errorf("role = %s, want the ordinary reviewer", o.reviewRole())
+	}
+	if len(h.specs) != 1 || h.specs[0].Web || string(h.specs[0].ResultSchema) != string(riskJudgeSchema) {
+		t.Errorf("judge ran %d times, want once with its own schema and no web tools", len(h.specs))
+	}
+}
+
+// The maintainer's marks need no judge and cannot be handed back, and a later
+// risky round keeps the findings that a hand-back would drop.
+func TestWhenTheChangeIsNeitherJudgedNorReturnable(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		setup func(f *fixture)
+		role  string
+	}{
+		{"label", func(f *fixture) {
+			f.edit(func(st *ghState) { st.Issue.Labels = append(st.Issue.Labels, openIssue("risk").Labels...) })
+		}, config.RoleRiskyReviewer},
+		{"path", func(f *fixture) { f.s.config().Risk.Paths = []string{"file.txt"} }, config.RoleRiskyReviewer},
+		{"no judge configured", func(f *fixture) { delete(f.s.config().Roles, config.RoleRiskJudge) }, config.RoleReviewer},
+		{"later risky round", func(f *fixture) {
+			f.record(verdict(outcomeRisky, "earlier"))
+			f.seedReview(Review{Head: "earlier", Verdict: outcomeChanges, Risky: true})
+		}, config.RoleRiskyReviewer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := riskFixture(t)
+			tt.setup(f)
+
+			requireNext(t, f, actReview)
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.reviewRole() != tt.role || o.returnable() {
+				t.Errorf("role %s, returnable %t; want %s, not returnable", o.reviewRole(), o.returnable(), tt.role)
+			}
+		})
+	}
+}
+
+// Plans stored before the judge carry marks, which must decode and mark nothing.
+func TestStoredPlanMarksAreIgnored(t *testing.T) {
+	doc, err := decodeDocument([]byte(`{"plans":[{"value":{"text":"Do it.","risk":[{"category":"boot","reason":"r"}]}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := doc.latestPlan(); p == nil || p.Text != "Do it." {
+		t.Fatalf("plan = %+v, want the stored text", p)
+	}
+}
+
+func TestWithLowRiskRequiresTheField(t *testing.T) {
+	raw, err := withLowRisk(reviewerTemplate.Schema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Required   []string
+		Properties map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	// Strict output needs every property to be required.
+	if len(schema.Required) != len(schema.Properties) || schema.Properties[lowRiskField] == nil || schema.Properties["findings"] == nil {
+		t.Errorf("required %q for %d properties", schema.Required, len(schema.Properties))
+	}
+}
