@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -379,19 +380,28 @@ func runGitInput(ctx context.Context, env []string, input io.Reader, args ...str
 
 // runGitRawInput preserves binary output and protocol delimiters.
 func runGitRawInput(ctx context.Context, env []string, input io.Reader, args ...string) ([]byte, error) {
+	var output bytes.Buffer
+	if err := runGitOutput(ctx, env, input, &output, args...); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+// runGitOutput streams stdout to the caller while preserving cancellation of
+// Git and its children, including helpers that hold an output pipe open.
+func runGitOutput(ctx context.Context, env []string, input io.Reader, output io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Stdin = input
+	cmd.Stdin, cmd.Stdout = input, output
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = gitWaitDelay
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-	return out, nil
+	return nil
 }
 
 func (d *diskLayout) cacheDir(item string) string { return filepath.Join(d.workDir(item), "cache") }

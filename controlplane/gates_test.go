@@ -141,3 +141,32 @@ func TestGateResultsOpenLegacyStore(t *testing.T) {
 		t.Fatalf("model attempt measures = %+v (%v)", attempts, err)
 	}
 }
+
+// A runner can satisfy the gate's labels while lacking a shell declared by
+// the target. A match on any one configured system suffices.
+func TestGateLeaseRequiresSupportedSystem(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	cfg := leaseTestTarget + `
+[environment]
+systems = ["aarch64-darwin", "x86_64-linux"]
+[gates.vm]
+command = ["vm"]
+requires = ["kvm"]
+timeout = "5m"
+`
+	if err := store.RecordTarget([]byte(cfg), "config"); err != nil {
+		t.Fatal(err)
+	}
+	leases := NewLeases(store, LeaseConfig{})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", StartHead: "head"}, Gate: "vm"})
+	report := SyncReport{Labels: []string{"kvm"}, FreeSlots: map[string]int{"build": 1}}
+	if reply := syncRunner(t, leases, "no-system", report); len(reply.Granted) != 0 {
+		t.Fatal("granted a gate to a runner without a Nix system")
+	}
+	report.Labels = []string{"kvm", "system/aarch64-linux"}
+	if reply := syncRunner(t, leases, "unsupported", report); len(reply.Granted) != 0 {
+		t.Fatal("granted a gate to a runner on an unsupported Nix system")
+	}
+	report.Labels = []string{"kvm", "system/x86_64-linux"}
+	oneGrant(t, syncRunner(t, leases, "supported", report))
+}

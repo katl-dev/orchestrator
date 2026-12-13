@@ -502,6 +502,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 				delete(l.demand, job.WorkItem)
 				continue
 			}
+			if len(cfg.Environment.Systems) != 0 && !slices.ContainsFunc(cfg.Environment.Systems, func(system string) bool {
+				return labels[systemLabelPrefix+system]
+			}) {
+				continue
+			}
 			job.GateRun = resolved
 			job.Labels, job.Slots, job.Build = resolved.Definition.Requires, map[string]int{"build": 1}, true
 		}

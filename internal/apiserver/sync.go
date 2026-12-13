@@ -205,6 +205,9 @@ func encodeGate(gate controlplane.LeaseGate) *apiv1.Gate {
 		Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host),
 		TimeoutMillis: gate.Timeout.Milliseconds(), Requires: gate.Requires,
 	}
+	if gate.Timeout%time.Millisecond != 0 {
+		encoded.TimeoutNanos = gate.Timeout.Nanoseconds()
+	}
 	if gate.Request != nil {
 		encoded.Request = &apiv1.GateRequest{Select: gate.Request.Select, Max: int64(gate.Request.Max)}
 	}

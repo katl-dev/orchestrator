@@ -113,7 +113,7 @@ func TestHeadGateThroughAPI(t *testing.T) {
 		status, timeout, script string
 		host, device            bool
 	}{
-		{"pass", "3s", `printf '{"status":"pass","summary":"%s"}' "$(cat content)"`, false, true},
+		{"pass", "3.0005s", `printf '{"status":"pass","summary":"%s"}' "$(cat content)"`, false, true},
 		{"fail", "3s", `printf '{"status":"fail","summary":"%s","failures":[{"name":"boot","path":"content","line":1,"message":"*failed*"}]}' "$(cat content)"
 exit 1`, true, false},
 		{"error", "1s", `exec sleep 60`, false, false},
@@ -371,5 +371,124 @@ func TestHeadGateClassifiesErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A deleted pathname still appears in the diff. Replacing invalid bytes
+// with Unicode replacement characters would send the wrong input to the gate.
+func TestHeadGateRefusesNonUTF8ChangedPath(t *testing.T) {
+	sys := startLeaseSystem(t)
+	repo := testRepo(t)
+	const path = "invalid-\xff"
+	base := repo.commit(t, "main", map[string]string{path: "base\n"})
+	fixtureGit(t, repo.source, "checkout", "-b", "topic")
+	fixtureGit(t, repo.source, "rm", "--", path)
+	fixtureGit(t, repo.source, "commit", "-m", "delete file")
+	fixtureGit(t, repo.source, "push", repo.remote, "HEAD:refs/heads/topic")
+	head := strings.TrimSpace(fixtureGit(t, repo.source, "rev-parse", "HEAD"))
+	if err := sys.store.RecordTarget(gateTarget(`printf '{"status":"pass","summary":"ran"}'`, false, `[]`, "5s"), base); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, sys, head)
+	r := testRunner(t, gateRunnerConfig(t, sys))
+	syncOnce(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	record := sys.check(t, id, measures.StateEnded)
+	if record.Outcome != measures.OutcomeFailed || len(gateResults(t, sys)) != 0 ||
+		r.units.(*processUnits).startCount(checkPrefix+id) != 0 {
+		t.Fatalf("gate with a non-UTF-8 path ended as %q and stored %+v", record.Outcome, gateResults(t, sys))
+	}
+	log, err := os.ReadFile(r.layout.reports("1", id).log)
+	if err != nil || !strings.Contains(string(log), fmt.Sprintf("%q is not UTF-8", path)) {
+		t.Fatalf("gate diagnostic = %q (%v)", log, err)
+	}
+}
+
+// Location validation must ignore generated files and line counts changed by
+// the command. It must still accept a deleted checkout file whose committed
+// blob contains a long line and a final line without a newline.
+func TestHeadGateReportUsesCommittedLocations(t *testing.T) {
+	sys := startLeaseSystem(t)
+	repo := testRepo(t)
+	if err := os.Mkdir(filepath.Join(repo.source, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	head := repo.commit(t, "topic", map[string]string{
+		"nested/gone[1]": strings.Repeat("a", 128<<10) + "\nlast line",
+		"extended":       "original\n",
+	})
+	const script = `
+rm 'nested/gone[1]'
+printf 'line\nline\n' >> extended
+printf 'generated\n' > ignored/generated.go
+printf '%s' '{"status":"fail","summary":"some failures","failures":[
+ {"name":"head","path":"nested/gone[1]","line":2,"message":"present in head"},
+ {"name":"past end","path":"extended","line":2,"message":"extra line"},
+ {"name":"generated","path":"ignored/generated.go","line":1,"message":"untracked"}
+]}'
+exit 1
+`
+	if err := sys.store.RecordTarget(gateTarget(script, false, `[]`, "5s"), repo.main); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, sys, head)
+	r := testRunner(t, gateRunnerConfig(t, sys))
+	syncOnce(t, r)
+	waitForAttempts(t, r)
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	results := gateResults(t, sys)
+	if len(results) != 1 || results[0].Status != "fail" {
+		t.Fatalf("gate results = %+v, want a failure report", results)
+	}
+	var report struct {
+		Failures []struct {
+			Name, Path string
+			Line       int
+		}
+	}
+	if err := json.Unmarshal(results[0].Report, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Failures) != 3 {
+		t.Fatalf("failures = %+v, want all three", report.Failures)
+	}
+	for _, failure := range report.Failures {
+		if failure.Name == "head" {
+			if failure.Path != "nested/gone[1]" || failure.Line != 2 {
+				t.Errorf("committed location lost: %+v", failure)
+			}
+		} else if failure.Path != "" || failure.Line != 0 {
+			t.Errorf("accepted a location from the modified checkout: %+v", failure)
+		}
+	}
+}
+
+// A fractional-millisecond lease must start a unit with its configured
+// runtime. systemd must receive a positive limit at its timer resolution.
+func TestHeadGatePreservesSubMillisecondTimeout(t *testing.T) {
+	sys := startLeaseSystem(t)
+	head := testRepo(t).main
+	const timeout = 500123 * time.Nanosecond
+	if err := sys.store.RecordTarget(gateTarget("exec sleep 60", false, `[]`, timeout.String()), head); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, sys, head)
+	r := testRunner(t, gateRunnerConfig(t, sys))
+	syncOnce(t, r)
+	id := onlyReport(t, r).GetAttemptId()
+	waitForAttempts(t, r)
+	spec := r.units.(*processUnits).spec(checkPrefix + id)
+	if spec.Runtime != timeout || !slices.Contains(systemdRunArgs(spec), "RuntimeMaxSec=501us") {
+		t.Fatalf("gate unit runtime = %v, args = %q", spec.Runtime, systemdRunArgs(spec))
+	}
+	uploadOnce(t, r)
+	syncOnce(t, r)
+	results := gateResults(t, sys)
+	if len(results) != 1 || results[0].Status != "error" || !strings.Contains(results[0].Error, "timed out") {
+		t.Fatalf("gate results = %+v, want a timed-out gate", results)
 	}
 }

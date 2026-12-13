@@ -425,11 +425,11 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	if err != nil {
 		return target.CheckReport{}, spec, err
 	}
-	report, err := readCheckReport(state, spec.Stdout, worktree, 0)
+	report, err := r.readCheckReport(ctx, lease, state, spec.Stdout, candidate, 0)
 	return report, spec, err
 }
 
-func readCheckReport(state unitState, stdout, worktree string, maxBytes int) (target.CheckReport, error) {
+func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state unitState, stdout, commit string, maxBytes int) (target.CheckReport, error) {
 	if state.TimedOut || state.Failed && state.ExitStatus == 0 {
 		return target.CheckReport{}, errors.New("check did not exit normally")
 	}
@@ -449,23 +449,53 @@ func readCheckReport(state unitState, stdout, worktree string, maxBytes int) (ta
 	if maxBytes > 0 && len(output) > maxBytes {
 		return target.CheckReport{}, fmt.Errorf("check report exceeds %d bytes", maxBytes)
 	}
-	root, err := os.OpenRoot(worktree)
-	if err != nil {
+	inspect, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
+	defer cancel()
+	report, err := target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
+		return r.committedLineCount(inspect, commit, path)
+	})
+	if err := inspect.Err(); err != nil {
 		return target.CheckReport{}, err
 	}
-	defer func() { _ = root.Close() }()
-	return target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
-		info, err := root.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return 0, false
-		}
-		body, err := root.ReadFile(path)
-		lines := bytes.Count(body, []byte{'\n'})
-		if len(body) > 0 && body[len(body)-1] != '\n' {
-			lines++
-		}
-		return lines, err == nil
-	})
+	return report, err
+}
+
+// committedLineCount uses the submitted tree for locations because setup and
+// the command can both change the checkout. Only regular files have lines.
+func (r *Runner) committedLineCount(ctx context.Context, commit, path string) (int, bool) {
+	mirror := r.layout.mirror()
+	entry, err := runGit(ctx, "--git-dir", mirror, "--literal-pathspecs", "ls-tree",
+		"--format=%(objectmode) %(objectname)", commit, "--", path)
+	if err != nil {
+		return 0, false
+	}
+	mode, object, _ := strings.Cut(entry, " ")
+	if mode != "100644" && mode != "100755" {
+		return 0, false
+	}
+	var count lineCounter
+	if err := runGitOutput(ctx, nil, nil, &count, "--git-dir", mirror, "cat-file", "blob", object); err != nil {
+		return 0, false
+	}
+	if count.unterminated {
+		count.newlines++
+	}
+	return count.newlines, true
+}
+
+// lineCounter streams a blob and remembers whether its final line ends in a
+// newline. A line can span any number of writes.
+type lineCounter struct {
+	newlines     int
+	unterminated bool
+}
+
+func (c *lineCounter) Write(data []byte) (int, error) {
+	if len(data) != 0 {
+		c.newlines += bytes.Count(data, []byte{'\n'})
+		c.unterminated = data[len(data)-1] != '\n'
+	}
+	return len(data), nil
 }
 
 // fetchCheckDependencies runs the target's declared setup in each fresh

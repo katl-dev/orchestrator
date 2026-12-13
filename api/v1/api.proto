@@ -236,6 +236,8 @@ message Gate {
   // Absent when an attempt cannot request the gate.
   GateRequest request = 4;
   repeated string requires = 5;
+  // The exact timeout when it cannot be expressed in whole milliseconds.
+  int64 timeout_nanos = 6;
 }
 
 message GateRequest {

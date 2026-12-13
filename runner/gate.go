@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
@@ -72,6 +73,9 @@ func (r *Runner) gateChangedPaths(ctx context.Context, head string) ([]string, e
 	}
 	changed := []string{}
 	for path := range strings.SplitSeq(string(diff), "\x00") {
+		if !utf8.ValidString(path) {
+			return nil, fmt.Errorf("gate changed path %q is not UTF-8", path)
+		}
 		if path != "" {
 			changed = append(changed, path)
 		}
@@ -110,8 +114,12 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 		return gateError(ctx, env.ID, "", err)
 	}
 	gate := lease.GetRunGate()
+	timeout := time.Duration(gate.GetTimeoutNanos())
+	if timeout == 0 {
+		timeout = time.Duration(gate.GetTimeoutMillis()) * time.Millisecond
+	}
 	options := commandOptions{
-		timeout: time.Duration(gate.GetTimeoutMillis()) * time.Millisecond,
+		timeout: timeout,
 		output:  evidence,
 		devices: operationDevices(lease.GetEnvironment().GetPaths(), gate.GetRequires(), gate.GetCommand().GetHost()),
 	}
@@ -123,7 +131,7 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	if err != nil {
 		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
 	}
-	report, err := readCheckReport(state, spec.Stdout, checkout, target.MaxGateReportBytes)
+	report, err := r.readCheckReport(ctx, lease, state, spec.Stdout, lease.GetStartHead(), target.MaxGateReportBytes)
 	if err != nil {
 		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
 	}

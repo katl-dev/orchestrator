@@ -1533,8 +1533,10 @@ type Gate struct {
 	Command       *Command               `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
 	TimeoutMillis int64                  `protobuf:"varint,3,opt,name=timeout_millis,json=timeoutMillis,proto3" json:"timeout_millis,omitempty"`
 	// Absent when an attempt cannot request the gate.
-	Request       *GateRequest `protobuf:"bytes,4,opt,name=request,proto3" json:"request,omitempty"`
-	Requires      []string     `protobuf:"bytes,5,rep,name=requires,proto3" json:"requires,omitempty"`
+	Request  *GateRequest `protobuf:"bytes,4,opt,name=request,proto3" json:"request,omitempty"`
+	Requires []string     `protobuf:"bytes,5,rep,name=requires,proto3" json:"requires,omitempty"`
+	// The exact timeout when it cannot be expressed in whole milliseconds.
+	TimeoutNanos  int64 `protobuf:"varint,6,opt,name=timeout_nanos,json=timeoutNanos,proto3" json:"timeout_nanos,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1602,6 +1604,13 @@ func (x *Gate) GetRequires() []string {
 		return x.Requires
 	}
 	return nil
+}
+
+func (x *Gate) GetTimeoutNanos() int64 {
+	if x != nil {
+		return x.TimeoutNanos
+	}
+	return 0
 }
 
 type GateRequest struct {
@@ -3760,13 +3769,14 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"1\n" +
 	"\aCommand\x12\x12\n" +
 	"\x04args\x18\x01 \x03(\tR\x04args\x12\x12\n" +
-	"\x04host\x18\x02 \x01(\bR\x04host\"\xc9\x01\n" +
+	"\x04host\x18\x02 \x01(\bR\x04host\"\xee\x01\n" +
 	"\x04Gate\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x122\n" +
 	"\acommand\x18\x02 \x01(\v2\x18.orchestrator.v1.CommandR\acommand\x12%\n" +
 	"\x0etimeout_millis\x18\x03 \x01(\x03R\rtimeoutMillis\x126\n" +
 	"\arequest\x18\x04 \x01(\v2\x1c.orchestrator.v1.GateRequestR\arequest\x12\x1a\n" +
-	"\brequires\x18\x05 \x03(\tR\brequires\"7\n" +
+	"\brequires\x18\x05 \x03(\tR\brequires\x12#\n" +
+	"\rtimeout_nanos\x18\x06 \x01(\x03R\ftimeoutNanos\"7\n" +
 	"\vGateRequest\x12\x16\n" +
 	"\x06select\x18\x01 \x01(\tR\x06select\x12\x10\n" +
 	"\x03max\x18\x02 \x01(\x03R\x03max\"z\n" +
