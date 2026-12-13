@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 )
 
@@ -22,10 +24,11 @@ type Review struct {
 }
 
 type itemRecord struct {
-	Issue          int    `json:"issue"`
-	Plans          []Plan `json:"plans,omitempty"`
-	NextRole       string `json:"next_role,omitempty"`
-	ClosedObserved bool   `json:"closed_observed,omitempty"`
+	Issue          int         `json:"issue"`
+	Plans          []Plan      `json:"plans,omitempty"`
+	NextRole       string      `json:"next_role,omitempty"`
+	ClosedObserved bool        `json:"closed_observed,omitempty"`
+	PublishedText  *queue.Text `json:"published_text,omitempty"`
 }
 
 type reviewRecord struct {
@@ -33,8 +36,122 @@ type reviewRecord struct {
 	Review
 }
 
+const branchPrefix = "seter/issue-"
+
 // Branch names the WorkItem's pull request branch.
-func Branch(n int) string { return fmt.Sprintf("seter/issue-%d", n) }
+func Branch(n int) string { return branchPrefix + strconv.Itoa(n) }
+
+// BranchIssue is the inverse of Branch for webhook head refs.
+func BranchIssue(branch string) (int, bool) {
+	number, ok := strings.CutPrefix(branch, branchPrefix)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(number)
+	return n, err == nil && n > 0 && Branch(n) == branch
+}
+
+// RecordPullRequestText records the validated text published on a WorkItem's PR.
+func RecordPullRequestText(ctx context.Context, store *controlplane.Store, issue, pr int, title, body string) error {
+	if issue <= 0 || pr <= 0 {
+		return fmt.Errorf("invalid issue or pull request number")
+	}
+	key := controlplane.IssueKey(issue)
+	row, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		return fmt.Errorf("read WorkItem #%d for pull request text: %w", issue, err)
+	}
+	text := queue.Text{PR: pr, Title: title, Body: body}
+	if item.PublishedText != nil && *item.PublishedText == text {
+		return nil
+	}
+	item.PublishedText = &text
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	// The revision fences changes since the read, and identical text is a no-op.
+	_, err = store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
+	})
+	return err
+}
+
+// PullRequestText reads the validated text from a WorkItem snapshot.
+func PullRequestText(row controlplane.Resource) (queue.Text, error) {
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		return queue.Text{}, err
+	}
+	if item.PublishedText == nil {
+		return queue.Text{}, nil
+	}
+	return *item.PublishedText, nil
+}
+
+const (
+	MergeEnqueueing = "enqueueing"
+	MergeQueued     = "queued"
+	MergeRemoved    = "removed"
+	MergeMerged     = "merged"
+)
+
+type MergeRecord struct {
+	PR           int            `json:"pr,omitempty"`
+	Head         string         `json:"head,omitempty"`
+	TargetBranch string         `json:"target_branch,omitempty"`
+	Baseline     string         `json:"baseline,omitempty"`
+	Removals     []MergeRemoval `json:"removals,omitempty"`
+	Hold         string         `json:"hold,omitempty"`
+	HoldSequence int            `json:"hold_sequence,omitempty"`
+}
+
+type MergeRemoval struct {
+	PR   int    `json:"pr"`
+	Head string `json:"head"`
+	queue.RemovalEvent
+	Base   string        `json:"base,omitempty"`
+	Checks []FailedCheck `json:"checks,omitempty"`
+}
+
+type FailedCheck struct {
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	Conclusion string `json:"conclusion"`
+}
+
+func LoadMerge(ctx context.Context, store *controlplane.Store, item controlplane.Key) (MergeRecord, controlplane.Resource, error) {
+	key := controlplane.Key{Kind: controlplane.Merge, ID: item.ID}
+	row, err := store.Get(ctx, key)
+	var record MergeRecord
+	if err == nil && row.Revision != 0 {
+		if err := json.Unmarshal(row.Data, &record); err != nil {
+			return MergeRecord{}, row, fmt.Errorf("decode merge record for WorkItem %s: %w", item.ID, err)
+		}
+	}
+	return record, row, err
+}
+
+func WriteMerge(ctx context.Context, store *controlplane.Store, item controlplane.Key, row controlplane.Resource, record MergeRecord, phase, step, cause string) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	// Set writes compare the record and revision. Removal writes also use the
+	// event ID as a step to fence replay after a newer entry changes the row.
+	written, err := store.Write(ctx, controlplane.Key{Kind: controlplane.Merge, ID: item.ID}, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: phase, Data: data, Step: step, Cause: cause,
+		RecordEvent: step != "",
+	})
+	if written {
+		store.Requeue(item)
+	}
+	return err
+}
 
 // RecordPlan records one plan per Planner generation.
 func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, generation int64, head string) error {

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,17 +25,23 @@ const (
 	maxUnverifiedBodies = 8
 )
 
-// NewWebhook receives signed deliveries for the cache's target repository.
-// A nil cache leaves the endpoint unavailable. A push to a branch calls
-// branchPushed with its name so the caller can requeue the WorkItems it affects;
-// the delivery is never a record of who moved the branch.
-func NewWebhook(cache *Cache, secret string, prChanged func(), branchPushed func(branch string)) http.Handler {
-	return newWebhook(cache, secret, prChanged, branchPushed, webhookBodyDeadline, maxUnverifiedBodies)
+// WebhookCallbacks wake consumers after a signed delivery invalidates the cache.
+type WebhookCallbacks struct {
+	PRChanged    func()
+	BranchPushed func(branch string)
+	PullRequest  func(headBranch string)
+	MergeGroup   func(context.Context)
 }
 
-func newWebhook(cache *Cache, secret string, prChanged func(), branchPushed func(string), deadline time.Duration, slots int) http.Handler {
+// NewWebhook receives signed deliveries for the cache's target repository.
+// A nil cache leaves the endpoint unavailable.
+func NewWebhook(cache *Cache, secret string, callbacks WebhookCallbacks) http.Handler {
+	return newWebhook(cache, secret, callbacks, webhookBodyDeadline, maxUnverifiedBodies)
+}
+
+func newWebhook(cache *Cache, secret string, callbacks WebhookCallbacks, deadline time.Duration, slots int) http.Handler {
 	hook := &webhook{
-		cache: cache, secret: []byte(secret), prChanged: prChanged, branchPushed: branchPushed,
+		cache: cache, secret: []byte(secret), callbacks: callbacks,
 		bodyDeadline: deadline, unverified: make(chan struct{}, slots),
 		seen: make(map[string]struct{}),
 	}
@@ -46,8 +53,7 @@ func newWebhook(cache *Cache, secret string, prChanged func(), branchPushed func
 type webhook struct {
 	cache        *Cache
 	secret       []byte
-	prChanged    func()
-	branchPushed func(string)
+	callbacks    WebhookCallbacks
 	bodyDeadline time.Duration
 	unverified   chan struct{}
 
@@ -95,10 +101,13 @@ type webhookPayload struct {
 	SubIssue      webhookItem       `json:"sub_issue"`
 	BlockedIssue  webhookItem       `json:"blocked_issue"`
 	BlockingIssue webhookItem       `json:"blocking_issue"`
-	PR            webhookItem       `json:"pull_request"`
-	CheckRun      webhookChecks     `json:"check_run"`
-	CheckSuite    webhookChecks     `json:"check_suite"`
-	Ref           string
+	PR            struct {
+		webhookItem
+		Head struct{ Ref string }
+	} `json:"pull_request"`
+	CheckRun   webhookChecks `json:"check_run"`
+	CheckSuite webhookChecks `json:"check_suite"`
+	Ref        string
 }
 
 func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +146,7 @@ func (h *webhook) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.duplicate(guid) {
-		h.invalidate(event, payload, repository)
+		h.invalidate(r.Context(), event, payload, repository)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -184,7 +193,7 @@ func (h *webhook) readSignedBody(w http.ResponseWriter, r *http.Request, signatu
 	return body, true
 }
 
-func (h *webhook) invalidate(event string, payload webhookPayload, repository string) {
+func (h *webhook) invalidate(ctx context.Context, event string, payload webhookPayload, repository string) {
 	var issues, prs []int
 	switch event {
 	case "issues", "issue_comment":
@@ -198,7 +207,7 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 		issues = appendLocal(issues, payload.BlockedIssue, repository)
 		issues = appendLocal(issues, payload.BlockingIssue, repository)
 	case "pull_request", "pull_request_review", "pull_request_review_comment":
-		prs = appendLocal(prs, payload.PR, repository)
+		prs = appendLocal(prs, payload.PR.webhookItem, repository)
 	case "check_run", "check_suite":
 		checks := payload.CheckRun
 		if event == "check_suite" {
@@ -209,6 +218,9 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 		}
 	case "merge_group":
 		h.cache.invalidateOpenPRs()
+		if h.callbacks.MergeGroup != nil {
+			h.callbacks.MergeGroup(ctx)
+		}
 	case "push":
 		// A move of a branch may change a pull request's head. The delivery
 		// only prompts a fresh read and a requeue; it records nothing about
@@ -218,8 +230,8 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 			return
 		}
 		h.cache.invalidateOpenPRs()
-		if h.branchPushed != nil {
-			h.branchPushed(branch)
+		if h.callbacks.BranchPushed != nil {
+			h.callbacks.BranchPushed(branch)
 		}
 	default:
 		return
@@ -229,9 +241,12 @@ func (h *webhook) invalidate(event string, payload webhookPayload, repository st
 	}
 	if len(prs) != 0 {
 		h.cache.invalidatePRs(prs)
+		if event == "pull_request" && payload.PR.Head.Ref != "" && h.callbacks.PullRequest != nil {
+			h.callbacks.PullRequest(payload.PR.Head.Ref)
+		}
 	}
-	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group" || event == "push") && h.prChanged != nil {
-		h.prChanged()
+	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group" || event == "push") && h.callbacks.PRChanged != nil {
+		h.callbacks.PRChanged()
 	}
 }
 

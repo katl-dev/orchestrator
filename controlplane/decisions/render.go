@@ -100,12 +100,22 @@ func (d *Decisions) renderApproval(r ApprovalRequest, pr int) string {
 }
 
 func (d *Decisions) renderHold(r HoldRequest, pr int) string {
-	return fmt.Sprintf(statementHeadingPrefix+"work item reached its spend cap\n\n"+
+	heading := "work item reached its spend cap"
+	reason := "The spend limit prevents new attempts on this item."
+	steps := "Review the item's spend."
+	release := "to release the item and count its spend afresh"
+	if r.Category == HoldMergeSettings {
+		heading = "merge queue settings need correction"
+		reason = "Only an operator can change the target repository's merge settings."
+		steps = "Update the merge queue and repository settings listed above."
+		release = "to release the item and check the settings again"
+	}
+	return fmt.Sprintf(statementHeadingPrefix+"%s\n\n"+
 		"**What blocks this issue.** %s\n\n"+
-		"**Why the orchestrator cannot resolve it.** The spend limit prevents new attempts on this item.\n\n"+
-		"**What to do.** Review the item's spend.\n\n"+
+		"**Why the orchestrator cannot resolve it.** %s\n\n"+
+		"**What to do.** %s\n\n"+
 		"%s",
-		r.What, d.thenRemove(pr, "to release the item and count its spend afresh"))
+		heading, r.What, reason, steps, d.thenRemove(pr, release))
 }
 
 func authorises(r ApprovalRequest) string {

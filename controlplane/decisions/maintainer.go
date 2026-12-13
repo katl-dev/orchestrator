@@ -94,6 +94,11 @@ type HoldView struct {
 	Cause      string
 }
 
+// Active includes a hold whose statement or label is still being published.
+func (v HoldView) Active() bool {
+	return v.Phase == "requested" || v.Phase == "open" || v.Phase == string(Held)
+}
+
 // ListHolds reads the current holds without consulting GitHub.
 //
 // Deliberate duplication: ListDecisions scans the same keys for public

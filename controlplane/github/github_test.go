@@ -354,7 +354,7 @@ func TestDuplicateWebhook(t *testing.T) {
 	})
 	var queued []int
 	cache := NewCache(fake.Client, func(n int) { queued = append(queued, n) }, nil)
-	handler := NewWebhook(cache, "secret", nil, nil)
+	handler := NewWebhook(cache, "secret", WebhookCallbacks{})
 	fetch := func(wantCalls int) {
 		t.Helper()
 		if _, err := cache.Issue(t.Context(), 42); err != nil {
@@ -395,7 +395,7 @@ func TestWebhookSignatures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var queued []int
 			cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued = append(queued, n) }, nil)
-			handler := NewWebhook(cache, "secret", nil, nil)
+			handler := NewWebhook(cache, "secret", WebhookCallbacks{})
 			if code := webhookRequest(handler, "issues", "G", issueDelivery, signature); code != http.StatusUnauthorized || len(queued) != 0 {
 				t.Fatalf("forged webhook = %d, requeues = %v", code, queued)
 			}
@@ -413,7 +413,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 	const deadline = 250 * time.Millisecond
 	queued := make(chan int, 8)
 	cache := NewCache(&Client{owner: "o", repo: "r"}, func(n int) { queued <- n }, nil)
-	server := httptest.NewServer(newWebhook(cache, "secret", nil, nil, deadline, 2))
+	server := httptest.NewServer(newWebhook(cache, "secret", WebhookCallbacks{}, deadline, 2))
 	t.Cleanup(server.Close)
 
 	readStatus := func(reader *bufio.Reader, want int) {
@@ -502,7 +502,7 @@ func TestWebhookBodyLimits(t *testing.T) {
 func TestWebhookAcceptsLargestPayload(t *testing.T) {
 	// Reject a body size cap that excludes a full-size signed GitHub delivery.
 	cache := NewCache(&Client{owner: "o", repo: "r"}, nil, nil)
-	server := httptest.NewServer(NewWebhook(cache, "secret", nil, nil))
+	server := httptest.NewServer(NewWebhook(cache, "secret", WebhookCallbacks{}))
 	t.Cleanup(server.Close)
 	body := issueDelivery + strings.Repeat(" ", maxWebhookBytes-len(issueDelivery))
 	sendSignedIssue(t, server, "largest", body)
@@ -539,7 +539,7 @@ func TestWebhookRoutesRepositoryEvents(t *testing.T) {
 	var changes int
 	cache := NewCache(fake.Client, func(n int) { issues = append(issues, n) }, nil)
 	var branches []string
-	handler := NewWebhook(cache, "secret", func() { changes++ }, func(branch string) { branches = append(branches, branch) })
+	handler := NewWebhook(cache, "secret", WebhookCallbacks{PRChanged: func() { changes++ }, BranchPushed: func(branch string) { branches = append(branches, branch) }})
 	deliver := func(event, body string) {
 		t.Helper()
 		if code := webhookRequest(handler, event, event, body, webhookSignature("secret", body)); code != http.StatusOK {

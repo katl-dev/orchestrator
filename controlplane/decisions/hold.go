@@ -22,7 +22,10 @@ const (
 
 type HoldCategory string
 
-const HoldSpend HoldCategory = "spend"
+const (
+	HoldSpend         HoldCategory = "spend"
+	HoldMergeSettings HoldCategory = "merge-settings"
+)
 
 type HoldState string
 
@@ -48,7 +51,7 @@ type holdRecord struct {
 // Hold keeps an item held until the maintainer removes its action-needed label.
 // The cause identifies one hold across requeues and restarts.
 func (d *Decisions) Hold(ctx context.Context, r HoldRequest) (HoldState, time.Duration, error) {
-	if r.Number <= 0 || r.Category != HoldSpend || strings.TrimSpace(r.Cause) == "" ||
+	if r.Number <= 0 || (r.Category != HoldSpend && r.Category != HoldMergeSettings) || strings.TrimSpace(r.Cause) == "" ||
 		strings.Contains(r.Cause, "/") || strings.TrimSpace(r.What) == "" {
 		return "", 0, errors.New("invalid hold request")
 	}

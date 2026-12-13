@@ -20,8 +20,10 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/controlplane/merge"
 	"github.com/katl-dev/orchestrator/controlplane/scope"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
@@ -318,21 +320,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			log.Info("skip GitHub repository settings check without a runner App")
 		}
 	}
-	webhookHandler := github.NewWebhook(cache, cfg.webhookSecret, func() {
-		if loop := measureLoop.Load(); loop != nil {
-			loop.Changed()
-		}
-	}, func(branch string) {
-		store, err := ready.current()
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := store.RequeueHeadWaits(ctx, branch); err != nil {
-			log.Warn("requeue items waiting on a branch", "branch", branch, "error", err)
-		}
-	})
+	webhookHandler := github.NewWebhook(cache, cfg.webhookSecret, webhookCallbacks(&ready, &measureLoop, log))
 	webhook := &http.Server{Handler: webhookHandler, ReadHeaderTimeout: 5 * time.Second}
 
 	mux := http.NewServeMux()
@@ -400,6 +388,17 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 					workItems.Run(checkCtx)
 				}()
 				defer func() { <-workItemsDone }()
+			}
+			holds, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: "kindling"})
+			if err != nil {
+				log.Error("start decisions service", "error", err)
+			} else {
+				merges, err := merge.NewController(store, cfg.githubClient, holds, workitem.MergeReadiness(store, cfg.githubClient, cache))
+				if err != nil {
+					log.Error("start Merge controller", "error", err)
+				} else {
+					resyncs.Go(func() { merges.Run(checkCtx) })
+				}
 			}
 		}
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
@@ -473,6 +472,47 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve webhook: %w", webhookErr))
 	}
 	return shutdownErr
+}
+
+func webhookCallbacks(ready *readiness, measureLoop *atomic.Pointer[controlplane.MeasuresLoop], log *slog.Logger) github.WebhookCallbacks {
+	return github.WebhookCallbacks{
+		PRChanged: func() {
+			if loop := measureLoop.Load(); loop != nil {
+				loop.Changed()
+			}
+		},
+		BranchPushed: func(branch string) {
+			store, err := ready.current()
+			if err != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := store.RequeueHeadWaits(ctx, branch); err != nil {
+				log.Warn("requeue items waiting on a branch", "branch", branch, "error", err)
+			}
+		},
+		PullRequest: func(branch string) {
+			issue, ok := workitem.BranchIssue(branch)
+			if !ok {
+				return
+			}
+			if store, err := ready.current(); err == nil {
+				store.Requeue(controlplane.IssueKey(issue))
+			}
+		},
+		MergeGroup: func(ctx context.Context) {
+			store, err := ready.current()
+			if err != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := merge.RequeueEntries(ctx, store); err != nil {
+				log.Warn("requeue merge queue entries", "error", err)
+			}
+		},
+	}
 }
 
 func drainHTTP(ctx context.Context, server *http.Server) error {

@@ -286,7 +286,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 		}
 	}
 	row, item := f.phase(WaitChecks)
-	facts, err := f.observe(ctx, f.key, item, "", 3)
+	facts, err := f.observe(ctx, f.key, item, "", 3, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,5 +484,51 @@ func TestWorkItemRetriesFailureThenDispatchesDebugger(t *testing.T) {
 			f.pass()
 			f.noGrant()
 		})
+	}
+}
+
+// A stale stored ready phase cannot authorise a merge once a live read says
+// the issue is closed, even if the cached issue had been open.
+func TestMergeReadinessReadsClosedIssue(t *testing.T) {
+	f := setup(t)
+	row, err := f.store.Get(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: string(ReadyToMerge), Data: row.Data, Cause: "reviewed and checked",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.prs = []github.PR{{Number: 24, HeadOID: "head", State: "OPEN"}}
+	f.repo.cachedState = "OPEN"
+	f.repo.state = "CLOSED"
+	pr, head, err := f.mergeReady(t.Context(), f.key)
+	if err != nil || pr != 0 || head != "" || f.repo.freshReads == 0 {
+		t.Fatalf("readiness for closed issue = %d %q, %v", pr, head, err)
+	}
+}
+
+// Rejects approving a different head or ignoring a prerequisite of rule 15.
+func TestReadyHeadUsesComputedFacts(t *testing.T) {
+	f := Facts{
+		PR: &PRFact{Number: 24, Head: "current"}, ChecksPassed: true, NitsSettled: true, ReviewRounds: 3,
+		Reviews: []Review{{Generation: 1, Head: "current", Verdict: review.Approve}},
+	}
+	if pr, head := readyHead(f); pr != 24 || head != "current" {
+		t.Fatalf("ready head = %d %q", pr, head)
+	}
+	for _, change := range []func(*Facts){
+		func(f *Facts) { f.IssueClosed = true },
+		func(f *Facts) { f.Hold = true },
+		func(f *Facts) { f.NitsSettled = false },
+		func(f *Facts) { f.ChecksPassed = false },
+		func(f *Facts) { f.PR = &PRFact{Number: 24, Head: "other"} },
+	} {
+		snapshot := f
+		change(&snapshot)
+		if pr, head := readyHead(snapshot); pr != 0 || head != "" {
+			t.Fatalf("head computed ready from %+v: %d %q", snapshot, pr, head)
+		}
 	}
 }
