@@ -3,6 +3,7 @@ package roles
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"maps"
@@ -110,6 +111,11 @@ func decodeDocument(result []byte) (document, error) {
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, &Invalid{Problems: []Problem{{"$", "expected exactly one JSON document"}}}
+	}
+	// Reject duplicates so map and typed decodes agree on the result. Allow
+	// lone-surrogate escapes as encoding/json does. Raw UTF-8 was checked above.
+	if _, err := jsontext.NewDecoder(bytes.NewReader(result), jsontext.AllowInvalidUTF8(true)).ReadValue(); err != nil {
+		return nil, &Invalid{Problems: []Problem{{"$", err.Error()}}}
 	}
 	doc, ok := value.(document)
 	if !ok {

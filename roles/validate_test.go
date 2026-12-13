@@ -47,6 +47,34 @@ func TestValidatePlannerRisk(t *testing.T) {
 	}
 }
 
+// A map decode alone accepts repeated properties and retains the last value.
+func TestValidatePlannerResultDuplicateProperties(t *testing.T) {
+	template := loadRole(t, "planner")
+	const result = `{"status":"plan","steps":[{"title":"Fix the parser","kind":"planned"}],%s,"need":null}`
+	cases := []struct {
+		name       string
+		properties string
+		paths      []string
+		message    string
+	}{
+		{name: "different types", properties: `"risk":true,"risk":[]`, paths: []string{"$"}, message: "risk"},
+		{name: "same values", properties: `"risk":[],"risk":[]`, paths: []string{"$"}},
+		{name: "nested duplicate", properties: `"risk":[{"category":"security","reason":"Parses input","reason":"Checks input"}]`, paths: []string{"$"}},
+		{name: "escaped name", properties: `"risk":[],"ris\u006b":[]`, paths: []string{"$"}},
+		{name: "same names in different objects", properties: `"risk":[{"category":"security","reason":"Parses input"},{"category":"trust","reason":"Verifies signatures"}]`},
+		{name: "lone surrogate in value", properties: `"risk":[{"category":"security","reason":"Parses \ud800"}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.Validate(fmt.Appendf(nil, result, tc.properties), Context{})
+			assertProblems(t, err, tc.paths...)
+			if tc.message != "" && !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("repair message should name %q, got %v", tc.message, err)
+			}
+		})
+	}
+}
+
 func TestPlannerAndDebuggerTemplateAccess(t *testing.T) {
 	for _, tc := range []struct {
 		role   string

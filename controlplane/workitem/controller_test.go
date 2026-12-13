@@ -425,6 +425,30 @@ func TestWorkItemRejectsUnusablePlans(t *testing.T) {
 	f.grant(debugger, 3)
 }
 
+// A planner report with duplicate risk properties must settle as one failure
+// even when the last value and the uploaded plan are valid.
+func TestWorkItemRejectsDuplicatePlannerRisk(t *testing.T) {
+	f := setup(t)
+	f.pass()
+	grant := f.grant(planner, 1)
+	f.uploadPlan(grant, planText)
+	body := strings.Replace(planResult, `"risk":[`, `"risk":true,"risk":[`, 1)
+	result := harnessResult(t, body)
+	f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
+	f.pass()
+	attempt, err := f.store.Attempt(t.Context(), grant.ID)
+	if err != nil || attempt.State != measures.StateSettled || attempt.Settlement != measures.SettlementApplied ||
+		attempt.Outcome != measures.OutcomeFailed || string(attempt.Result) != body {
+		t.Fatalf("rejected attempt = %+v, error %v", attempt, err)
+	}
+	f.pass()
+	_, item := f.phase(ToPlan)
+	if len(item.Plans) != 0 {
+		t.Fatalf("rejected attempt recorded plans: %+v", item.Plans)
+	}
+	f.grant(planner, 2)
+}
+
 // Even a valid-looking document cannot turn a runner failure into a plan.
 func TestWorkItemDoesNotRecordFailedPlanner(t *testing.T) {
 	f := setup(t)
