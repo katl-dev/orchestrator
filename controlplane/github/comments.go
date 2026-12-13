@@ -210,6 +210,10 @@ func (c *Client) PRReviews(ctx context.Context, n int) (Reviews, error) {
 
 // nextPage returns the cursor of the following page, or nil after the last.
 // A cursor seen before means the pages loop.
+//
+// Deliberate duplication: readPages in internal/issuegraph/read.go also
+// rejects missing and repeated cursors. Sharing here would couple the CLI to
+// the App client. A third user outside this package would justify joining them.
 func nextPage(info pageInfo, seen map[string]bool) (*string, error) {
 	if !info.HasNextPage {
 		return nil, nil

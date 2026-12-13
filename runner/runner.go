@@ -798,6 +798,10 @@ func (r *Runner) fits(slots map[string]int32) bool {
 
 // jitter spreads a delay over its upper half so that repeated callers do not
 // retry in step.
+//
+// Deliberate duplication: controlplane/branches.go, controlplane/budget/budget.go
+// and internal/issuegraph/graphql.go also back off with jitter. Share the policy
+// when the callers need the same cap and stopping rule.
 func jitter(d time.Duration) time.Duration {
 	return d/2 + rand.N(d/2)
 }

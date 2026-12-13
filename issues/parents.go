@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/orchestrator/internal/githubrepo"
 )
 
 // GraphSnapshot holds the tracker facts observed at At for one repository.
@@ -85,6 +87,46 @@ type GraphMilestone struct {
 
 const parentStallAge = 7 * 24 * time.Hour
 
+// GraphReferences lists the closure links that need a separate tracker lookup,
+// sorted by repository and number.
+func GraphReferences(snapshot GraphSnapshot, labels Labels) []GraphReference {
+	repository := strings.ToLower(snapshot.Repository)
+	local := make(map[int]bool, len(snapshot.Issues))
+	for _, issue := range snapshot.Issues {
+		local[issue.Number] = true
+	}
+	missing := map[issueLink]bool{}
+	for _, issue := range snapshot.Issues {
+		if graphFindingKind(issue, labels) == "" {
+			continue
+		}
+		_, links := closingCondition(issue.Body, repository)
+		for _, link := range links {
+			if link.repository != repository || !local[link.number] {
+				missing[link] = true
+			}
+		}
+	}
+	links := slices.SortedFunc(maps.Keys(missing), func(a, b issueLink) int {
+		return cmp.Or(cmp.Compare(a.repository, b.repository), cmp.Compare(a.number, b.number))
+	})
+	refs := make([]GraphReference, 0, len(links))
+	for _, link := range links {
+		refs = append(refs, GraphReference{Repository: link.repository, Number: link.number})
+	}
+	return refs
+}
+
+func graphFindingKind(issue GraphIssue, labels Labels) string {
+	if !issue.Closed {
+		kind := labels.Read(issue.Labels, issue.Type).Kind
+		if kind == kindDesign || (kind == kindEpic && len(issue.SubIssues) > 0) {
+			return kind
+		}
+	}
+	return ""
+}
+
 // EvaluateGraph reports cycles among open issues, findings on open parents
 // and designs, and activity over days UTC dates ending on the snapshot date.
 // Adapted from katl-dev/katl cmd/katl-queue/parents.go.
@@ -139,10 +181,8 @@ func EvaluateGraph(snapshot GraphSnapshot, labels Labels, requiredSection string
 				edges[issue.Number] = append(edges[issue.Number], blocker)
 			}
 		}
-		kind := labels.Read(issue.Labels, issue.Type).Kind
-		parent := kind == kindEpic && len(issue.SubIssues) > 0
-		if parent || kind == kindDesign {
-			report.addFindings(issue, parent, requiredSection, repository, resolved, now)
+		if kind := graphFindingKind(issue, labels); kind != "" {
+			report.addFindings(issue, kind == kindEpic, requiredSection, repository, resolved, now)
 		}
 	}
 	report.Cycles = FindStalls(nil, edges, nil).Cycles
@@ -194,7 +234,7 @@ type issueLink struct {
 
 var (
 	closesWhenLine = regexp.MustCompile(`(?i)^(?:Closes when:|\*\*Closes when:\*\*)\s*(.*)$`)
-	trackerLink    = regexp.MustCompile(`(?i)https?://` + regexp.QuoteMeta(githubHost) +
+	trackerLink    = regexp.MustCompile(`(?i)https?://` + regexp.QuoteMeta(githubrepo.Host) +
 		`/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b|(?:\b([\w.-]+/[\w.-]+))?#(\d+)\b`)
 )
 

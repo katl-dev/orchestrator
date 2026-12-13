@@ -1,19 +1,23 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/agent/standalone"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/cli"
+	"github.com/katl-dev/orchestrator/internal/issuegraph"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
@@ -44,7 +48,7 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 		case "attempt":
 			return runAttempt(ctx, args[1:], stdout, stderr)
 		case "issue":
-			return runIssue(args[1:], stdout, stderr)
+			return runIssue(ctx, args[1:], stdout, stderr)
 		}
 	}
 	// Diagnostic writes are best effort so an unavailable stderr preserves the original exit status.
@@ -53,15 +57,17 @@ func run(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writ
 }
 
 const issueUsage = "seter issue decide --corpus FILE --draft FILE [--target FILE] [--decisions FILE], or " +
-	"seter issue graph --snapshot FILE [--target FILE] [--days N]"
+	"seter issue graph (--snapshot FILE | --repo OWNER/NAME) [--target FILE] [--days N]"
 
-func runIssue(args []string, stdout, stderr io.Writer) int {
+func runIssue(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "decide":
 			return runIssueDecide(args[1:], stdout, stderr)
 		case "graph":
-			return runIssueGraph(args[1:], stdout, stderr)
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runIssueGraph(ctx, args[1:], stdout, stderr, nil, time.Now)
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, "usage: "+issueUsage)
@@ -119,38 +125,50 @@ func decide(targetPath, corpusPath, draftPath, decisionsPath string, stdout io.W
 	return writeIssueJSON(stdout, outcome)
 }
 
-func runIssueGraph(args []string, stdout, stderr io.Writer) int {
+func runIssueGraph(ctx context.Context, args []string, stdout, stderr io.Writer, transport http.RoundTripper, now func() time.Time) int {
 	flags := flag.NewFlagSet("seter issue graph", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	targetPath := flags.String("target", target.ConfigPath, "target configuration file")
-	snapshot := flags.String("snapshot", "", "issue graph snapshot JSON file")
+	snapshotPath := flags.String("snapshot", "", "issue graph snapshot JSON file")
+	repository := flags.String("repo", "", "GitHub repository (owner/name), using your GitHub CLI sign-in")
 	days := flags.Int("days", 14, "number of UTC dates to include, counting the snapshot date")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *targetPath == "" || *snapshot == "" || *days < 1 {
-		_, _ = fmt.Fprintln(stderr, "seter issue graph requires --snapshot, a nonempty --target, --days of at least 1, and no positional arguments")
+	sources := 0
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "snapshot" || f.Name == "repo" {
+			sources++
+		}
+	})
+	if flags.NArg() != 0 || *targetPath == "" || sources != 1 || (*snapshotPath == "" && *repository == "") || *days < 1 {
+		_, _ = fmt.Fprintln(stderr, "seter issue graph requires exactly one of --snapshot or --repo, a nonempty --target, --days of at least 1, and no positional arguments")
 		return 2
 	}
-	if err := issueGraph(*targetPath, *snapshot, *days, stdout); err != nil {
+	if err := issueGraph(ctx, *targetPath, *snapshotPath, *repository, *days, stdout, transport, now); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	return 0
 }
 
-func issueGraph(targetPath, snapshotPath string, days int, stdout io.Writer) error {
+func issueGraph(ctx context.Context, targetPath, snapshotPath, repository string, days int, stdout io.Writer, transport http.RoundTripper, now func() time.Time) error {
 	cfg, err := readTarget(targetPath)
 	if err != nil {
 		return err
 	}
 	var snapshot issues.GraphSnapshot
-	if err := readJSON(snapshotPath, &snapshot); err != nil {
+	if repository != "" {
+		snapshot, err = issuegraph.Read(ctx, repository, now(), cfg.Labels, transport)
+	} else {
+		err = readJSON(snapshotPath, &snapshot)
+	}
+	if err != nil {
 		return err
 	}
 	report, err := issues.EvaluateGraph(snapshot, cfg.Labels, cfg.Intake.RequiredSection, days)
 	if err != nil {
-		return fmt.Errorf("evaluate %q: %w", snapshotPath, err)
+		return fmt.Errorf("evaluate %q: %w", cmp.Or(snapshotPath, repository), err)
 	}
 	return writeIssueJSON(stdout, report)
 }

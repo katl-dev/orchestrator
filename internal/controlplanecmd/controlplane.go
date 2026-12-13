@@ -25,6 +25,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/githubrepo"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"google.golang.org/grpc"
@@ -82,13 +83,7 @@ func validateStore(path, repository string) error {
 	if path == "" {
 		return errors.New("--store-path must not be empty")
 	}
-	owner, name, _ := strings.Cut(repository, "/")
-	invalidChar := func(c rune) bool {
-		return (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-'
-	}
-	if owner == "" || name == "" || name == "." || name == ".." ||
-		strings.ContainsFunc(owner, invalidChar) ||
-		strings.ContainsFunc(name, func(c rune) bool { return c != '.' && c != '_' && invalidChar(c) }) {
+	if _, _, ok := githubrepo.Split(repository); !ok {
 		return errors.New("--repository (or SETER_REPOSITORY) must be a GitHub repository in owner/name form")
 	}
 	return nil

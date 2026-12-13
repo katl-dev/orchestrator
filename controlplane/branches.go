@@ -68,9 +68,9 @@ func NewBranchStep(store *Store, refs branchRefs, beforeMove func(context.Contex
 
 // pushBackoff is capped exponential backoff with full jitter.
 //
-// Deliberate duplication: controlplane/budget/budget.go and runner/runner.go
-// also back off with jitter, each in a loop of its own with its own cap and
-// jitter shape. Join them if a fourth caller needs the same shape.
+// Deliberate duplication: controlplane/budget/budget.go, runner/runner.go and
+// internal/issuegraph/graphql.go also back off with jitter. Share the policy
+// when the callers need the same cap and stopping rule.
 func pushBackoff(retries int) time.Duration {
 	ceiling := pushBackoffMax
 	if retries < 20 {
