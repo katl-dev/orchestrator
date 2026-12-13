@@ -451,6 +451,12 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL,
 			PRIMARY KEY (attempt_id, number)
 		);
+		-- A separate table keeps existing stores and older binaries' positional inserts usable.
+		CREATE TABLE IF NOT EXISTS attempt_host_command_results (
+			attempt_id TEXT NOT NULL,
+			number INTEGER NOT NULL CHECK (number >= 1),
+			PRIMARY KEY (attempt_id, number)
+		);
 		CREATE TABLE IF NOT EXISTS attempt_pushes (
 			attempt_id TEXT NOT NULL,
 			number INTEGER NOT NULL CHECK (number >= 1),

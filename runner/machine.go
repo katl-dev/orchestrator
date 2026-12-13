@@ -34,6 +34,7 @@ func (r *Runner) refreshMachine(ctx context.Context) error {
 	defer cancel()
 	record := r.observeMachine(observe)
 	record.Runner, record.Version = r.runnerName, r.cfg.Build
+	record.HostPath = r.cfg.HostPath
 	encoded := record.Encode()
 	digest := machine.Digest(encoded)
 

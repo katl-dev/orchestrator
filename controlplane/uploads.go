@@ -29,6 +29,7 @@ type CommandResult struct {
 	Outcome       string
 	ExitStatus    int32
 	MachineDigest string
+	Host          bool
 }
 
 // UsageSnapshot is cumulative usage observed while an attempt runs.
@@ -222,14 +223,22 @@ func (l *Leases) RecordCommandResult(ctx context.Context, runner, id string, gen
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO attempt_command_results VALUES (?, ?, ?, ?, ?, ?, ?)",
 			id, result.Number, result.Name, result.Outcome, result.ExitStatus, result.MachineDigest, l.cfg.Now().UnixNano())
+		if err != nil {
+			return 0, err
+		}
+		if result.Host {
+			_, err = tx.ExecContext(ctx, "INSERT INTO attempt_host_command_results VALUES (?, ?)", id, result.Number)
+		}
 		return result.Number, err
 	})
 }
 
 // CommandResults reads the target command results in execution order.
 func (s *Store) CommandResults(ctx context.Context, attemptID string) ([]CommandResult, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT number, name, outcome, exit_status, machine_digest
-		FROM attempt_command_results WHERE attempt_id = ? ORDER BY number`, attemptID)
+	rows, err := s.db.QueryContext(ctx, `SELECT result.number, result.name, result.outcome, result.exit_status, result.machine_digest,
+		EXISTS (SELECT 1 FROM attempt_host_command_results AS host
+			WHERE host.attempt_id = result.attempt_id AND host.number = result.number)
+		FROM attempt_command_results AS result WHERE result.attempt_id = ? ORDER BY result.number`, attemptID)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +246,7 @@ func (s *Store) CommandResults(ctx context.Context, attemptID string) ([]Command
 	var results []CommandResult
 	for rows.Next() {
 		var result CommandResult
-		if err := rows.Scan(&result.Number, &result.Name, &result.Outcome, &result.ExitStatus, &result.MachineDigest); err != nil {
+		if err := rows.Scan(&result.Number, &result.Name, &result.Outcome, &result.ExitStatus, &result.MachineDigest, &result.Host); err != nil {
 			return nil, err
 		}
 		results = append(results, result)

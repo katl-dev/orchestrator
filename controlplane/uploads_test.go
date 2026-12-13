@@ -3,6 +3,7 @@ package controlplane
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -203,7 +204,7 @@ func TestRecordCommandResultRequiresContiguousNumbers(t *testing.T) {
 		return leases.RecordCommandResult(t.Context(), "a", lease.ID, lease.Generation, result)
 	}
 	first := CommandResult{Number: 1, Name: "prepare", Outcome: "passed", MachineDigest: "first"}
-	second := CommandResult{Number: 2, Name: "check-1", Outcome: "failed", ExitStatus: 1, MachineDigest: "second"}
+	second := CommandResult{Number: 2, Name: "check-1", Outcome: "failed", ExitStatus: 1, MachineDigest: "second", Host: true}
 	if _, err := record(second); !errors.Is(err, ErrUploadGap) {
 		t.Fatalf("record before predecessor returned %v, want ErrUploadGap", err)
 	}
@@ -214,10 +215,59 @@ func TestRecordCommandResultRequiresContiguousNumbers(t *testing.T) {
 	}
 	repeat := first
 	repeat.MachineDigest = "other"
+	repeat.Host = true
 	if end, err := record(repeat); err != nil || end != second.Number {
 		t.Fatalf("repeat first result = (%d, %v), want end %d", end, err, second.Number)
 	}
 	if got, err := leases.store.CommandResults(t.Context(), lease.ID); err != nil || !slices.Equal(got, []CommandResult{first, second}) {
+		t.Fatalf("stored commands = %+v (error %v), want %+v and %+v", got, err, first, second)
+	}
+}
+
+// Reject adding a column that CREATE TABLE IF NOT EXISTS cannot add to an existing store.
+func TestCommandResultHostModeWithExistingStore(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "store.db")
+	store := openStore(t, path)
+	if err := store.RecordTarget([]byte(leaseTestTarget), "config"); err != nil {
+		t.Fatal(err)
+	}
+	leases := NewLeases(store, LeaseConfig{})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}, Slots: map[string]int{"agent": 1}})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{FreeSlots: map[string]int{"agent": 1}}))
+
+	if _, err := store.db.ExecContext(ctx, `
+		DROP TABLE IF EXISTS attempt_host_command_results;
+		DROP TABLE attempt_command_results;
+		CREATE TABLE attempt_command_results (
+			attempt_id TEXT NOT NULL,
+			number INTEGER NOT NULL CHECK (number >= 1),
+			name TEXT NOT NULL,
+			outcome TEXT NOT NULL,
+			exit_status INTEGER NOT NULL,
+			machine_digest TEXT NOT NULL,
+			recorded_at INTEGER NOT NULL,
+			PRIMARY KEY (attempt_id, number)
+		);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	first := CommandResult{Number: 1, Name: "prepare", Outcome: "passed", MachineDigest: "first"}
+	if _, err := store.db.ExecContext(ctx, "INSERT INTO attempt_command_results VALUES (?, ?, ?, ?, ?, ?, ?)",
+		lease.ID, first.Number, first.Name, first.Outcome, first.ExitStatus, first.MachineDigest, leases.cfg.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := reopenStore(t, path, "o/r")
+	leases = NewLeases(reopened, LeaseConfig{})
+	second := CommandResult{Number: 2, Name: "host-check", Outcome: "passed", MachineDigest: "second", Host: true}
+	if end, err := leases.RecordCommandResult(ctx, "a", lease.ID, lease.Generation, second); err != nil || end != second.Number {
+		t.Fatalf("record host command result = (%d, %v), want (%d, nil)", end, err, second.Number)
+	}
+	if got, err := reopened.CommandResults(ctx, lease.ID); err != nil || !slices.Equal(got, []CommandResult{first, second}) {
 		t.Fatalf("stored commands = %+v (error %v), want %+v and %+v", got, err, first, second)
 	}
 }

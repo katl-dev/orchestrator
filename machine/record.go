@@ -9,20 +9,21 @@ import (
 
 // Record holds the machine facts that can affect a target command's result.
 type Record struct {
-	Runner          string `json:"runner"`
-	Version         string `json:"version"`
-	NixVersion      string `json:"nix_version"`
-	NixSystem       string `json:"nix_system"`
-	Kernel          string `json:"kernel"`
-	CPU             string `json:"cpu"`
-	Cores           int    `json:"cores"`
-	KVM             string `json:"kvm"`
-	CacheFilesystem string `json:"cache_filesystem"`
+	Runner          string   `json:"runner"`
+	Version         string   `json:"version"`
+	NixVersion      string   `json:"nix_version"`
+	NixSystem       string   `json:"nix_system"`
+	Kernel          string   `json:"kernel"`
+	CPU             string   `json:"cpu"`
+	Cores           int      `json:"cores"`
+	KVM             string   `json:"kvm"`
+	CacheFilesystem string   `json:"cache_filesystem"`
+	HostPath        []string `json:"host_path"` // Configured host-tool directories in search order.
 }
 
 // Encode returns the canonical JSON, in struct field order.
 func (r Record) Encode() []byte {
-	// Every field is a JSON primitive, so Marshal cannot fail.
+	// The fields contain only strings, integers and a string slice, so Marshal cannot fail.
 	encoded, _ := json.Marshal(r)
 	return encoded
 }

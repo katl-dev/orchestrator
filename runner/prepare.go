@@ -428,18 +428,24 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 		r.layout.cleanup(scratch)
 		return unitState{}, unitSpec{}, err
 	}
-	r.mu.Lock()
-	digest := r.machineDigest
-	r.mu.Unlock()
-	state, err := r.runCommand(ctx, spec)
-	if err == nil {
-		err = r.recordCommandResult(lease.GetAttemptId(), op, digest, state)
-	}
+	state, err := r.runRecordedCommand(ctx, lease.GetAttemptId(), op, spec)
 	var stop *commandStopError
 	if !errors.As(err, &stop) {
 		r.layout.cleanup(scratch)
 	}
 	return state, spec, err
+}
+
+// runRecordedCommand associates a completed command with the machine snapshot at its start.
+func (r *Runner) runRecordedCommand(ctx context.Context, id, op string, spec unitSpec) (unitState, error) {
+	r.mu.Lock()
+	digest := r.machineDigest
+	r.mu.Unlock()
+	state, err := r.runCommand(ctx, spec)
+	if err == nil {
+		err = r.recordCommandResult(id, op, digest, state, spec.Slice == hostSlice)
+	}
+	return state, err
 }
 
 // commandUnit describes the unit of one target command in the Fetch or Check
