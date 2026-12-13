@@ -248,7 +248,7 @@ func decodePush(raw *apiv1.PushReport) (controlplane.PushReport, bool) {
 		Generation: raw.GetGeneration(),
 		Push: controlplane.Push{
 			AttemptID: raw.GetAttemptId(), Number: raw.GetNumber(), Commit: raw.GetCommit(),
-			Replaces: raw.GetReplaces(), Kind: kind,
+			Replaces: raw.GetReplaces(), Kind: kind, Environment: raw.GetEnvironment(),
 		},
 	}, true
 }

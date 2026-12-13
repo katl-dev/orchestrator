@@ -467,6 +467,11 @@ func initialize(ctx context.Context, db *sql.DB, identity *Identity) error {
 			recorded_at INTEGER NOT NULL,
 			PRIMARY KEY (attempt_id, number)
 		);
+		CREATE TABLE IF NOT EXISTS commit_environments (
+			commit_hash TEXT PRIMARY KEY NOT NULL,
+			environment TEXT NOT NULL CHECK (environment <> ''),
+			recorded_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS branch_activity (
 			id INTEGER PRIMARY KEY,
 			ref TEXT NOT NULL,

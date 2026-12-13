@@ -48,6 +48,14 @@ func assertPushReport(t *testing.T, store *Store, push Push, wantOutcome PushOut
 	}
 }
 
+func assertCommitEnvironment(t *testing.T, store *Store, commit, want string) {
+	t.Helper()
+	identity, known, err := store.CommitEnvironment(t.Context(), commit)
+	if err != nil || identity != want || known != (want != "") {
+		t.Fatalf("environment for %s = (%q, %t, %v), want (%q, %t, nil)", commit, identity, known, err, want, want != "")
+	}
+}
+
 func TestAttemptGenerationsSurviveReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orchestrator.db")
 	store := openStore(t, path)
@@ -252,13 +260,40 @@ func TestAttemptPushesKeepOriginalReportsInNumberOrder(t *testing.T) {
 	}
 }
 
+// A repeat or another push of the same commit must not overwrite its first
+// identity. A reused number cannot add an identity for a different commit.
+func TestPassingPushKeepsFirstCommitEnvironment(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
+	push := Push{AttemptID: id, Number: 1, Commit: "checked", Kind: PushPassing, Environment: "first"}
+	assertPushReport(t, store, push, PushPending, true)
+	assertCommitEnvironment(t, store, push.Commit, "first")
+
+	push.Environment = "different"
+	assertPushReport(t, store, push, PushPending, true)
+	assertCommitEnvironment(t, store, push.Commit, "first")
+
+	push.Number++
+	assertPushReport(t, store, push, PushPending, true)
+	assertCommitEnvironment(t, store, push.Commit, "first")
+
+	conflict := push
+	conflict.Commit = "refused"
+	assertPushReport(t, store, conflict, PushHeld, false)
+	assertCommitEnvironment(t, store, conflict.Commit, "")
+	assertCommitEnvironment(t, store, push.Commit, "first")
+}
+
 func TestCompareFailureStopsAttempt(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	ctx := t.Context()
 	id := grantAttempt(t, store, Grant{WorkItem: "A", Role: "implementer", WritesBranch: true, Branch: "wi-a"}).ID
 
 	// A salvage must be held even when the fence would admit a passing round.
-	assertPushReport(t, store, Push{AttemptID: id, Number: 1, Commit: "salvage", Kind: PushSalvage}, PushHeld, false)
+	assertPushReport(t, store, Push{
+		AttemptID: id, Number: 1, Commit: "salvage", Kind: PushSalvage, Environment: "unverified",
+	}, PushHeld, false)
+	assertCommitEnvironment(t, store, "salvage", "")
 	push := Push{AttemptID: id, Number: 2, Commit: "passing", Kind: PushPassing}
 	assertPushReport(t, store, push, PushPending, true)
 	if err := store.RecordPushOutcome(ctx, id, push.Number, PushCompareFailed); err != nil {

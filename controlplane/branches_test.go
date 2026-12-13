@@ -277,9 +277,10 @@ func TestPushReportedAfterTheDeadlineExpiresTheLease(t *testing.T) {
 	}
 	*offset = time.Hour // The controller has not yet processed the deadline.
 	answer := syncRunner(t, leases, "a", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: record.ID, Number: 1, Commit: "late", Kind: PushPassing},
+		Generation: 1, Push: Push{AttemptID: record.ID, Number: 1, Commit: "late", Kind: PushPassing, Environment: "checked-shell"},
 	}}})
 	wantAcks(t, answer, PushAck{AttemptID: record.ID, Number: 1})
+	assertCommitEnvironment(t, leases.store, "late", "checked-shell")
 	if got, _ := leases.store.Attempt(t.Context(), record.ID); got.State != measures.StateExpired {
 		t.Fatalf("attempt state = %q, want expired", got.State)
 	}
@@ -410,19 +411,21 @@ func TestGrantWithoutABranchHoldsItsPushWithoutContactingGitHub(t *testing.T) {
 func TestUnknownAndForeignAttemptPushesAreAcknowledgedAndRecordNothing(t *testing.T) {
 	f := newPushFixture(t)
 	for name, report := range map[string]PushReport{
-		"unknown attempt":  {Generation: 1, Push: Push{AttemptID: "nope", Number: 1, Commit: "x", Kind: PushPassing}},
-		"other generation": {Generation: 9, Push: Push{AttemptID: f.id, Number: 1, Commit: "x", Kind: PushPassing}},
+		"unknown attempt":  {Generation: 1, Push: Push{AttemptID: "nope", Number: 1, Commit: "unknown", Kind: PushPassing, Environment: "shell"}},
+		"other generation": {Generation: 9, Push: Push{AttemptID: f.id, Number: 1, Commit: "wrong-generation", Kind: PushPassing, Environment: "shell"}},
 	} {
 		answer := syncRunner(t, f.leases, "a", SyncReport{Pushes: []PushReport{report}})
 		wantAcks(t, answer, PushAck{AttemptID: report.AttemptID, Number: 1})
 		if !slices.Contains(answer.Stop, report.AttemptID) {
 			t.Errorf("%s: stop = %v, want the attempt", name, answer.Stop)
 		}
+		assertCommitEnvironment(t, f.leases.store, report.Commit, "")
 	}
 	answer := syncRunner(t, f.leases, "b", SyncReport{Pushes: []PushReport{{
-		Generation: 1, Push: Push{AttemptID: f.id, Number: 1, Commit: "x", Kind: PushPassing},
+		Generation: 1, Push: Push{AttemptID: f.id, Number: 1, Commit: "foreign", Kind: PushPassing, Environment: "shell"},
 	}}})
 	wantAcks(t, answer, PushAck{AttemptID: f.id, Number: 1})
+	assertCommitEnvironment(t, f.leases.store, "foreign", "")
 	if pushes, _ := f.leases.store.Pushes(t.Context(), f.id); len(pushes) != 0 {
 		t.Fatalf("recorded %+v for reports the attempt does not own", pushes)
 	}

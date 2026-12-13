@@ -89,6 +89,9 @@ message PushReport {
   string replaces = 5;
   // "passing" for a round that passed its checks, "salvage" otherwise.
   string kind = 6;
+  // The identity of the environment the passing check ran in. Empty for a
+  // salvage push or a push recorded before the runner kept this identity.
+  string environment = 7;
 }
 
 message PlanUsageReading {

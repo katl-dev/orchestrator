@@ -166,6 +166,46 @@ func TestPushesGoToTheAttemptRefAndNothingElse(t *testing.T) {
 	}
 }
 
+// An older runner.db has pushes with no identity row. An inner join would
+// silently drop them, and changing the pushes schema would break reopening.
+func TestPushReportsFromLegacyRunnerDB(t *testing.T) {
+	p := newPushRepo(t, nil)
+	old := p.commit(t, "before recording environments")
+	if err := p.r.push(p.lease, old, pushPassing); err != nil {
+		t.Fatal(err)
+	}
+	p.giveToken(t, "token", time.Hour)
+	p.pushPending(t)
+	if _, err := p.r.db.Exec("DROP TABLE push_environments"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previous := p.r
+	p.r = testRunner(t, previous.cfg)
+	p.r.pushProtocols = previous.pushProtocols
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 1 ||
+		reports[0].GetNumber() != 1 || reports[0].GetCommit() != old || reports[0].GetEnvironment() != "" {
+		t.Fatalf("legacy reports = %v, want push 1 of %s with no identity", reports, old)
+	}
+	p.ack(t, 1, true)
+
+	next := p.commit(t, "after recording environments")
+	const environment = "checked-shell"
+	a := &attempt{lease: p.lease, phase: started}
+	if err := p.r.finishPassingPush(a, next, environment, &apiv1.AttemptResult{Outcome: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	p.giveToken(t, "token", time.Hour)
+	p.pushPending(t)
+	if reports := requestOnce(t, p.r).GetPushes(); len(reports) != 1 ||
+		reports[0].GetNumber() != 2 || reports[0].GetCommit() != next ||
+		reports[0].GetReplaces() != old || reports[0].GetEnvironment() != environment {
+		t.Fatalf("new reports = %v, want push 2 of %s replacing %s with environment %s", reports, next, old, environment)
+	}
+}
+
 func TestPushWaitsWhenTheRefHoldsSomethingElse(t *testing.T) {
 	p := newPushRepo(t, nil)
 	p.giveToken(t, "token", time.Hour)
