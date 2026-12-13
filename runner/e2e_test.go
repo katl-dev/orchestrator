@@ -223,9 +223,18 @@ func (sys *leaseTestSystem) want(t *testing.T, key controlplane.Key) {
 
 func (sys *leaseTestSystem) wantRole(t *testing.T, key controlplane.Key, role string) {
 	t.Helper()
+	sys.wantRoleWithContext(t, key, role, nil)
+}
+
+func (sys *leaseTestSystem) wantRoleWithContext(t *testing.T, key controlplane.Key, role string, resultContext *controlplane.ResultContext) {
+	t.Helper()
 	err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: key.ID, Role: role, Profile: testProfile, StartHead: testRepo(t).main},
-		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
+		Grant:         controlplane.Grant{WorkItem: key.ID, Role: role, Profile: testProfile, StartHead: testRepo(t).main},
+		Slots:         map[string]int{"agent": 1},
+		Labels:        []string{"kvm"},
+		Brief:         "attempt brief",
+		P0:            true,
+		ResultContext: resultContext,
 	})
 	if err != nil {
 		t.Fatal(err)

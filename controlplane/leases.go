@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/agent"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/target"
@@ -49,6 +50,18 @@ type Job struct {
 	// Files are inputs to the first turn. Callers must not change their bytes
 	// after passing the job to Want.
 	Files map[string][]byte
+
+	// ResultContext is optional and applies only to model jobs.
+	ResultContext *ResultContext
+}
+
+// ResultContext supplies the review facts the runner needs to validate a result.
+type ResultContext struct {
+	LaterRound      bool
+	EarlierFindings int
+	// Each finding has an entry, even when it has no sites.
+	Elsewhere    [][]field.Location
+	FollowUpKeys []string
 }
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
@@ -149,6 +162,8 @@ type LeaseGrant struct {
 	Gates        []LeaseGate
 	Journeys     target.Journeys
 	Files        map[string][]byte
+
+	ResultContext *ResultContext
 }
 
 // LeaseGate is a gate resolved from the target configuration.
@@ -229,6 +244,15 @@ func (l *Leases) Want(job Job) error {
 		return err
 	}
 	job.Files = maps.Clone(job.Files)
+	if job.ResultContext != nil {
+		resultContext := *job.ResultContext
+		resultContext.Elsewhere = slices.Clone(resultContext.Elsewhere)
+		for i, sites := range resultContext.Elsewhere {
+			resultContext.Elsewhere[i] = slices.Clone(sites)
+		}
+		resultContext.FollowUpKeys = slices.Clone(resultContext.FollowUpKeys)
+		job.ResultContext = &resultContext
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -570,6 +594,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
 			lease.Files = maps.Clone(job.Files)
+			lease.ResultContext = job.ResultContext
 			for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 				gate := cfg.Gates[name]
 				if len(gate.Command) != 0 {

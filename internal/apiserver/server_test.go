@@ -16,6 +16,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apiserver"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/internal/apitransport/apitest"
@@ -391,6 +392,80 @@ func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
 	attempt, err := store.Attempt(t.Context(), second[0].GetAttemptId())
 	if err != nil || attempt.Generation != 1 || attempt.WorkItem != "3" {
 		t.Fatalf("persisted remaining attempt = %+v, error = %v", attempt, err)
+	}
+}
+
+// Queued context must be independent of the caller's slices, and an empty
+// finding must keep its position in the wire representation.
+func TestSyncCarriesLeaseResultContext(t *testing.T) {
+	leases := controlplane.NewLeases(testSyncStore(t), controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	site, err := field.NewLocation("main.go", 2, func(string) (int, bool) { return 2, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultContext := &controlplane.ResultContext{
+		LaterRound: true, EarlierFindings: 3,
+		Elsewhere: [][]field.Location{{site}, nil}, FollowUpKeys: []string{"fix-parser"},
+	}
+	for _, job := range []controlplane.Job{
+		{Grant: controlplane.Grant{WorkItem: "a", Role: "checker"}, ResultContext: resultContext},
+		{Grant: controlplane.Grant{WorkItem: "b", Role: "reviewer"}},
+	} {
+		if err := leases.Want(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resultContext.EarlierFindings = 0
+	resultContext.Elsewhere[0][0] = field.Location{}
+	resultContext.Elsewhere[1] = []field.Location{site}
+	resultContext.FollowUpKeys[0] = "changed"
+
+	granted := sync(&apiv1.SyncRequest{}).GetGranted()
+	if len(granted) != 2 || granted[0].GetWorkItem() != "a" || granted[1].GetWorkItem() != "b" {
+		t.Fatalf("granted %v, want leases for a and b in order", granted)
+	}
+	want := &apiv1.ResultContext{
+		LaterRound: true, EarlierFindings: 3, FollowUpKeys: []string{"fix-parser"},
+		Elsewhere: []*apiv1.ResultContext_Finding{{Sites: []*apiv1.ResultContext_Finding_Site{{Path: "main.go", Line: 2}}}, {}},
+	}
+	if got := granted[0].GetResultContext(); !proto.Equal(got, want) {
+		t.Errorf("result context = %v, want %v", got, want)
+	}
+	if got := granted[1].GetResultContext(); got != nil {
+		t.Errorf("result context = %v, want absent", got)
+	}
+}
+
+// Omitting the context from reply sizing would consume both jobs in one sync.
+func TestSyncOnlyCommitsGrantsWithResultContextThatFit(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	key := strings.Repeat("x", apitransport.MaxMessageSize/2)
+	for _, item := range []string{"a", "b"} {
+		if err := leases.Want(controlplane.Job{
+			Grant:         controlplane.Grant{WorkItem: item, Role: "checker"},
+			ResultContext: &controlplane.ResultContext{FollowUpKeys: []string{key}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []string{"a", "b"} {
+		reply := sync(&apiv1.SyncRequest{})
+		if size := proto.Size(reply); size > apitransport.MaxMessageSize || len(reply.GetGranted()) != 1 {
+			t.Fatalf("granted %d leases in %d bytes, want one grant within the reply limit", len(reply.GetGranted()), size)
+		}
+		grant := reply.GetGranted()[0]
+		contextMatches := slices.Equal(grant.GetResultContext().GetFollowUpKeys(), []string{key})
+		if grant.GetWorkItem() != item || grant.GetGeneration() != 1 || !contextMatches {
+			t.Fatalf("unexpected grant for %q: item %q, generation %d, context matches = %t",
+				item, grant.GetWorkItem(), grant.GetGeneration(), contextMatches)
+		}
+		attempt, err := store.Attempt(t.Context(), grant.GetAttemptId())
+		if err != nil || attempt.Generation != 1 || attempt.WorkItem != item {
+			t.Fatalf("persisted attempt = %+v, error = %v", attempt, err)
+		}
 	}
 }
 
