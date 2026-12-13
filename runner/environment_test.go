@@ -158,7 +158,7 @@ func TestReloadCallsNixOnlyWhenTheTreeChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := r.realise(ctx, tree, "default", time.Minute)
+	first, err := r.realise(ctx, "", tree, "default", time.Minute)
 	if err != nil || fake.count("print-dev-env") != 1 {
 		t.Fatalf("first realisation = %v, %d Nix calls (error %v)", first.ID, fake.count("print-dev-env"), err)
 	}
@@ -294,7 +294,7 @@ func TestRealisationIsBoundedByTheCommandTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.realise(t.Context(), tree, "default", 50*time.Millisecond)
+	_, err = r.realise(t.Context(), "", tree, "default", 50*time.Millisecond)
 	var envErr *envError
 	if !errors.As(err, &envErr) || !strings.Contains(envErr.log, "commands.timeout") {
 		t.Fatalf("realisation under a stalled Nix = %v, want an environment error naming commands.timeout", err)
@@ -880,7 +880,7 @@ func TestRecheckSucceedsFromAnEarlierRealisationOfTheTree(t *testing.T) {
 	fake.mu.Lock()
 	fake.repaired = true
 	fake.mu.Unlock()
-	if _, err := r.realise(t.Context(), tree, "default", time.Minute); err != nil {
+	if _, err := r.realise(t.Context(), "", tree, "default", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	before := fake.count("print-dev-env")

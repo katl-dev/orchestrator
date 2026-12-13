@@ -36,13 +36,14 @@ var (
 
 	runnerRemovalFailuresDesc   = desc("runner_removal_failures", "Trees the runner could not remove.", "runner")
 	runnerDiskBytesDesc         = desc("runner_disk_bytes", "Allocated bytes reported by the runner, by owner kind.", "runner", "owner")
+	runnerDiskOrphansDesc       = desc("runner_disk_orphans", "Orphaned directories claimed by the runner, by owner kind.", "runner", "owner")
 	runnerCredentialMatchesDesc = desc("runner_credential_matches", "Model sign-in matches reported by the runner, by boundary.", "runner", "where")
 
 	descs = []*prometheus.Desc{
 		prDollarsDesc, mergedPRsDesc, mergedPRDollarsDesc, spendDollarsDesc, attemptsDesc,
 		chargedDollarsDesc, cacheReadDesc, cacheWriteDesc, compactionsDesc, compactionObservedDesc,
 		startupDollarsDesc, startupCohortDollarsDesc, reloadDollarsDesc, reloadCohortDollarsDesc, inexactDesc,
-		runnerRemovalFailuresDesc, runnerDiskBytesDesc, runnerCredentialMatchesDesc,
+		runnerRemovalFailuresDesc, runnerDiskBytesDesc, runnerDiskOrphansDesc, runnerCredentialMatchesDesc,
 	}
 )
 
@@ -72,6 +73,7 @@ func (e *Exporter) Update(r Records, now time.Time) error {
 	runners := make([]Runner, 0, len(r.Runners))
 	for _, runner := range r.Runners {
 		runner.DiskBytes = maps.Clone(runner.DiskBytes)
+		runner.DiskOrphans = maps.Clone(runner.DiskOrphans)
 		runner.CredentialMatches = maps.Clone(runner.CredentialMatches)
 		runners = append(runners, runner)
 	}
@@ -119,6 +121,9 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 		gauge(runnerRemovalFailuresDesc, float64(runner.RemovalFailures), runner.Name)
 		for owner, bytes := range runner.DiskBytes {
 			gauge(runnerDiskBytesDesc, float64(bytes), runner.Name, owner)
+		}
+		for owner, count := range runner.DiskOrphans {
+			ch <- prometheus.MustNewConstMetric(runnerDiskOrphansDesc, prometheus.CounterValue, float64(count), runner.Name, owner)
 		}
 		for where, count := range runner.CredentialMatches {
 			ch <- prometheus.MustNewConstMetric(runnerCredentialMatchesDesc, prometheus.CounterValue, float64(count), runner.Name, where)

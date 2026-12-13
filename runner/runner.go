@@ -102,6 +102,7 @@ type Runner struct {
 	target       *envSettings
 	recheckEvery time.Duration
 	realising    map[string]chan struct{}
+	releasing    map[string]bool
 	attempts     map[string]*attempt
 	waiting      []*attempt
 	arrivals     uint64
@@ -114,6 +115,8 @@ type Runner struct {
 
 	// Counts are cumulative for this process and reset when it restarts.
 	credentialMatches map[string]int64
+	diskOrphans       map[string]int64
+	diskBytes         map[string]int64
 
 	// The runner token lives here only: never on disk, in git's configuration
 	// or in a sandbox.
@@ -210,6 +213,8 @@ func New(cfg Config) (*Runner, error) {
 		serviceStops:      make(map[string]func()),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 		pendingMachines:   make(map[string][]byte),
+		releasing:         make(map[string]bool),
+		diskOrphans:       map[string]int64{workItemOwner: 0, reviewOwner: 0},
 	}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
@@ -248,6 +253,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.adopt(ctx); err != nil {
 		return err
 	}
+	r.running.Go(func() { r.reconcileDiskLoop(ctx) })
 
 	backoff := syncInterval
 	for ctx.Err() == nil {
@@ -330,6 +336,8 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
+	maps.Copy(req.DiskBytes, r.diskBytes)
+	req.DiskOrphans = maps.Clone(r.diskOrphans)
 	req.CredentialMatches = maps.Clone(r.credentialMatches)
 	for _, a := range r.waiting {
 		if a.phase == ended || a.waitsForEvents() {
@@ -516,7 +524,7 @@ func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) 
 	if len(granted) == 0 && len(released) == 0 {
 		return nil, nil
 	}
-	// Deliberate duplication: recordRoundFiles and forgetAttempt in runner/state.go
+	// Deliberate duplication: recordRoundFiles, forgetAttempt and forgetWorkItemLocked in runner/state.go
 	// also begin, roll back on error, and commit their own transactions. Share the
 	// wrapper if runner.db transactions need a common cancellation or retry policy.
 	tx, err := r.db.Begin()
@@ -632,7 +640,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 			continue
 		}
 		item := a.lease.GetWorkItem()
-		if other := busy[item]; other != nil && other != a {
+		if other := busy[item]; r.releasing[item] || other != nil && other != a {
 			queued = append(queued, a)
 			continue
 		}

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,6 +189,51 @@ func (d *diskLayout) remove(path string) error {
 	return cause
 }
 
+func (d *diskLayout) removalPending(path string) bool {
+	d.removal.mu.Lock()
+	defer d.removal.mu.Unlock()
+	_, pending := d.removal.retries[path]
+	return pending
+}
+
+var profileGeneration = regexp.MustCompile(`^[0-9]+-link$`)
+
+// environmentLinkTree recognises the profile and generation links Nix writes.
+func environmentLinkTree(name string) string {
+	tree, suffix, generation := strings.Cut(name, "-")
+	if commitPattern.MatchString(tree) && (!generation || profileGeneration.MatchString(suffix)) {
+		return tree
+	}
+	return ""
+}
+
+// removeEnvironmentLink unlinks just the profile entry, never its store target.
+// A repeat sees a missing link.
+func (d *diskLayout) removeEnvironmentLink(name string) error {
+	if environmentLinkTree(name) == "" {
+		return fmt.Errorf("refusing to unlink %q: not an environment profile name", name)
+	}
+	root, _, rel, err := d.removalRoot(filepath.Join(d.envTemp(), name))
+	if err != nil {
+		return err
+	}
+	path, err := removalPath(root, rel)
+	if err == nil {
+		var entry fs.FileInfo
+		entry, err = os.Lstat(path)
+		if err == nil {
+			if entry.Mode()&fs.ModeSymlink == 0 {
+				return fmt.Errorf("refusing to unlink %s: not an environment profile link", path)
+			}
+			err = unix.Unlink(path)
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func removalDirectory(root, rel string) (string, fs.FileInfo, error) {
 	path, err := removalPath(root, rel)
 	if err != nil {
@@ -327,17 +373,29 @@ func (d *diskLayout) drain(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		d.drainTree(ctx, path, candidates[path])
-		if filepath.Dir(path) == d.envTemp() && strings.HasPrefix(filepath.Base(path), checkWorktreePrefix) {
-			// An in-place removal retry may have released the checkout.
+		retry := candidates[path]
+		d.drainTree(ctx, path, retry)
+		if !prune && retry.original != nil && d.removalMayPruneWorktree(path) {
+			// The checkout may have outlived the initial removal and prune.
 			_, err := os.Lstat(path)
-			prune = prune || errors.Is(err, fs.ErrNotExist)
+			prune = errors.Is(err, fs.ErrNotExist)
 		}
 	}
 	if prune {
 		d.pruneReleasedWorktrees(ctx)
 	}
 	d.measureTrash(ctx)
+}
+
+func (d *diskLayout) removalMayPruneWorktree(path string) bool {
+	switch filepath.Dir(path) {
+	case d.workRoot(), d.reviewRoot():
+		return true
+	case d.envTemp():
+		return strings.HasPrefix(filepath.Base(path), checkWorktreePrefix)
+	default:
+		return false
+	}
 }
 
 func (d *diskLayout) drainTree(ctx context.Context, path string, retry removalRetry) {
@@ -386,10 +444,6 @@ func (d *diskLayout) drainTree(ctx context.Context, path string, retry removalRe
 }
 
 func (d *diskLayout) measureTrash(ctx context.Context) {
-	s := &d.removal
-	s.mu.Lock()
-	pending := maps.Clone(s.retries)
-	s.mu.Unlock()
 	table, err := d.readMountinfo()
 	if err != nil {
 		return
@@ -399,11 +453,82 @@ func (d *diskLayout) measureTrash(ctx context.Context) {
 		if trash != "" {
 			root, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
 			if err == nil {
-				bytes += trashBytes(ctx, root, mountsUnder(table, root), false)
+				bytes += allocatedBytes(ctx, root, mountsUnder(table, root), nil, false)
 			}
 		}
 	}
-	for path, retry := range pending {
+	pending := d.inPlaceTrash()
+	for path := range pending {
+		bytes += allocatedBytes(ctx, path, mountsUnder(table, path), pending, true)
+	}
+	if ctx.Err() == nil {
+		d.removal.mu.Lock()
+		d.removal.bytes = bytes
+		d.removal.mu.Unlock()
+	}
+}
+
+// measureOwnedDisk measures each live owner bucket. The drain measures trash,
+// including failed in-place releases, on its own schedule.
+func (d *diskLayout) measureOwnedDisk(ctx context.Context) (map[string]int64, error) {
+	table, err := d.readMountinfo()
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.EvalSymlinks(d.root)
+	if err != nil {
+		return nil, err
+	}
+	pending := d.inPlaceTrash()
+	excluded := maps.Clone(pending)
+	for _, trash := range d.trashRoots() {
+		if trash == "" {
+			continue
+		}
+		actual, err := removalPath(filepath.Dir(trash), filepath.Base(trash))
+		if err == nil {
+			excluded[actual] = true
+		}
+	}
+	roots := map[string]string{
+		workItemOwner: filepath.Join(root, filepath.Base(d.workRoot())),
+		reviewOwner:   filepath.Join(root, filepath.Base(d.reviewRoot())),
+		"runner":      root,
+		"cache":       "",
+	}
+	if d.cacheRoot != "" {
+		cache, err := filepath.EvalSymlinks(d.cacheRoot)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		roots["cache"] = cache
+	}
+	for _, path := range roots {
+		if path != "" {
+			excluded[path] = true
+		}
+	}
+	bytes := make(map[string]int64, len(roots))
+	for owner, path := range roots {
+		bytes[owner] = 0
+		if path == "" || pending[path] {
+			continue
+		}
+		// An owner's root may be mounted. Nested mounts are excluded.
+		mounts := slices.DeleteFunc(mountsUnder(table, path), func(mount string) bool { return mount == path })
+		bytes[owner] = allocatedBytes(ctx, path, mounts, excluded, true)
+	}
+	return bytes, ctx.Err()
+}
+
+// inPlaceTrash resolves pending removal paths and checks their identity.
+// A replacement at a former owner's path does not belong to trash.
+func (d *diskLayout) inPlaceTrash() map[string]bool {
+	d.removal.mu.Lock()
+	retries := maps.Clone(d.removal.retries)
+	d.removal.mu.Unlock()
+	pending := make(map[string]bool)
+	for path, retry := range retries {
 		if retry.original == nil {
 			continue
 		}
@@ -413,17 +538,13 @@ func (d *diskLayout) measureTrash(ctx context.Context) {
 		}
 		actual, info, err := removalDirectory(root, rel)
 		if err == nil && os.SameFile(retry.original, info) {
-			bytes += trashBytes(ctx, actual, mountsUnder(table, actual), true)
+			pending[actual] = true
 		}
 	}
-	if ctx.Err() == nil {
-		s.mu.Lock()
-		s.bytes = bytes
-		s.mu.Unlock()
-	}
+	return pending
 }
 
-func trashBytes(ctx context.Context, root string, mounts []string, includeRoot bool) int64 {
+func allocatedBytes(ctx context.Context, root string, mounts []string, excluded map[string]bool, includeRoot bool) int64 {
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
 		return 0
@@ -437,7 +558,7 @@ func trashBytes(ctx context.Context, root string, mounts []string, includeRoot b
 		if err != nil {
 			return nil
 		}
-		if slices.Contains(mounts, path) {
+		if slices.Contains(mounts, path) || path != root && excluded[path] {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

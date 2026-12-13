@@ -28,6 +28,7 @@ type runnerRecord struct {
 	// Present while the runner reports the removal-failed condition.
 	RemovalFailures   []RemovalFailure `json:"removal_failures,omitempty"`
 	DiskBytes         map[string]int64 `json:"disk_bytes,omitempty"`
+	DiskOrphans       map[string]int64 `json:"disk_orphans,omitempty"`
 	CredentialMatches map[string]int64 `json:"credential_matches,omitempty"`
 }
 
