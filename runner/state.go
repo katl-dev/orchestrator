@@ -396,6 +396,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
 		"DELETE FROM command_results WHERE attempt_id = ?",
+		"DELETE FROM host_command_results WHERE attempt_id = ?",
 		"DELETE FROM command_result_cursors WHERE attempt_id = ?",
 	} {
 		if _, err := tx.Exec(query, id); err != nil {

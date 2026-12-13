@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -734,11 +735,19 @@ func (c *observedMachineSync) Sync(ctx context.Context, req *apiv1.SyncRequest, 
 	return c.APIClient.Sync(ctx, req, opts...)
 }
 
-// Reject attributing a command to the snapshot current when it finishes and
-// settling an attempt while its command result is still in the outbox.
+// Reject attributing a command to the snapshot current when it finishes,
+// settling an attempt with a result still in the outbox, using one execution
+// mode for the whole attempt, or changing the host-tool search order.
 func TestRunnerStoresCommandResultWithMachineRecord(t *testing.T) {
 	sys := startLeaseSystem(t)
 	cfg := runnerConfig(t, sys.client, "a-token", buildHarness(t))
+	cfg.HostPath = []string{"/tools/z", "/tools/z", "/tools/a"}
+	cfg.RuntimeRoot = t.TempDir()
+	envBin, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Sandbox.Env = envBin
 	head := testRepo(t).main
 	if err := sys.store.RecordTarget([]byte(`
 [commands]
@@ -769,6 +778,7 @@ area_prefix = "area/"
 		CPU: "example CPU", Cores: 8, KVM: "usable", CacheFilesystem: "0x9123683e",
 	}
 	r.observeMachine = func(context.Context) machine.Record { return facts }
+	r.currentUser = func() (*user.User, error) { return &user.User{Username: "runner"}, nil }
 	syncOnce(t, r)
 	id := onlyReport(t, r).GetAttemptId()
 	units := r.units.(*processUnits)
@@ -776,6 +786,7 @@ area_prefix = "area/"
 
 	want := facts
 	want.Runner, want.Version = "a", cfg.Build
+	want.HostPath = cfg.HostPath
 	facts.Kernel = "6.12.2"
 	syncOnce(t, r)
 	if err := os.WriteFile(filepath.Join(r.layout.worktree("1"), "finish"), nil, 0o600); err != nil {
@@ -785,17 +796,33 @@ area_prefix = "area/"
 	if result := onlyReport(t, r).GetResult(); result != nil {
 		t.Fatalf("attempt result was eligible before command results were uploaded: %v", result)
 	}
+	spec, err := r.hostUnit(r.attempts[id].lease, []string{"/bin/sh", "-c", "exit 0"}, sandbox.Env{}, false, os.DevNull, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.runRecordedCommand(t.Context(), id, "host-check", spec); err != nil {
+		t.Fatal(err)
+	}
 	uploadOnce(t, r)
 	results, err := sys.store.CommandResults(t.Context(), id)
-	if err != nil || len(results) != 1 {
-		t.Fatalf("stored commands = %+v (error %v), want one", results, err)
+	if err != nil || len(results) != 2 {
+		t.Fatalf("stored commands = %+v (error %v), want two", results, err)
 	}
 	result := results[0]
-	if result.Number != 1 || result.Name != "prepare" || result.Outcome != "failed" || result.ExitStatus != 7 {
-		t.Fatalf("stored command = %+v, want prepare failed with exit status 7", result)
+	if result.Number != 1 || result.Name != "prepare" || result.Outcome != "failed" || result.ExitStatus != 7 || result.Host {
+		t.Fatalf("stored command = %+v, want sandboxed prepare failed with exit status 7", result)
 	}
 	got, found, err := sys.store.MachineRecord(t.Context(), result.MachineDigest)
-	if err != nil || !found || got != want {
+	if err != nil || !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("machine %q = %+v, found %t (error %v), want %+v", result.MachineDigest, got, found, err, want)
+	}
+	result = results[1]
+	if result.Number != 2 || result.Name != "host-check" || result.Outcome != "passed" || result.ExitStatus != 0 || !result.Host {
+		t.Fatalf("stored command = %+v, want host-check passed on the host", result)
+	}
+	want.Kernel = "6.12.2"
+	got, found, err = sys.store.MachineRecord(t.Context(), result.MachineDigest)
+	if err != nil || !found || !reflect.DeepEqual(got, want) {
 		t.Fatalf("machine %q = %+v, found %t (error %v), want %+v", result.MachineDigest, got, found, err, want)
 	}
 }

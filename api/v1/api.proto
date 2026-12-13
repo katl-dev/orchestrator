@@ -268,6 +268,8 @@ message CommandResult {
   string outcome = 3;
   int32 exit_status = 4;
   string machine_digest = 5;
+  // True for a host unit. False for a sandboxed command.
+  bool host = 6;
 }
 
 message EventBatch {

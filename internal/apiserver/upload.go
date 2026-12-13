@@ -82,7 +82,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 		}
 		response.CommandResultsEnd, err = leases.RecordCommandResult(ctx, caller.RunnerName, id, generation, controlplane.CommandResult{
 			Number: result.GetNumber(), Name: result.GetName(), Outcome: result.GetOutcome(),
-			ExitStatus: result.GetExitStatus(), MachineDigest: result.GetMachineDigest(),
+			ExitStatus: result.GetExitStatus(), MachineDigest: result.GetMachineDigest(), Host: result.GetHost(),
 		})
 	case *apiv1.UploadRequest_Result:
 		result := decodeResult(body.Result)

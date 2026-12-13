@@ -5,11 +5,12 @@ import (
 	"testing"
 )
 
-// Reject an unstable encoding or a digest that leaves out a recorded fact.
+// Reject an unstable encoding or a digest that ignores a fact or the host-tool search order.
 func TestRecordDigestIncludesEveryFact(t *testing.T) {
 	original := Record{
 		Runner: "a", Version: "build-1", NixVersion: "2.34", NixSystem: "x86_64-linux",
 		Kernel: "6.12", CPU: "CPU A", Cores: 8, KVM: "usable", CacheFilesystem: "0x9123683e",
+		HostPath: []string{"/usr/local/bin", "/usr/bin"},
 	}
 	encoded := original.Encode()
 	if !bytes.Equal(encoded, original.Encode()) {
@@ -26,6 +27,7 @@ func TestRecordDigestIncludesEveryFact(t *testing.T) {
 		"cores":            func(r *Record) { r.Cores = 9 },
 		"KVM":              func(r *Record) { r.KVM = "unusable" },
 		"cache filesystem": func(r *Record) { r.CacheFilesystem = "0xef53" },
+		"host path order":  func(r *Record) { r.HostPath = []string{r.HostPath[1], r.HostPath[0]} },
 	} {
 		updated := original
 		change(&updated)

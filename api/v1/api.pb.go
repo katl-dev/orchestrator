@@ -1897,6 +1897,8 @@ type CommandResult struct {
 	Outcome       string                 `protobuf:"bytes,3,opt,name=outcome,proto3" json:"outcome,omitempty"`
 	ExitStatus    int32                  `protobuf:"varint,4,opt,name=exit_status,json=exitStatus,proto3" json:"exit_status,omitempty"`
 	MachineDigest string                 `protobuf:"bytes,5,opt,name=machine_digest,json=machineDigest,proto3" json:"machine_digest,omitempty"`
+	// True for a host unit. False for a sandboxed command.
+	Host          bool `protobuf:"varint,6,opt,name=host,proto3" json:"host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1964,6 +1966,13 @@ func (x *CommandResult) GetMachineDigest() string {
 		return x.MachineDigest
 	}
 	return ""
+}
+
+func (x *CommandResult) GetHost() bool {
+	if x != nil {
+		return x.Host
+	}
+	return false
 }
 
 type EventBatch struct {
@@ -3664,14 +3673,15 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"FilesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\x9d\x01\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xb1\x01\n" +
 	"\rCommandResult\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x03R\x06number\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x03 \x01(\tR\aoutcome\x12\x1f\n" +
 	"\vexit_status\x18\x04 \x01(\x05R\n" +
 	"exitStatus\x12%\n" +
-	"\x0emachine_digest\x18\x05 \x01(\tR\rmachineDigest\"C\n" +
+	"\x0emachine_digest\x18\x05 \x01(\tR\rmachineDigest\x12\x12\n" +
+	"\x04host\x18\x06 \x01(\bR\x04host\"C\n" +
 	"\n" +
 	"EventBatch\x125\n" +
 	"\x06events\x18\x01 \x03(\v2\x1d.orchestrator.v1.AttemptEventR\x06events\"R\n" +
