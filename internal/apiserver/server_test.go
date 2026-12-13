@@ -1,6 +1,7 @@
 package apiserver_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -367,6 +368,68 @@ func TestSyncOnlyCommitsGrantsThatFit(t *testing.T) {
 	attempt, err := store.Attempt(t.Context(), second[0].GetAttemptId())
 	if err != nil || attempt.Generation != 1 || attempt.WorkItem != "3" {
 		t.Fatalf("persisted remaining attempt = %+v, error = %v", attempt, err)
+	}
+}
+
+// The cap is inclusive, and admission must count the files in each grant.
+func TestSyncGrantsLeaseFilesAtTheLimit(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+
+	const name = "build.log"
+	data := bytes.Repeat([]byte{0xff}, apitransport.MaxLeaseFilesSize)
+	files := map[string][]byte{name: data}
+	overhead := apitransport.LeaseFilesSize(files) - len(data)
+	files[name] = data[:apitransport.MaxLeaseFilesSize-overhead]
+	if size := apitransport.LeaseFilesSize(files); size != apitransport.MaxLeaseFilesSize {
+		t.Fatalf("file fixture encodes to %d bytes, want %d", size, apitransport.MaxLeaseFilesSize)
+	}
+	const brief = "Read the build log and fix the failure."
+	for _, item := range []string{"a", "b"} {
+		if err := leases.Want(controlplane.Job{
+			Grant: controlplane.Grant{WorkItem: item, Role: "author"},
+			Brief: brief,
+			Files: files,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []string{"a", "b"} {
+		reply := sync(&apiv1.SyncRequest{})
+		if size := proto.Size(reply); size > apitransport.MaxMessageSize || len(reply.GetGranted()) != 1 {
+			t.Fatalf("granted %d leases in %d bytes, want one grant within the reply limit", len(reply.GetGranted()), size)
+		}
+		grant := reply.GetGranted()[0]
+		if grant.GetWorkItem() != item || grant.GetGeneration() != 1 || grant.GetBrief() != brief ||
+			len(grant.GetFiles()) != 1 || !bytes.Equal(grant.GetFiles()[name], files[name]) {
+			t.Fatalf("unexpected grant for %q: item %q, generation %d, brief %q, %d files",
+				item, grant.GetWorkItem(), grant.GetGeneration(), grant.GetBrief(), len(grant.GetFiles()))
+		}
+	}
+}
+
+// Counting only names and contents admits demands whose map framing exceeds the cap.
+func TestWantCountsLeaseFileFraming(t *testing.T) {
+	const count = 50_000
+	files := make(map[string][]byte, count)
+	var rawSize int
+	for i := range count {
+		name := strconv.Itoa(i)
+		files[name] = nil
+		rawSize += len(name)
+	}
+	encodedSize := proto.Size(&apiv1.Lease{Files: files})
+	if rawSize >= apitransport.MaxLeaseFilesSize || encodedSize <= apitransport.MaxLeaseFilesSize {
+		t.Fatalf("file fixture has %d raw bytes and %d encoded, want to straddle the cap", rawSize, encodedSize)
+	}
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	if err := leases.Want(controlplane.Job{
+		Grant: controlplane.Grant{WorkItem: "a", Role: "author"},
+		Files: files,
+	}); err == nil {
+		t.Fatal("accepted lease files whose encoding exceeds the cap")
 	}
 }
 

@@ -321,7 +321,7 @@ func (r *Runner) recordRoundFilesLocked(id string, round int64, files map[string
 	// The control plane refuses these names, so a round holding one would
 	// block every later upload. Refuse it here, before anything is kept.
 	for name := range files {
-		if !apitransport.ValidRoundFileName(name) {
+		if !apitransport.ValidPathComponent(name) {
 			return fmt.Errorf("round file name %q is not a single path component", name)
 		}
 	}

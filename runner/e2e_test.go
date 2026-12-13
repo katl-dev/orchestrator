@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -369,6 +371,144 @@ func TestRunnerLeaseLifecycle(t *testing.T) {
 			t.Fatalf("replacement was not renewed by its runner: %+v", record)
 		}
 	})
+}
+
+type attemptStartObserver struct {
+	units
+	beforeStart func(id string)
+}
+
+func (u *attemptStartObserver) start(ctx context.Context, spec unitSpec) error {
+	if id, ok := strings.CutPrefix(spec.Name, unitPrefix); ok {
+		u.beforeStart(id)
+	}
+	return u.units.start(ctx, spec)
+}
+
+// Checking at unit start rejects late writes. Restarting from the same database
+// rejects in-memory-only files, and the symlink rejects writing in place.
+func TestRunnerStartsWithLeaseFiles(t *testing.T) {
+	harness := buildHarness(t)
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "first turn"},
+		{name: "after restart", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := startLeaseSystem(t)
+			cfg := runnerConfig(t, sys.client, "a-token", harness)
+			r := testRunner(t, cfg)
+			binaryName := strings.Repeat("é", 123) + "input.log" // 255 bytes
+			files := map[string][]byte{
+				"build.log": []byte("a failed build\n"),
+				binaryName:  {0xff, 0x00, 0xfe},
+			}
+			const item = "1"
+			if err := sys.leases.Want(controlplane.Job{
+				Grant: controlplane.Grant{WorkItem: item, Role: "reviewer", Profile: testProfile, StartHead: testRepo(t).main},
+				Slots: map[string]int{"agent": 1}, Brief: "read the logs", Files: files,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var outside string
+			const outsideContents = "keep this file"
+			if tc.restart {
+				// Keep the lease waiting for Prepare while the runner shuts down.
+				r.held["build"] = 1
+				syncOnce(t, r)
+				waitForAttempts(t, r)
+				id := onlyReport(t, r).GetAttemptId()
+				if a := r.attempts[id]; a.phase != waiting {
+					t.Fatalf("attempt phase before restart = %v, want waiting", a.phase)
+				}
+				if err := r.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				outside = filepath.Join(t.TempDir(), "outside")
+				if err := os.WriteFile(outside, []byte(outsideContents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				out := r.layout.outDir(item, id)
+				if err := os.MkdirAll(out, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(out, "build.log")); err != nil {
+					t.Fatal(err)
+				}
+				r = testRunner(t, cfg)
+			}
+			starts := 0
+			r.units = &attemptStartObserver{units: r.units, beforeStart: func(id string) {
+				starts++
+				out := r.layout.outDir(item, id)
+				if entries, err := os.ReadDir(out); err != nil || len(entries) != len(files) {
+					t.Errorf("output folder at unit start = %v (%v), want %d files", entries, err, len(files))
+				}
+				for name, want := range files {
+					if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || !bytes.Equal(got, want) {
+						t.Errorf("%s at unit start = %q (%v), want %q", name, got, err, want)
+					}
+				}
+			}}
+			syncOnce(t, r)
+			waitForAttempts(t, r)
+			if starts != 1 {
+				t.Fatalf("attempt started %d times, want once", starts)
+			}
+			id := onlyReport(t, r).GetAttemptId()
+			if got := r.attempts[id].lease.GetFiles(); !maps.EqualFunc(got, files, bytes.Equal) {
+				t.Fatalf("lease carried %v, want %v", got, files)
+			}
+			if outside != "" {
+				if got, err := os.ReadFile(outside); err != nil || string(got) != outsideContents {
+					t.Fatalf("symlink target = %q (%v), want %q", got, err, outsideContents)
+				}
+			}
+			uploadOnce(t, r)
+			syncOnce(t, r)
+			assertFakeResult(t, sys.check(t, id, measures.StateEnded), 1)
+		})
+	}
+}
+
+// Writing as each name is validated could leave a valid file behind or escape /out.
+func TestRunnerRejectsInvalidLeaseFiles(t *testing.T) {
+	harness := buildHarness(t)
+	for _, name := range []string{"../x", "a/b", ".."} {
+		t.Run(name, func(t *testing.T) {
+			client := &uploadClient{}
+			r := testRunner(t, runnerConfig(t, client, "a-token", harness))
+			lease := testLease("attempt", testRepo(t).main)
+			lease.Files = map[string][]byte{"lease-input.txt": []byte("valid"), name: []byte("invalid")}
+			receiveOnce(t, r, &apiv1.SyncResponse{Granted: []*apiv1.Lease{lease}})
+			waitForAttempts(t, r)
+			uploadOnce(t, r)
+			if result := onlyReport(t, r).GetResult(); result.GetOutcome() != string(measures.OutcomeFailed) {
+				t.Fatalf("result = %v, want failed", result)
+			}
+			if units := r.units.(*processUnits).order; len(units) != 0 {
+				t.Fatalf("started units %v with an invalid lease", units)
+			}
+			if !strings.Contains(string(client.logs), "invalid lease file name "+strconv.Quote(name)) {
+				t.Fatalf("attempt log = %q, want the invalid name", client.logs)
+			}
+			out := r.layout.outDir(lease.GetWorkItem(), lease.GetAttemptId())
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("stat output folder = %v, want it absent", err)
+			}
+			err := filepath.WalkDir(r.cfg.Root, func(path string, entry fs.DirEntry, err error) error {
+				if err == nil && (entry.Name() == "lease-input.txt" || entry.Name() == filepath.Base(name)) {
+					t.Errorf("invalid lease left %s", path)
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestExpiredRunningAttemptStopsAndReportsPartialUsage(t *testing.T) {

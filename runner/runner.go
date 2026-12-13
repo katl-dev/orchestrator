@@ -541,8 +541,8 @@ func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) 
 		if err := writeAttempt(tx, a); err != nil {
 			return nil, err
 		}
-		// An item that fails pathComponent never gets a directory.
-		if item := a.lease.GetWorkItem(); pathComponent(item) {
+		// An invalid work item name never gets a directory.
+		if item := a.lease.GetWorkItem(); apitransport.ValidPathComponent(item) {
 			if err := recordWorkItem(tx, item); err != nil {
 				return nil, err
 			}

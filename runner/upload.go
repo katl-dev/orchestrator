@@ -43,7 +43,7 @@ func (r *Runner) upload(ctx context.Context) error {
 // reportable reports whether the lease's identity can name the attempt's
 // report directory. Only such an attempt has a log.
 func (a *attempt) reportable() bool {
-	return pathComponent(a.lease.GetWorkItem()) && attemptIDPattern.MatchString(a.lease.GetAttemptId())
+	return apitransport.ValidPathComponent(a.lease.GetWorkItem()) && attemptIDPattern.MatchString(a.lease.GetAttemptId())
 }
 
 func (r *Runner) uploadAttempt(ctx context.Context, id string) error {

@@ -21,7 +21,7 @@ const probeRuntime = 2 * time.Minute
 // startProbe reserves the pool with mu held. The probe itself uses no attempt
 // slot and does not hold the lock while it runs.
 func (r *Runner) startProbe(ctx context.Context, pool string) {
-	if r.units == nil || r.cfg.Agent == nil || !pathComponent(pool) || r.probing[pool] {
+	if r.units == nil || r.cfg.Agent == nil || !apitransport.ValidPathComponent(pool) || r.probing[pool] {
 		return
 	}
 	config, exists := r.cfg.Agent.Pools[pool]
