@@ -125,6 +125,14 @@ message AttemptResult {
   bool usage_final = 7;
   // The last 40 lines of Nix's log when the default branch's shell did not realise.
   string environment_error = 8;
+  GateResult gate = 9;
+}
+
+message GateResult {
+  string status = 1;
+  string environment = 2;
+  bytes report = 3;
+  string error = 4;
 }
 
 message Tokens {
@@ -211,6 +219,8 @@ message Lease {
   // The runner places these input files in the output folder before the
   // first turn. They are not results.
   map<string, bytes> files = 27;
+  // Present for a lease that runs one gate on start_head without a model.
+  Gate run_gate = 29;
 }
 
 message Command {
@@ -225,6 +235,9 @@ message Gate {
   int64 timeout_millis = 3;
   // Absent when an attempt cannot request the gate.
   GateRequest request = 4;
+  repeated string requires = 5;
+  // The exact timeout when it cannot be expressed in whole milliseconds.
+  int64 timeout_nanos = 6;
 }
 
 message GateRequest {

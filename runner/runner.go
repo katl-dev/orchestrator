@@ -732,6 +732,9 @@ func (a *attempt) runningCommandStep() bool {
 }
 
 func (a *attempt) waitingSlots() map[string]int32 {
+	if a.lease.GetRunGate() != nil && a.cancelPrepare != nil {
+		return nil
+	}
 	if a.phase == started && a.delivery.step == nextCheck {
 		return map[string]int32{"build": 1}
 	}

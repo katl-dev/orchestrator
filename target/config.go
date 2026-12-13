@@ -82,6 +82,13 @@ type Gate struct {
 	Request *GateRequest `toml:"request"`
 }
 
+// GateInput selects what a runner gate checks and where it leaves evidence.
+type GateInput struct {
+	Changed  []string `json:"changed"`
+	Evidence string   `json:"evidence"`
+	Select   []string `json:"select,omitempty"`
+}
+
 // GateRequest limits the selectors an attempt can pass to a runner gate.
 type GateRequest struct {
 	Select string `toml:"select"` // empty means the gate takes no selectors

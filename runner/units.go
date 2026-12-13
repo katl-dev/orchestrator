@@ -193,7 +193,13 @@ func systemdRunArgs(u unitSpec) []string {
 	if u.Remain {
 		args = append(args, "--remain-after-exit")
 	} else if u.Runtime != 0 {
-		args = append(args, "-p", "RuntimeMaxSec="+strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64))
+		limit := strconv.FormatFloat(u.Runtime.Seconds(), 'f', -1, 64)
+		if u.Runtime%time.Microsecond > 0 {
+			// Round to systemd's timer resolution so a positive runtime
+			// below one microsecond still sets a positive limit.
+			limit = strconv.FormatInt(u.Runtime.Microseconds()+1, 10) + "us"
+		}
+		args = append(args, "-p", "RuntimeMaxSec="+limit)
 	}
 	args = append(args,
 		"-p", "KillMode=control-group",

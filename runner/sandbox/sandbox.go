@@ -87,6 +87,7 @@ type Box struct {
 	Mirror        string
 	Launch        string
 	Out           string
+	Output        string // operation evidence, writable at the same absolute path
 	Services      string
 	Harness       []string
 	SignIns       []Bind
@@ -185,6 +186,9 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if b.Out != "" {
 		args = append(args, "--bind", b.Out, sandboxlayout.OutDir)
 	}
+	if b.Output != "" {
+		args = append(args, "--bind", b.Output, b.Output)
+	}
 	if b.Services != "" {
 		args = append(args, "--bind", b.Services, sandboxlayout.ServicesDir)
 	}
@@ -212,6 +216,9 @@ func (b Box) validate(p permissions) error {
 	if !p.devices && len(b.Devices) != 0 {
 		return fmt.Errorf("%s profile does not allow devices", b.Profile)
 	}
+	if b.Output != "" && b.Profile != Check {
+		return fmt.Errorf("%s profile does not allow an operation output mount", b.Profile)
+	}
 	if p.requireWrite && !b.WorkWrite {
 		return fmt.Errorf("%s profile requires writable work", b.Profile)
 	}
@@ -235,6 +242,7 @@ func (b Box) validate(p permissions) error {
 		{"cache", b.Cache, false},
 		{"launch", b.Launch, false},
 		{"out", b.Out, false},
+		{"output", b.Output, false},
 		{"services", b.Services, false},
 	} {
 		if (field.required || field.path != "") && !absolutePath(field.path) {

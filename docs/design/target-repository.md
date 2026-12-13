@@ -164,8 +164,8 @@ These rules hold for every operation, so the runner has one way to run a configu
 
 | Operation | When | Runs from | Profile | Input | Output | If absent |
 | --- | --- | --- | --- | --- | --- | --- |
-| `prepare` | Before an attempt's first turn, and after a rebase, and again in the candidate checkout before each check and each flake rerun | Work item's commit | Fetch | None | Exit status | Nothing is fetched |
-| `refresh` | After each turn of a role that writes a change, and again in the candidate checkout before each check and each flake rerun | Worktree | Fetch | None | Exit status | Nothing is fetched |
+| `prepare` | Before an attempt's first turn, and after a rebase, and again in the candidate checkout before each check and each flake rerun and before a runner gate on a head | Work item's commit | Fetch | None | Exit status | Nothing is fetched |
+| `refresh` | After each turn of a role that writes a change, and again in the candidate checkout before each check and each flake rerun and before a runner gate on a head | Worktree | Fetch | None | Exit status | Nothing is fetched |
 | `fix` | Before each check, each in order | Worktree | Check | None | Exit status; a failure is left for the check to report | Nothing is rewritten |
 | `context` | Prepare, once per attempt | Work item's commit | Check | Paths the plan names | Context files | The context pack holds the named files only |
 | `focused` | By the agent, inside its turn | Worktree | The agent's own sandbox | Arguments the agent chooses | Text for a model | The role instructions point to the repository's own documentation |
@@ -176,7 +176,7 @@ These rules hold for every operation, so the runner has one way to run a configu
 | `journeys.up` | After `build` | Trusted checkout | Host unit | Identifier, state directory, purpose, artifacts, setup, and a development world's source | Positions and docs | No journeys and no development worlds |
 | `journeys.clean` | After a journey, and in the runner's disk reconcile | Trusted checkout | Host unit | The live identifiers | Exit status | No journeys |
 
-Before each check and flake rerun, the runner makes a fresh checkout of the candidate commit and runs `prepare` and then `refresh` there. It restores tracked files to the candidate so only ignored outputs from setup carry over. If the checkout's source still differs from the candidate tree, the check could not report and the report names the differing paths. This gives the check only the committed source and the dependencies fetched by the commit's own commands ([delivery.md](delivery.md#delivery-loop)).
+Before each check and flake rerun and before a runner gate on a head, the runner makes a fresh checkout of the commit being checked and runs `prepare` and then `refresh` there. It restores tracked files to the candidate so only ignored outputs from setup carry over. If the checkout's source still differs from the candidate tree, the check could not report and the report names the differing paths. This gives the check only the committed source and the dependencies fetched by the commit's own commands ([delivery.md](delivery.md#delivery-loop)).
 
 ### Context files
 

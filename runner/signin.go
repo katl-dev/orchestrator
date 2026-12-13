@@ -267,6 +267,8 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 			{"Need", scanText(patterns, []byte(result.GetNeed()))},
 			{"Verdict", scanText(patterns, []byte(result.GetVerdict()))},
 			{"EnvironmentError", scanText(patterns, []byte(result.GetEnvironmentError()))},
+			{"Gate.Report", scanJSON(patterns, result.GetGate().GetReport())},
+			{"Gate.Error", scanText(patterns, []byte(result.GetGate().GetError()))},
 		} {
 			r.recordSignInMatches(a, credentialResult, field.name, field.matches)
 			valid = valid && len(field.matches) == 0
@@ -277,7 +279,7 @@ func (r *Runner) screenResult(a *attempt, result *apiv1.AttemptResult) (*apiv1.A
 	}
 	clean := proto.CloneOf(result)
 	clean.Outcome, clean.Body = string(measures.OutcomeFailed), nil
-	clean.Need, clean.Verdict, clean.EnvironmentError = "", "", ""
+	clean.Need, clean.Verdict, clean.EnvironmentError, clean.Gate = "", "", "", nil
 	return clean, false
 }
 

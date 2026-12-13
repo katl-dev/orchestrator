@@ -165,3 +165,47 @@ func TestContextFilesFiltersBeforeCapping(t *testing.T) {
 		t.Fatalf("selected files = %+v, %v, want %+v", got, err, want)
 	}
 }
+
+// A persisted report must carry the capped failures and accepted locations,
+// and preserve the source text so rendering does not escape it twice.
+func TestCheckReportJSONRoundTrip(t *testing.T) {
+	failures := []map[string]any{
+		{"name": "a", "path": "present.go", "line": 1, "message": "*failed* <detail>"},
+		{"name": "b", "path": "missing.go", "line": 10, "message": "missing"},
+	}
+	for i := range 52 {
+		failures = append(failures, map[string]any{"name": fmt.Sprintf("z%02d", i), "message": ""})
+	}
+	raw, err := json.Marshal(map[string]any{"status": "fail", "summary": "*failure*", "failures": failures, "omitted": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := ParseCheckReport(raw, 1, func(path string) (int, bool) { return 1, path == "present.go" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := ParseCheckReport(data, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Failures) != 50 || restored.Omitted != 5 || restored.Failures[0].location.Path() != "present.go" ||
+		restored.Failures[1].location.Path() != "" || report.Render("") != restored.Render("") {
+		t.Fatalf("restored report differs from the normalised report: %s", data)
+	}
+}
+
+func TestCheckReportRejectsOversizedJSONEncoding(t *testing.T) {
+	data := fmt.Sprintf(`{"status":"fail","summary":"failure","failures":[{"name":%q,"message":""}]}`,
+		strings.Repeat("a", MaxGateReportBytes))
+	report, err := ParseCheckReport([]byte(data), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := json.Marshal(report); err == nil {
+		t.Fatal("encoded a report too large to send")
+	}
+}

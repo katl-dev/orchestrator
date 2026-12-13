@@ -170,13 +170,11 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	}
 	gates := make([]*apiv1.Gate, 0, len(lease.Gates))
 	for _, gate := range lease.Gates {
-		encoded := &apiv1.Gate{
-			Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host), TimeoutMillis: gate.Timeout.Milliseconds(),
-		}
-		if gate.Request != nil {
-			encoded.Request = &apiv1.GateRequest{Select: gate.Request.Select, Max: int64(gate.Request.Max)}
-		}
-		gates = append(gates, encoded)
+		gates = append(gates, encodeGate(gate))
+	}
+	var runGate *apiv1.Gate
+	if lease.RunGate != nil {
+		runGate = encodeGate(*lease.RunGate)
 	}
 	journeys := lease.Journeys
 	// This is the one place that decides where an operation runs
@@ -195,12 +193,27 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		Environment:  encodeEnvironment(lease.Environment),
 		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
 		Gates:                gates,
+		RunGate:              runGate,
 		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
 		JourneyUp:            encodeCommand(journeys.Up, true),
 		JourneyClean:         encodeCommand(journeys.Clean, true),
 		JourneyTimeoutMillis: journeys.Timeout.Milliseconds(),
 		Files:                lease.Files,
 	}
+}
+
+func encodeGate(gate controlplane.LeaseGate) *apiv1.Gate {
+	encoded := &apiv1.Gate{
+		Name: gate.Name, Command: encodeCommand(gate.Command, gate.Host),
+		TimeoutMillis: gate.Timeout.Milliseconds(), Requires: gate.Requires,
+	}
+	if gate.Timeout%time.Millisecond != 0 {
+		encoded.TimeoutNanos = gate.Timeout.Nanoseconds()
+	}
+	if gate.Request != nil {
+		encoded.Request = &apiv1.GateRequest{Select: gate.Request.Select, Max: int64(gate.Request.Max)}
+	}
+	return encoded
 }
 
 func encodeEnvironment(environment target.Environment) *apiv1.Environment {
@@ -233,10 +246,48 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 	if !valid {
 		return nil
 	}
+	var gate *controlplane.GateResult
+	if raw := result.GetGate(); raw != nil {
+		gate = decodeGateResult(raw)
+		if gate == nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+			return nil
+		}
+	}
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
 		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
+		Gate: gate,
 	}
+}
+
+func decodeGateResult(raw *apiv1.GateResult) *controlplane.GateResult {
+	gate := &controlplane.GateResult{Status: raw.GetStatus(), Environment: raw.GetEnvironment()}
+	switch gate.Status {
+	case "pass", "fail":
+		if gate.Environment == "" || raw.GetError() != "" || len(raw.GetReport()) > target.MaxGateReportBytes {
+			return nil
+		}
+		exit := 0
+		if gate.Status == "fail" {
+			exit = 1
+		}
+		report, err := target.ParseCheckReport(raw.GetReport(), exit)
+		if err != nil {
+			return nil
+		}
+		gate.Report, err = json.Marshal(report)
+		if err != nil {
+			return nil
+		}
+	case "error":
+		if raw.GetError() == "" || len(raw.GetReport()) != 0 {
+			return nil
+		}
+		gate.Error = raw.GetError()
+	default:
+		return nil
+	}
+	return gate
 }
 
 // decodePush drops a report that cannot name a push. The runner resends it,
