@@ -92,7 +92,13 @@ paths = ["kindling/", "roles/"]
 
 # Paths the running binary is built from.
 sources = ["kindling/", "roles/", "field/", "sandboxlayout/", "agent/", "issues/", "measures/", "deploy/grafana/", "go.mod", "go.sum", "flake.nix", "flake.lock"]
-# Steps printed for the maintainer when a newer build is needed.
+# Kindling builds the default branch and switches to it by itself when an issue
+# waits for a newer build, when no job is running, or after four hours behind.
+# It then refuses a harness version and role instructions set in this file,
+# because both come from the build.
+update = true
+# Steps printed for the maintainer when a newer build is needed and update is
+# false.
 rebuild = ["jj git fetch && jj new main", "nix profile upgrade kindling", "systemctl --user restart kindling"]
 
 [merge]
@@ -112,17 +118,16 @@ label = "risk"
 [environment]
 cache_variable = "SETER_CACHE"
 
-# Pin each used harness to the version packaged with Kindling. For claude,
+# The sign-in of each used harness. Kindling's package supplies the harness; with
+# self.update off, add version to accept only that version of it. For claude,
 # auth is the credentials file. For codex it is CODEX_HOME, which attempts
 # mount whole because Codex keeps sessions beside the sign-in. For claude,
 # kindling gives attempts their own configuration directory, so the user's hooks,
 # plugins and MCP servers never reach them.
 [harnesses.claude]
-version = "2.1.346"
 auth = "~/.claude/.credentials.json"
 
 [harnesses.codex]
-version = "0.177.3"
 auth = "~/.codex"
 
 # Prices are dollars per million tokens. Claude prices are the list prices on
@@ -169,39 +174,33 @@ price = { input = 8, output = 40, cache_read = 0.40, cache_write = 8 }
 
 [roles.implementer]
 web = true
-instructions = "roles/implementer.md"
 profiles = ["claude/sonnet/medium", "claude/opus/medium", "codex/sol/medium"] # escalation order
 
 [roles.reviewer]
-instructions = "roles/reviewer.md"
 # A PR keeps its reviewer while the reviewer's family differs from that of
 # whoever wrote the head. The list should span two model families. If it
 # lists only the author's family, the review marks the same-family judgment.
 profiles = ["claude/opus/medium", "codex/astra/medium"]
 
 [roles.risky-change-reviewer]
-instructions = "roles/reviewer.md"
 # The list should span two model families. If it lists only the author's
 # family, the review marks the same-family judgment.
 profiles = ["claude/fable/medium", "codex/astra/high"]
 
 [roles.planner]
 web = true
-instructions = "roles/planner.md"
 # Plans an issue before the implementer's first attempt: one step above it, so
 # its decisions hold. Escalated through along the list when an attempt fails.
 profiles = ["claude/opus/medium", "claude/opus/high", "codex/sol/high"]
 
 [roles.resolver]
 web = true
-instructions = "roles/resolver.md"
 # Rebase conflicts are mechanical, so a cheap model resolves them. One that
 # needs judgment goes to the implementer.
 profiles = ["claude/haiku/low", "codex/luna/low"]
 
 [roles.fixer]
 web = true
-instructions = "roles/fixer.md"
 # One fix, a tier below the implementer, for a rebase that fails the checks.
 # If it fails, the rebase is pushed as it is and the implementer fixes what CI
 # reports.
@@ -211,11 +210,9 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 # only by [risk]. Trial runs on merged pull requests chose the profile: a cheaper
 # one missed a change to how kindling signs in.
 [roles.risk-judge]
-instructions = "roles/risk-judge.md"
 profiles = ["claude/sonnet/low"]
 
 [roles.rechecker]
-instructions = "roles/rechecker.md"
 # Decides whether a review still holds after the resolver or the fixer changed
 # how the PR applies. A head it is unsure of gets a full review. The list
 # should span two model families. If it lists only the author's family,
@@ -224,7 +221,6 @@ profiles = ["claude/sonnet/low", "codex/sol/low"]
 
 [roles.designer]
 web = true
-instructions = "roles/designer.md"
 # Writes the design for a design issue that blocks a selected one.
 profiles = ["claude/fable/medium", "claude/opus/high", "codex/astra/high"]
 # A design changes documentation only; a change to any other path fails the round.
@@ -232,12 +228,10 @@ paths = ["docs/**", "AGENTS.md", "**/*.md"]
 
 [roles.investigator]
 web = true
-instructions = "roles/investigator.md"
 profiles = ["claude/opus/high", "codex/sol/high"]
 paths = ["docs/**", "AGENTS.md", "**/*.md"]
 
 [roles.triager]
-instructions = "roles/triager.md"
 # Decides what unblocks an issue kindling cannot proceed with.
 profiles = ["claude/opus/medium", "codex/sol/medium"]
 
@@ -246,7 +240,6 @@ profiles = ["claude/opus/medium", "codex/sol/medium"]
 # The list must span two model families, so that one can run when the other's
 # harness is what failed.
 [roles.diagnoser]
-instructions = "roles/diagnoser.md"
 profiles = ["claude/opus/high", "codex/sol/high"]
 
 # Optional one-time setup for investigation experiments that write to GitHub.
@@ -257,10 +250,8 @@ profiles = ["claude/opus/high", "codex/sol/high"]
 
 [roles.scout]
 # Search for existing sites that do what the change adds.
-instructions = "roles/scout.md"
 profiles = ["claude/haiku/low", "codex/luna/low"]
 
 [roles.architecture]
 # Judge the scout's candidates independently of the author.
-instructions = "roles/architecture.md"
 profiles = ["claude/opus/medium", "codex/sol/medium"]

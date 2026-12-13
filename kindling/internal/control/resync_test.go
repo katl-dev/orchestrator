@@ -286,7 +286,7 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 				for range 2 {
 					f.replanStep(actWait)
 					if len(h.specs) != 1 || len(f.statements()) != 0 || f.state().Issue.HasLabel(labelActionNeeded) ||
-						f.outcomes() != before {
+						f.outcomes() != before || !f.s.awaitingBuild[7] {
 						t.Fatalf("waiting for a build: ledger %q, want %q; statements %q, labels %q, model calls %d",
 							f.outcomes(), before, f.statements(), f.labels(), len(h.specs))
 					}

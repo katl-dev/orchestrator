@@ -39,6 +39,11 @@ func TestReloadAppliesOnlyAFileItCanHonour(t *testing.T) {
 	withSlots := func(n string) string {
 		return strings.Replace(strings.Replace(string(example), "slots = 2", "slots = "+n, 1), "open_prs = 0", "open_prs = 3", 1)
 	}
+	// Only a kindling that does not update itself reads instructions from files.
+	example = []byte(strings.NewReplacer(
+		"update = true", "update = false",
+		"[roles.planner]\n", "[roles.planner]\ninstructions = \"roles/planner.md\"\n",
+	).Replace(string(example)))
 	write("kindling.toml", string(example))
 	cfg, err := config.Load(path, agent.Known())
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/agent"
+	rolefiles "github.com/katl-dev/orchestrator/kindling/roles"
 	roletemplates "github.com/katl-dev/orchestrator/roles"
 )
 
@@ -102,7 +103,11 @@ type Self struct {
 	// Sources names what the binary is built from. An empty list disables
 	// the rebuild rule.
 	Sources []string `toml:"sources"`
-	// Rebuild holds the steps printed for the maintainer.
+	// Update has kindling build the default branch and switch to it by itself.
+	// It needs Sources, and takes the harness versions and the role
+	// instructions from the build.
+	Update bool `toml:"update"`
+	// Rebuild holds the steps printed for the maintainer when Update is false.
 	Rebuild []string `toml:"rebuild"`
 }
 
@@ -187,7 +192,7 @@ type Environment struct {
 // Harness pins the installed version and gives the sign-in location. What auth names
 // is the adapter's business.
 type Harness struct {
-	Version string `toml:"version"`
+	Version string `toml:"version"` // required of the packaged harness; empty accepts any
 	Auth    string `toml:"auth"`
 }
 
@@ -199,7 +204,7 @@ type Model struct {
 
 type RoleSpec struct {
 	Web          bool     `toml:"web"`
-	Instructions string   `toml:"instructions"` // path relative to the config file
+	Instructions string   `toml:"instructions"` // path relative to the config file; empty for the built-in ones
 	Profiles     []string `toml:"profiles"`     // in escalation order
 	// Paths are git glob patterns for the files the role's change may touch;
 	// empty means any.
@@ -309,11 +314,7 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 
 	c.Instructions = map[string]string{}
 	for name, r := range c.Roles {
-		p := r.Instructions
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(filepath.Dir(path), p)
-		}
-		b, err := os.ReadFile(p)
+		b, err := readInstructions(path, name, r.Instructions)
 		if err != nil {
 			return nil, fmt.Errorf("role %s: %w", name, err)
 		}
@@ -332,6 +333,43 @@ func Load(path string, caps map[string]agent.Capabilities) (*Config, error) {
 		c.Instructions[name] = t.CommonBody + "\n\n" + t.Body + "\n\n" + c.Instructions[name]
 	}
 	return c, nil
+}
+
+// checkUpdate refuses settings that a switch to a newer build would leave
+// behind: they would stop the switch or pair the build with older instructions.
+func (c *Config) checkUpdate() error {
+	if !c.Self.Update {
+		return nil
+	}
+	if len(c.Self.Sources) == 0 {
+		return fmt.Errorf("self.update needs self.sources")
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Harnesses)) {
+		if c.Harnesses[name].Version != "" {
+			return fmt.Errorf("[harnesses.%s] leave out version while self.update is true; the build supplies the harness", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
+		if c.Roles[name].Instructions != "" {
+			return fmt.Errorf("[roles.%s] leave out instructions while self.update is true; the build supplies them", name)
+		}
+	}
+	return nil
+}
+
+// readInstructions reads the file a role's setting names, or the built-in
+// instructions when it names none.
+func readInstructions(configPath, role, p string) ([]byte, error) {
+	if p == "" {
+		if role == RoleRiskyReviewer {
+			role = RoleReviewer
+		}
+		return rolefiles.Files.ReadFile(role + ".md")
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(filepath.Dir(configPath), p)
+	}
+	return os.ReadFile(p)
 }
 
 // validate rejects any setting a harness would silently ignore, so a role can
@@ -407,6 +445,9 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 	if err := checkPaths("self.sources", c.Self.Sources); err != nil {
 		return err
 	}
+	if err := c.checkUpdate(); err != nil {
+		return err
+	}
 	if err := checkPaths("risk.paths", c.Risk.Paths); err != nil {
 		return err
 	}
@@ -479,8 +520,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 		if !ok && slices.Contains(optionalRoles, role) {
 			continue
 		}
-		if !ok || len(r.Profiles) == 0 || r.Instructions == "" {
-			return fmt.Errorf("role %s needs instructions and at least one profile", role)
+		if !ok || len(r.Profiles) == 0 {
+			return fmt.Errorf("role %s needs at least one profile", role)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
@@ -503,8 +544,8 @@ func (c *Config) validate(caps map[string]agent.Capabilities, meta toml.MetaData
 			if !ok {
 				return fmt.Errorf("role %s: profile %s: unknown harness %q", name, s, p.Harness)
 			}
-			if h := c.Harnesses[p.Harness]; h.Version == "" || h.Auth == "" {
-				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs version and auth", name, s, p.Harness)
+			if h := c.Harnesses[p.Harness]; h.Auth == "" {
+				return fmt.Errorf("role %s: profile %s: [harnesses.%s] needs auth", name, s, p.Harness)
 			}
 			m, ok := c.Models[p.ModelAlias()]
 			if !ok {

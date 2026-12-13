@@ -225,6 +225,7 @@ func (s *Kindling) resync(ctx context.Context) {
 		s.recordStalls(report)
 	}
 	maps.DeleteFunc(s.lane, func(n int, _ laneEntry) bool { return !withPR[n] })
+	maps.DeleteFunc(s.awaitingBuild, func(n int, _ bool) bool { return !selected[n] })
 	maps.DeleteFunc(s.waiting, func(n int, _ bool) bool {
 		i := lineages[n].issue
 		return !ready[n] || held(i, openPR[n]) ||

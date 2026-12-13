@@ -8,6 +8,7 @@
 // Usage:
 //
 //	kindling run [-v] -config kindling.toml  run the control loop, logging what it does to stdout, every observation with -v
+//	kindling check -config kindling.toml  load the configuration and probe the runtime as run does, then exit
 //	kindling status [-v] -config kindling.toml  print the running jobs, or every issue with -v
 //	kindling resync -config kindling.toml  ask the running kindling to look at GitHub now
 //	kindling reload -config kindling.toml  ask the running kindling to read its configuration file again
@@ -52,6 +53,8 @@ func main() {
 	switch cmd {
 	case "run":
 		err = run(*configPath, *verbose)
+	case "check":
+		err = check(*configPath)
 	case "status":
 		err = status(*configPath, *verbose)
 	case "resync":
@@ -68,19 +71,50 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kindling run|status|resync|reload [-v] [-config kindling.toml]")
+	fmt.Fprintln(os.Stderr, "usage: kindling run|check|status|resync|reload [-v] [-config kindling.toml]")
 	os.Exit(2)
 }
 
-func run(configPath string, verbose bool) error {
+// startup is what a run needs before it touches GitHub or the store.
+type startup struct {
+	cfg       *config.Config
+	app       github.App
+	runtime   agent.Runtime
+	harnesses map[string]agent.Harness
+}
+
+func prepare(ctx context.Context, configPath string) (*startup, error) {
 	cfg, err := config.Load(configPath, agent.Known())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	key, err := github.ReadKey(cfg.GitHub.PrivateKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.Limits.AttemptTimeout.Duration)
+	defer cancel()
+	runtime, err := agent.ReadRuntime()
+	if err != nil {
+		return nil, err
+	}
+	if err := proc.RequireNixSandbox(ctx, runtime.ProbeShell); err != nil {
+		return nil, err
+	}
+	hs, err := harnesses(ctx, cfg, runtime)
+	if err != nil {
+		return nil, err
+	}
+	return &startup{cfg: cfg, app: github.App{ID: cfg.GitHub.AppID, Key: key}, runtime: runtime, harnesses: hs}, nil
+}
+
+// check reports whether this binary could run with the configuration.
+func check(configPath string) error {
+	_, err := prepare(context.Background(), configPath)
+	return err
+}
+
+func run(configPath string, verbose bool) error {
 	level := slog.LevelInfo
 	if verbose {
 		level = slog.LevelDebug
@@ -88,25 +122,16 @@ func run(configPath string, verbose bool) error {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	ctx, kill := context.WithCancel(context.Background())
 	defer kill()
-	startup, cancel := context.WithTimeout(ctx, cfg.Limits.AttemptTimeout.Duration)
-	defer cancel()
-	runtime, err := agent.ReadRuntime()
+	st, err := prepare(ctx, configPath)
 	if err != nil {
 		return err
 	}
-	if err := proc.RequireNixSandbox(startup, runtime.ProbeShell); err != nil {
-		return err
-	}
-	harnesses, err := harnesses(startup, cfg, runtime)
+	gh, err := github.New(st.cfg.Repo, st.app, nil, log)
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(cfg.Repo, github.App{ID: cfg.GitHub.AppID, Key: key}, nil, log)
-	if err != nil {
-		return err
-	}
-	k := control.New(cfg, gh, harnesses, log)
-	k.CA = runtime.CA
+	k := control.New(st.cfg, gh, st.harnesses, log)
+	k.CA = st.runtime.CA
 
 	// The first signal drains and the second cancels the jobs' context.
 	sigs := make(chan os.Signal, 2)
@@ -114,11 +139,21 @@ func run(configPath string, verbose bool) error {
 	defer signal.Stop(sigs)
 	go func() {
 		<-sigs
-		k.Drain()
+		k.Stop()
 		<-sigs
 		kill()
 	}()
-	return k.Run(ctx)
+	if err := k.Run(ctx); err != nil {
+		return err
+	}
+	next := k.Next()
+	if next == "" {
+		return nil
+	}
+	// Replacing the process keeps its ID, so the service manager and the
+	// terminal still own it. Run has released the state lock and the socket.
+	log.Info("switching to a newer kindling", "binary", next)
+	return fmt.Errorf("run %s: %w", next, syscall.Exec(next, append([]string{next}, os.Args[1:]...), os.Environ()))
 }
 
 // harnesses builds an adapter for each harness a role uses.
