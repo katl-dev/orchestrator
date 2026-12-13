@@ -844,7 +844,9 @@ disposition. When the hold came from a `prerequisite` need and an issue it
 names is still open, the released issue waits if GitHub records an open
 blocker, and otherwise goes to triage rather than back to the planner, which
 would stop for the same reason. Failed runs count toward the `limits.triages` allowance for
-ordinary decisions. Issues kindling filed are triaged like any other, but
+ordinary decisions. The issues design says which
+[splits that landed](../docs/design/issues.md#splits-that-landed) that allowance
+does not count, and what bounds them. Issues kindling filed are triaged like any other, but
 each issue carries a generation in its origin marker: the number of triage
 filings in the chain that produced it. Triage and closure filings get the
 source's generation plus one, and other roles' drafts get zero. Markers

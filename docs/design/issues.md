@@ -301,12 +301,44 @@ A decision the control loop cannot carry out is invalid. A blocker link that wou
 - Attempts by the issue's author role are counted since the maintainer last released the issue, or since it was opened, and a triage decision does not reset the count.
 - `retry`, `change` and `redo` grant one author attempt each. A blocker that triage linked and that has since closed grants two, including the first part filed by a split. Unused attempts remain available.
 - Each completed replan grants one planner attempt and starts a new review cycle with zero rejecting reviews. Each replan is credited once. A maintainer release renews the budgets and preserves the latest accepted scope and pull request disposition.
-- An issue is triaged at most `limits.triages` times since the maintainer last released it. Failed triage attempts also count.
-- An issue the control loop filed is not triaged, so triage cannot build a chain of its own issues.
+- Every triage attempt since the maintainer last released the issue uses one of its `work.triages`, two by default, whatever it decided and whether or not it finished. The one exception is a split whose part has landed ([Splits that landed](#splits-that-landed)).
+- A chain of issues that triage files for one another is two filings long at most ([Chains of filed work](#chains-of-filed-work)).
 
-When the triage budget is spent or the issue is one the control loop filed, the control loop makes the issue Action needed with the reason it stopped.
+When the triage budget is spent or the issue ends a chain, the control loop makes the issue Action needed with the reason it stopped.
 
 Repeated harness failures never reach the triager, which would meet the same failure. They become Action needed with a fixed statement in the installation category.
+
+### Splits that landed
+
+An issue can hold more independent parts than its triage budget has attempts, and the planner finds the next part only after the last one lands. Counted like any other triage, two splits that did what they were meant to would leave the third to the maintainer, who has nothing to decide. Kindling showed it on [#32](https://github.com/katl-dev/orchestrator/issues/32): two parts landed, and a third that could land at once became Action needed. So a split is given back to the budget once its part is delivered.
+
+**The evidence.** A triage attempt is credited when all of these hold:
+
+1. Its decision was `split`, and the store holds the completion of that decision, keyed by the triage attempt.
+2. The completion names the issue that stands for the first part. The control loop writes the number itself, from the filing, and writes it even when the part has already closed by then.
+3. GitHub shows that issue closed as completed.
+
+None of it is a model's claim. The first two show that the source was rewritten for the remainder, and the third that the part it lost was delivered, by a merge or because the default branch already held it. A part that is open, or closed as not planned or as a duplicate, or that GitHub no longer has, earns nothing. Neither does any other decision: a closed blocker from `task`, `design` or `existing` leaves the source's scope as it was, so it is not progress on the source.
+
+**The count.** At most four triage attempts are credited between releases. The attempts that count against `work.triages` are those since the last release, less the credited ones. A credit returns the one attempt that the split used. It does not reset the count, so failed, refused and other decisions add up across any number of landed splits. With two triages an issue therefore gets at most six triage attempts before Action needed, and one whose triage never lands a split gets two. An issue that still splits after that is mis-scoped, and the maintainer decides what it should be.
+
+**After a restart.** No credit and no counter is stored. Each pass derives the count from the issue's history and the current state of the parts, so a restart, a repeated pass or a second copy of a completion gives the same number, and one triage attempt is credited once at most. A crash while a split is being applied leaves a decision without a completion, which counts as used. The next pass finishes applying it without another triage attempt, finds the part by its origin key, and records the completion. A part that is reopened loses its credit until it closes again. When a part's state cannot be read, the pass fails and is retried, because a guess in one direction raises a hold that only the maintainer can remove, and in the other grants a triage attempt that was not earned.
+
+| Considered | Outcome |
+| --- | --- |
+| A larger `work.triages` | Rejected. It gives the same extra attempts to an issue whose triage achieves nothing. |
+| A landed split resets the count | Rejected. One landed part would forgive every failure before it, and an issue that alternates the two would have no bound. |
+| Credit a split when it is filed | Rejected. Filing is what must be bounded, and it shows no progress. |
+| Credit every landed split, with no cap | Rejected. Each part is real work, but a planner that always finds one more would never reach anyone. |
+| Store a credit when the source resumes | Rejected. It is a second record of facts the store and GitHub already hold, and a crash between the two would need its own repair. |
+| One split that files every part at once | Rejected as the remedy. The later parts depend on what the first one settles, so they would be drafted before they can be known. |
+| Credit a completed split whose part closed as completed, up to a fixed number | Chosen. |
+
+### Chains of filed work
+
+An issue the control loop filed is triaged like any other, since a part or a prerequisite can stop for the same mechanical reasons as its source. What is bounded is the chain. Each filed issue has a generation, kept with its filing in the store and in its origin marker: an issue filed by triage, or by the closure of an obsolete issue, has its source's generation plus one, and any other issue has zero. An issue of generation two is not triaged.
+
+A credit changes no generation. It lets one issue file more parts beside each other, never a longer chain, and a part's own splits are credited to the part and not to its source. With the default budget, an issue of generation zero leads to at most six issues that triage filed for it and six for each of those, forty-two in all, unless the maintainer releases one of them. Reaching that needs four landed parts on every issue that files six. What the closure of an obsolete issue moves into new issues is not in that count: it happens once for an issue and ends it.
 
 ## Action needed
 
@@ -532,7 +564,7 @@ From Action needed the maintainer either supplies what was missing and removes t
 
 - A result holds at most five follow-ups.
 - A spike the control loop filed may ask only for tasks and design issues, so a chain of spikes is two long at most: the one the maintainer wrote and one generation it raised. One spike of the maintainer's can therefore cause at most thirty issues, and review is asked whether each is needed.
-- Triage does not file spikes, and an issue the control loop filed is not triaged.
+- Triage does not file spikes. What it files to unblock a follow-up of a spike is not among the thirty, and is bounded by [the triage budget and the chain](#chains-of-filed-work).
 - Intake refuses a draft that repeats an issue already filed for the same spike and closed, so a spike investigated again cannot file its follow-ups again.
 - Investigations are bounded by the attempt allowance, and only the maintainer grants another by releasing the issue.
 
@@ -594,7 +626,7 @@ Superseding an issue is not offered to a role that files a blocker or a follow-u
 
 - A crash between filing and linking is resolved by the origin marker in the filed issue's body, which names the issue it was filed for and the triage or investigation that asked. The search covers closed issues as well as open ones, so an issue that was filed and quickly closed is found and not filed again.
 - The corpus holds admitted open issues, closed bugs, and every closed issue filed for the same issue. A draft that strongly matches one of the last asks for something already delivered that did not unblock the issue, so intake refuses it and the decision that carried it is invalid.
-- An issue the control loop filed is not triaged, and a filed spike raises no further spike. How many issues one issue can cause to be filed is bounded by the triage budget, by the caps on an author's follow-ups and a spike's, and, for a review's follow-ups, which have no cap of their own, by how they are filed. They are filed once per merged pull request, from the last review of the merged head only, after its checker has removed duplicates within the review and of open work and grouped the findings that one change would fix ([delivery.md](delivery.md#review-convergence)), and intake then matches each against open issues as it does any draft. A review's follow-ups therefore count the distinct work the change uncovered rather than the reviewer's verbosity. The batch cap below still holds them, and the found work filed during one release is bounded as [releases.md](releases.md#found-work) says.
+- A chain of triage filings is two long at most ([Chains of filed work](#chains-of-filed-work)), and a filed spike raises no further spike. How many issues one issue can cause to be filed is bounded by the triage budget with its [credited splits](#splits-that-landed), by the caps on an author's follow-ups and a spike's, and, for a review's follow-ups, which have no cap of their own, by how they are filed. They are filed once per merged pull request, from the last review of the merged head only, after its checker has removed duplicates within the review and of open work and grouped the findings that one change would fix ([delivery.md](delivery.md#review-convergence)), and intake then matches each against open issues as it does any draft. A review's follow-ups therefore count the distinct work the change uncovered rather than the reviewer's verbosity. The batch cap below still holds them, and the found work filed during one release is bounded as [releases.md](releases.md#found-work) says.
 
 **One operation.** One operation files every issue the control loop opens, triage's included, from a source issue and a batch of drafts. A draft has a title, a body in the target repository's form, a kind (`task`, `design`, `spike` or `epic`), whether a task fixes a defect, its areas, a parent, what it waits on and what waits on it, and for a task whether it needs a plan, which the control loop files as the `no-plan` label ([delivery.md](delivery.md#which-issues-are-planned)).
 

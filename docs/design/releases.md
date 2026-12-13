@@ -572,7 +572,7 @@ The north star names a weekly review of Decisions, to promote common ones to rul
 | Issues one result drafts | The result's list caps, five follow-ups and three planner drafts ([delivery.md](delivery.md#what-a-result-may-cause)); a review's follow-ups share its list of thirty findings | The result is invalid and gets the repair turn |
 | A review's follow-ups | Filed once per merged pull request, after the checker removes duplicates and groups what one change would fix, then matched by intake ([delivery.md](delivery.md#review-convergence)) | A duplicate files nothing; a group files one issue |
 | Duplicates | Intake's scorer and its duplicate decision ([issues.md](issues.md#filing-an-issue)) | The draft becomes a comment on the issue it duplicates |
-| Chains of raised work | Filed issues are not triaged; a filed spike raises no spike ([issues.md](issues.md#bounds)) | |
+| Chains of raised work | Triage filings are two deep at most ([issues.md](issues.md#chains-of-filed-work)); a filed spike raises no spike ([issues.md](issues.md#bounds)) | An issue that ends the chain becomes Action needed when it stops |
 | Found work filed during one release, from its planning to its final or abandonment | `release.found_filed`, thirty to start | The draft is not filed. The release issue's status comment lists it by title and by a link to where it came from, and the next Release planner reads that list and may draft from it within its own three |
 | Issues one washup drafts | `washup.drafts`, five to start, each with at least two distinct items of evidence | The result is invalid and gets the repair turn |
 | Washups | One per release that ends, and one per `washup.interval` without an ending, seven days to start | |

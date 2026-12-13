@@ -136,6 +136,7 @@ milestone = "next-release"
 [work]
 concurrent = 5                      # WorkItems in flight
 review_rounds = 3                   # before triage, count the first rejection in the plan cycle, then only rejections after an author delivery or answer
+triages = 2                         # triage attempts per item since its last release from a hold, less its credited splits
 ready_label = "ready"               # applied by an account on the maintainer's list, it vouches for an outside issue
 spend_cap = { ordinary = 20.0, risky = 40.0 }       # dollars per item since its last release from a hold, by risk class
 grace = { top = "5m", other = "45m" }               # before a lease that stopped renewing is reassigned, by priority
