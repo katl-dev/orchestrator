@@ -45,24 +45,36 @@ type reconciler struct {
 	issues     issueSource
 	repo       repository
 	material   materialSource
+	decisions  *decisions.Decisions
 	moveBranch func(context.Context, controlplane.Key) (time.Duration, error)
 }
 
 // NewController creates the controller for admitted WorkItems.
-func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *github.Client, cache *github.Cache, admitter *admission.Admitter) (*controlplane.Controller, error) {
-	r := newReconciler(store, leases, gh, cache, admitter)
+func NewController(store *controlplane.Store, leases *controlplane.Leases, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions) (*controlplane.Controller, error) {
+	r := newReconciler(store, leases, gh, cache, admitter, holds)
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
-func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource) reconciler {
+func newReconciler(store *controlplane.Store, leases *controlplane.Leases, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
 	r := reconciler{
-		store: store, leases: leases, repo: repo, issues: issues, material: material,
+		store: store, leases: leases, repo: repo, issues: issues, material: material, decisions: holds,
 	}
 	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
 	return r
 }
 
-func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
+// Deliberate duplication: merge.reconcile also runs hold maintenance alongside
+// its main step. Share the scheduling when another controller needs both.
+func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
+	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
+	after, err := r.step(ctx, key)
+	if holdAfter > 0 && (after == 0 || holdAfter < after) {
+		after = holdAfter
+	}
+	return after, errors.Join(holdErr, err)
+}
+
+func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
 	defer func() {
 		if err != nil {
 			r.leases.Withdraw(key.ID)
@@ -161,21 +173,24 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if err != nil {
 		return Facts{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
 	}
+	merge, row, err := LoadMerge(ctx, r.store, key)
+	if err != nil {
+		return Facts{}, err
+	}
+	// The removal holds the item from the moment its statement is decided
+	// until release is recorded, even if the Decision or the PR is absent.
+	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
 	if len(prs) != 0 {
 		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
 		f.PR = &PRFact{
 			Number: pr.Number, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
 		}
-		merge, row, err := LoadMerge(ctx, r.store, key)
-		if err != nil {
-			return Facts{}, err
-		}
 		if merge.PR == pr.Number {
 			f.Queued = row.Phase == MergeQueued
 			f.PR.Merged = f.PR.Merged || row.Phase == MergeMerged
 		}
-		f.Hold = merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
+		f.Hold = f.Hold || merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
 			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
 		})
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
@@ -311,6 +326,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}
 	if merged && !f.IssueClosed {
 		return r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
+	}
+	if phase == SettleRemoval {
+		return r.decideRemoval(ctx, key, f.PR.Number, f.PR.Head)
 	}
 	if role == "" {
 		return nil

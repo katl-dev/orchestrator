@@ -122,7 +122,7 @@ type MergeRecord struct {
 // HasUnsettledRemoval reports whether a removal holds this PR and head.
 func (m MergeRecord) HasUnsettledRemoval(pr int, head string) bool {
 	return slices.ContainsFunc(m.Removals, func(removal MergeRemoval) bool {
-		return removal.PR == pr && removal.Head == head
+		return removal.PR == pr && removal.Head == head && removal.Settled == ""
 	})
 }
 
@@ -130,8 +130,11 @@ type MergeRemoval struct {
 	PR   int    `json:"pr"`
 	Head string `json:"head"`
 	queue.RemovalEvent
-	Base   string        `json:"base,omitempty"`
-	Checks []FailedCheck `json:"checks,omitempty"`
+	Base      string        `json:"base,omitempty"`
+	Checks    []FailedCheck `json:"checks,omitempty"`
+	Hold      string        `json:"hold,omitempty"`
+	Settled   string        `json:"settled,omitempty"`
+	WatchHold bool          `json:"watch_hold,omitempty"`
 }
 
 type FailedCheck struct {
@@ -153,16 +156,18 @@ func LoadMerge(ctx context.Context, store *controlplane.Store, item controlplane
 }
 
 func WriteMerge(ctx context.Context, store *controlplane.Store, item controlplane.Key, row controlplane.Resource, record MergeRecord, phase, step, cause string) error {
+	return writeMerge(ctx, store, item, record, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: phase, Step: step, Cause: cause, RecordEvent: step != "",
+	})
+}
+
+func writeMerge(ctx context.Context, store *controlplane.Store, item controlplane.Key, record MergeRecord, change controlplane.Change) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	// Set writes compare the record and revision. Removal writes also use the
-	// event ID as a step to fence replay after a newer entry changes the row.
-	written, err := store.Write(ctx, controlplane.Key{Kind: controlplane.Merge, ID: item.ID}, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: phase, Data: data, Step: step, Cause: cause,
-		RecordEvent: step != "",
-	})
+	change.Data = data
+	written, err := store.Write(ctx, controlplane.Key{Kind: controlplane.Merge, ID: item.ID}, change)
 	if written {
 		store.Requeue(item)
 	}

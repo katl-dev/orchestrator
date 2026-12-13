@@ -358,21 +358,16 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				}()
 				defer func() { <-scopeDone }()
 			}
-			workItems, err := workitem.NewController(store, active, cfg.githubClient, cache, issueAdmitter)
-			if err != nil {
-				log.Error("start WorkItem controller", "error", err)
-			} else {
-				workItemsDone := make(chan struct{})
-				go func() {
-					defer close(workItemsDone)
-					workItems.Run(checkCtx)
-				}()
-				defer func() { <-workItemsDone }()
-			}
 			holds, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
 			if err != nil {
 				log.Error("start decisions service", "error", err)
 			} else {
+				workItems, err := workitem.NewController(store, active, cfg.githubClient, cache, issueAdmitter, holds)
+				if err != nil {
+					log.Error("start WorkItem controller", "error", err)
+				} else {
+					resyncs.Go(func() { workItems.Run(checkCtx) })
+				}
 				merges, err := merge.NewController(store, cfg.githubClient, holds, workitem.MergeReadiness(store, cfg.githubClient, cache))
 				if err != nil {
 					log.Error("start Merge controller", "error", err)

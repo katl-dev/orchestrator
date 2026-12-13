@@ -42,6 +42,8 @@ type fakeRepository struct {
 	closeError                      error
 	branch                          string
 	moves                           int
+	appIDError                      error
+	appIDReads                      int
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -79,7 +81,10 @@ func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
 	return errors.New("unexpected label write")
 }
 
-func (*fakeRepository) AppAccountID(context.Context) (int64, error) { return botAccount, nil }
+func (g *fakeRepository) AppAccountID(context.Context) (int64, error) {
+	g.appIDReads++
+	return botAccount, g.appIDError
+}
 
 func (g *fakeRepository) CloseIssue(context.Context, int) error {
 	g.state = "CLOSED"
@@ -160,7 +165,7 @@ area_prefix = "area/"
 	}
 	f := &fixture{t: t, key: key, repo: &fakeRepository{state: "OPEN"}, now: time.Now()}
 	f.store = store
-	f.reconciler = newReconciler(store, f.newLeases(), f.repo, f.repo, fakeMaterial(true))
+	f.reconciler = newReconciler(store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), nil)
 	return f
 }
 
@@ -376,7 +381,7 @@ func TestWorkItemReplaysRecordedPlan(t *testing.T) {
 	if err := RecordPlan(t.Context(), f.store, issueNumber, plan); err != nil {
 		t.Fatal(err)
 	}
-	f.reconciler = newReconciler(f.store, f.newLeases(), f.repo, f.repo, fakeMaterial(true))
+	f.reconciler = newReconciler(f.store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), nil)
 	f.pass()
 	f.pass()
 	_, item := f.phase(ToImplement)
@@ -757,8 +762,8 @@ func TestRestoredHeadStillShowsItsUnsettledRemoval(t *testing.T) {
 	f := setup(t)
 	f.repo.prs = []github.PR{{Number: 24, HeadOID: "A", State: "OPEN"}}
 	record := MergeRecord{PR: 24, Head: "B", Removals: []MergeRemoval{
-		{PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "removal-a"}},
-		{PR: 24, Head: "B", RemovalEvent: queue.RemovalEvent{ID: "removal-b"}},
+		{PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "removal-a", Reason: "failed_checks"}},
+		{PR: 24, Head: "B", RemovalEvent: queue.RemovalEvent{ID: "removal-b", Reason: "failed_checks"}},
 	}}
 	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeRemoved, "", "queue removals"); err != nil {
 		t.Fatal(err)
@@ -768,4 +773,65 @@ func TestRestoredHeadStillShowsItsUnsettledRemoval(t *testing.T) {
 	f.repo.prs[0].HeadOID = "C"
 	f.pass()
 	f.phase(WaitChecks)
+}
+
+// Rejects deciding a removal of an inactive head or treating an unavailable
+// App account lookup as a human removal.
+func TestManualRemovalWaitsForItsHeadAndAppAccount(t *testing.T) {
+	f := setup(t)
+	f.repo.prs = []github.PR{{Number: 24, HeadOID: "B", State: "OPEN"}}
+	f.repo.appIDError = errors.New("App account unavailable")
+	record := MergeRecord{PR: 24, Head: "A", Removals: []MergeRemoval{{
+		PR: 24, Head: "A", RemovalEvent: queue.RemovalEvent{ID: "manual", Reason: "manual", ActorID: botAccount},
+	}}}
+	if err := WriteMerge(t.Context(), f.store, f.key, controlplane.Resource{}, record, MergeRemoved, "", "queue removal"); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.phase(WaitChecks)
+	if f.repo.appIDReads != 0 {
+		t.Fatal("looked up the App for an inactive head")
+	}
+	f.repo.prs[0].HeadOID = "A"
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, f.repo.appIDError) {
+		t.Fatalf("reconcile error = %v, want App account lookup error", err)
+	}
+	f.phase(SettleRemoval)
+	current, _, err := LoadMerge(t.Context(), f.store, f.key)
+	if err != nil || current.Removals[0].Hold != "" || current.Removals[0].Settled != "" {
+		t.Fatalf("removals = %v, want no decision after failed lookup, error %v", current.Removals, err)
+	}
+	f.repo.appIDError = nil
+	f.pass()
+	f.pass()
+	f.phase(WaitChecks)
+	current, _, err = LoadMerge(t.Context(), f.store, f.key)
+	if err != nil || current.Removals[0].Hold != "" || current.Removals[0].Settled != "app" {
+		t.Fatalf("removals = %v, want App settlement without a hold, error %v", current.Removals, err)
+	}
+}
+
+// Rejects looking up the App for an actor with a readable login and no ID,
+// and losing the available identity when GitHub supplies only an account ID.
+func TestManualRemovalWithPartialActor(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		actor queue.RemovalEvent
+		reads int
+		want  string
+	}{
+		{name: "login only", actor: queue.RemovalEvent{ActorLogin: "operator"}, want: "`operator` manually removed"},
+		{name: "ID only", actor: queue.RemovalEvent{ActorID: 50}, reads: 1, want: "account ID 50 manually removed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := setup(t)
+			removal := MergeRemoval{RemovalEvent: test.actor}
+			if err := f.decideManualRemoval(t.Context(), &removal); err != nil {
+				t.Fatal(err)
+			}
+			if f.repo.appIDReads != test.reads || !strings.Contains(removal.Hold, test.want) || removal.Settled != "" {
+				t.Fatalf("App account reads = %d, removal = %+v", f.repo.appIDReads, removal)
+			}
+		})
+	}
 }
