@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/runner/sandbox"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -21,7 +22,7 @@ const probeRuntime = 2 * time.Minute
 // startProbe reserves the pool with mu held. The probe itself uses no attempt
 // slot and does not hold the lock while it runs.
 func (r *Runner) startProbe(ctx context.Context, pool string) {
-	if r.units == nil || r.cfg.Agent == nil || !apitransport.ValidPathComponent(pool) || r.probing[pool] {
+	if r.units == nil || r.cfg.Agent == nil || !pathname.ValidComponent(pool) || r.probing[pool] {
 		return
 	}
 	config, exists := r.cfg.Agent.Pools[pool]

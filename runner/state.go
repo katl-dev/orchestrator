@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 )
@@ -337,7 +338,7 @@ func (r *Runner) recordRoundFilesLocked(id string, round int64, files map[string
 	// The control plane refuses these names, so a round holding one would
 	// block every later upload. Refuse it here, before anything is kept.
 	for name := range files {
-		if !apitransport.ValidPathComponent(name) {
+		if !pathname.ValidComponent(name) {
 			return fmt.Errorf("round file name %q is not a single path component", name)
 		}
 	}

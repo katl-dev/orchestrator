@@ -9,6 +9,7 @@ import (
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -65,7 +66,7 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 			return nil, status.Error(codes.InvalidArgument, "round files require a positive round and at least one file")
 		}
 		for name := range files {
-			if !apitransport.ValidPathComponent(name) {
+			if !pathname.ValidComponent(name) {
 				return nil, status.Error(codes.InvalidArgument, "round file names must be a single path component")
 			}
 		}

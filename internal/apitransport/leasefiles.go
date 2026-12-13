@@ -6,14 +6,12 @@ import (
 	"strconv"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"google.golang.org/protobuf/proto"
 )
 
 // MaxLeaseFilesSize leaves room in a sync reply for the brief and other fields.
 const MaxLeaseFilesSize = 512 << 10
-
-// Lease files are published under their exact names, which must fit ext4.
-const maxLeaseFileNameBytes = 255
 
 const (
 	checkLogPrefix = "check-"
@@ -35,11 +33,8 @@ func LeaseFilesSize(files map[string][]byte) int {
 // ValidateLeaseFiles checks the names and encoded size of a lease's input files.
 func ValidateLeaseFiles(files map[string][]byte) error {
 	for name := range files {
-		if !ValidPathComponent(name) {
-			return fmt.Errorf("invalid lease file name %q", name)
-		}
-		if len(name) > maxLeaseFileNameBytes {
-			return fmt.Errorf("invalid lease file name %q: %d bytes exceeds the %d byte limit", name, len(name), maxLeaseFileNameBytes)
+		if err := pathname.ValidateFile(name); err != nil {
+			return fmt.Errorf("invalid lease file name %q: %w", name, err)
 		}
 		if checkLogPattern.MatchString(name) {
 			return fmt.Errorf("lease file name %q is reserved for a check log", name)

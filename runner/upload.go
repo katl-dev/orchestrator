@@ -11,6 +11,7 @@ import (
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -43,7 +44,7 @@ func (r *Runner) upload(ctx context.Context) error {
 // reportable reports whether the lease's identity can name the attempt's
 // report directory. Only such an attempt has a log.
 func (a *attempt) reportable() bool {
-	return apitransport.ValidPathComponent(a.lease.GetWorkItem()) && attemptIDPattern.MatchString(a.lease.GetAttemptId())
+	return pathname.ValidComponent(a.lease.GetWorkItem()) && attemptIDPattern.MatchString(a.lease.GetAttemptId())
 }
 
 func (r *Runner) uploadAttempt(ctx context.Context, id string) error {

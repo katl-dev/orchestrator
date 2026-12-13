@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/internal/pathname"
 	"github.com/katl-dev/orchestrator/machine"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/roles"
@@ -554,7 +555,7 @@ func (r *Runner) takeInLeases(response *apiv1.SyncResponse) ([]*attempt, error) 
 			return nil, err
 		}
 		// An invalid work item name never gets a directory.
-		if item := a.lease.GetWorkItem(); apitransport.ValidPathComponent(item) {
+		if item := a.lease.GetWorkItem(); pathname.ValidComponent(item) {
 			if err := recordWorkItem(tx, item); err != nil {
 				return nil, err
 			}

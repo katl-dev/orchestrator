@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +222,7 @@ func TestParseRefuses(t *testing.T) {
 	if _, err := Parse("example", []byte(common), wrap(good)); err != nil {
 		t.Fatalf("valid declaration refused: %v", err)
 	}
+	longFile := strings.Repeat("é", 128)
 	cases := []struct {
 		name    string
 		role    string
@@ -239,6 +241,22 @@ func TestParseRefuses(t *testing.T) {
 		{"Choice without values", header + strings.Split(choice, "values")[0], common, "values are required for Choice"},
 		{"file on Line", header + line + "file = \"\"\n", common, "only File accepts file"},
 		{"File without file", header + strings.Split(file, "file =")[0], common, "a name in the output folder is required for File"},
+		{
+			"File with empty name", header + strings.Replace(file, "report.md", "", 1), common,
+			`invalid file name "": expected a single plain path component`,
+		},
+		{
+			"File with long name", header + strings.Replace(file, "report.md", longFile, 1), common,
+			"invalid file name " + strconv.Quote(longFile) + ": 256 bytes exceeds the 255 byte limit",
+		},
+		{
+			"File with slash", header + strings.Replace(file, "report.md", "dir/report.md", 1), common,
+			`invalid file name "dir/report.md": expected a single plain path component`,
+		},
+		{
+			"File with NUL", header + strings.Replace(file, "report.md", `report\u0000.md`, 1), common,
+			`invalid file name "report\x00.md": expected a single plain path component`,
+		},
 		{"duplicate file", header + file + strings.Replace(file, "name = \"report\"", "name = \"another\"", 1), common, "duplicate file"},
 		{"list on File", header + file + "list = 1\n", common, "list is not allowed on File"},
 		{"max exceeds cap", header + line + "max = 121\n", common, "max must be between"},
@@ -260,6 +278,20 @@ func TestParseRefuses(t *testing.T) {
 				t.Errorf("want %q, got %v", tc.message, err)
 			}
 		})
+	}
+}
+
+func TestParseAccepts255ByteFileName(t *testing.T) {
+	const common = "+++\n+++\nShared instructions.\n"
+	name := strings.Repeat("é", 127) + "a"
+	body := "+++\nrole = \"example\"\naccess = \"write\"\n" +
+		"[[result]]\nname = \"report\"\ntype = \"File\"\nfile = " + strconv.Quote(name) + "\n+++\nRole instructions.\n"
+	template, err := Parse("example", []byte(common), []byte(body))
+	if err != nil {
+		t.Fatalf("valid file name refused: %v", err)
+	}
+	if files := template.Files(); len(files) != 1 || files[0].File != name {
+		t.Fatalf("files = %v, want a single file named %q", files, name)
 	}
 }
 
