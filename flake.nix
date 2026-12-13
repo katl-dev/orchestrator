@@ -12,6 +12,7 @@
         "aarch64-linux"
       ];
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      harnessPackages = pkgs: llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
       imageTools =
         pkgs: with pkgs; [
           gnutar
@@ -43,10 +44,9 @@
             pname = "seter-control-plane";
             subPackages = [ "cmd/seter-control-plane" ];
           };
-          harnesses = llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
           kindlingRuntime = import ./kindling/internal/agent/runtime.nix {
             inherit pkgs;
-            inherit (harnesses) claude-code codex;
+            inherit (harnessPackages pkgs) claude-code codex;
           };
           # This repository uses SHA-256 Git objects.
           kindlingSourceTree = pkgs.runCommand "kindling-source-tree" { nativeBuildInputs = [ pkgs.git ]; } ''
@@ -96,9 +96,7 @@
             pkgs.coreutils
             pkgs.util-linux
           ];
-        in
-        {
-          default = pkgs.mkShell {
+          shellArgs = {
             GOTOOLCHAIN = "local";
             GOTELEMETRY = "off";
             SETER_IMAGE_CA_BUNDLE = imageCABundle pkgs;
@@ -126,6 +124,24 @@
                 sqlite
               ]);
           };
+          harnesses = harnessPackages pkgs;
+        in
+        {
+          default = pkgs.mkShell shellArgs;
+          local = pkgs.mkShell (
+            shellArgs
+            // {
+              packages = shellArgs.packages ++ [
+                harnesses.claude-code
+                harnesses.codex
+              ];
+              SETER_RUNNER_BWRAP = pkgs.lib.getExe' pkgs.bubblewrap "bwrap";
+              SETER_RUNNER_PASTA = pkgs.lib.getExe' pkgs.passt "pasta";
+              SETER_RUNNER_ENV = pkgs.lib.getExe' pkgs.coreutils "env";
+              SETER_RUNNER_UNSHARE = pkgs.lib.getExe' pkgs.util-linux "unshare";
+              SETER_RUNNER_CA_BUNDLE = imageCABundle pkgs;
+            }
+          );
         }
       );
     };
