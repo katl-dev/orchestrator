@@ -238,9 +238,8 @@ var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 // list fetches every page of a list endpoint, following each response's Link
 // header to the next.
 //
-// Deliberate duplication: controlplane/github/activity.go follows Link headers
-// for the repository activity read, bounded and through the App transport.
-// Revisit sharing if a third paged REST read appears.
+// Deliberate duplication: restPages in controlplane/github/rest.go follows Link
+// headers through the App transport. Share it when both clients use one transport.
 func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	var all []T
 	for path != "" {
@@ -624,6 +623,9 @@ func (c *Client) SetIssueType(ctx context.Context, n int, typ string) (Issue, er
 
 // Behind reports whether head lacks commits that base has, so that merging
 // it would combine it with changes its CI never saw.
+//
+// Deliberate duplication: Compare in controlplane/github/merge.go reads the
+// same comparison. Share it when both clients use a common REST transport.
 func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {
 	out, err := c.api(ctx, "GET", fmt.Sprintf("repos/%s/compare/%s...%s", c.Repo, base, head), nil)
 	if err != nil {
@@ -643,6 +645,9 @@ func (c *Client) Behind(ctx context.Context, base, head string) (bool, error) {
 // makes it fail instead of merging untested code. A repeat after a lost
 // response fails because the pull request is already merged, which the next
 // observation shows.
+//
+// Deliberate duplication: SquashMerge in controlplane/github/merge.go makes
+// the same guarded squash write. Share it with a common REST transport.
 func (c *Client) Merge(ctx context.Context, n int, head, title, message string) error {
 	_, err := c.api(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.Repo, n), map[string]any{
 		"sha": head, "merge_method": "squash", "commit_title": title, "commit_message": message,
@@ -719,6 +724,9 @@ func (c *Client) MarkReady(ctx context.Context, n int) error {
 // Enqueue guards the observed head so a push after the decision to queue
 // makes the write fail. The caller detects a repeat by reading isInMergeQueue
 // first, and GitHub refuses a second entry for a pull request already queued.
+//
+// Deliberate duplication: Enqueue in controlplane/github/merge.go sends the
+// same guarded mutation. Share it when both clients use one transport.
 func (c *Client) Enqueue(ctx context.Context, n int, head string) error {
 	p, err := c.PR(ctx, n)
 	if err != nil {
@@ -734,6 +742,9 @@ func (c *Client) Enqueue(ctx context.Context, n int, head string) error {
 }
 
 // AddLabel sets a label. Repeating it is a no-op.
+//
+// Deliberate duplication: AddLabel in controlplane/github/issues.go sets
+// the same label membership. Share it with a common REST transport.
 func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
 	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/labels", c.Repo, n), map[string]any{"labels": []string{label}})
 	return err
@@ -770,6 +781,9 @@ func (c *Client) ReviewComments(ctx context.Context, n int) ([]ReviewComment, er
 
 // CreateComment adds a comment to an issue or pull request. It is not safe to
 // repeat by itself: a caller detects a repeat by reading the comments first.
+//
+// Deliberate duplication: CreateComment in controlplane/github/comments.go also
+// creates a conversation comment. Share it with a common REST transport.
 func (c *Client) CreateComment(ctx context.Context, n int, body string) (Comment, error) {
 	out, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/comments", c.Repo, n), map[string]any{"body": body})
 	if err != nil {

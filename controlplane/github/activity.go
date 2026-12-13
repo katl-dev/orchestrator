@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -23,57 +22,38 @@ const (
 	activityMaxPages = 10
 )
 
-var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
-
 // BranchActivity reads the repository activity of one branch, newest first, up
 // to ten pages. The read is of GitHub's record at the time of the call: a
 // response can omit entries, so a caller never infers that a move did not
 // happen. Entries of other refs may appear, and the caller filters on Ref.
-//
-// Deliberate duplication: kindling/internal/github/github.go follows Link
-// headers in list. This read goes through the App transport's token, timeout
-// and rate-limit refusal and bounds its pages. Revisit sharing if a third
-// paged REST read appears.
 func (c *Client) BranchActivity(ctx context.Context, branch string) ([]Activity, error) {
-	next := fmt.Sprintf("%s/repos/%s/%s/activity?ref=%s&per_page=%d", c.baseURL,
-		url.PathEscape(c.owner), url.PathEscape(c.repo), url.QueryEscape("refs/heads/"+branch), activityPageSize)
+	first := c.repoURL(fmt.Sprintf("/activity?ref=%s&per_page=%d",
+		url.QueryEscape("refs/heads/"+branch), activityPageSize))
 	var all []Activity
-	for page := 0; next != "" && page < activityMaxPages; page++ {
-		entries, link, err := c.activityPage(ctx, next)
-		if err != nil {
-			return nil, err
+	err := c.restPages(first, activityMaxPages, func(next string) (string, error) {
+		var raw []struct {
+			ID           int64  `json:"id"`
+			Ref          string `json:"ref"`
+			After        string `json:"after"`
+			ActivityType string `json:"activity_type"`
+			Actor        *struct {
+				ID int64 `json:"id"`
+			} `json:"actor"`
 		}
-		all = append(all, entries...)
-		next, err = c.nextRESTPage(link)
-		if err != nil {
-			return nil, err
+		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &raw)
+		for _, entry := range raw {
+			a := Activity{ID: entry.ID, Ref: entry.Ref, After: entry.After, Type: entry.ActivityType}
+			if entry.Actor != nil {
+				a.ActorID = entry.Actor.ID
+			}
+			all = append(all, a)
 		}
+		return link, err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return all, nil
-}
-
-func (c *Client) activityPage(ctx context.Context, target string) ([]Activity, string, error) {
-	var raw []struct {
-		ID           int64  `json:"id"`
-		Ref          string `json:"ref"`
-		After        string `json:"after"`
-		ActivityType string `json:"activity_type"`
-		Actor        *struct {
-			ID int64 `json:"id"`
-		} `json:"actor"`
-	}
-	link, err := c.restJSON(ctx, http.MethodGet, target, nil, &raw)
-	if err != nil {
-		return nil, "", fmt.Errorf("read GitHub activity page: %w", err)
-	}
-	entries := make([]Activity, len(raw))
-	for i, entry := range raw {
-		entries[i] = Activity{ID: entry.ID, Ref: entry.Ref, After: entry.After, Type: entry.ActivityType}
-		if entry.Actor != nil {
-			entries[i].ActorID = entry.Actor.ID
-		}
-	}
-	return entries, link, nil
 }
 
 func (c *Client) nextRESTPage(link string) (string, error) {

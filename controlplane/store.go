@@ -28,6 +28,7 @@ type Kind string
 const (
 	Scope    Kind = "scope"
 	WorkItem Kind = "work_items"
+	Merge    Kind = "merges"
 	Attempt  Kind = "attempts"
 	Review   Kind = "reviews"
 	Release  Kind = "releases"
@@ -37,7 +38,7 @@ const (
 	Budget   Kind = "budgets"
 )
 
-var tables = [...]Kind{Scope, WorkItem, Attempt, Review, Release, Decision, Approval, Runner, Budget}
+var tables = [...]Kind{Scope, WorkItem, Merge, Attempt, Review, Release, Decision, Approval, Runner, Budget}
 
 func (k Kind) valid() bool {
 	for _, table := range tables {

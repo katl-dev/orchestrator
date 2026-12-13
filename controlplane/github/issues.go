@@ -1,7 +1,6 @@
 package github
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -92,6 +91,37 @@ func (c *Client) ReopenIssue(ctx context.Context, n int) error {
 	return c.patchIssue(ctx, n, issueState{State: "open"})
 }
 
+// Labels reads live label membership for an issue or pull request.
+func (c *Client) Labels(ctx context.Context, n int) ([]string, error) {
+	var labels []string
+	err := c.restPages(c.repoURL(fmt.Sprintf("/issues/%d/labels?per_page=100", n)), 0, func(next string) (string, error) {
+		var page []struct{ Name string }
+		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &page)
+		for _, label := range page {
+			labels = append(labels, label.Name)
+		}
+		return link, err
+	})
+	return labels, err
+}
+
+// AddLabel sets a label. Repeating the write preserves set membership.
+//
+// Deliberate duplication: AddLabel in kindling/internal/github/github.go also
+// sets a label. Share the write when the clients use a common REST transport.
+func (c *Client) AddLabel(ctx context.Context, n int, label string) error {
+	_, err := c.restJSON(ctx, http.MethodPost, c.repoURL(fmt.Sprintf("/issues/%d/labels", n)),
+		map[string][]string{"labels": {label}}, nil)
+	return err
+}
+
+// DeleteComment addresses one comment. The keyed caller skips absent comments
+// on retry and also accepts a 404 if a prior delete landed.
+func (c *Client) DeleteComment(ctx context.Context, id int64) error {
+	_, err := c.restJSON(ctx, http.MethodDelete, c.repoURL(fmt.Sprintf("/issues/comments/%d", id)), nil, nil)
+	return err
+}
+
 type issueState struct {
 	State       string `json:"state"`
 	Reason      string `json:"state_reason,omitempty"`
@@ -104,47 +134,9 @@ func (c *Client) patchIssue(ctx context.Context, n int, state issueState) error 
 }
 
 func (c *Client) issuesURL() string {
-	return c.baseURL + "/repos/" + c.auth.repositoryPath + "/issues"
+	return c.repoURL("/issues")
 }
 
 func (c *Client) issueURL(n int) string {
 	return fmt.Sprintf("%s/%d", c.issuesURL(), n)
-}
-
-func (c *Client) getJSON(ctx context.Context, target string, result any) error {
-	_, err := c.restJSON(ctx, http.MethodGet, target, nil, result)
-	return err
-}
-
-func (c *Client) restJSON(ctx context.Context, method, target string, payload, result any) (string, error) {
-	var body []byte
-	if payload != nil {
-		var err error
-		body, err = json.Marshal(payload)
-		if err != nil {
-			return "", err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	response, err := c.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if err := c.auth.responseError(response); err != nil {
-		return "", err
-	}
-	if result != nil {
-		if err := json.NewDecoder(response.Body).Decode(result); err != nil {
-			return "", err
-		}
-	}
-	return response.Header.Get("Link"), nil
 }

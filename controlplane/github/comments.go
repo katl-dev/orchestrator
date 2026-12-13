@@ -23,6 +23,7 @@ type Comment struct {
 	ID        int64
 	Kind      string
 	Body      string
+	URL       string
 	Author    Actor
 	Edit      Attribution
 	CreatedAt time.Time
@@ -38,7 +39,7 @@ type Reviews struct {
 
 // commentFields reads the full-width ID, because databaseId is a 32-bit Int
 // and GitHub's comment IDs exceed it.
-const commentFields = `fullDatabaseId body createdAt lastEditedAt author ` + actorFields + ` editor ` + actorFields
+const commentFields = `fullDatabaseId body url createdAt lastEditedAt author ` + actorFields + ` editor ` + actorFields
 
 const issueCommentsQuery = `query IssueComments($owner: String!, $repo: String!, $number: Int!, $after: String) {
 	repository(owner: $owner, name: $repo) {
@@ -79,6 +80,7 @@ const reviewsQuery = `query Reviews($owner: String!, $repo: String!, $number: In
 type graphComment struct {
 	FullDatabaseID json.Number // A BigInt, which GraphQL serialises as a string.
 	Body           string
+	URL            string
 	CreatedAt      time.Time
 	LastEditedAt   time.Time
 	Author, Editor graphActor
@@ -93,7 +95,7 @@ func (c graphComment) comment(kind string) (Comment, error) {
 		return Comment{}, fmt.Errorf("GitHub %s has no usable ID", kind)
 	}
 	return Comment{
-		ID: id, Kind: kind, Body: c.Body, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
+		ID: id, Kind: kind, Body: c.Body, URL: c.URL, Author: c.Author.actor(), CreatedAt: c.CreatedAt,
 		Edit: Attribution{Actor: c.Editor.actor(), At: c.LastEditedAt, Edited: c.Editor.present() || !c.LastEditedAt.IsZero()},
 	}, nil
 }
@@ -105,9 +107,15 @@ func (c *Client) IssueComments(ctx context.Context, n int) ([]Comment, error) {
 }
 
 // CreateComment posts an issue comment and returns its database ID.
+//
+// Deliberate duplication: CreateComment in kindling/internal/github/github.go
+// also creates a conversation comment. Share the write with a common REST transport.
 func (c *Client) CreateComment(ctx context.Context, n int, body string) (int64, error) {
 	var result struct{ ID int64 }
 	_, err := c.restJSON(ctx, http.MethodPost, c.issueURL(n)+"/comments", map[string]string{"body": body}, &result)
+	if err == nil && result.ID <= 0 {
+		err = errors.New("GitHub returned no comment ID")
+	}
 	return result.ID, err
 }
 

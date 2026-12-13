@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -88,14 +89,48 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (_ time
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return 0, fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
 	}
-	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds)
+	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, false)
 	if err != nil {
 		return 0, err
 	}
 	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel)
 }
 
-func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, riskLabel string, reviewRounds int) (Facts, error) {
+// MergeReadiness computes readiness from current facts before a merge write.
+func MergeReadiness(store *controlplane.Store, gh *github.Client, cache *github.Cache) func(context.Context, controlplane.Key) (int, string, error) {
+	r := reconciler{store: store, repo: gh, issues: cache}
+	return r.mergeReady
+}
+
+func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, string, error) {
+	cfg, _, configured := r.store.Target()
+	if !configured {
+		return 0, "", nil
+	}
+	row, err := r.store.Get(ctx, key)
+	if err != nil || row.Revision == 0 {
+		return 0, "", err
+	}
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		return 0, "", fmt.Errorf("decode WorkItem %s: %w", key.ID, err)
+	}
+	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, true)
+	if err != nil {
+		return 0, "", err
+	}
+	pr, head := readyHead(facts)
+	return pr, head, nil
+}
+
+func readyHead(f Facts) (int, string) {
+	if phase, _ := Compute(f); phase == ReadyToMerge {
+		return f.PR.Number, f.PR.Head
+	}
+	return 0, ""
+}
+
+func (r reconciler) observe(ctx context.Context, key controlplane.Key, item itemRecord, riskLabel string, reviewRounds int, liveIssue bool) (Facts, error) {
 	f := Facts{Plans: item.Plans, ReviewRounds: reviewRounds}
 	attempts, err := r.store.WorkItemAttempts(ctx, key.ID)
 	if err != nil {
@@ -103,7 +138,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	f.Attempts = attempts
 
-	if item.ClosedObserved {
+	if item.ClosedObserved && !liveIssue {
 		// After confirming closure, rely on the repository resync or an issue
 		// webhook to surface a reopen. A cold cache or an evicted closed issue
 		// needs no individual lookup. Attempts still need settlement.
@@ -127,9 +162,24 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			Number: pr.Number, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
 		}
+		merge, row, err := LoadMerge(ctx, r.store, key)
+		if err != nil {
+			return Facts{}, err
+		}
+		if merge.PR == pr.Number {
+			f.Queued = row.Phase == MergeQueued
+			f.PR.Merged = f.PR.Merged || row.Phase == MergeMerged
+		}
+		f.Hold = merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
+			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
+		})
+		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 	}
 
 	read := r.issues.Issue
+	if liveIssue {
+		read = r.issues.RefreshIssue
+	}
 	if f.PR != nil && f.PR.Merged {
 		// A cached OPEN from before our close would look like a reopen once
 		// the checkpoint exists. Read now both to distinguish those cases
@@ -153,6 +203,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 	for label := range snapshot.Labels {
+		f.Hold = f.Hold || isActionNeeded(label)
 		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
 	}
 	if f.IssueClosed {
@@ -165,13 +216,17 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	return f, err
 }
 
+func isActionNeeded(label string) bool {
+	return issues.SameLabel(label, issues.ActionNeededLabel)
+}
+
 func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error {
 	holds, err := decisions.ListHolds(ctx, r.store)
 	if err != nil {
 		return err
 	}
-	f.Hold = slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
-		return hold.Number == issue && hold.Phase == string(decisions.Held)
+	f.Hold = f.Hold || slices.ContainsFunc(holds, func(hold decisions.HoldView) bool {
+		return hold.Number == issue && hold.Active()
 	})
 	asks, err := decisions.ListDecisions(ctx, r.store)
 	if err != nil {

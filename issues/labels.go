@@ -7,6 +7,12 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	ToolPrefix         = "kindling"
+	ActionNeededSuffix = "/action-needed"
+	ActionNeededLabel  = ToolPrefix + ActionNeededSuffix
+)
+
 // Labels names the target's labels for each meaning (issues.md, Labels).
 type Labels struct {
 	Task       []string `toml:"task"`

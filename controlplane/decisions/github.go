@@ -168,7 +168,7 @@ func watchRequeue(after time.Duration, posts map[string]github.KeyedCreate, now 
 }
 
 func (d *Decisions) label() string {
-	return d.cfg.Prefix + "/action-needed"
+	return d.cfg.Prefix + issues.ActionNeededSuffix
 }
 
 func (d *Decisions) hasLabel(ctx context.Context, number int) (bool, error) {

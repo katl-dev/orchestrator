@@ -985,3 +985,20 @@ func TestApprovalPointsAtOpenPullRequest(t *testing.T) {
 		t.Fatalf("approval with neither labelled = %s", state)
 	}
 }
+
+// A service that only drives mechanical holds must reject questions before
+// persisting an unanswered decision that no asker could deliver.
+func TestSettleWithoutAskerWritesNothing(t *testing.T) {
+	f := setup(t)
+	service, err := decisions.New(f.store, f.gh, nil, decisions.Config{Prefix: "seter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Settle(t.Context(), question(7)); err == nil {
+		t.Fatal("settled a question without an asker")
+	}
+	keys, err := f.store.List(t.Context(), controlplane.Decision)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("decisions written = %v, error %v", keys, err)
+	}
+}

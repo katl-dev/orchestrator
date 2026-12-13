@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	actorFields    = `{ __typename ... on User { databaseId } ... on Bot { databaseId } }`
+	actorIDFields  = `... on User { databaseId } ... on Bot { databaseId }`
+	actorFields    = `{ __typename ` + actorIDFields + ` }`
 	renameFields   = `createdAt actor ` + actorFields
 	timelineFields = `{
 	totalCount pageInfo { hasPreviousPage startCursor }

@@ -71,7 +71,7 @@ type Decisions struct {
 }
 
 func New(store *controlplane.Store, gh GitHub, asker Asker, cfg Config) (*Decisions, error) {
-	if store == nil || gh == nil || asker == nil || !ruleName.MatchString(cfg.Prefix) || cfg.Window < 0 || cfg.MaxBatch < 0 {
+	if store == nil || gh == nil || !ruleName.MatchString(cfg.Prefix) || cfg.Window < 0 || cfg.MaxBatch < 0 {
 		return nil, errors.New("invalid decisions configuration")
 	}
 	if cfg.Window == 0 {
@@ -173,6 +173,9 @@ func (q Question) validate() error {
 }
 
 func (d *Decisions) Settle(ctx context.Context, q Question) (outcome Outcome, after time.Duration, err error) {
+	if d.asker == nil {
+		return Outcome{}, 0, errors.New("settling a decision requires an asker")
+	}
 	if err := q.validate(); err != nil {
 		return Outcome{}, 0, err
 	}
