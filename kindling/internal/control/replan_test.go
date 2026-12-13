@@ -448,6 +448,44 @@ func TestLegacyDeferralWaitsAndCreditsWithoutVisibleLink(t *testing.T) {
 	}
 }
 
+// Reject a missing blocker aborting observation or hiding a later open blocker.
+func TestDeletedDeferralBlockerDoesNotBlock(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 32})
+	f.add(github.Issue{Number: 39})
+	f.record(Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blockers: []int{32, 39}})
+	f.edit(func(st *ghState) { delete(st.Others, 32) })
+
+	o, err := f.s.observe(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.blockedBy, []int{39}) {
+		t.Fatalf("blockers = %v, want only #39", o.blockedBy)
+	}
+	if next := derive(o, f.s.config().Limits); next.kind != actWait {
+		t.Fatalf("next = %s (%s), want to wait", next.kind, next.reason)
+	}
+
+	f.edit(func(st *ghState) { st.update(39, func(i *github.Issue) { i.State = "closed" }) })
+	if next := f.next(); next.kind != actPlan {
+		t.Fatalf("next = %s (%s), want to resume planning", next.kind, next.reason)
+	}
+}
+
+// Reject treating a failed read as evidence that a recorded blocker is gone.
+func TestRecordedBlockerReadFailure(t *testing.T) {
+	f := newFiling(t)
+	f.add(github.Issue{Number: 32})
+	f.record(Attempt{Role: roleKindling, Outcome: outcomeDeferred, Blocker: 32})
+	f.edit(func(st *ghState) { st.FailOn = "GET issues/32" })
+
+	_, err := f.s.observe(context.Background(), 7)
+	if err == nil || !strings.Contains(err.Error(), "observe recorded blocker #32") {
+		t.Fatalf("observe error = %v, want the recorded blocker read failure", err)
+	}
+}
+
 func TestTriageFilesTaskWithDependency(t *testing.T) {
 	for _, state := range []string{"open", "closed"} {
 		t.Run(state, func(t *testing.T) {

@@ -175,6 +175,24 @@ func TestSplitCreditUsesCurrentPartState(t *testing.T) {
 	}
 }
 
+// Reject a missing split part blocking the source before the triage limit,
+// when the part has not already been read for credit.
+func TestDeletedLastSplitPartDoesNotBlock(t *testing.T) {
+	for _, splits := range []int{1, 2} {
+		t.Run(fmt.Sprintf("after %d splits", splits), func(t *testing.T) {
+			f, _ := replanFixture(t, splitResults(t, splits))
+			for range splits - 1 {
+				closeSplitPart(f, applySplit(f), "completed")
+			}
+			part := applySplit(f)
+			f.edit(func(st *ghState) { delete(st.Others, part) })
+			if next := f.next(); next.kind != actPlan {
+				t.Fatalf("next = %s (%s), want to resume planning", next.kind, next.reason)
+			}
+		})
+	}
+}
+
 // Reject forgiving the other attempts, double credit on replay, and credit
 // for a landed blocker from a task, design or existing decision.
 func TestLandedSplitCreditsOnlyItsOwnAttempt(t *testing.T) {
