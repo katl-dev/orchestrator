@@ -6,15 +6,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Activity is one entry of the repository activity feed.
 type Activity struct {
-	ID      int64
-	Ref     string
-	After   string
-	Type    string
-	ActorID int64 // Zero when GitHub names no actor, which no trust list accepts.
+	ID        int64
+	Ref       string
+	After     string
+	Type      string
+	ActorID   int64 // Zero when GitHub names no actor, which no trust list accepts.
+	Timestamp time.Time
 }
 
 const (
@@ -32,17 +34,18 @@ func (c *Client) BranchActivity(ctx context.Context, branch string) ([]Activity,
 	var all []Activity
 	err := c.restPages(first, activityMaxPages, func(next string) (string, error) {
 		var raw []struct {
-			ID           int64  `json:"id"`
-			Ref          string `json:"ref"`
-			After        string `json:"after"`
-			ActivityType string `json:"activity_type"`
+			ID           int64     `json:"id"`
+			Ref          string    `json:"ref"`
+			After        string    `json:"after"`
+			ActivityType string    `json:"activity_type"`
+			Timestamp    time.Time `json:"timestamp"`
 			Actor        *struct {
 				ID int64 `json:"id"`
 			} `json:"actor"`
 		}
 		link, err := c.restJSON(ctx, http.MethodGet, next, nil, &raw)
 		for _, entry := range raw {
-			a := Activity{ID: entry.ID, Ref: entry.Ref, After: entry.After, Type: entry.ActivityType}
+			a := Activity{ID: entry.ID, Ref: entry.Ref, After: entry.After, Type: entry.ActivityType, Timestamp: entry.Timestamp}
 			if entry.Actor != nil {
 				a.ActorID = entry.Actor.ID
 			}
@@ -68,8 +71,8 @@ func (c *Client) nextRESTPage(link string) (string, error) {
 	return match[1], nil
 }
 
-// readRESTList visits a REST collection in order, following its Link headers.
-func readRESTList[T any](ctx context.Context, c *Client, next string, visit func(T)) error {
+// readRESTList visits a REST collection in order until visit returns false.
+func readRESTList[T any](ctx context.Context, c *Client, next string, visit func(T) bool) error {
 	seen := make(map[string]bool)
 	for next != "" {
 		if seen[next] {
@@ -82,7 +85,9 @@ func readRESTList[T any](ctx context.Context, c *Client, next string, visit func
 			return err
 		}
 		for _, item := range page {
-			visit(item)
+			if !visit(item) {
+				return nil
+			}
 		}
 		next, err = c.nextRESTPage(link)
 		if err != nil {

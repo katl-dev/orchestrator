@@ -87,6 +87,10 @@ type webhookRepository struct {
 }
 
 type webhookChecks struct {
+	HeadBranch string `json:"head_branch"`
+	CheckSuite struct {
+		HeadBranch string `json:"head_branch"`
+	} `json:"check_suite"`
 	PRs []struct {
 		Number int
 		Base   struct{ Repo struct{ URL string } }
@@ -195,6 +199,7 @@ func (h *webhook) readSignedBody(w http.ResponseWriter, r *http.Request, signatu
 
 func (h *webhook) invalidate(ctx context.Context, event string, payload webhookPayload, repository string) {
 	var issues, prs []int
+	var headBranch string
 	switch event {
 	case "issues", "issue_comment":
 		issues = appendLocal(issues, payload.Issue, repository)
@@ -208,10 +213,15 @@ func (h *webhook) invalidate(ctx context.Context, event string, payload webhookP
 		issues = appendLocal(issues, payload.BlockingIssue, repository)
 	case "pull_request", "pull_request_review", "pull_request_review_comment":
 		prs = appendLocal(prs, payload.PR.webhookItem, repository)
+		if event == "pull_request" && len(prs) != 0 {
+			headBranch = payload.PR.Head.Ref
+		}
 	case "check_run", "check_suite":
 		checks := payload.CheckRun
+		headBranch = checks.CheckSuite.HeadBranch
 		if event == "check_suite" {
 			checks = payload.CheckSuite
+			headBranch = checks.HeadBranch
 		}
 		for _, pr := range checks.PRs {
 			prs = appendLocal(prs, webhookItem{Number: pr.Number, RepositoryURL: pr.Base.Repo.URL}, repository)
@@ -241,9 +251,9 @@ func (h *webhook) invalidate(ctx context.Context, event string, payload webhookP
 	}
 	if len(prs) != 0 {
 		h.cache.invalidatePRs(prs)
-		if event == "pull_request" && payload.PR.Head.Ref != "" && h.callbacks.PullRequest != nil {
-			h.callbacks.PullRequest(payload.PR.Head.Ref)
-		}
+	}
+	if headBranch != "" && h.callbacks.PullRequest != nil {
+		h.callbacks.PullRequest(headBranch)
 	}
 	if (len(prs) != 0 || event == "check_run" || event == "check_suite" || event == "merge_group" || event == "push") && h.callbacks.PRChanged != nil {
 		h.callbacks.PRChanged()

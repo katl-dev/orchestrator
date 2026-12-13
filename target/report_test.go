@@ -209,3 +209,38 @@ func TestCheckReportRejectsOversizedJSONEncoding(t *testing.T) {
 		t.Fatal("encoded a report too large to send")
 	}
 }
+
+// Rejects refusing CI text that exceeds field caps or rendering so many
+// failure lines that the links to the job logs are lost.
+func TestFailedCheckReportBoundsTextAndKeepsEveryLogPath(t *testing.T) {
+	var failures []CheckFailure
+	var logs []string
+	for i := MaxCheckFailures; i >= 0; i-- {
+		failures = append(failures, CheckFailure{
+			Name:    fmt.Sprintf("job %02d\x00 %s", i, strings.Repeat("é", 150)),
+			Message: strings.Repeat("diagnostic\tline\n", 9) + "tenth line\nOmit this line",
+			Path:    "src.go", Line: 4,
+		})
+		if i < MaxCheckFailures {
+			logs = append(logs, fmt.Sprintf("/out/ci-%d-job.log", i))
+		}
+	}
+	report := NewFailedCheckReport("Summary\x00\n "+strings.Repeat("é", 150), failures)
+	if report.Passed || report.Omitted != 1 || len(report.Failures) != MaxCheckFailures || !strings.HasPrefix(report.Failures[0].Name, "job 00 ") {
+		t.Fatalf("report did not keep the first %d sorted failures", MaxCheckFailures)
+	}
+	rendered := report.Render(logs...)
+	if strings.Count(rendered, "\n") != 40 || !strings.HasSuffix(rendered, "\nFull log: "+strings.Join(logs, ", ")+"\n") {
+		t.Fatalf("rendered report did not reserve its last line: %s", rendered)
+	}
+	if strings.ContainsAny(rendered, "\x00") || !strings.Contains(rendered, "(src.go:4)") || strings.Contains(rendered, "Omit this line") {
+		t.Fatalf("report had invalid text, location or message length: %s", rendered)
+	}
+	wire, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCheckReport(wire, 1); err != nil {
+		t.Fatalf("CI report cannot pass strict parsing: %v", err)
+	}
+}

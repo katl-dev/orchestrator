@@ -1,8 +1,10 @@
 package apitransport
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 
 	apiv1 "github.com/katl-dev/orchestrator/api/v1"
@@ -10,7 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// MaxLeaseFilesSize leaves room in a sync reply for the brief and other fields.
+// MaxLeaseFilesSize caps the files in a single lease.
 const MaxLeaseFilesSize = 512 << 10
 
 const (
@@ -28,6 +30,35 @@ func CheckLogName(round int64) string {
 // LeaseFilesSize counts names, contents and protobuf framing in a lease.
 func LeaseFilesSize(files map[string][]byte) int {
 	return proto.Size(&apiv1.Lease{Files: files})
+}
+
+// FitLeaseFiles retains the longest common tail within the file cap and, when
+// provided, the caller's size check for the enclosing message. It leaves short
+// files whole and changes the map only if every nonempty file can retain bytes.
+func FitLeaseFiles(files map[string][]byte, fitsMessage func(map[string][]byte) bool) bool {
+	fits := func(candidate map[string][]byte) bool {
+		return LeaseFilesSize(candidate) <= MaxLeaseFilesSize && (fitsMessage == nil || fitsMessage(candidate))
+	}
+	if fits(files) {
+		return true
+	}
+	tails := make(map[string][]byte, len(files))
+	tooLarge := func(keep int) bool {
+		for name, file := range files {
+			tails[name] = file[max(0, len(file)-keep):]
+		}
+		return !fits(tails)
+	}
+	if tooLarge(1) {
+		return false
+	}
+	limit := sort.Search(MaxLeaseFilesSize, tooLarge) - 1
+	for name, file := range files {
+		if len(file) > limit {
+			files[name] = bytes.Clone(file[len(file)-limit:])
+		}
+	}
+	return true
 }
 
 // ValidateLeaseFiles checks the names and encoded size of a lease's input files.

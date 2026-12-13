@@ -46,13 +46,17 @@ func (state CheckState) payload() checkRunState {
 }
 
 type listedCheckRun struct {
-	ID         int64
-	Name       string
-	Key        string `json:"external_id"`
-	App        *struct{ ID int64 }
-	HTMLURL    string `json:"html_url"`
-	DetailsURL string `json:"details_url"`
-	APIURL     string `json:"url"`
+	ID   int64
+	Name string
+	Key  string `json:"external_id"`
+	App  *struct {
+		ID   int64
+		Slug string
+	}
+	CheckSuite *struct{ ID int64 } `json:"check_suite"`
+	HTMLURL    string              `json:"html_url"`
+	DetailsURL string              `json:"details_url"`
+	APIURL     string              `json:"url"`
 	checkRunState
 }
 

@@ -117,13 +117,14 @@ func (c *Client) AppIssuesSince(ctx context.Context, since time.Time) ([]Issue, 
 		PullRequest json.RawMessage `json:"pull_request"`
 	}
 	var result []Issue
-	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) {
+	err = readRESTList(ctx, c, c.issuesURL()+"?"+query.Encode(), func(item issueRow) bool {
 		if item.PullRequest == nil && item.User.ID == id {
 			result = append(result, Issue{
 				Number: item.Number, Body: item.Body, State: strings.ToUpper(item.State),
 				Author: Actor{ID: id, Bot: true},
 			})
 		}
+		return true
 	})
 	if err != nil {
 		return nil, err

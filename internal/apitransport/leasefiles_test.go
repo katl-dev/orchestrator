@@ -29,3 +29,29 @@ func TestValidateLeaseFilesNames(t *testing.T) {
 		}
 	}
 }
+
+// Rejects giving the first file the whole budget, trimming smaller files,
+// keeping the start of a file, or leaving space for a longer common tail.
+func TestFitLeaseFilesKeepsMaximalCommonTail(t *testing.T) {
+	large := strings.Repeat("log history\n", MaxLeaseFilesSize/6)
+	files := map[string][]byte{
+		"ci-1-build.log": []byte(large + "build end\n"),
+		"ci-2-test.log":  []byte(large + "test end\n"),
+		"ci-3-small.log": []byte("small log\n"),
+	}
+	if !FitLeaseFiles(files, nil) {
+		t.Fatal("lease files did not fit")
+	}
+	if err := ValidateLeaseFiles(files); err != nil {
+		t.Fatal(err)
+	}
+	build, test := files["ci-1-build.log"], files["ci-2-test.log"]
+	if len(build) != len(test) || !strings.HasSuffix(string(build), "build end\n") || !strings.HasSuffix(string(test), "test end\n") ||
+		string(files["ci-3-small.log"]) != "small log\n" {
+		t.Fatalf("tail lengths are %d and %d; small log is %q", len(build), len(test), files["ci-3-small.log"])
+	}
+	files["ci-1-build.log"], files["ci-2-test.log"] = append(build, 'x'), append(test, 'x')
+	if err := ValidateLeaseFiles(files); err == nil {
+		t.Fatal("two larger tails still fit the budget")
+	}
+}

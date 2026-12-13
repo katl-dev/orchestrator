@@ -61,15 +61,12 @@ func (a *Attributor) read(ctx context.Context, ref, branch, head string, trusted
 	}
 	var entries []controlplane.ActivityEntry
 	for _, entry := range activity {
-		if entry.Ref != ref {
+		if entry.Ref != ref || !controlplane.IsBranchPush(entry.Type) {
 			continue
 		}
-		switch entry.Type {
-		case controlplane.ActivityPush, controlplane.ActivityForcePush, controlplane.ActivityBranchCreation:
-			entries = append(entries, controlplane.ActivityEntry{
-				ID: entry.ID, ActorID: entry.ActorID, Ref: entry.Ref, After: entry.After, Type: entry.Type,
-			})
-		}
+		entries = append(entries, controlplane.ActivityEntry{
+			ID: entry.ID, ActorID: entry.ActorID, Ref: entry.Ref, After: entry.After, Type: entry.Type,
+		})
 	}
 	if err := a.store.RecordBranchActivity(ctx, entries); err != nil {
 		return false, err

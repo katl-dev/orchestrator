@@ -63,8 +63,8 @@ type Check struct {
 	Flakes string `toml:"flakes"`
 }
 
-// defaultGateApp is the App whose check runs count for a CI gate that names none.
-const defaultGateApp = "github-actions"
+// GitHubActionsApp is the App slug for GitHub Actions.
+const GitHubActionsApp = "github-actions"
 
 // Gate is either a runner gate (Command) or a CI gate (Checks); validation
 // accepts exactly one form and rejects the other form's keys.
@@ -552,7 +552,7 @@ func validateGate(metadata toml.MetaData, name string, gate Gate) (Gate, error) 
 		}
 	}
 	if gate.App == "" {
-		gate.App = defaultGateApp
+		gate.App = GitHubActionsApp
 	}
 	return gate, nil
 }

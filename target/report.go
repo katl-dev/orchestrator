@@ -17,10 +17,14 @@ import (
 // MaxGateReportBytes bounds gate documents sent as structured results.
 const MaxGateReportBytes = 512 << 10
 
+// MaxCheckFailures is the number of failures a check report keeps.
+const MaxCheckFailures = 50
+
+// MaxCheckMessageLines bounds the diagnostic for each failure.
+const MaxCheckMessageLines = 10
+
 const (
-	reportEntries = 50
-	reportLines   = 40
-	messageLines  = 10
+	reportLines = 40
 	// Bound each rendered line after Markdown neutralisation. Forty lines
 	// plus upload framing then fit comfortably in the round-file RPC.
 	renderLineBytes = 8 << 10
@@ -42,8 +46,72 @@ type CheckReport struct {
 }
 
 type FailingSet struct {
-	names   [reportEntries]string
+	names   [MaxCheckFailures]string
 	omitted int
+}
+
+// CheckFailure is a failure observed by the control plane in a CI check.
+type CheckFailure struct {
+	Name, Message, Path string
+	Line                int
+}
+
+// NewFailedCheckReport bounds text read from CI to the report's field limits.
+func NewFailedCheckReport(summary string, failures []CheckFailure) CheckReport {
+	raw := clipCheckText(summary, field.LineCap, 1)
+	line, _ := field.NewLine(raw, field.LineCap)
+	failures = slices.Clone(failures)
+	for i := range failures {
+		failures[i].Name = clipCheckText(failures[i].Name, field.LineCap, 1)
+		if failures[i].Name == "" {
+			failures[i].Name = "Unnamed check"
+		}
+	}
+	failures, omitted := limitFailures(failures, func(f CheckFailure) string { return f.Name })
+	report := CheckReport{summary: line, rawSummary: raw, Omitted: omitted}
+	for _, f := range failures {
+		raw := clipCheckText(f.Message, field.ProseCap, MaxCheckMessageLines)
+		message, _ := field.NewProse(raw, field.ProseCap)
+		report.Failures = append(report.Failures, newFailure(f.Name, raw, message, f.Path, f.Line, uncheckedLineCount))
+	}
+	return report
+}
+
+func clipCheckText(text string, limit, lines int) string {
+	multiline := lines > 1
+	var clean strings.Builder
+	for _, r := range text {
+		if r == '\n' && multiline {
+			if lines == 1 {
+				break
+			}
+			lines--
+		} else if unicode.IsControl(r) && (r != '\t' || !multiline) {
+			continue
+		}
+		clean.WriteRune(r)
+		limit--
+		if limit == 0 {
+			break
+		}
+	}
+	return clean.String()
+}
+
+func uncheckedLineCount(string) (int, bool) { return math.MaxInt, true }
+
+func newFailure(name, raw string, message field.Prose, path string, line int, count func(string) (int, bool)) Failure {
+	var location field.Location
+	if !strings.ContainsFunc(path, unicode.IsControl) {
+		location, _ = field.NewLocation(path, line, count)
+	}
+	return Failure{Name: name, location: location, message: message, rawMessage: raw}
+}
+
+func limitFailures[T any](failures []T, name func(T) string) ([]T, int) {
+	slices.SortStableFunc(failures, func(a, b T) int { return cmp.Compare(name(a), name(b)) })
+	kept := min(len(failures), MaxCheckFailures)
+	return failures[:kept], len(failures) - kept
 }
 
 // ParseCheckReport checks the output against the command's exit status.
@@ -80,7 +148,7 @@ func ParseCheckReport(stdout []byte, exit int, lineCounts ...func(string) (int, 
 	if err != nil {
 		return CheckReport{}, fmt.Errorf("check summary: %w", err)
 	}
-	excess := max(0, len(doc.Failures)-reportEntries)
+	excess := max(0, len(doc.Failures)-MaxCheckFailures)
 	if doc.Omitted < 0 || doc.Omitted > math.MaxInt-excess {
 		return CheckReport{}, fmt.Errorf("invalid omitted failure count")
 	}
@@ -92,33 +160,29 @@ func ParseCheckReport(stdout []byte, exit int, lineCounts ...func(string) (int, 
 		if failure.Message == nil {
 			return CheckReport{}, fmt.Errorf("check failure %q has no message", failure.Name)
 		}
-		if strings.Count(*failure.Message, "\n") >= messageLines {
-			return CheckReport{}, fmt.Errorf("check failure %q exceeds %d message lines", failure.Name, messageLines)
+		if strings.Count(*failure.Message, "\n") >= MaxCheckMessageLines {
+			return CheckReport{}, fmt.Errorf("check failure %q exceeds %d message lines", failure.Name, MaxCheckMessageLines)
 		}
 		failure.parsed, err = field.NewProse(*failure.Message, field.ProseCap)
 		if err != nil {
 			return CheckReport{}, fmt.Errorf("check failure %q: %w", failure.Name, err)
 		}
 	}
-	slices.SortStableFunc(doc.Failures, func(a, b wireFailure) int { return cmp.Compare(a.Name, b.Name) })
+	kept, _ := limitFailures(doc.Failures, func(f wireFailure) string { return f.Name })
 	report := CheckReport{
 		Passed: exit == 0, summary: summary, rawSummary: *doc.Summary, Omitted: doc.Omitted + excess,
 	}
-	count := func(string) (int, bool) { return math.MaxInt, true }
+	count := uncheckedLineCount
 	if len(lineCounts) != 0 {
 		count = lineCounts[0]
 	}
-	for _, failure := range doc.Failures[:min(len(doc.Failures), reportEntries)] {
+	for _, failure := range kept {
 		var path string
 		var line int
-		var location field.Location
-		if json.Unmarshal(failure.Path, &path) == nil && json.Unmarshal(failure.Line, &line) == nil &&
-			!strings.ContainsFunc(path, unicode.IsControl) {
-			location, _ = field.NewLocation(path, line, count)
+		if json.Unmarshal(failure.Path, &path) != nil || json.Unmarshal(failure.Line, &line) != nil {
+			path = ""
 		}
-		report.Failures = append(report.Failures, Failure{
-			Name: failure.Name, location: location, message: failure.parsed, rawMessage: *failure.Message,
-		})
+		report.Failures = append(report.Failures, newFailure(failure.Name, *failure.Message, failure.parsed, path, line, count))
 	}
 	return report, nil
 }
@@ -165,7 +229,7 @@ func (r CheckReport) Failing() FailingSet {
 	return set
 }
 
-func (r CheckReport) Render(logPath string) string {
+func (r CheckReport) Render(logPaths ...string) string {
 	lines := []string{r.summary.Markdown()}
 	for _, failure := range r.Failures {
 		name := field.Neutralise(failure.Name)
@@ -182,7 +246,7 @@ func (r CheckReport) Render(logPath string) string {
 	if r.Omitted > 0 {
 		lines = append(lines, fmt.Sprintf("%d failures omitted", r.Omitted))
 	}
-	if logPath != "" {
+	if logPath := strings.Join(logPaths, ", "); logPath != "" {
 		lines = append(lines[:min(len(lines), reportLines-1)], boundedReportLine("Full log: "+logPath))
 	}
 	return strings.Join(lines[:min(len(lines), reportLines)], "\n") + "\n"
@@ -225,10 +289,9 @@ func (r CheckReport) WithRerun(rerun CheckReport, only []string) CheckReport {
 	if len(failures) == 0 && r.Omitted == 0 && rerun.Passed {
 		return rerun
 	}
-	slices.SortStableFunc(failures, func(a, b Failure) int { return cmp.Compare(a.Name, b.Name) })
-	excess := max(0, len(failures)-reportEntries)
+	kept, excess := limitFailures(failures, func(f Failure) string { return f.Name })
 	r.Omitted = min(math.MaxInt-excess, max(r.Omitted, rerun.Omitted)) + excess
-	r.Failures = failures[:min(len(failures), reportEntries)]
+	r.Failures = kept
 	return r
 }
 
@@ -250,6 +313,8 @@ type ContextFile struct {
 	Path, Reason string
 }
 
+const contextEntries = 50
+
 // ParseContextFiles keeps files in relevance order. When supplied, inTree
 // determines membership before the cap is applied.
 func ParseContextFiles(stdout []byte, inTree ...func(string) bool) ([]ContextFile, error) {
@@ -268,7 +333,7 @@ func ParseContextFiles(stdout []byte, inTree ...func(string) bool) ([]ContextFil
 			continue
 		}
 		files = append(files, file)
-		if len(files) == reportEntries {
+		if len(files) == contextEntries {
 			break
 		}
 	}

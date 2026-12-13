@@ -51,6 +51,8 @@ type gateAPI struct {
 	base, state, head string
 	diffs             map[string][]string
 	labels            []string
+	checkRuns         []map[string]any
+	activity          []map[string]any
 	compared, writes  []string
 	fail              string
 	onLabel           func()
@@ -60,6 +62,10 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch r.URL.Path {
+	case "/app":
+		g.reply(w, map[string]any{"slug": "seter"})
+	case "/users/seter[bot]":
+		g.reply(w, map[string]any{"id": botAccount})
 	case "/repos/o/r/installation":
 		g.reply(w, map[string]any{"id": 123})
 	case "/app/installations/123/access_tokens":
@@ -70,7 +76,16 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.graph(w, r)
 	case "/repos/o/r/issues/41/labels":
 		g.handleLabels(w, r)
+	case "/repos/o/r/activity":
+		if r.Method != http.MethodGet || r.URL.Query().Get("ref") != "refs/heads/"+Branch(issueNumber) {
+			g.t.Errorf("unexpected activity request %s %s", r.Method, r.URL)
+		}
+		g.reply(w, g.activity)
 	default:
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/"+g.head+"/check-runs" && g.checkRuns != nil {
+			g.reply(w, map[string]any{"check_runs": g.checkRuns})
+			return
+		}
 		for commit, paths := range g.diffs {
 			if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/compare/"+g.base+"..."+commit {
 				g.compared = append(g.compared, commit)
@@ -117,7 +132,10 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		g.reply(w, map[string]any{"data": map[string]any{"repository": map[string]any{
 			"pullRequests": map[string]any{"nodes": []map[string]any{
-				{"number": 41, "state": g.state, "headRefOid": g.head, "baseRefName": g.base},
+				{
+					"number": 41, "state": g.state, "headRefOid": g.head, "baseRefName": g.base,
+					"author": map[string]any{"__typename": "Bot", "databaseId": botAccount},
+				},
 			}},
 		}}})
 	case strings.Contains(request.Query, "query RepositoryID"):
@@ -213,6 +231,14 @@ func newGateFixture(t *testing.T, api *gateAPI) gateFixture {
 		t.Fatal(err)
 	}
 	api.t, api.head = t, initialGateHead
+	return gateFixture{
+		t: t, store: store, leases: controlplane.NewLeases(store, controlplane.LeaseConfig{}),
+		client: newGateClient(t, api), api: api, attempt: attempt.ID, key: work,
+	}
+}
+
+func newGateClient(t *testing.T, api *gateAPI) *github.Client {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -225,10 +251,7 @@ func newGateFixture(t *testing.T, api *gateAPI) gateFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return gateFixture{
-		t: t, store: store, leases: controlplane.NewLeases(store, controlplane.LeaseConfig{}),
-		client: client, api: api, attempt: attempt.ID, key: work,
-	}
+	return client
 }
 
 func (f gateFixture) configure(config string) {

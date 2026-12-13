@@ -109,10 +109,11 @@ func (c *Client) appReviews(ctx context.Context, pr int) ([]appReview, error) {
 	}
 	var result []appReview
 	target := c.pullRequestURL(pr) + "/reviews?per_page=100"
-	if err := readRESTList(ctx, c, target, func(row reviewRow) {
+	if err := readRESTList(ctx, c, target, func(row reviewRow) bool {
 		if row.User.ID == id {
 			result = append(result, row.appReview)
 		}
+		return true
 	}); err != nil {
 		return nil, fmt.Errorf("list App reviews of pull request %d: %w", pr, err)
 	}

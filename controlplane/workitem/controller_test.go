@@ -46,6 +46,18 @@ type fakeRepository struct {
 	moves                           int
 	appIDError                      error
 	appIDReads                      int
+	changedPaths                    github.ChangedPaths
+	changedErr                      error
+	diffReads, checkReads           int
+	checkRuns                       []github.MergeCheckRun
+	checkErr                        error
+	annotations                     map[int64]*github.CheckAnnotation
+	readAnnotation                  func(int64)
+	jobLogs                         map[int64][]byte
+	jobLogReads                     []int64
+	readJobLog                      func(context.Context, int64, int) ([]byte, error)
+	activity                        []github.Activity
+	activityReads                   int
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -70,13 +82,43 @@ func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, e
 
 func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
 
+func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activity, error) {
+	g.activityReads++
+	return g.activity, nil
+}
+
 func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
 	g.prReads++
 	return slices.Clone(g.prs), nil
 }
 
-func (*fakeRepository) ChangedPaths(context.Context, string, string) (github.ChangedPaths, error) {
-	return github.ChangedPaths{}, errors.New("unexpected changed-path read")
+func (g *fakeRepository) ChangedPaths(context.Context, string, string) (github.ChangedPaths, error) {
+	g.diffReads++
+	return g.changedPaths, g.changedErr
+}
+
+func (g *fakeRepository) MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error) {
+	g.checkReads++
+	return g.checkRuns, g.checkErr
+}
+
+func (g *fakeRepository) FirstFailureAnnotation(_ context.Context, runID int64) (*github.CheckAnnotation, error) {
+	if g.readAnnotation != nil {
+		g.readAnnotation(runID)
+	}
+	return g.annotations[runID], nil
+}
+
+func (g *fakeRepository) JobLog(ctx context.Context, jobID int64, keep int) ([]byte, error) {
+	g.jobLogReads = append(g.jobLogReads, jobID)
+	if g.readJobLog != nil {
+		return g.readJobLog(ctx, jobID, keep)
+	}
+	log, ok := g.jobLogs[jobID]
+	if !ok {
+		return nil, &github.StatusError{Status: 404}
+	}
+	return log[max(0, len(log)-keep):], nil
 }
 
 func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
@@ -162,12 +204,12 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 	}
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t *testing.T, extra ...string) *fixture {
 	t.Helper()
-	return setupWithAgents(t, fixtureAgents(false))
+	return setupWithAgents(t, fixtureAgents(false), extra...)
 }
 
-func setupWithAgents(t *testing.T, agents *agent.Config) *fixture {
+func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixture {
 	t.Helper()
 	ctx := t.Context()
 	const target = `
@@ -190,7 +232,7 @@ area_prefix = "area/"
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.RecordTarget([]byte(target), defaultHead); err != nil {
+	if err := store.RecordTarget([]byte(target+strings.Join(extra, "\n")), defaultHead); err != nil {
 		t.Fatal(err)
 	}
 	key := controlplane.IssueKey(issueNumber)
@@ -385,9 +427,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	facts.ChecksPassed, facts.NitsSettled = true, true
-	// Required-check collection belongs to the gate controller. Seed the
-	// latest head's results after observing the store and GitHub.
-	if err := f.advance(ctx, f.key, row, item, facts, ""); err != nil {
+	if err := f.advance(ctx, f.key, row, item, facts, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.phase(ReadyToMerge)

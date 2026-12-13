@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,8 +72,19 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	}
 }
 
-func materialClient(t *testing.T) *github.Client {
+func materialClient(t *testing.T, additionalIssueComments ...string) *github.Client {
 	t.Helper()
+	issueComments := []string{
+		`{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"}`,
+		`{"fullDatabaseId":"2","author":{"__typename":"User","databaseId":8},"body":"outsider note"}`,
+	}
+	for i, comment := range additionalIssueComments {
+		body, err := json.Marshal(comment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issueComments = append(issueComments, fmt.Sprintf(`{"fullDatabaseId":"%d","author":{"__typename":"User","databaseId":7},"body":%s}`, i+4, body))
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
@@ -101,10 +113,7 @@ func materialClient(t *testing.T) *github.Client {
 			case strings.HasPrefix(req.Query, "query Issue("):
 				data = `"issue":{"number":7,"state":"OPEN","title":"Issue title","body":"Issue body","author":{"__typename":"User","databaseId":7}}`
 			case strings.HasPrefix(req.Query, "query IssueComments("):
-				data = `"issue":{"comments":{"nodes":[
-					{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"},
-					{"fullDatabaseId":"2","author":{"__typename":"User","databaseId":8},"body":"outsider note"}
-				]}}`
+				data = `"issue":{"comments":{"nodes":[` + strings.Join(issueComments, ",") + `]}}`
 			case strings.HasPrefix(req.Query, "query PR("):
 				data = `"pullRequest":{"number":42,"state":"OPEN","title":"raw title","body":"raw body","author":{"__typename":"Bot","databaseId":99}}`
 			case strings.HasPrefix(req.Query, "query PRComments("):
