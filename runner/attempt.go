@@ -167,9 +167,13 @@ func (r *Runner) endAttempt(a *attempt, result *apiv1.AttemptResult) error {
 }
 
 func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error {
-	a.phase = ended
-	a.result = result
-	return r.saveAttempt(a)
+	updated := *a
+	updated.phase, updated.result = ended, result
+	if err := r.saveAttempt(&updated); err != nil {
+		return err
+	}
+	a.phase, a.result = updated.phase, updated.result
+	return nil
 }
 
 func (r *Runner) adopt(ctx context.Context) error {
@@ -475,7 +479,7 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		result.UsageSequence = max(a.usageLatest.GetSequence(), a.usageHeld) + 1
 		var err error
 		if turn == nil {
-			err = r.endAttempt(a, result)
+			err = r.readTurnEnded(a, result)
 		} else {
 			err = r.deliveryTurnEnded(a, result, session, total)
 		}

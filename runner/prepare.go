@@ -280,12 +280,17 @@ func (r *Runner) prepareRole(lease *apiv1.Lease) (*prepared, error) {
 
 func (r *Runner) prepareLaunch(p *prepared, brief string, resume *agent.Session) error {
 	spec := agent.Spec{
-		Profile: p.profile, ModelID: p.model, Brief: brief, LaunchDir: p.launchDir, LaunchPath: sandboxlayout.LaunchDir,
-		Dirs:   []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
-		Access: p.role.Access, ResultSchema: []byte(`{"type":"object"}`), Resume: resume,
-	}
-	if p.role.Access == agent.Write {
-		spec.Instructions, spec.Web, spec.ResultSchema = p.role.SandboxInstructions(), p.role.Web, p.role.Schema()
+		Profile:      p.profile,
+		ModelID:      p.model,
+		Brief:        brief,
+		LaunchDir:    p.launchDir,
+		LaunchPath:   sandboxlayout.LaunchDir,
+		Dirs:         []agent.Dir{{Path: sandboxlayout.WorkDir, Access: p.role.Access}, {Path: sandboxlayout.OutDir, Access: agent.Write}},
+		Access:       p.role.Access,
+		Resume:       resume,
+		Instructions: p.role.SandboxInstructions(),
+		Web:          p.role.Web,
+		ResultSchema: p.role.Schema(),
 	}
 	launch, err := p.harness.Prepare(spec)
 	if err != nil {

@@ -141,7 +141,7 @@ func (e Entry) description() string {
 	case lineType:
 		rule = fmt.Sprintf("One line of at most %d characters, with no control characters.", e.Cap())
 	case proseType:
-		rule = fmt.Sprintf("At most %d characters, with no control characters but newline and tab.", e.Cap())
+		rule = e.multilineRule()
 	case commitType:
 		cap := e.Cap()
 		rule = fmt.Sprintf("A subject of at most %d characters and a body of at most %d,%03d.",
@@ -154,6 +154,10 @@ func (e Entry) description() string {
 	return strings.TrimSpace(e.Doc + " " + e.nullRule() + " " + rule)
 }
 
+func (e Entry) multilineRule() string {
+	return fmt.Sprintf("At most %d characters, with no control characters but newline and tab.", e.Cap())
+}
+
 // nullRule states when the entry is null, derived from the same When and
 // Optional declarations that Validate enforces, so the agent is shown the rule
 // it is held to.
@@ -162,12 +166,7 @@ func (e Entry) nullRule() string {
 	emptyList := isList && e.Min == 0
 	switch {
 	case e.When != nil:
-		names := slices.Sorted(maps.Keys(e.When))
-		conditions := make([]string, 0, len(names))
-		for _, name := range names {
-			conditions = append(conditions, name+" is "+joinAlternatives(e.When[name]))
-		}
-		rule := "Null unless " + strings.Join(conditions, " and ") + "."
+		rule := "Null unless " + e.condition() + "."
 		if e.Optional {
 			rule += " It may be null when that holds too."
 		}
@@ -185,6 +184,15 @@ func (e Entry) nullRule() string {
 	default:
 		return "Never null."
 	}
+}
+
+func (e Entry) condition() string {
+	names := slices.Sorted(maps.Keys(e.When))
+	conditions := make([]string, 0, len(names))
+	for _, name := range names {
+		conditions = append(conditions, name+" is "+joinAlternatives(e.When[name]))
+	}
+	return strings.Join(conditions, " and ")
 }
 
 func joinAlternatives(values []string) string {

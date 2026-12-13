@@ -296,6 +296,13 @@ func writeAttempt(db stateWriter, a *attempt) error {
 // round already recorded keeps its first files, matching the control plane's
 // repeat handling.
 func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.recordRoundFilesLocked(id, round, files)
+}
+
+// recordRoundFilesLocked runs with mu held.
+func (r *Runner) recordRoundFilesLocked(id string, round int64, files map[string][]byte) error {
 	if round < 1 || len(files) == 0 {
 		return errors.New("round files require a positive round and at least one file")
 	}
@@ -306,8 +313,6 @@ func (r *Runner) recordRoundFiles(id string, round int64, files map[string][]byt
 			return fmt.Errorf("round file name %q is not a single path component", name)
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.attempts[id] == nil {
 		return fmt.Errorf("record round files: unknown attempt %q", id)
 	}

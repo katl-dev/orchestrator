@@ -40,14 +40,21 @@ const testProfile = "test/m/default"
 // or process the runner starts for an attempt may hold it.
 const testPushToken = "sentinel-runner-token-77ac"
 
+const reviewerResult = `{"summary":"The review.","findings":[],"open_decision":null,"follow_ups":[]}`
+
 func buildHarness(t *testing.T) *fake.Harness {
 	t.Helper()
-	bin := buildHarnessExecutable(t)
+	return fake.New(buildHarnessExecutable(t), resultScript(t, reviewerResult))
+}
+
+func resultScript(t *testing.T, result string) []byte {
+	t.Helper()
 	script, err := os.ReadFile("../agent/fake/testdata/done.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fake.New(bin, script)
+	return bytes.Replace(script, []byte(`{"Kind":"result","Result":{"status":"done"}}`),
+		[]byte(`{"Kind":"result","Result":`+result+`}`), 1)
 }
 
 func buildHarnessExecutable(t *testing.T) string {
@@ -209,8 +216,13 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 
 func (sys *leaseTestSystem) want(t *testing.T, key controlplane.Key) {
 	t.Helper()
+	sys.wantRole(t, key, "reviewer")
+}
+
+func (sys *leaseTestSystem) wantRole(t *testing.T, key controlplane.Key, role string) {
+	t.Helper()
 	err := sys.leases.Want(controlplane.Job{
-		Grant: controlplane.Grant{WorkItem: key.ID, Role: "checker", Profile: testProfile, WritesBranch: true, Branch: "wi-" + key.ID, StartHead: testRepo(t).main},
+		Grant: controlplane.Grant{WorkItem: key.ID, Role: role, Profile: testProfile, StartHead: testRepo(t).main},
 		Slots: map[string]int{"agent": 1}, Labels: []string{"kvm"}, Brief: "attempt brief", P0: true,
 	})
 	if err != nil {
@@ -277,7 +289,7 @@ func assertFakeResult(t *testing.T, record controlplane.AttemptRecord, sequence 
 	if record.Outcome != measures.OutcomeDone || record.UsageSequence != sequence || !record.UsageFinal ||
 		record.Usage["model-a"] != (agent.Tokens{Input: 13, Output: 11, CacheRead: 10, CacheWriteShort: 14}) ||
 		record.Usage["model-b"] != (agent.Tokens{Input: 4, Output: 1, CacheRead: 6, CacheWriteShort: 2}) ||
-		string(record.Result) != `{"status":"done"}` {
+		string(record.Result) != reviewerResult {
 		t.Fatalf("fake harness result was not recorded: %+v", record)
 	}
 }
@@ -456,7 +468,7 @@ func waitUntil(t *testing.T, description string, condition func() bool) {
 	}
 }
 
-func pausedAttempt(t *testing.T) (*leaseTestSystem, Config, *observedUploads, string) {
+func pausedAttempt(t *testing.T, role string) (*leaseTestSystem, Config, *observedUploads, string) {
 	t.Helper()
 	sys := startLeaseSystem(t)
 	client := &observedUploads{APIClient: sys.client}
@@ -467,7 +479,7 @@ func pausedAttempt(t *testing.T) (*leaseTestSystem, Config, *observedUploads, st
 	release := filepath.Join(t.TempDir(), "release")
 	harness := stderrHarness{Harness: buildHarness(t).WithPause(pauseAfter, release), bash: bash}
 	cfg := runnerConfig(t, client, "a-token", harness)
-	sys.want(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"})
+	sys.wantRole(t, controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}, role)
 	return sys, cfg, client, release
 }
 
@@ -485,13 +497,8 @@ func resetUploadCursors(t *testing.T, r *Runner, id string) {
 
 func assertStoredStream(t *testing.T, sys *leaseTestSystem, id string) {
 	t.Helper()
-	stream, err := os.Open("../agent/fake/testdata/done.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
 	var want []controlplane.AttemptEvent
-	err = fake.New("", nil).Decode(nil, stream, func(event agent.Event) error {
+	err := fake.New("", nil).Decode(nil, bytes.NewReader(resultScript(t, reviewerResult)), func(event agent.Event) error {
 		data, err := json.Marshal(event)
 		if err != nil {
 			return err
@@ -514,7 +521,7 @@ func assertStoredStream(t *testing.T, sys *leaseTestSystem, id string) {
 
 func TestRestartAdoptsRunningAttempt(t *testing.T) {
 	t.Parallel()
-	sys, cfg, client, release := pausedAttempt(t)
+	sys, cfg, client, release := pausedAttempt(t, "reviewer")
 	cfg.Agent.Prices = map[string]agent.Price{"model-a": {Input: 1e6}}
 	a := testRunner(t, cfg)
 	units := a.units.(*processUnits)
@@ -578,7 +585,7 @@ func TestRestartAdoptsRunningAttempt(t *testing.T) {
 
 func TestRestartAfterUnitEnded(t *testing.T) {
 	t.Parallel()
-	sys, cfg, client, release := pausedAttempt(t)
+	sys, cfg, client, release := pausedAttempt(t, "reviewer")
 	a := testRunner(t, cfg)
 	units := a.units.(*processUnits)
 	stop := runInBackground(t, a)

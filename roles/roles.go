@@ -45,6 +45,57 @@ func Load(role string) (*Template, error) {
 
 // SandboxInstructions renders the role's shared prefix for a runner attempt.
 func (t *Template) SandboxInstructions() string {
-	return fmt.Sprintf("%s\n\n%s\n\nThe worktree is at %s. Read launch material from %s, write result files to %s, and use %s for scratch files.\n",
+	var instructions strings.Builder
+	fmt.Fprintf(&instructions, "%s\n\n%s\n\nThe worktree is at %s. Read launch material from %s, write result files to %s, and use %s for scratch files.\n",
 		t.CommonBody, t.Body, sandboxlayout.WorkDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.TmpDir)
+	files := t.Files()
+	if len(files) == 0 {
+		return instructions.String()
+	}
+	scopes := make(map[string][]string)
+	t.fileScopes(t.Result, "", scopes)
+	instructions.WriteString("\nDeclared result files:\n")
+	for _, entry := range files {
+		fmt.Fprintf(&instructions, "- %s. %s Valid UTF-8. %s %s\n",
+			entry.File, entry.Doc, entry.multilineRule(), entry.fileRule(scopes[entry.File]))
+	}
+	return instructions.String()
+}
+
+// fileScopes describes the declaring objects, including every use of a group.
+func (t *Template) fileScopes(entries []Entry, parent string, scopes map[string][]string) {
+	for _, entry := range entries {
+		switch {
+		case entry.Type == fileType && parent != "":
+			scopes[entry.File] = append(scopes[entry.File], parent)
+		case entry.Group != "":
+			path := propertyPath(parent, entry.Name)
+			if entry.List > 0 {
+				path += "[]"
+			}
+			t.fileScopes(t.groups[entry.Group], path, scopes)
+		}
+	}
+}
+
+func (e Entry) fileRule(scopes []string) string {
+	condition := e.condition()
+	if len(scopes) != 0 {
+		group := "at least one object is present at " + joinAlternatives(scopes)
+		if condition != "" {
+			group += " where " + condition
+		}
+		condition = group
+	}
+	if condition != "" {
+		rule := "The file must not exist unless " + condition + "."
+		if e.Optional {
+			return rule + " It may be absent when that holds too."
+		}
+		return rule + " It is required when that holds."
+	}
+	if e.Optional {
+		return "The file is optional."
+	}
+	return "The file is required."
 }

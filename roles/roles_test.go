@@ -13,6 +13,28 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 )
 
+func TestSandboxFileInstructions(t *testing.T) {
+	reviewer := loadRole(t, "reviewer")
+	want := reviewer.CommonBody + "\n\n" + reviewer.Body +
+		"\n\nThe worktree is at /work. Read launch material from /launch, write result files to /out, and use /tmp for scratch files.\n"
+	if got := reviewer.SandboxInstructions(); got != want {
+		t.Fatal("instructions for a role without files changed")
+	}
+	washup := loadRole(t, "washup")
+	_, files, found := strings.Cut(washup.SandboxInstructions(), "Declared result files:\n")
+	if !found {
+		t.Fatal("washup instructions have no file declarations")
+	}
+	for _, part := range []string{
+		"washup.md", washup.Files()[0].Doc, "30000 characters", "Valid UTF-8",
+		"no control characters but newline and tab", "must not exist unless status is done", "required when that holds",
+	} {
+		if !strings.Contains(files, part) {
+			t.Errorf("file instructions omit %q", part)
+		}
+	}
+}
+
 func TestRareFailureRule(t *testing.T) {
 	// docs/design/delivery.md#review-convergence names these four roles.
 	judges := []string{"designer", "planner", "reviewer", "triager"}

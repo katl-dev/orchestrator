@@ -21,6 +21,97 @@ func reviewResult(findings ...string) string {
 		`],"open_decision":null,"follow_ups":[]}`
 }
 
+// A nested file is active if any present instance of its group activates it.
+// Treating null groups or only the first list item as active would change that.
+func TestValidateFiles(t *testing.T) {
+	const front = `+++
+role = "example"
+access = "read"
+
+[[result]]
+name = "outer"
+group = "outer"
+optional = true
+
+[[result]]
+name = "optional"
+type = "File"
+file = "optional.md"
+optional = true
+max = 2
+
+[[group.outer]]
+name = "items"
+group = "item"
+list = 3
+
+[[group.item]]
+name = "status"
+type = "Choice"
+values = ["done", "stopped"]
+
+[[group.item]]
+name = "report"
+type = "File"
+file = "report.md"
+when = {status = ["done"]}
+
+[[group.item]]
+name = "extra"
+type = "File"
+file = "extra.md"
+optional = true
+when = {status = ["done"]}
++++`
+	template, err := Parse("example", []byte("+++\n+++\nShared."), []byte(front+"\nRole."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := template.SandboxInstructions()
+	if !strings.Contains(instructions, "at least one object is present at outer.items[] where status is done") ||
+		!strings.Contains(instructions, "It may be absent when that holds too.") {
+		t.Fatal("instructions omit the grouped file's condition or optionality")
+	}
+	const active = `{"outer":{"items":[{"status":"stopped"},{"status":"done"}]}}`
+	const inactive = `{"outer":{"items":[{"status":"stopped"}]}}`
+	const null = `{"outer":null}`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		files  map[string][]byte
+		reject string
+	}{
+		{"empty file is present", active, map[string][]byte{"report.md": nil}, ""},
+		{"conditional optional file is allowed", active, map[string][]byte{"report.md": nil, "extra.md": nil}, ""},
+		{"later item activates required file", active, nil, "report.md"},
+		{"no active item", inactive, nil, ""},
+		{"inactive with empty file", inactive, map[string][]byte{"report.md": nil}, "report.md"},
+		{"inactive optional file is forbidden", inactive, map[string][]byte{"extra.md": nil}, "extra.md"},
+		{"null group", null, nil, ""},
+		{"absent group forbids file", `{}`, map[string][]byte{"report.md": nil}, "report.md"},
+		{"null group forbids file", null, map[string][]byte{"report.md": nil}, "report.md"},
+		{"empty list forbids file", `{"outer":{"items":[]}}`, map[string][]byte{"report.md": nil}, "report.md"},
+		{"optional present at cap", null, map[string][]byte{"optional.md": []byte("é\n")}, ""},
+		{"optional over cap", null, map[string][]byte{"optional.md": []byte("é\n\t")}, "optional.md"},
+		{"control character", null, map[string][]byte{"optional.md": []byte("\r")}, "optional.md"},
+		{"undeclared file", null, map[string][]byte{"other.md": nil}, "other.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := template.ValidateFiles([]byte(tc.body), tc.files)
+			if tc.reject == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var invalid *Invalid
+			if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0].Path != tc.reject {
+				t.Fatalf("ValidateFiles = %v, want one problem for %s", err, tc.reject)
+			}
+		})
+	}
+}
+
 func TestValidateReviewer(t *testing.T) {
 	role := loadRole(t, "reviewer")
 	later := Context{LaterRound: true, EarlierFindings: 2}
