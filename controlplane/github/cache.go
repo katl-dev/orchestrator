@@ -14,7 +14,7 @@ import (
 
 const (
 	fullInterval        = time.Hour
-	incrementalInterval = 5 * time.Minute
+	incrementalInterval = time.Minute
 )
 
 var ErrNotFound = errors.New("GitHub item not found")

@@ -100,7 +100,7 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 	flags := flag.NewFlagSet("seter-control-plane", flag.ContinueOnError)
 	flags.StringVar(&cfg.APIAddr, "api-addr", envDefault(lookup, "SETER_API_ADDR", ":50051"), "gRPC API listen address")
 	flags.StringVar(&cfg.MetricsAddr, "metrics-addr", envDefault(lookup, "SETER_METRICS_ADDR", ":9090"), "HTTP metrics listen address")
-	flags.StringVar(&cfg.WebhookAddr, "webhook-addr", envDefault(lookup, "SETER_WEBHOOK_ADDR", ":8080"), "HTTP GitHub webhook listen address")
+	flags.StringVar(&cfg.WebhookAddr, "webhook-addr", envDefault(lookup, "SETER_WEBHOOK_ADDR", ":8080"), "HTTP GitHub webhook listen address (empty disables webhooks)")
 	cfg.addStoreFlags(flags, lookup)
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
@@ -108,7 +108,7 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 	if flags.NArg() != 0 {
 		return Config{}, errors.New("positional arguments are not allowed")
 	}
-	for _, name := range []string{"api-addr", "metrics-addr", "webhook-addr"} {
+	for _, name := range []string{"api-addr", "metrics-addr"} {
 		if flags.Lookup(name).Value.String() == "" {
 			return Config{}, fmt.Errorf("--%s must not be empty", name)
 		}
@@ -119,10 +119,17 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 
 	appID, _ := lookup("SETER_GITHUB_APP_ID")
 	privateKey, _ := lookup("SETER_GITHUB_APP_PRIVATE_KEY")
-	cfg.webhookSecret, _ = lookup("SETER_WEBHOOK_SECRET")
+	webhookSecret, secretSet := lookup("SETER_WEBHOOK_SECRET")
+	if cfg.WebhookAddr == "" && secretSet {
+		return Config{}, errors.New("unset SETER_WEBHOOK_SECRET when the webhook listen address is empty")
+	}
+	cfg.webhookSecret = webhookSecret
 	if appID != "" || privateKey != "" || cfg.webhookSecret != "" {
-		if appID == "" || privateKey == "" || cfg.webhookSecret == "" {
+		switch {
+		case cfg.WebhookAddr != "" && (appID == "" || privateKey == "" || cfg.webhookSecret == ""):
 			return Config{}, errors.New("set SETER_GITHUB_APP_ID, SETER_GITHUB_APP_PRIVATE_KEY and SETER_WEBHOOK_SECRET together")
+		case appID == "" || privateKey == "":
+			return Config{}, errors.New("set SETER_GITHUB_APP_ID and SETER_GITHUB_APP_PRIVATE_KEY together")
 		}
 		client, err := github.NewClient(githubBaseURL, cfg.Repository, appID, []byte(privateKey))
 		if err != nil {
@@ -222,7 +229,11 @@ func waitForStore(ctx context.Context, cfg Config, ready *readiness, log *slog.L
 }
 
 // Run serves the control plane until the context ends or a server fails.
-func Run(ctx context.Context, cfg Config, log *slog.Logger) (err error) {
+func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
+	return run(ctx, cfg, log, net.Listen)
+}
+
+func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network, address string) (net.Listener, error)) (err error) {
 	ready := readiness{reason: errors.New("store not checked yet")}
 	var leases atomic.Pointer[controlplane.Leases]
 	var options []apiserver.Option
@@ -233,21 +244,24 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	apiListener, err := net.Listen("tcp", cfg.APIAddr)
+	apiListener, err := listen("tcp", cfg.APIAddr)
 	if err != nil {
 		return fmt.Errorf("bind API: %w", err)
 	}
 	defer func() { _ = apiListener.Close() }()
-	metricsListener, err := net.Listen("tcp", cfg.MetricsAddr)
+	metricsListener, err := listen("tcp", cfg.MetricsAddr)
 	if err != nil {
 		return fmt.Errorf("bind metrics: %w", err)
 	}
 	defer func() { _ = metricsListener.Close() }()
-	webhookListener, err := net.Listen("tcp", cfg.WebhookAddr)
-	if err != nil {
-		return fmt.Errorf("bind webhook: %w", err)
+	var webhookListener net.Listener
+	if cfg.WebhookAddr != "" {
+		webhookListener, err = listen("tcp", cfg.WebhookAddr)
+		if err != nil {
+			return fmt.Errorf("bind webhook: %w", err)
+		}
+		defer func() { _ = webhookListener.Close() }()
 	}
-	defer func() { _ = webhookListener.Close() }()
 
 	var cache *github.Cache
 	var settings *github.Settings
@@ -274,9 +288,6 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (err error) {
 			log.Info("skip GitHub repository settings check without a runner App")
 		}
 	}
-	webhookHandler := github.NewWebhook(cache, cfg.webhookSecret, webhookCallbacks(&ready, &measureLoop, log))
-	webhook := &http.Server{Handler: webhookHandler, ReadHeaderTimeout: 5 * time.Second}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", ready.serveHTTP)
 	exporter := measures.NewExporter()
@@ -284,12 +295,20 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (err error) {
 	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	apiDone := make(chan error, 1)
 	metricsDone := make(chan error, 1)
-	webhookDone := make(chan error, 1)
 	go func() { apiDone <- api.Serve(apiListener) }()
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
-	go func() { webhookDone <- webhook.Serve(webhookListener) }()
-	log.Info("control plane listening", "api_addr", apiListener.Addr().String(),
-		"metrics_addr", metricsListener.Addr().String(), "webhook_addr", webhookListener.Addr().String())
+	addresses := []any{"api_addr", apiListener.Addr().String(), "metrics_addr", metricsListener.Addr().String()}
+	var webhook *http.Server
+	var webhookDone <-chan error
+	if webhookListener != nil {
+		handler := github.NewWebhook(cache, cfg.webhookSecret, webhookCallbacks(&ready, &measureLoop, log))
+		webhook = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+		done := make(chan error, 1)
+		go func() { done <- webhook.Serve(webhookListener) }()
+		webhookDone = done
+		addresses = append(addresses, "webhook_addr", webhookListener.Addr().String())
+	}
+	log.Info("control plane listening", addresses...)
 
 	checkCtx, stopChecking := context.WithCancel(ctx)
 	storeDone := make(chan *controlplane.Store, 1)
@@ -398,9 +417,15 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (err error) {
 		api.GracefulStop()
 		close(apiDrained)
 	}()
-	webhookDrained := make(chan error, 1)
-	go func() { webhookDrained <- drainHTTP(grace, webhook) }()
-	shutdownErr := errors.Join(drainHTTP(grace, metrics), <-webhookDrained)
+	var webhookDrained chan error
+	if webhook != nil {
+		webhookDrained = make(chan error, 1)
+		go func() { webhookDrained <- drainHTTP(grace, webhook) }()
+	}
+	shutdownErr := drainHTTP(grace, metrics)
+	if webhookDrained != nil {
+		shutdownErr = errors.Join(shutdownErr, <-webhookDrained)
+	}
 	select {
 	case <-apiDrained:
 	case <-grace.Done():
