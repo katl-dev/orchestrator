@@ -3,13 +3,9 @@ package controlplanecmd
 import (
 	"bytes"
 	"crypto/hmac"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"log/slog"
 	"net/http"
@@ -45,12 +41,7 @@ func TestMergeWebhooksRequeueWorkItems(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := github.NewClient("http://unused.invalid", "o/r", "42",
-		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	client, err := github.NewClient("http://unused.invalid", "o/r", "42", appPrivateKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

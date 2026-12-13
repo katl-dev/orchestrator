@@ -2,18 +2,117 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/target"
 )
+
+// An in-memory GitHub transport lets the fake clock advance while resync waits.
+type fakeGitHubTransport http.HandlerFunc
+
+func (h fakeGitHubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer func() { _ = req.Body.Close() }()
+	}
+	w := httptest.NewRecorder()
+	h(w, req)
+	return w.Result(), nil
+}
+
+// Reject a cache that waits five minutes for changes without a delivery, or
+// a settings loop that picks up the cache's faster cadence.
+func TestResyncAndSettingsCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex // Guards the fake GitHub issue and read counters.
+		issue := graphIssue{Number: 7, State: "OPEN", Title: "Original", UpdatedAt: time.Now()}
+		var fullPasses, settingsReads int
+		transport := fakeGitHubTransport(func(w http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch req.URL.Path {
+			case "/graphql":
+				var query fakeQuery
+				if err := json.NewDecoder(req.Body).Decode(&query); err != nil {
+					t.Errorf("decode GraphQL request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch {
+				case strings.HasPrefix(query.Query, "query Issues("):
+					if len(query.Variables.States) == 1 && query.Variables.States[0] == "OPEN" {
+						fullPasses++
+					}
+					repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{issue}})
+				case strings.HasPrefix(query.Query, "query PRs("):
+					repositoryReply(t, w, "pullRequests", map[string]any{})
+				default:
+					t.Errorf("unexpected GraphQL query: %s", query.Query)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			case "/repos/o/r/rulesets":
+				reply(t, w, []int{})
+			case "/repos/o/r/immutable-releases":
+				settingsReads++
+				reply(t, w, map[string]bool{"enabled": true})
+			default:
+				t.Errorf("unexpected GitHub path: %s", req.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		client := &Client{
+			baseURL: "https://github.test", owner: "o", repo: "r",
+			http: &http.Client{Transport: transport}, auth: &appTransport{repositoryPath: "o/r"},
+		}
+		cache := NewCache(client, nil, nil)
+		settings := NewSettings(client, &RunnerTokens{appID: 73})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go cache.Run(ctx, slog.New(slog.DiscardHandler))
+		go settings.Run(ctx, slog.New(slog.DiscardHandler))
+		synctest.Wait()
+		check := func(title string, full, settings int) {
+			t.Helper()
+			cached, err := cache.KnownIssue(ctx, 7)
+			if err != nil || cached.Title != title {
+				t.Errorf("cached issue title = %q, want %q, error = %v", cached.Title, title, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if fullPasses != full || settingsReads != settings {
+				t.Errorf("full passes = %d, settings reads = %d, want %d and %d", fullPasses, settingsReads, full, settings)
+			}
+		}
+		check("Original", 1, 1)
+		synctest.Sleep(time.Second)
+		mu.Lock()
+		issue.Title, issue.UpdatedAt = "Changed", time.Now()
+		mu.Unlock()
+		synctest.Sleep(59*time.Second - time.Nanosecond)
+		check("Original", 1, 1)
+		synctest.Sleep(time.Nanosecond)
+		check("Changed", 1, 1)
+		synctest.Sleep(4*time.Minute - time.Nanosecond)
+		check("Changed", 1, 1)
+		synctest.Sleep(time.Nanosecond)
+		check("Changed", 1, 2)
+		synctest.Sleep(55*time.Minute - time.Nanosecond)
+		check("Changed", 1, 12)
+		synctest.Sleep(time.Nanosecond)
+		check("Changed", 2, 13)
+	})
+}
 
 // Looking up a completed item must not fetch it on a cache miss. An
 // invalidation may refresh it once, and a repository scan can surface a reopen.

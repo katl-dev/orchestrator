@@ -3,10 +3,16 @@ package controlplanecmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -75,6 +81,54 @@ func TestPartialGitHubCredentials(t *testing.T) {
 	}
 }
 
+func appPrivateKey(t *testing.T) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+}
+
+// A missing secret must fail configuration while the webhook address is enabled.
+func TestWebhookCredentialModes(t *testing.T) {
+	key := string(appPrivateKey(t))
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		values   map[string]string
+		wantAddr string
+		wantErr  string
+	}{
+		{name: "disabled by environment", values: map[string]string{"SETER_WEBHOOK_ADDR": ""}},
+		{name: "disabled by flag", args: []string{"--webhook-addr="}, values: map[string]string{"SETER_WEBHOOK_ADDR": ":8081"}},
+		{name: "missing secret with default address", wantErr: "SETER_WEBHOOK_SECRET together"},
+		{name: "enabled by flag", args: []string{"--webhook-addr=:8081"}, values: map[string]string{"SETER_WEBHOOK_ADDR": ""}, wantErr: "SETER_WEBHOOK_SECRET together"},
+		{name: "secret with disabled address", values: map[string]string{"SETER_WEBHOOK_ADDR": "", "SETER_WEBHOOK_SECRET": "secret"}, wantErr: "unset SETER_WEBHOOK_SECRET"},
+		{name: "empty secret with disabled address", values: map[string]string{"SETER_WEBHOOK_ADDR": "", "SETER_WEBHOOK_SECRET": ""}, wantErr: "unset SETER_WEBHOOK_SECRET"},
+		{name: "secret with default address", values: map[string]string{"SETER_WEBHOOK_SECRET": "secret"}, wantAddr: ":8080"},
+		{name: "partial App credentials with disabled address", values: map[string]string{"SETER_WEBHOOK_ADDR": "", "SETER_GITHUB_APP_PRIVATE_KEY": ""}, wantErr: "SETER_GITHUB_APP_PRIVATE_KEY together"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{"SETER_REPOSITORY": "o/r", "SETER_GITHUB_APP_ID": "42", "SETER_GITHUB_APP_PRIVATE_KEY": key}
+			maps.Copy(values, tc.values)
+			cfg, err := ReadConfig(tc.args, env(values), "")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ReadConfig error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.WebhookAddr != tc.wantAddr || cfg.githubClient == nil {
+				t.Fatalf("webhook address = %q, want %q, GitHub client present = %v", cfg.WebhookAddr, tc.wantAddr, cfg.githubClient != nil)
+			}
+		})
+	}
+}
+
 func TestPartialRunnerAppCredentials(t *testing.T) {
 	values := map[string]string{"SETER_REPOSITORY": "o/r", "SETER_GITHUB_RUNNER_APP_ID": "43"}
 	lookup := env(values)
@@ -88,14 +142,14 @@ func TestPartialRunnerAppCredentials(t *testing.T) {
 }
 
 type startLog struct {
-	APIAddr          string `json:"api_addr"`
-	MetricsAddr      string `json:"metrics_addr"`
-	WebhookAddr      string `json:"webhook_addr"`
-	Message          string `json:"msg"`
-	Reason           string `json:"reason"`
-	StoreID          string `json:"store_id"`
-	Repository       string `json:"repository"`
-	LatestRecordedAt string `json:"latest_recorded_at"`
+	APIAddr          string  `json:"api_addr"`
+	MetricsAddr      string  `json:"metrics_addr"`
+	WebhookAddr      *string `json:"webhook_addr"`
+	Message          string  `json:"msg"`
+	Reason           string  `json:"reason"`
+	StoreID          string  `json:"store_id"`
+	Repository       string  `json:"repository"`
+	LatestRecordedAt string  `json:"latest_recorded_at"`
 }
 
 func nextStartLog(t *testing.T, ctx context.Context, decoder *json.Decoder) startLog {
@@ -122,14 +176,21 @@ func nextStartLog(t *testing.T, ctx context.Context, decoder *json.Decoder) star
 	}
 }
 
-func listenerAddresses(t *testing.T, ctx context.Context, decoder *json.Decoder) startLog {
+func listenerAddresses(t *testing.T, ctx context.Context, decoder *json.Decoder, wantWebhook bool) startLog {
 	t.Helper()
 	startup := nextStartLog(t, ctx, decoder)
 	if startup.Message == "GitHub App credentials are unset" {
 		startup = nextStartLog(t, ctx, decoder)
 	}
-	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" || startup.WebhookAddr == "" {
+	if startup.Message != "control plane listening" || startup.APIAddr == "" || startup.MetricsAddr == "" {
 		t.Fatalf("missing listener addresses in startup log: %+v", startup)
+	}
+	if wantWebhook {
+		if startup.WebhookAddr == nil || *startup.WebhookAddr == "" {
+			t.Fatal("startup log has no webhook address")
+		}
+	} else if startup.WebhookAddr != nil {
+		t.Errorf("startup log names a disabled webhook address: %q", *startup.WebhookAddr)
 	}
 	return startup
 }
@@ -208,7 +269,7 @@ func TestRunStoreReadiness(t *testing.T) {
 			})
 
 			decoder := json.NewDecoder(reader)
-			startup := listenerAddresses(t, ctx, decoder)
+			startup := listenerAddresses(t, ctx, decoder, true)
 			readyURL := "http://" + startup.MetricsAddr + "/readyz"
 			httpClient := localHTTPClient(t)
 			api := pingClient(t, startup.APIAddr)
@@ -269,34 +330,52 @@ func TestRunStoreReadiness(t *testing.T) {
 	}
 }
 
-func TestRunServesBudgetMeasures(t *testing.T) {
+// An empty webhook address must skip binding entirely, even though TCP can
+// bind an empty address on an ephemeral port.
+func TestRunServesBudgetMeasuresWithoutWebhook(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cfg := Config{
-		APIAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", WebhookAddr: "127.0.0.1:0", StorePath: filepath.Join(t.TempDir(), "seter.db"),
+		APIAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", StorePath: filepath.Join(t.TempDir(), "seter.db"),
 		Repository: "o/r", MaintainerToken: "maintainer-token", storeRecheck: 50 * time.Millisecond,
 	}
 	recordSettledAttempt(t, ctx, cfg)
 
+	var bound []string
+	listen := func(network, address string) (net.Listener, error) {
+		bound = append(bound, address)
+		return net.Listen(network, address)
+	}
 	reader, writer := io.Pipe()
 	log := slog.New(slog.NewJSONHandler(writer, nil))
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, cfg, log) }()
+	go func() {
+		err := run(ctx, cfg, log, listen)
+		_ = writer.Close()
+		done <- err
+	}()
 	t.Cleanup(func() {
 		_ = reader.Close()
 		if err := <-done; err != nil {
 			t.Errorf("run: %v", err)
 		}
-		_ = writer.Close()
+		if !slices.Equal(bound, []string{cfg.APIAddr, cfg.MetricsAddr}) {
+			t.Errorf("listener binds = %q, want only API and metrics", bound)
+		}
 	})
 	decoder := json.NewDecoder(reader)
-	startup := listenerAddresses(t, ctx, decoder)
+	startup := listenerAddresses(t, ctx, decoder, false)
 	if entry := nextStartLog(t, ctx, decoder); entry.Message != "store in use" {
 		t.Fatalf("store startup log = %+v, want store in use", entry)
 	}
 
 	client := localHTTPClient(t)
 	baseURL := "http://" + startup.MetricsAddr
+	waitForResource(t, ctx, client, baseURL+"/readyz", http.StatusOK, "ready")
+	auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer maintainer-token")
+	if _, err := pingClient(t, startup.APIAddr).Ping(auth, &apiv1.PingRequest{}); err != nil {
+		t.Fatalf("Ping with webhooks disabled: %v", err)
+	}
 	waitForResource(t, ctx, client, baseURL+"/metrics", http.StatusOK,
 		"katl_orchestrator_attempts{class=\"useful\",profile=\"fixture/model/high\",role=\"planner\",window=\"7d\"} 1\n")
 	requireMeasuresDashboard(t, ctx, client, baseURL)
@@ -390,9 +469,9 @@ func TestControlPlaneCommand(t *testing.T) {
 			"SETER_MAINTAINER_TOKEN=maintainer-token",
 			`SETER_RUNNER_TOKENS={"workstation":"runner-token"}`,
 		)
-		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
+		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel), true)
 		webhook := localHTTPClient(t)
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+startup.WebhookAddr+"/webhook", nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+*startup.WebhookAddr+"/webhook", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,7 +526,7 @@ func TestControlPlaneCommand(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing", "seter.db")
 		cmd := exec.CommandContext(ctx, binary, "--store-path", path, "--api-addr", "127.0.0.1:0", "--metrics-addr", "127.0.0.1:0")
 		cmd.Env = append(os.Environ(), "SETER_REPOSITORY=o/r", "SETER_MAINTAINER_TOKEN=maintainer-token", "SETER_RUNNER_TOKENS={}", "SETER_WEBHOOK_ADDR=127.0.0.1:0")
-		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel))
+		startup := listenerAddresses(t, ctx, startCommand(t, cmd, cancel), true)
 		waitForResource(t, ctx, localHTTPClient(t), "http://"+startup.MetricsAddr+"/readyz",
 			http.StatusServiceUnavailable, controlplane.ErrStoreMissing.Error())
 		assertNoFile(t, path)

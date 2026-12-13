@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const settingsInterval = 5 * time.Minute
+
 // SettingsGap names a repository setting and what its configuration leaves open.
 type SettingsGap struct{ Setting, Opens string }
 
@@ -70,10 +72,10 @@ func (s *Settings) check(ctx context.Context) ([]SettingsGap, bool, error) {
 	return gaps, changed, nil
 }
 
-// Run checks immediately and then on the resync interval. Its in-memory gap
+// Run checks immediately and then every five minutes. Its in-memory gap
 // set suppresses duplicate reports until the next process restart.
 func (s *Settings) Run(ctx context.Context, log *slog.Logger) {
-	ticker := time.NewTicker(incrementalInterval)
+	ticker := time.NewTicker(settingsInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		s.report(ctx, log)

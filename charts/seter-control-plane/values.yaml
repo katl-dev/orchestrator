@@ -13,8 +13,9 @@ repository: katl-dev/katl
 # Secret in the release namespace. Each key must be an environment variable
 # the command reads. SETER_MAINTAINER_TOKEN holds the maintainer token and
 # SETER_RUNNER_TOKENS holds a JSON object mapping runner names to tokens.
-# Set SETER_GITHUB_APP_ID, SETER_GITHUB_APP_PRIVATE_KEY (RSA PEM), and
-# SETER_WEBHOOK_SECRET together to enable GitHub resync and webhook delivery.
+# Set SETER_GITHUB_APP_ID and SETER_GITHUB_APP_PRIVATE_KEY (RSA PEM) to enable
+# GitHub resync. The chart sets a webhook address, so App credentials in the
+# chart also require SETER_WEBHOOK_SECRET for deliveries.
 # SETER_TRUSTED_ACCOUNTS holds the maintainer's GitHub account IDs, comma
 # separated, whose text and readiness label admission trusts besides the App.
 # Set SETER_GITHUB_RUNNER_APP_ID and SETER_GITHUB_RUNNER_APP_PRIVATE_KEY (RSA
