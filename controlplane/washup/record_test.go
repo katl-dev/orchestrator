@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 )
 
@@ -464,7 +465,10 @@ func (g *fakeGitHub) Labels(_ context.Context, number int) ([]string, error) {
 	return g.labels[number], nil
 }
 
-func (g *fakeGitHub) AddLabel(_ context.Context, number int, label string) error {
+func (g *fakeGitHub) EnsureLabel(_ context.Context, number int, label string) error {
+	if slices.ContainsFunc(g.labels[number], func(current string) bool { return issues.SameLabel(current, label) }) {
+		return nil
+	}
 	g.labels[number] = append(g.labels[number], label)
 	return nil
 }

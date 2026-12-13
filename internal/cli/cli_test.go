@@ -53,7 +53,10 @@ func (g *fakeGitHub) Labels(_ context.Context, issue int) ([]string, error) {
 	return g.labels[issue], nil
 }
 
-func (g *fakeGitHub) AddLabel(_ context.Context, issue int, label string) error {
+func (g *fakeGitHub) EnsureLabel(_ context.Context, issue int, label string) error {
+	if slices.ContainsFunc(g.labels[issue], func(current string) bool { return issues.SameLabel(current, label) }) {
+		return nil
+	}
 	g.labels[issue] = append(g.labels[issue], label)
 	return nil
 }

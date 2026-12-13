@@ -72,7 +72,10 @@ func (g *github) Labels(_ context.Context, number int) ([]string, error) {
 	return g.labels[number], nil
 }
 
-func (g *github) AddLabel(_ context.Context, number int, label string) error {
+func (g *github) EnsureLabel(_ context.Context, number int, label string) error {
+	if slices.ContainsFunc(g.labels[number], func(current string) bool { return issues.SameLabel(current, label) }) {
+		return nil
+	}
 	if g.failLabel {
 		g.failLabel = false
 		return errWrite
@@ -362,7 +365,7 @@ func TestControllerOpensApprovalForOneHead(t *testing.T) {
 	first := controlplane.Key{Kind: controlplane.Approval, ID: "7/merge-protected-section/h1"}
 	f.expectEvents(first, phase{"requested", "requested"})
 	if len(f.gh.labels[7]) != 0 {
-		t.Fatal("failed AddLabel left a label")
+		t.Fatal("failed EnsureLabel left a label")
 	}
 	step(r, decisions.Pending, nil)
 	step(r, decisions.Pending, nil)
@@ -895,6 +898,29 @@ func TestHoldReleasesWhenNeitherCarriesLabel(t *testing.T) {
 			}
 			f.expectTargets("comment:7", "comment:70", "label:7", "label:70")
 		})
+	}
+}
+
+// An exact-case label check would release the hold while the label still exists.
+func TestHoldRecognizesActionLabelInDifferentCase(t *testing.T) {
+	f := setup(t)
+	f.gh.openPR = map[int]int{7: 70}
+	label := strings.ToUpper(actionLabel)
+	f.gh.labels[7] = []string{label}
+	f.gh.labels[70] = []string{label}
+	r := holdRequest()
+	f.raiseHold(r)
+	f.expectTargets("comment:7", "comment:70")
+	if state := f.holdPass(r); state != decisions.Held {
+		t.Fatalf("hold with both labels present = %s, want held", state)
+	}
+	delete(f.gh.labels, 7)
+	if state := f.holdPass(r); state != decisions.Held {
+		t.Fatalf("hold with only the pull request labelled = %s, want held", state)
+	}
+	delete(f.gh.labels, 70)
+	if state := f.holdPass(r); state != decisions.Released {
+		t.Fatalf("hold after both labels were removed = %s, want released", state)
 	}
 }
 

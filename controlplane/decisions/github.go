@@ -173,15 +173,6 @@ func (d *Decisions) label() string {
 
 func (d *Decisions) hasLabel(ctx context.Context, number int) (bool, error) {
 	labels, err := d.gh.Labels(ctx, number)
-	return slices.Contains(labels, d.label()), err
-}
-
-func (d *Decisions) ensureLabel(ctx context.Context, number int) error {
-	present, err := d.hasLabel(ctx, number)
-	if err != nil || present {
-		return err
-	}
-	// The label is a set value. On retry, a fresh read detects a write
-	// whose response or checkpoint was lost.
-	return d.gh.AddLabel(ctx, number, d.label())
+	label := d.label()
+	return slices.ContainsFunc(labels, func(current string) bool { return issues.SameLabel(current, label) }), err
 }
