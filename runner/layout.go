@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/orchestrator/internal/pathname"
+	"golang.org/x/sys/unix"
 )
 
 type diskLayout struct {
@@ -76,6 +77,29 @@ func (d *diskLayout) hostRuntimes() string {
 
 func (d *diskLayout) hostRuntime(name string) string {
 	return filepath.Join(d.hostRuntimes(), name)
+}
+
+// acquireRuntimeLock protects the units shared by all runners of this user.
+// Every start opens the same file. It must stay in place so contenders lock
+// the same inode, including after a crash.
+func (d *diskLayout) acquireRuntimeLock() (*os.File, error) {
+	if err := os.MkdirAll(d.runtimeRoot, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(d.runtimeRoot, "lock")
+	// os.OpenFile sets close-on-exec, so a child cannot hold the lock.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("runner lock %s: another runner of this user is running: %w", path, err)
+		}
+		return nil, fmt.Errorf("lock runner runtime %s: %w", path, err)
+	}
+	return f, nil
 }
 
 func (d *diskLayout) servicesDir(attempt string) string {

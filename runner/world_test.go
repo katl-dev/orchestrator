@@ -354,6 +354,11 @@ if [[ ! -f "$2" ]]; then exit 1; fi
 	if err := r.db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if r.runtimeLock != nil {
+		if err := r.runtimeLock.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	restarted, err := New(r.cfg)
 	if err != nil {
 		t.Fatal(err)

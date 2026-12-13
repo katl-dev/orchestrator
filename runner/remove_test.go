@@ -162,11 +162,13 @@ func TestDrainReportsRetriesAndClearsUnlinkFailure(t *testing.T) {
 }
 
 func TestRemoveRefusesPathsOutsideItsTrees(t *testing.T) {
-	d := diskLayout{root: t.TempDir(), cacheRoot: t.TempDir()}
+	d := diskLayout{root: t.TempDir(), cacheRoot: t.TempDir(), runtimeRoot: t.TempDir()}
 	outside := t.TempDir()
 	writeTestFile(t, filepath.Join(outside, "dir", "file"), "outside")
 	file := filepath.Join(d.root, "file")
 	writeTestFile(t, file, "inside")
+	lock := filepath.Join(d.runtimeRoot, "lock")
+	writeTestFile(t, lock, "")
 	link := filepath.Join(d.root, "link")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
@@ -177,13 +179,13 @@ func TestRemoveRefusesPathsOutsideItsTrees(t *testing.T) {
 	}
 	for _, path := range []string{
 		"relative", outside, d.root + "/sub/../file", d.root, d.cacheRoot,
-		trash, file, link, filepath.Join(link, "dir"),
+		trash, file, link, filepath.Join(link, "dir"), d.runtimeRoot, lock,
 	} {
 		if err := d.remove(path); err == nil {
 			t.Errorf("remove(%q) succeeded", path)
 		}
 	}
-	for _, path := range []string{outside, d.root, d.cacheRoot, trash, file, link, filepath.Join(outside, "dir", "file")} {
+	for _, path := range []string{outside, d.root, d.cacheRoot, trash, file, link, filepath.Join(outside, "dir", "file"), d.runtimeRoot, lock} {
 		if _, err := os.Lstat(path); err != nil {
 			t.Errorf("refusal changed %s: %v", path, err)
 		}
