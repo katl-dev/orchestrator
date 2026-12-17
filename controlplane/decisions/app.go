@@ -28,13 +28,7 @@ func (g *AppGitHub) Comments(ctx context.Context, number int) ([]Comment, error)
 	if err != nil {
 		return nil, err
 	}
-	var own []Comment
-	for _, c := range comments {
-		if c.Author.ID == app {
-			own = append(own, Comment{ID: c.ID, Body: c.Body, URL: c.URL})
-		}
-	}
-	return own, nil
+	return github.AppComments(comments, app), nil
 }
 
 func (g *AppGitHub) DeleteComment(ctx context.Context, _ int, id int64) error {

@@ -32,7 +32,7 @@ type issueSource interface {
 }
 
 type repository interface {
-	github.AppComments
+	github.AppCommentSource
 	CreateComment(context.Context, int, string) (int64, error)
 	DeleteComment(context.Context, int64) error
 	BranchActivity(context.Context, string) ([]github.Activity, error)

@@ -226,21 +226,12 @@ func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, 
 	key := strconv.Itoa(n)
 	progress, err := notice.Step(ctx, now, strayNoticeKind, key, github.Scope{
 		Repeat: true,
-		// Deliberate duplication: github.MarkedComments, decisions.post and
-		// filing.lookupComments also look up keyed comment footers. Share the
-		// lookup when #745 moves the callers and preserves their respective scopes.
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			comments, err := r.github.IssueComments(ctx, n)
 			if err != nil {
 				return nil, err
 			}
-			var found []github.Keyed
-			for _, comment := range comments {
-				if marker, ok := issues.MarkerKey(comment.Body, prefix, strayNoticeKind); ok && app != 0 && comment.Author.ID == app {
-					found = append(found, github.Keyed{ID: comment.ID, Kind: strayNoticeKind, Key: marker})
-				}
-			}
-			return found, nil
+			return github.KeyedComments(github.AppComments(comments, app), prefix, strayNoticeKind), nil
 		},
 		Create: func(ctx context.Context) (int64, error) {
 			// On a lost response the lookup checks App-authored comments for this marker.
