@@ -42,7 +42,8 @@ type ReviewLineEdit struct {
 	Replace []field.Line
 }
 
-const reviewTextLimit = 65_536
+// TextLimit is the maximum GitHub body size used by our Markdown renderers.
+const TextLimit = 65_536
 
 type reviewComment struct {
 	Path string `json:"path"`
@@ -160,8 +161,8 @@ func fitReviewText(start, footer string, sections []reviewSection) (string, erro
 			}
 		}
 	}
-	if size > reviewTextLimit {
-		return "", fmt.Errorf("review headings, omission notes and footer exceed %d bytes", reviewTextLimit)
+	if size > TextLimit {
+		return "", fmt.Errorf("review headings, omission notes and footer exceed %d bytes", TextLimit)
 	}
 
 	var text strings.Builder
@@ -178,7 +179,7 @@ func fitReviewText(start, footer string, sections []reviewSection) (string, erro
 				freed = len(value.label) + len(omission) + len(end)
 			}
 			cost := len(gap) + len(value.text) - freed
-			if size+cost > reviewTextLimit {
+			if size+cost > TextLimit {
 				omitted = append(omitted, value.label)
 				continue
 			}

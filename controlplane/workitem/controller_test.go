@@ -58,6 +58,11 @@ type fakeRepository struct {
 	readJobLog                      func(context.Context, int64, int) ([]byte, error)
 	activity                        []github.Activity
 	activityReads                   int
+	comments                        []github.Comment
+	commentReads, creates, deletes  int
+	createCommentErr                error
+	landCommentOnError              bool
+	afterCreateComment              func()
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -128,6 +133,36 @@ func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
 func (g *fakeRepository) AppAccountID(context.Context) (int64, error) {
 	g.appIDReads++
 	return botAccount, g.appIDError
+}
+
+func (g *fakeRepository) IssueComments(_ context.Context, issue int) ([]github.Comment, error) {
+	g.commentReads++
+	if issue != issueNumber {
+		return nil, errors.New("unexpected issue comment lookup")
+	}
+	return slices.Clone(g.comments), nil
+}
+
+func (g *fakeRepository) CreateComment(_ context.Context, issue int, body string) (int64, error) {
+	g.creates++
+	if issue != issueNumber {
+		return 0, errors.New("unexpected issue comment create")
+	}
+	if g.createCommentErr != nil && !g.landCommentOnError {
+		return 0, g.createCommentErr
+	}
+	id := 100 + int64(g.creates)
+	g.comments = append(g.comments, github.Comment{ID: id, Body: body, Author: github.Actor{ID: botAccount}})
+	if g.afterCreateComment != nil {
+		g.afterCreateComment()
+	}
+	return id, g.createCommentErr
+}
+
+func (g *fakeRepository) DeleteComment(_ context.Context, id int64) error {
+	g.deletes++
+	g.comments = slices.DeleteFunc(g.comments, func(comment github.Comment) bool { return comment.ID == id })
+	return nil
 }
 
 func (g *fakeRepository) CloseIssue(context.Context, int) error {
@@ -484,6 +519,8 @@ func TestWorkItemReplaysRecordedPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Older records name the attempt by generation alone.
+	plan.Attempt = ""
 	if err := RecordPlan(t.Context(), f.store, issueNumber, plan); err != nil {
 		t.Fatal(err)
 	}
@@ -493,6 +530,11 @@ func TestWorkItemReplaysRecordedPlan(t *testing.T) {
 	_, item := f.phase(ToImplement)
 	if len(item.Plans) != 1 {
 		t.Fatalf("plans after replay = %+v, want one", item.Plans)
+	}
+	if len(f.repo.comments) != 1 || item.Plans[0].Attempt != grant.ID ||
+		item.Plans[0].Post.ObjectID != f.repo.comments[0].ID {
+		t.Fatalf("plans after replay = %+v with %d comments, want a checkpoint for %s",
+			item.Plans, len(f.repo.comments), grant.ID)
 	}
 	f.grant(implementer, 2)
 }

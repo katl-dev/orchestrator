@@ -32,6 +32,9 @@ type issueSource interface {
 }
 
 type repository interface {
+	github.AppComments
+	CreateComment(context.Context, int, string) (int64, error)
+	DeleteComment(context.Context, int64) error
 	BranchActivity(context.Context, string) ([]github.Activity, error)
 	BranchPullRequests(context.Context, string) ([]github.PR, error)
 	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
@@ -39,7 +42,6 @@ type repository interface {
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
-	AppAccountID(context.Context) (int64, error)
 	CloseIssue(context.Context, int) error
 	BranchHead(context.Context, string) (string, error)
 	UpdateBranch(context.Context, string, string, string) error
@@ -78,10 +80,14 @@ func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacin
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
 	after, err := r.step(ctx, key)
-	if holdAfter > 0 && (after == 0 || holdAfter < after) {
-		after = holdAfter
+	// Posting is independent of dispatch and uses any plan just recorded by step.
+	postAfter, postErr := r.postPlans(ctx, key)
+	for _, next := range []time.Duration{holdAfter, postAfter} {
+		if next > 0 && (after == 0 || next < after) {
+			after = next
+		}
 	}
-	return after, errors.Join(holdErr, err)
+	return after, errors.Join(holdErr, err, postErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
@@ -430,7 +436,7 @@ func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRe
 	}
 	// The planner runs before a pull request exists. Head names the PR head
 	// a plan covers, so the default branch checkout does not belong here.
-	return Plan{Generation: attempt.Generation, Text: string(files["plan.md"]), Risk: result.Risk}, nil
+	return Plan{Generation: attempt.Generation, Attempt: attempt.ID, Text: string(files["plan.md"]), Risk: result.Risk}, nil
 }
 
 func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {

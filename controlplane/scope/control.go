@@ -226,6 +226,9 @@ func (r reconciler) postStrayNotice(ctx context.Context, record *controlRecord, 
 	key := strconv.Itoa(n)
 	progress, err := notice.Step(ctx, now, strayNoticeKind, key, github.Scope{
 		Repeat: true,
+		// Deliberate duplication: github.MarkedComments, decisions.post and
+		// filing.lookupComments also look up keyed comment footers. Share the
+		// lookup when #745 moves the callers and preserves their respective scopes.
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			comments, err := r.github.IssueComments(ctx, n)
 			if err != nil {
