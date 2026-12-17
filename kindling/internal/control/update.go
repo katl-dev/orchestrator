@@ -178,7 +178,7 @@ func (s *Kindling) build(ctx context.Context, commit string) (string, error) {
 		return "", err
 	}
 	binary := filepath.Join(root, "bin", "kindling")
-	if out, err := proc.Command(ctx, binary, "check", "-config", cfg.Path).CombinedOutput(); err != nil {
+	if out, err := proc.TermCommand(ctx, binary, "check", "-config", cfg.Path).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("start-up check: %w: %s", err, outputTail(out))
 	}
 	if _, err := Pin(ctx, cfg.StateDir, binary); err != nil {

@@ -116,7 +116,9 @@ func prepare(ctx context.Context, configPath string) (*startup, error) {
 
 // check reports whether this binary could run with the configuration.
 func check(configPath string) error {
-	_, err := prepare(context.Background(), configPath)
+	ctx, stop := proc.TermContext(context.Background())
+	defer stop()
+	_, err := prepare(ctx, configPath)
 	return err
 }
 
