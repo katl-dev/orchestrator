@@ -1382,6 +1382,19 @@ func (f Finding) dispositionText() string {
 }
 
 func renderReview(r Review) string {
+	const pathLimit = 512
+	var refuted strings.Builder
+	if r.Carried == nil && len(r.Refuted) > 0 {
+		refuted.WriteString("\n\n### Findings that did not hold\n")
+		for _, f := range r.Refuted {
+			path := truncateBytes(neutralise(f.Path), pathLimit)
+			evidence := truncateBytes(neutralise(oneLine(f.Body, 400)), 400)
+			fmt.Fprintf(&refuted, "\n- `%s:%d`: %s **Reason:** %s", path, f.Line, evidence, neutralise(f.Reason))
+		}
+	}
+	// Reserve the complete refutation list, display marker and final ellipsis.
+	limit := max(0, maxCommentBody-1024-refuted.Len()-len("…"))
+
 	var b strings.Builder
 	title := "Kindling review"
 	if r.Risky {
@@ -1407,9 +1420,28 @@ func renderReview(r Review) string {
 	allDropped := r.Nits.Status == nitDropped
 	if allDropped || (r.Nits.Status == nitMade && len(r.Nits.Uneditable) > 0) {
 		fmt.Fprintf(&b, "\n\n### Dropped nits\n\n%s\n", neutralise(r.Nits.Reason))
+		type droppedNit struct {
+			location string
+			body     string
+		}
+		var nits []droppedNit
+		budget := limit - b.Len()
 		for _, f := range r.Findings {
 			if f.Disposition == reviewpolicy.Nit && (allDropped || slices.Contains(r.Nits.Uneditable, f.Path)) {
-				fmt.Fprintf(&b, "\n- `%s:%d`\n\n%s\n", neutralise(f.Path), f.Line, neutralise(f.Body))
+				path := truncateBytes(neutralise(f.Path), pathLimit)
+				location := fmt.Sprintf("\n- `%s:%d`\n", path, f.Line)
+				nits = append(nits, droppedNit{location: location, body: f.Body})
+				budget -= len(location)
+			}
+		}
+		if len(nits) > 0 {
+			// Each body also needs its surrounding newlines and possible ellipsis.
+			share := budget/len(nits) - len("\n\n…")
+			for _, nit := range nits {
+				b.WriteString(nit.location)
+				if share > 0 {
+					fmt.Fprintf(&b, "\n%s\n", truncateBytes(neutralise(nit.body), share))
+				}
 			}
 		}
 	}
@@ -1421,16 +1453,7 @@ func renderReview(r Review) string {
 			fmt.Fprintf(&b, "\n**Follow-up filing limit.** The combined author, correctness and architectural drafts exceed the limit (%s). Filing waits for a maintainer decision after merge if the batch remains over the limit.\n", r.FilingWarning)
 		}
 		writeFindings(&b, r.Findings)
-		if len(r.Refuted) > 0 {
-			var refuted strings.Builder
-			refuted.WriteString("\n\n### Findings that did not hold\n")
-			for _, f := range r.Refuted {
-				path := truncateBytes(neutralise(f.Path), 512)
-				evidence := truncateBytes(neutralise(oneLine(f.Body, 400)), 400)
-				fmt.Fprintf(&refuted, "\n- `%s:%d`: %s **Reason:** %s", path, f.Line, evidence, neutralise(f.Reason))
-			}
-			// Reserve the complete refutation list and room for the display marker.
-			limit := max(0, maxCommentBody-1024-refuted.Len()-len("…"))
+		if refuted.Len() > 0 {
 			return truncateBytes(b.String(), limit) + refuted.String()
 		}
 	}
