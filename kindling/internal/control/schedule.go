@@ -10,18 +10,29 @@ const (
 	labelP0 = "priority/p0"
 	labelP1 = "priority/p1"
 	labelP2 = "priority/p2"
+
+	priorityField = "Priority"
 )
 
 type priority int
 
 const (
 	unprioritised priority = iota
+	p3
 	p2
 	p1
 	p0
 )
 
+var priorityOptions = [...]string{p0: "p0", p1: "p1", p2: "p2", p3: "p3"}
+
 func explicitPriority(i github.Issue) priority {
+	if option := i.FieldOption(priorityField); option != "" {
+		if n := slices.Index(priorityOptions[:], option); n >= 0 {
+			return priority(n)
+		}
+		return unprioritised
+	}
 	switch {
 	case i.HasLabel(labelP0):
 		return p0

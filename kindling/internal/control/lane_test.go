@@ -1,8 +1,10 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -90,6 +92,53 @@ func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
 	}
 	if act := decideInLane(s, testLimits, 3, lanePR(3), lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #75") {
 		t.Errorf("the older PR: %v (%s), want a wait behind PR #75", act.kind, act.reason)
+	}
+}
+
+// Reject classifying an issue by its label when REST omits the field name,
+// or failing the observation instead of using the label if lookup fails.
+func TestLaneResolvesRESTPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failLookup bool
+		wantP0     bool
+	}{
+		{name: "field wins"},
+		{name: "lookup fails", failLookup: true, wantP0: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, labelP0)
+			f.addOpenPR()
+			f.edit(func(st *ghState) {
+				st.Issue.FieldValues = fakePriorityValue("p1")
+				st.StripFieldNames = true
+				st.FailFieldLookup = tc.failLookup
+			})
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, nil))
+			gh, err := github.New("o/r", testApp(t), fakeGitHub{file: f.file, origin: f.repo.origin}, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.gh = gh
+			o, err := f.s.observe(context.Background(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.noteLane(&o)
+			if o.p0 != tc.wantP0 {
+				t.Errorf("lane marks issue as p0 = %v, want %v", o.p0, tc.wantP0)
+			}
+			if tc.failLookup {
+				if strings.Count(logs.String(), "level=WARN") != 1 ||
+					!strings.Contains(logs.String(), "repository=o/r") ||
+					!strings.Contains(logs.String(), "injected field lookup failure") {
+					t.Errorf("want one warning identifying repository and lookup error, got %q", &logs)
+				}
+			} else if logs.Len() != 0 {
+				t.Errorf("successful lookup logged %q", &logs)
+			}
+		})
 	}
 }
 

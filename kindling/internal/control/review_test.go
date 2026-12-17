@@ -1198,10 +1198,10 @@ func TestReviewFilesGroupedFollowUpsWithoutACap(t *testing.T) {
 				t.Errorf("grouped draft is missing %q:\n%s", want, issue.Body)
 			}
 		}
-		if strings.Contains(issue.Body, "unconfirmed.go") || strings.Count(issue.Body, doneWhenHeading) != 1 ||
-			!issue.HasLabel(labelP1) || issue.HasLabel(labelP0) {
-			t.Errorf("grouped draft has the wrong sites, Done-when or labels: %+v", issue)
+		if strings.Contains(issue.Body, "unconfirmed.go") || strings.Count(issue.Body, doneWhenHeading) != 1 {
+			t.Errorf("grouped draft has the wrong sites or Done-when: %+v", issue)
 		}
+		assertFiledPriority(t, issue, "p1")
 		origin, err := f.s.originOf(issue)
 		if err != nil || origin == nil || origin.Key != "review-finding-1" {
 			t.Errorf("grouped draft origin = %+v, %v", origin, err)

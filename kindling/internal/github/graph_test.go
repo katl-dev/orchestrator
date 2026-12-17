@@ -37,6 +37,38 @@ func graphQLServer(t *testing.T, answer func(vars map[string]any) string, rest m
 	return c, &requested
 }
 
+// Reject treating all GraphQL errors as a successful partial read.
+func TestOpenIssueGraphIgnoresOnlyForbiddenFieldValues(t *testing.T) {
+	const forbidden = `{"type":"FORBIDDEN","message":"cannot read fields","path":["repository","issues","nodes",0,"issueFieldValues"]}`
+	for _, tc := range []struct {
+		name   string
+		errors string
+		wantOK bool
+	}{
+		{"field forbidden", forbidden, true},
+		{"mixed paths", forbidden + `,{"type":"FORBIDDEN","message":"cannot read labels","path":["repository","issues","nodes",0,"labels"]}`, false},
+		{"other error on field", strings.Replace(forbidden, "FORBIDDEN", "INTERNAL", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(r *http.Request) *http.Response {
+				return jsonResponse(200, `{"data":{"repository":{"issues":{"nodes":[
+					{"fullDatabaseId":"1000","number":1,"state":"OPEN","issueFieldValues":null,"labels":{"nodes":[{"name":"priority/p1"}]}}
+				]}}},"errors":[`+tc.errors+`]}`, nil)
+			})
+			issues, _, err := c.OpenIssueGraph(context.Background(), nil)
+			if !tc.wantOK {
+				if err == nil {
+					t.Fatal("partial GraphQL failure was ignored")
+				}
+				return
+			}
+			if err != nil || len(issues) != 1 || !issues[0].HasLabel("priority/p1") {
+				t.Errorf("expected the decoded issue and its label, got %v, %v", issues, err)
+			}
+		})
+	}
+}
+
 func TestOpenIssueGraph(t *testing.T) {
 	issue := func(n int, labels string, blockedBy int, blockers string) string {
 		return fmt.Sprintf(`{"fullDatabaseId":"%d","number":%d,"title":"t%d","state":"OPEN","author":{"__typename":"User","login":"me"},

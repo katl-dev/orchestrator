@@ -2,11 +2,14 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cli/go-gh/v2/pkg/api"
 )
 
 // The GraphQL reads below fetch in one request what the REST endpoints take
@@ -14,11 +17,14 @@ import (
 // mapped to what the REST API says, so callers cannot tell the two apart.
 //
 // Each connection is read to a fixed size. A connection that does not fit is
-// read again over REST rather than truncated, except labels: an issue carries
-// far fewer than a page of them.
+// read again over REST rather than truncated, except for labels and field
+// values, for which a page covers ordinary use.
 
 const (
-	issueFields   = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }
+    issueFieldValues(first: 50) { nodes { ... on IssueFieldSingleSelectValue {
+      name field { ... on IssueFieldSingleSelect { fullDatabaseId name } }
+    } } }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	// The poll reads a blocker's identity and state only. Its full fields would
 	// be charged once per possible blocker of every listed issue, about 50
@@ -70,6 +76,12 @@ type gqlIssue struct {
 	Labels struct {
 		Nodes []Label `json:"nodes"`
 	} `json:"labels"`
+	FieldValues struct {
+		Nodes []struct {
+			Name  string         `json:"name"`
+			Field gqlSelectField `json:"field"`
+		} `json:"nodes"`
+	} `json:"issueFieldValues"`
 	Dependencies struct {
 		BlockedBy int `json:"blockedBy"`
 	} `json:"issueDependenciesSummary"`
@@ -98,6 +110,18 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 	if g.Parent != nil && strings.EqualFold(g.Parent.Repository.NameWithOwner, repo) {
 		i.Parent = g.Parent.Number
 	}
+	for _, v := range g.FieldValues.Nodes {
+		if v.Field.FullDatabaseID == "" {
+			continue
+		}
+		id, err := v.Field.restID()
+		if err != nil {
+			return Issue{}, fmt.Errorf("issue %d: %w", g.Number, err)
+		}
+		i.FieldValues = append(i.FieldValues, IssueFieldValue{
+			FieldID: id, FieldName: v.Field.Name, Option: &SingleSelectOption{Name: v.Name},
+		})
+	}
 	return i, nil
 }
 
@@ -123,12 +147,116 @@ func (c *Client) openBlockers(ctx context.Context, g gqlIssue) ([]Issue, error) 
 }
 
 func (c *Client) query(ctx context.Context, query string, vars map[string]any, response any) error {
-	owner, name, _ := strings.Cut(c.Repo, "/")
+	return c.queryRepo(ctx, c.Repo, query, vars, response)
+}
+
+func (c *Client) queryRepo(ctx context.Context, repo, query string, vars map[string]any, response any) error {
+	owner, name, _ := strings.Cut(repo, "/")
 	vars["owner"], vars["name"] = owner, name
 	if err := c.graphQL.DoWithContext(ctx, query, vars, response); err != nil {
+		// go-gh has decoded data already. When field values alone are
+		// forbidden, keep the issue data so scheduling can use labels.
+		if onlyFieldValuesForbidden(err) {
+			return nil
+		}
 		return fmt.Errorf("graphql: %w", err)
 	}
 	return nil
+}
+
+func onlyFieldValuesForbidden(err error) bool {
+	var gqlErr *api.GraphQLError
+	if !errors.As(err, &gqlErr) || len(gqlErr.Errors) == 0 {
+		return false
+	}
+	for _, item := range gqlErr.Errors {
+		if item.Type != "FORBIDDEN" || !slices.Contains(item.Path, "issueFieldValues") {
+			return false
+		}
+	}
+	return true
+}
+
+type gqlSelectField struct {
+	FullDatabaseID string               `json:"fullDatabaseId"`
+	Name           string               `json:"name"`
+	Options        []SingleSelectOption `json:"options"`
+}
+
+func (f gqlSelectField) restID() (int64, error) {
+	id, err := strconv.ParseInt(f.FullDatabaseID, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("issue field %q id %q: %w", f.Name, f.FullDatabaseID, err)
+	}
+	return id, nil
+}
+
+func (c *Client) singleSelectFields(ctx context.Context, repo string) ([]gqlSelectField, error) {
+	const query = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issueFields(first: 50) { nodes { ... on IssueFieldSingleSelect {
+      fullDatabaseId name options { name }
+    } } }
+  }
+}`
+	var resp struct {
+		Repository struct {
+			IssueFields struct {
+				Nodes []gqlSelectField `json:"nodes"`
+			} `json:"issueFields"`
+		} `json:"repository"`
+	}
+	if err := c.queryRepo(ctx, repo, query, map[string]any{}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Repository.IssueFields.Nodes, nil
+}
+
+// nameFields fills single-select names omitted by REST, leaving unknown values
+// unnamed so callers can fall back to labels.
+func (c *Client) nameFields(ctx context.Context, repo string, issues []Issue) {
+	var unnamed []*IssueFieldValue
+	for _, issue := range issues {
+		for j := range issue.FieldValues {
+			value := &issue.FieldValues[j]
+			if value.FieldID != 0 && value.FieldName == "" {
+				unnamed = append(unnamed, value)
+			}
+		}
+	}
+	if len(unnamed) == 0 {
+		return
+	}
+	fields, err := c.singleSelectFields(ctx, repo)
+	if err != nil {
+		c.log.Warn("could not resolve issue field names", "repository", repo, "err", err)
+		return
+	}
+	names := make(map[string]string, len(fields))
+	for _, field := range fields {
+		names[field.FullDatabaseID] = field.Name
+	}
+	for _, value := range unnamed {
+		value.FieldName = names[strconv.FormatInt(value.FieldID, 10)]
+	}
+}
+
+// SingleSelectFieldID returns the REST ID of a repository field offering option.
+func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (int64, error) {
+	fields, err := c.singleSelectFields(ctx, c.Repo)
+	if err != nil {
+		return 0, err
+	}
+	for _, field := range fields {
+		if field.Name != name {
+			continue
+		}
+		if !slices.Contains(field.Options, SingleSelectOption{Name: option}) {
+			return 0, fmt.Errorf("issue field %q has no option %q", name, option)
+		}
+		return field.restID()
+	}
+	return 0, fmt.Errorf("single-select issue field %q not found", name)
 }
 
 type MergeQueueState struct {

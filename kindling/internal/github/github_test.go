@@ -309,7 +309,7 @@ func TestParentOfReadsOnlyThisRepository(t *testing.T) {
 	}
 }
 
-func TestCreateIssueSendsATypeOnlyWhenGiven(t *testing.T) {
+func TestCreateIssueSendsTypeAndFieldValuesOnlyWhenGiven(t *testing.T) {
 	var bodies []map[string]any
 	c := newTestClient(t, func(r *http.Request) *http.Response {
 		var body map[string]any
@@ -317,13 +317,88 @@ func TestCreateIssueSendsATypeOnlyWhenGiven(t *testing.T) {
 		bodies = append(bodies, body)
 		return jsonResponse(201, `{"number":5}`, nil)
 	})
-	for _, typ := range []string{"", "Epic"} {
-		if _, err := c.CreateIssue(context.Background(), "t", "b", []string{"l"}, typ); err != nil {
-			t.Fatal(err)
-		}
+	ctx := context.Background()
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "Epic", map[int64]string{8000: "p1"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, ok := bodies[0]["type"]; ok || bodies[1]["type"] != "Epic" {
 		t.Errorf("requests %v", bodies)
+	}
+	if _, ok := bodies[0]["issue_field_values"]; ok {
+		t.Errorf("sent field values with no selection: %v", bodies[0])
+	}
+	values, ok := bodies[1]["issue_field_values"].([]any)
+	if !ok || len(values) != 1 {
+		t.Fatalf("want one field value in %v", bodies[1])
+	}
+	value, ok := values[0].(map[string]any)
+	if !ok || value["field_id"] != float64(8000) || value["value"] != "p1" {
+		t.Errorf("field value = %v, want numeric ID 8000 and p1", values[0])
+	}
+}
+
+// Reject querying the field definitions for a REST issue that already names
+// its fields.
+func TestIssueWithFieldNamesNeedsNoLookup(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		if r.Method != "GET" || r.URL.Path != "/repos/o/r/issues/7" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return jsonResponse(404, `{}`, nil)
+		}
+		return jsonResponse(200, `{"number":7,"issue_field_values":[{"issue_field_id":8000,"issue_field_name":"Priority","single_select_option":{"name":"p1"}}]}`, nil)
+	})
+	i, err := c.Issue(context.Background(), 7)
+	if err != nil || i.FieldOption("Priority") != "p1" {
+		t.Fatalf("Priority = %q, error = %v, want p1", i.FieldOption("Priority"), err)
+	}
+}
+
+// Reject resolving missing names only on single reads or looking up metadata
+// separately for each issue in a list.
+func TestRESTIssueListsResolveFieldNames(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		read func(*Client) ([]Issue, error)
+	}{
+		{"open issues", func(c *Client) ([]Issue, error) { return c.OpenIssues(ctx, nil) }},
+		{"items", func(c *Client) ([]Issue, error) { return c.Items(ctx, time.Time{}) }},
+		{"sub-issues", func(c *Client) ([]Issue, error) { return c.SubIssues(ctx, 7) }},
+		{"blockers", func(c *Client) ([]Issue, error) { return c.BlockedBy(ctx, 7) }},
+		{"dependants", func(c *Client) ([]Issue, error) { return c.Blocking(ctx, 7) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			c := newTestClient(t, func(r *http.Request) *http.Response {
+				switch {
+				case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/repos/o/r/issues"):
+					return jsonResponse(200, `[
+						{"number":5,"issue_field_values":[{"issue_field_id":8000,"single_select_option":{"name":"p1"}}]},
+						{"number":6,"issue_field_values":[{"issue_field_id":8000,"single_select_option":{"name":"p3"}}]}
+					]`, nil)
+				case r.Method == "POST" && r.URL.Path == "/graphql":
+					var request struct{ Query string }
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.Contains(request.Query, "issueFields(") {
+						t.Errorf("unexpected GraphQL request %q (%v)", request.Query, err)
+					}
+					lookups++
+					return jsonResponse(200, `{"data":{"repository":{"issueFields":{"nodes":[{"fullDatabaseId":"8000","name":"Priority"}]}}}}`, nil)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					return jsonResponse(404, `{}`, nil)
+				}
+			})
+			issues, err := tc.read(c)
+			if err != nil || len(issues) != 2 {
+				t.Fatalf("issues = %+v, error = %v, want two issues", issues, err)
+			}
+			if lookups != 1 || issues[0].FieldOption("Priority") != "p1" || issues[1].FieldOption("Priority") != "p3" {
+				t.Errorf("issues = %+v after %d lookups, want p1 and p3 after one lookup", issues, lookups)
+			}
+		})
 	}
 }
 

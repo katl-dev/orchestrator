@@ -88,9 +88,6 @@ type Issues struct {
 	// Labels that keep an issue from being worked on, even when it carries
 	// every label in Labels.
 	Exclude []string `toml:"exclude"`
-	// PriorityLabels supplies the first label for new check-breaking defects.
-	// Scheduling uses the fixed priority/p0, priority/p1 and priority/p2 labels.
-	PriorityLabels []string `toml:"priority_labels"`
 	// DesignLabel marks issues worked by the designer. A design is selected
 	// with an explicit scheduling priority or when selected work waits on it.
 	DesignLabel string `toml:"design_label"`

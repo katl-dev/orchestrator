@@ -158,6 +158,22 @@ func TestLoadsFileOfAnotherBuild(t *testing.T) {
 	})
 }
 
+// Reject refusing a configuration that still uses the former priority key.
+func TestLegacyPriorityLabelsWarnButLoad(t *testing.T) {
+	file := strings.Replace(example, "[issues]\n", "[issues]\npriority_labels = [\"priority/p0\"]\n", 1)
+	path := filepath.Join(t.TempDir(), "kindling.toml")
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "issues.priority_labels") {
+		t.Errorf("warnings = %q, want one for issues.priority_labels", c.Warnings)
+	}
+}
+
 // Reject treating a relative key path as relative to the working directory,
 // or checking only the spelling of a symlink that points into state_dir.
 func TestAppKeyLocation(t *testing.T) {

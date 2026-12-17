@@ -458,8 +458,14 @@ epic with no sub-issues as empty. The rules are in
 
 ### Which issue takes a slot
 
-The scheduling labels, highest first, are `priority/p0`, `priority/p1` and
-`priority/p2`. An issue with no priority label starts at the lowest priority.
+The single-select `Priority` issue field sets scheduling priority. Its options,
+highest first, are `p0`, `p1`, `p2` and `p3`. A field value takes precedence over
+labels. An unrecognised option counts as no priority. While issues are being
+migrated, an empty field falls back to the highest of the issue's
+`priority/p0`, `priority/p1` and `priority/p2` labels. When REST omits a field
+name, Kindling looks it up by field ID. If the lookup fails, Kindling logs
+the failure and ranks the issue by its labels. An issue with no priority
+ranks below `p3`.
 Its effective priority is the highest of its own and those of all open issues
 in the repository that wait on it, directly or indirectly. Priority inheritance
 includes waiters outside the work selection. Each resync recomputes it from
@@ -864,17 +870,17 @@ If final triage fails or returns another action, kindling raises Action
 needed with the stop reason and evidence.
 
 When triage files an issue for a defect in merged code, its body states the
-root cause or what is needed to find it. Kindling labels it `bug` and, when the defect fails a check
-on the default branch or the checks of several pull requests, also with the first of `issues.priority_labels` when
-configured. Scheduling always uses the fixed labels above. An issue a request
-repeats keeps its labels.
+root cause or what is needed to find it. Kindling labels it `bug` and sets
+`Priority` to `p0` when the defect fails a check on the default branch or the
+checks of several pull requests. An issue a request repeats keeps its priority
+and labels.
 
 A failure on the default branch needs no stopped issue to be noticed. Each poll
 kindling reads the Actions jobs of the default branch's head, and when one has
-failed it files one `kind/task` issue, `bug` and with the first of
-`issues.priority_labels`, for every failed job of that commit. The issue names the
-commit, links the failed jobs and ends with the log of the first, and asks for
-the root cause. While an issue filed this way is open a newer red commit files
+failed it files one `kind/task` issue with the `bug` label and `Priority` set to
+`p0` for all failed jobs of that commit. The issue names the commit, links the
+failed jobs and ends with the log of the first, and asks for the root cause.
+While an issue filed this way is open a newer red commit files
 nothing, since fixing that issue is the work; a closed one stands for its own
 commit only, so the next red commit after it closes gets a new issue. A green,
 running or cancelled head files nothing.
@@ -901,14 +907,17 @@ merges.
 
 ### Filing
 
-Kindling assigns at most one priority label when it files an issue. A defect
-that fails the default branch's checks or the checks of several pull requests
-gets the first label in `issues.priority_labels` when configured. Otherwise,
-work expected to touch `kindling/`, including mixed changes, gets `priority/p1`.
+Kindling sets the `Priority` issue field when it files an issue with a priority.
+A defect that fails the default branch's checks or the checks of several pull
+requests gets `p0`. Other work expected to touch `kindling/`, including mixed
+changes, gets `p1`.
 Any open issue explicitly named in the draft's `blocks` raises that priority to
-`priority/p0`. Acceptance tasks for their own parent epics are exempt from
+`p0`. Acceptance tasks for their own parent epics are exempt from
 that count. The rule applies to every drafting role. An existing issue found
-by duplicate matching or by replaying a filing keeps its labels.
+by duplicate matching or by replaying a filing keeps its priority and labels.
+If Kindling cannot look up the field or option, or GitHub drops or refuses the
+value on create, the issue is filed without the value and Kindling logs its
+number and the intended field and option.
 
 Every issue kindling opens goes through one operation, triage's, the
 designer's and the follow-ups' included. The designer's drafts are filed after its
