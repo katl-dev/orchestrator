@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -21,6 +25,8 @@ import (
 
 const journeyJudge = "journey-judge"
 
+const removalEvidenceLimit = apitransport.MaxMessageSize / 4
+
 func latestRealRemoval(record MergeRecord, pr int, head string) *MergeRemoval {
 	for i := len(record.Removals) - 1; i >= 0; i-- {
 		removal := &record.Removals[i]
@@ -31,10 +37,26 @@ func latestRealRemoval(record MergeRecord, pr int, head string) *MergeRemoval {
 	return nil
 }
 
-func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key, row controlplane.Resource, record MergeRecord, index, issue int, attempts []controlplane.AttemptRecord) error {
+func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key, row controlplane.Resource, record MergeRecord, index, issue int, pr *PRFact, attempts []controlplane.AttemptRecord) error {
 	removal := &record.Removals[index]
 	if removal.Verdict != "" {
 		return r.stepRemovalCause(ctx, key, row, record, index, issue)
+	}
+	if r.budget == nil {
+		return nil
+	}
+	app, err := r.repo.AppAccountID(ctx)
+	if err != nil || app != pr.AuthorID {
+		return err
+	}
+	admitted, err := r.material.HeadAdmitted(ctx, key, Branch(issue), removal.Head)
+	if err != nil || !admitted {
+		return err
+	}
+	cfg, _, _ := r.store.Target()
+	material, err := r.material.IssueMaterial(ctx, issue, cfg.Work.ReadyLabel)
+	if err != nil || !material.Admitted {
+		return err
 	}
 	var next int64 = 1
 	for _, attempt := range attempts {
@@ -49,7 +71,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 			continue
 		}
 		if attempt := findRemovalAttempt(attempts, cut.Generation, logread.Role, removal.Head); attempt != nil {
-			return r.settleRemovalAttempt(ctx, key, *attempt)
+			return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 		}
 		log, err := r.removalLog(ctx, check.ID)
 		if ctx.Err() != nil {
@@ -77,10 +99,7 @@ func (r reconciler) stepJudgedRemoval(ctx context.Context, key controlplane.Key,
 		return r.leases.Want(job)
 	}
 	if attempt := findRemovalAttempt(attempts, removal.JudgeGeneration, journeyJudge, removal.Head); attempt != nil {
-		return r.settleRemovalAttempt(ctx, key, *attempt)
-	}
-	if r.budget == nil {
-		return nil
+		return r.settleRemovalAttempt(ctx, key, issue, pr, *attempt)
 	}
 	profile, ok := r.budget.Choose(journeyJudge, 0, nil)
 	if !ok {
@@ -122,7 +141,21 @@ func (r reconciler) removalLog(ctx context.Context, id int64) ([]byte, error) {
 	}
 	logCtx, cancel := context.WithTimeout(ctx, ciLogBudget)
 	defer cancel()
-	return r.repo.JobLog(logCtx, id, apitransport.MaxLeaseFilesSize)
+	for delay := 50 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		log, err := r.repo.JobLog(logCtx, id, apitransport.MaxLeaseFilesSize)
+		var status *github.StatusError
+		if err == nil || logCtx.Err() != nil || errors.Is(err, github.ErrNotFound) ||
+			errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusGone) {
+			return log, err
+		}
+		// Retry within the diagnostic download budget, including signed
+		// storage errors. Each call obtains a fresh download URL.
+		select {
+		case <-logCtx.Done():
+			return nil, logCtx.Err()
+		case <-time.After(delay/2 + rand.N(delay/2)):
+		}
+	}
 }
 
 func (cut *LogCut) record(excerpt logread.Excerpt) {
@@ -136,7 +169,7 @@ func (cut *LogCut) useFallback() {
 	cut.Fallback, cut.Done = true, true
 }
 
-func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.Key, attempt controlplane.AttemptRecord) error {
+func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) error {
 	if attempt.State == measures.StateOpen {
 		return nil
 	}
@@ -149,9 +182,20 @@ func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.K
 		if removal.Head != attempt.StartHead {
 			continue
 		}
-		if attempt.Role == journeyJudge && removal.JudgeGeneration == attempt.Generation && removal.Verdict == "" {
-			removal.applyJudgement(attempt)
-			err = r.writeRemovalChange(ctx, key, row, record, "merge queue removal judged "+removal.Verdict, removal.Settled != "")
+		if attempt.Role == journeyJudge && removal.JudgeGeneration == attempt.Generation {
+			if removal.Verdict == "" {
+				removal.applyJudgement(attempt)
+				err = r.writeRemovalChange(ctx, key, row, record, "merge queue removal judged "+removal.Verdict, removal.Settled != "")
+				if removal.CauseFiling {
+					return r.removalConflict(key, err)
+				}
+			} else if removal.causePending() {
+				return nil
+			} else if pr != nil && !pr.Closed && !pr.Merged && pr.Number == removal.PR && pr.Head == removal.Head &&
+				removal.Cause != 0 && removal.Hold == "" && !removal.CauseLinked && record.repeatedFailure(i) {
+				// Confirm the dependency before acknowledging the current result.
+				return r.stepRemovalCause(ctx, key, row, record, i, issue)
+			}
 			break
 		}
 		if attempt.Role != logread.Role {
@@ -162,15 +206,15 @@ func (r reconciler) settleRemovalAttempt(ctx context.Context, key controlplane.K
 			if cut.Generation != attempt.Generation || cut.Done {
 				continue
 			}
-			log, logErr := r.removalLog(ctx, cut.CheckID)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			switch {
-			case logErr != nil || fmt.Sprintf("%x", sha256.Sum256(log)) != cut.LogDigest || attempt.State != measures.StateEnded:
-				cut.useFallback()
-			default:
-				cut.record(logread.Cut(attempt, log))
+			cut.useFallback()
+			if attempt.State == measures.StateEnded && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
+				log, logErr := r.removalLog(ctx, cut.CheckID)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if logErr == nil && fmt.Sprintf("%x", sha256.Sum256(log)) == cut.LogDigest {
+					cut.record(logread.Cut(attempt, log))
+				}
 			}
 			err = r.writeRemovalChange(ctx, key, row, record, "merge queue job log excerpt recorded", false)
 			break
@@ -206,25 +250,44 @@ func (removal *MergeRemoval) applyJudgement(attempt controlplane.AttemptRecord) 
 		}
 		Cause *struct{ Title, Body string }
 	}
-	if json.Unmarshal(attempt.Result, &result) != nil || len(result.Judgements) != len(removal.Checks) || len(result.Judgements) == 0 {
+	if json.Unmarshal(attempt.Result, &result) != nil || len(result.Judgements) == 0 {
 		return
 	}
 	verdict := "flake"
 	var reasons []string
-	for i, judgement := range result.Judgements {
-		if judgement.Surprise != strconv.Itoa(i+1) || len(judgement.Calls) != 0 {
+	next := 1
+	for _, judgement := range result.Judgements {
+		first, last, rangeGiven := strings.Cut(judgement.Surprise, "-")
+		end := next
+		if rangeGiven {
+			n, err := strconv.Atoi(last)
+			if err != nil || last != strconv.Itoa(n) || n <= next {
+				return
+			}
+			end = n
+		}
+		if first != strconv.Itoa(next) || end > len(removal.Checks) || len(judgement.Calls) != 0 {
 			return
 		}
 		if judgement.Answer == "real" || judgement.Answer == "environment" && verdict == "flake" {
 			verdict = judgement.Answer
 		}
-		reasons = append(reasons, fmt.Sprintf("%s (%s): %s", removal.Checks[i].Name, judgement.Answer, judgement.Reason))
+		name := removal.Checks[next-1].Name
+		if rangeGiven {
+			name = "Jobs " + judgement.Surprise
+		}
+		reasons = append(reasons, fmt.Sprintf("%s (%s): %s", name, judgement.Answer, judgement.Reason))
+		next = end + 1
+	}
+	if next != len(removal.Checks)+1 {
+		return
 	}
 	if verdict != "real" {
 		if result.Cause == nil || strings.TrimSpace(result.Cause.Title) == "" || strings.TrimSpace(result.Cause.Body) == "" {
 			return
 		}
 		removal.CauseTitle, removal.CauseBody = result.Cause.Title, result.Cause.Body
+		removal.CauseFiling = true
 		removal.Settled = ""
 	}
 	removal.Verdict, removal.VerdictReason = verdict, strings.Join(reasons, "\n")
@@ -255,7 +318,8 @@ func (r reconciler) mergeJudgeBrief(ctx context.Context, removal MergeRemoval) (
 	cfg, _, _ := r.store.Target()
 	fmt.Fprintf(&brief, "## A merge group's failure\n\nPR #%d, head %s, group %s, base %s. Queue removal reason: %s.\n", removal.PR, removal.Head, removal.Group, removal.Base, removal.Reason)
 	if cfg.Intake.RequiredSection != "" {
-		fmt.Fprintf(&brief, "Use %q as the final acceptance section of a cause issue.\n", cfg.Intake.RequiredSection)
+		fmt.Fprintf(&brief, "End a cause issue body with a line of the exact form %q, replacing the example text with a testable acceptance criterion.\n",
+			"**"+cfg.Intake.RequiredSection+":** The affected job passes under the stated conditions.")
 	}
 	var baseRuns []github.MergeCheckRun
 	var files map[string][]byte
@@ -278,20 +342,38 @@ func (r reconciler) mergeJudgeBrief(ctx context.Context, removal MergeRemoval) (
 				return "", nil, err
 			}
 			for _, commit := range commits {
-				fmt.Fprintf(&brief, "- %s %s\n", commit.SHA, commit.Title)
+				if brief.Len() >= removalEvidenceLimit/4 {
+					fmt.Fprintln(&brief, "Additional commits omitted from the brief.")
+					break
+				}
+				fmt.Fprintf(&brief, "- %s %s\n", evidencePrefix(commit.SHA, 64), evidencePrefix(commit.Title, 512))
 			}
 		}
 	} else {
 		fmt.Fprintln(&brief, "The group's base is unavailable. The diff, group comparison and base checks are unavailable.")
 	}
-	brief.WriteString(removal.jobEvidence(otherGroups, baseRuns))
+	fmt.Fprintf(&brief, "\nThe group has %d failing jobs.\n", len(removal.Checks))
+	brief.WriteString(removal.jobEvidence(otherGroups, baseRuns, removalEvidenceLimit))
 	return brief.String(), files, nil
 }
 
-func (removal MergeRemoval) jobEvidence(otherGroups map[string]bool, base []github.MergeCheckRun) string {
+func evidencePrefix(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
+}
+
+func (removal MergeRemoval) jobEvidence(otherGroups map[string]bool, base []github.MergeCheckRun, limit int) string {
 	var brief strings.Builder
+	perJob := max(256, limit/max(1, len(removal.Checks)))
 	for i, check := range removal.Checks {
-		fmt.Fprintf(&brief, "\n### Surprise %d — %s\n\n%s %s\n", i+1, check.Name, check.Conclusion, check.URL)
+		var job strings.Builder
+		fmt.Fprintf(&job, "\n### Surprise %d — %s\n\n%s %s\n", i+1,
+			evidencePrefix(check.Name, perJob/4), evidencePrefix(check.Conclusion, 24), evidencePrefix(check.URL, perJob/4))
 		if otherGroups != nil {
 			status := "unknown"
 			if removal.Base != "" {
@@ -315,13 +397,22 @@ func (removal MergeRemoval) jobEvidence(otherGroups map[string]bool, base []gith
 					}
 				}
 			}
-			fmt.Fprintf(&brief, "Failed in another recorded group: %t. On base: %s.\n", otherGroups[check.Name], status)
+			fmt.Fprintf(&job, "Failed in another recorded group: %t. On base: %s.\n", otherGroups[check.Name], evidencePrefix(status, 24))
 		}
 		if i < len(removal.Cuts) {
-			for _, line := range removal.Cuts[i].Lines {
-				fmt.Fprintf(&brief, "> %s\n", line)
+			lines := removal.Cuts[i].Lines
+			lineLimit := (perJob-job.Len())/max(1, len(lines)) - 3
+			if lineLimit > 0 {
+				for _, line := range lines {
+					fmt.Fprintf(&job, "> %s\n", evidencePrefix(line, lineLimit))
+				}
 			}
 		}
+		if brief.Len()+job.Len() > limit-100 {
+			fmt.Fprintf(&brief, "\nEvidence for jobs %d through %d omitted to fit the lease.\n", i+1, len(removal.Checks))
+			break
+		}
+		brief.WriteString(job.String())
 	}
 	return brief.String()
 }

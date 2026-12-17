@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,43 +15,38 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/field"
+	"github.com/katl-dev/orchestrator/issues"
 )
+
+func (record MergeRecord) repeatedFailure(index int) bool {
+	removal := record.Removals[index]
+	return slices.ContainsFunc(record.Removals[:index], func(earlier MergeRemoval) bool {
+		return earlier.PR == removal.PR && earlier.Head == removal.Head &&
+			(earlier.Verdict == "flake" || earlier.Verdict == "environment")
+	})
+}
+
+func (removal MergeRemoval) causePending() bool {
+	return removal.Cause == 0 && removal.Hold == "" && (removal.Verdict == "flake" || removal.Verdict == "environment")
+}
 
 func (r reconciler) stepRemovalCause(ctx context.Context, key controlplane.Key, row controlplane.Resource, record MergeRecord, index, issue int) error {
 	removal := &record.Removals[index]
 	if removal.Cause == 0 {
-		if removal.CauseFiling {
-			return nil
-		}
-		removal.CauseFiling = true
-		return r.saveRemoval(ctx, key, row, record, "merge queue cause filing requested", false)
+		return nil
 	}
-	repeated := slices.ContainsFunc(record.Removals[:index], func(earlier MergeRemoval) bool {
-		return earlier.PR == removal.PR && earlier.Head == removal.Head &&
-			(earlier.Verdict == "flake" || earlier.Verdict == "environment")
-	})
-	if !repeated {
+	if !record.repeatedFailure(index) {
 		removal.Settled = "retry"
 		return r.saveRemoval(ctx, key, row, record, "merge queue removal settled by retry", true)
 	}
 	if !removal.CauseLinked {
-		if issue == removal.Cause {
-			removal.Hold = "Intake matched the queue failure's cause to the WorkItem itself."
-			return r.saveRemoval(ctx, key, row, record, "merge queue cause hold requested", false)
-		}
-		item, err := r.issues.RefreshIssue(ctx, issue)
+		hold, err := r.linkRemovalCause(ctx, issue, removal.Cause)
 		if err != nil {
 			return err
 		}
-		repository := r.store.Identity().Repository
-		// Re-read the link before writing, including after a lost response.
-		if !slices.ContainsFunc(item.BlockedBy, func(ref github.IssueRef) bool {
-			return ref.Number == removal.Cause && strings.EqualFold(ref.Repository, repository)
-		}) {
-			if err := r.repo.AddBlockedBy(ctx, issue, removal.Cause); err != nil {
-				return err
-			}
-			r.issues.InvalidateIssue(issue)
+		if hold != "" {
+			removal.Hold = hold
+			return r.saveRemoval(ctx, key, row, record, "merge queue cause hold requested", false)
 		}
 		removal.CauseLinked = true
 		return r.saveRemoval(ctx, key, row, record, "merge queue cause linked", false)
@@ -66,6 +62,65 @@ func (r reconciler) stepRemovalCause(ctx context.Context, key controlplane.Key, 
 	return r.saveRemoval(ctx, key, row, record, "merge queue removal settled by cause closure", true)
 }
 
+var errExternalCauseBlocker = errors.New("dependency outside the target repository")
+
+func (r reconciler) linkRemovalCause(ctx context.Context, issue, cause int) (string, error) {
+	repository := r.store.Identity().Repository
+	readLink := func() (bool, error) {
+		item, err := r.issues.RefreshIssue(ctx, issue)
+		return slices.ContainsFunc(item.BlockedBy, func(ref github.IssueRef) bool {
+			return ref.Number == cause && strings.EqualFold(ref.Repository, repository)
+		}), err
+	}
+	// The live read finds a link whose write or checkpoint was lost.
+	if linked, err := readLink(); err != nil || linked {
+		return "", err
+	}
+	cycle, err := issues.ClosesCycle(issue, cause, func(number int) ([]int, error) {
+		item, err := r.issues.RefreshIssue(ctx, number)
+		if errors.Is(err, github.ErrNotFound) || err == nil && item.State == "CLOSED" {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var blockers []int
+		for _, ref := range item.BlockedBy {
+			if !strings.EqualFold(ref.Repository, repository) {
+				return nil, errExternalCauseBlocker
+			}
+			blockers = append(blockers, ref.Number)
+		}
+		return blockers, nil
+	})
+	switch {
+	case cycle:
+		return fmt.Sprintf("Linking queue failure cause #%d would create a dependency cycle.", cause), nil
+	case errors.Is(err, errExternalCauseBlocker):
+		return fmt.Sprintf("Cannot check the dependency of queue failure cause #%d outside this repository.", cause), nil
+	case err != nil:
+		return "", err
+	}
+	writeErr := r.repo.AddBlockedBy(ctx, issue, cause)
+	var status *github.StatusError
+	refused := errors.As(writeErr, &status) && status.Status == http.StatusUnprocessableEntity
+	if writeErr != nil && !refused {
+		return "", writeErr
+	}
+	linked, err := readLink()
+	if err != nil {
+		return "", err
+	}
+	if linked {
+		r.issues.InvalidateIssue(issue)
+		return "", nil
+	}
+	if refused {
+		return fmt.Sprintf("GitHub refused the dependency on queue failure cause #%d.", cause), nil
+	}
+	return "", fmt.Errorf("GitHub has not confirmed that #%d blocks #%d", cause, issue)
+}
+
 // A filing hold can take precedence over SettleRemoval. Maintain the batch
 // alongside phase computation so intake can finish its hold or comment watch.
 func (r reconciler) stepRemovalFilings(ctx context.Context, key controlplane.Key) (time.Duration, error) {
@@ -76,14 +131,14 @@ func (r reconciler) stepRemovalFilings(ctx context.Context, key controlplane.Key
 	var after time.Duration
 	for i := range record.Removals {
 		removal := &record.Removals[i]
-		if !removal.CauseFiling {
+		if !removal.CauseFiling && !removal.causePending() {
 			continue
 		}
 		issue, err := strconv.Atoi(key.ID)
 		if err != nil {
 			return 0, err
 		}
-		beforeCause, beforeFiling := removal.Cause, removal.CauseFiling
+		beforeCause, beforeFiling, beforeHold := removal.Cause, removal.CauseFiling, removal.Hold
 		next, err := r.fileRemovalCause(ctx, key, row, record, removal, issue)
 		if errors.Is(err, controlplane.ErrConflict) {
 			return 0, r.removalConflict(key, err)
@@ -96,7 +151,7 @@ func (r reconciler) stepRemovalFilings(ctx context.Context, key controlplane.Key
 		}
 		// Each batch has its own recorded draft key. Reload the revision on
 		// the next pass if this batch changed the merge record.
-		if removal.Cause != beforeCause || removal.CauseFiling != beforeFiling {
+		if removal.Cause != beforeCause || removal.CauseFiling != beforeFiling || removal.Hold != beforeHold {
 			return after, nil
 		}
 	}

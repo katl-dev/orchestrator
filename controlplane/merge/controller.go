@@ -82,6 +82,15 @@ func (r reconciler) step(ctx context.Context, e entry) (time.Duration, error) {
 			return interval, err
 		}
 	}
+	if row.Phase == workitem.MergeSquashing {
+		pr, _, err := r.repo.MergeSnapshot(ctx, record.PR)
+		if err != nil {
+			return 0, err
+		}
+		if pr.Merged || pr.State == "MERGED" {
+			return 0, r.write(ctx, e, workitem.MergeMerged, "", "pull request squash-merged")
+		}
+	}
 
 	item, err := r.store.Get(ctx, key)
 	if err != nil || item.Phase != string(workitem.ReadyToMerge) {
@@ -93,6 +102,32 @@ func (r reconciler) step(ctx context.Context, e entry) (time.Duration, error) {
 	}
 	if row.Phase == workitem.MergeMerged && number == record.PR {
 		return 0, nil
+	}
+	if number != record.PR || record.ReadySince.IsZero() {
+		phase := row.Phase
+		if number != record.PR {
+			phase = ""
+			e.start(number, head, "", "")
+		}
+		events, err := r.store.Events(ctx, key)
+		if err != nil {
+			return 0, err
+		}
+		e.record.ReadySince = time.Now()
+		for i := len(events) - 1; i >= 0; i-- {
+			if events[i].To == string(workitem.ReadyToMerge) && events[i].From != events[i].To {
+				e.record.ReadySince = events[i].RecordedAt
+				break
+			}
+		}
+		// Keep the first ready observation even if a later read or the
+		// repository's settings prevent a merge on this pass.
+		if err := r.write(ctx, e, phase, "", "pull request ready to merge"); err != nil {
+			return 0, err
+		}
+		e.row.Phase = phase
+		e.row.Revision++
+		row, record = e.row, e.record
 	}
 	// Read the write's preconditions live, after recomputing readiness. An
 	// enqueue already in flight keeps its original removal baseline.
@@ -150,9 +185,6 @@ func (e *entry) start(number int, head, branch, baseline string) {
 			PR: e.record.PR, Ready: e.record.ReadySince, Merged: e.record.Merged, Enqueues: e.record.Enqueues,
 		})
 		e.record.Merged = time.Time{}
-	}
-	if e.record.PR != number || e.record.ReadySince.IsZero() {
-		e.record.ReadySince = time.Now()
 	}
 	if e.record.PR != number || e.record.Head != head {
 		e.record.Enqueues = 0
@@ -286,7 +318,13 @@ func (r reconciler) mergeDirectly(ctx context.Context, e entry, number int, head
 	if err != nil || behind != 0 {
 		return interval, err
 	}
-	e.start(number, head, branch, "")
+	if e.row.Phase != workitem.MergeSquashing || e.record.PR != number || e.record.Head != head {
+		e.start(number, head, branch, "")
+		if err := r.write(ctx, e, workitem.MergeSquashing, "", "squash merge intent recorded"); err != nil {
+			return 0, err
+		}
+		e.row.Revision++
+	}
 	// The reviewed SHA guards the write, and a fresh read observes a merge
 	// whose response was lost before a later pass may retry it.
 	if err := r.repo.SquashMerge(ctx, number, head, text.Title, text.Body); err != nil {

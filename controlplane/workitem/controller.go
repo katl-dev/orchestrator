@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -371,14 +372,14 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
 		if attempt.State == measures.StateEnded {
-			return r.settleAttempt(ctx, key, item.Issue, attempt)
+			return r.settleAttempt(ctx, key, item.Issue, f.PR, attempt)
 		}
 	}
 	if merged && !f.IssueClosed {
 		return r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
 	if phase == SettleRemoval {
-		return r.decideRemoval(ctx, key, f.PR.Number, f.PR.Head, item.Issue, f.Attempts)
+		return r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
 	}
 	if role == "" {
 		return nil
@@ -401,9 +402,9 @@ func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row con
 	return err
 }
 
-func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) error {
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) error {
 	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
-		return r.settleRemovalAttempt(ctx, key, attempt)
+		return r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
 	}
 	if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
 		plan, err := r.readPlan(ctx, attempt)
@@ -547,8 +548,13 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 			return err
 		}
 		if removal := latestRealRemoval(merge, f.PR.Number, f.PR.Head); removal != nil {
-			job.Brief += "\n## Merge queue removal\n\n" + removal.VerdictReason + "\n"
-			job.Brief += removal.jobEvidence(nil, nil)
+			// Leave room in the sync reply for the lease's other fields.
+			limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
+			if limit > 100 {
+				reason := evidencePrefix(removal.VerdictReason, limit/4)
+				job.Brief += "\n## Merge queue removal\n\n" + reason + "\n"
+				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
+			}
 		}
 	}
 	if rule == 14 && (role == implementer || role == debugger) && f.ChecksFailed {

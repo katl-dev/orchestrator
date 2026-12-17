@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -225,11 +226,16 @@ func TestRemovalRetriesOnceThenWaitsForCause(t *testing.T) {
 		f.pass()
 		grant := f.grant(journeyJudge, int64(index+1))
 		result := fmt.Sprintf(`{"judgements":[{"surprise":"1","answer":%q,"reason":"Runner outage","calls":[]}],"cause":{"title":"Restore the CI runner","body":"**Done when:** The runner accepts work."}}`, answer)
-		f.reportRemoval(grant, harnessResult(t, result))
+		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: harnessResult(t, result)})
+		f.pass()
+		if attempt, err := f.store.Attempt(t.Context(), grant.ID); err != nil || attempt.State != measures.StateEnded {
+			t.Fatalf("judge acknowledged before applying cause: state = %s, error = %v", attempt.State, err)
+		}
 		f.restartRemoval()
 		f.filer = intake
 	}
 	judge(0, "flake")
+	f.pass()
 	f.pass()
 	f.pass()
 	f.phase(WaitChecks)
@@ -249,6 +255,7 @@ func TestRemovalRetriesOnceThenWaitsForCause(t *testing.T) {
 	f.restartRemoval()
 	f.filer = intake
 	f.repo.causeState = "OPEN"
+	f.pass()
 	f.pass()
 	f.pass()
 	f.phase(SettleRemoval)
@@ -275,5 +282,121 @@ func TestRemovalLogFailuresDoNotChooseDebugger(t *testing.T) {
 	}
 	if got := nextRole(ToFix, []controlplane.AttemptRecord{failed, failed}); got != implementer {
 		t.Fatalf("fix role = %q, want %q", got, implementer)
+	}
+}
+
+type removalMaterial struct {
+	fakeMaterial
+	headAdmitted bool
+}
+
+func (m removalMaterial) HeadAdmitted(context.Context, controlplane.Key, string, string) (bool, error) {
+	return m.headAdmitted, nil
+}
+
+// Rejects retaining demand when either admission check is withdrawn.
+func TestRemovalRefreshesAdmissionBeforeDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    FailedCheck
+		material removalMaterial
+	}{
+		{"log reader head", FailedCheck{ID: 11}, removalMaterial{fakeMaterial: true}},
+		{"log reader issue", FailedCheck{ID: 11}, removalMaterial{headAdmitted: true}},
+		{"judge head", FailedCheck{}, removalMaterial{fakeMaterial: true}},
+		{"judge issue", FailedCheck{}, removalMaterial{headAdmitted: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRemoval(t, "failed_checks", tc.check)
+			f.repo.jobLogs = map[int64][]byte{11: []byte("failure\n")}
+			f.pass()
+			if tc.check.ID == 0 {
+				f.pass()
+			}
+			f.material = tc.material
+			f.pass()
+			f.noGrant()
+		})
+	}
+}
+
+// Rejects discarding a log or a valid selection on the first transient read.
+func TestRemovalRetriesLogReadsBeforeFallingBack(t *testing.T) {
+	f := newRemoval(t, "failed_checks", FailedCheck{ID: 11, Name: "CI"})
+	f.repo.readJobLog = func(context.Context, int64, int) ([]byte, error) {
+		if len(f.repo.jobLogReads)%2 == 1 {
+			return nil, &github.StatusError{Status: http.StatusServiceUnavailable}
+		}
+		return []byte("setup\nselected failure\nend\n"), nil
+	}
+	f.pass()
+	reader := f.grant(logread.Role, 1)
+	f.reportRemoval(reader, harnessResult(t, `{"lines":["2"]}`))
+	record := f.recordedRemoval(0)
+	if !record.Cuts[0].Done || record.Cuts[0].Fallback || !slices.Equal(record.Cuts[0].Lines, []string{"selected failure"}) {
+		t.Fatalf("log cut = %+v", record.Cuts[0])
+	}
+}
+
+// Rejects depending on continued settlement of the original head to file
+// the cause, or acknowledging the judge before filing succeeds.
+func TestRemovalFilesJudgedCauseAfterHeadMoves(t *testing.T) {
+	f := newRemoval(t, "failed_checks", FailedCheck{Name: "CI"})
+	f.pass()
+	f.pass()
+	judge := f.grant(journeyJudge, 1)
+	f.sync(controlplane.AttemptReport{ID: judge.ID, Generation: judge.Generation, Result: harnessResult(t,
+		`{"judgements":[{"surprise":"1","answer":"environment","reason":"CI unavailable","calls":[]}],"cause":{"title":"Restore CI","body":"**Done when:** CI runs again."}}`)})
+	f.pass()
+	if attempt, err := f.store.Attempt(t.Context(), judge.ID); err != nil || attempt.State != measures.StateEnded {
+		t.Fatalf("judge before cause filing = %+v, %v", attempt, err)
+	}
+	f.repo.prs[0].HeadOID = "new-head"
+	f.restartRemoval()
+	intake := &removalIntake{issueByKey: map[string]int{}, titles: map[string]int{}}
+	f.filer = intake
+	f.pass()
+	f.pass()
+	f.phase(WaitChecks)
+	if attempt, err := f.store.Attempt(t.Context(), judge.ID); err != nil || attempt.State != measures.StateSettled || intake.creates != 1 {
+		t.Fatalf("judge after cause filing = %+v, creates = %d, error = %v", attempt, intake.creates, err)
+	}
+}
+
+// Rejects a cyclic write and an unconfirmed successful response.
+func TestRemovalDependencyMustBeSafeAndVisible(t *testing.T) {
+	f := newRemoval(t, "failed_checks")
+	f.repo.blockerIssues = map[int]github.Issue{
+		81: {State: "OPEN", BlockedBy: []github.IssueRef{{Number: 82, Repository: "o/r"}}},
+		82: {State: "OPEN", BlockedBy: []github.IssueRef{{Number: issueNumber, Repository: "o/r"}}},
+	}
+	if hold, err := f.linkRemovalCause(t.Context(), issueNumber, 81); err != nil || !strings.Contains(hold, "cycle") || f.repo.blockWrites != 0 {
+		t.Fatalf("cycle hold = %q, writes = %d, error = %v", hold, f.repo.blockWrites, err)
+	}
+	f.repo.blockerIssues[82] = github.Issue{State: "CLOSED"}
+	f.repo.skipBlockWrite = true
+	if hold, err := f.linkRemovalCause(t.Context(), issueNumber, 81); hold != "" || err == nil || f.repo.blockWrites != 1 {
+		t.Fatalf("invisible dependency hold = %q, writes = %d, error = %v", hold, f.repo.blockWrites, err)
+	}
+}
+
+// Rejects overfilling the lease with matrix job evidence or defaulting to
+// real when a single root cause accounts for more than twenty jobs.
+func TestRemovalCanJudgeLargeGroup(t *testing.T) {
+	const jobs = 105
+	f := newRemoval(t, "checks_timed_out")
+	removal := f.recordedRemoval(0)
+	for i := range jobs {
+		removal.Checks = append(removal.Checks, FailedCheck{Name: fmt.Sprintf("matrix job %d", i+1)})
+		removal.Cuts = append(removal.Cuts, LogCut{Done: true, Lines: slices.Repeat([]string{strings.Repeat("x", 1000)}, 10)})
+	}
+	brief, _, err := f.mergeJudgeBrief(t.Context(), removal)
+	if err != nil || len(brief) > removalEvidenceLimit+1024 || !strings.Contains(brief, "Surprise 105") || !strings.Contains(brief, "**Done when:**") {
+		t.Fatalf("judge brief bytes = %d, includes last job = %t, error = %v", len(brief), strings.Contains(brief, "Surprise 105"), err)
+	}
+	body := `{"judgements":[{"surprise":"1-105","answer":"environment","reason":"CI unavailable","calls":[]}],"cause":{"title":"Restore CI","body":"**Done when:** CI runs again."}}`
+	removal.applyJudgement(controlplane.AttemptRecord{State: measures.StateEnded, Outcome: measures.OutcomeDone, Result: []byte(body)})
+	if removal.Verdict != "environment" || !removal.CauseFiling {
+		t.Fatalf("large-group verdict = %q, filing = %t", removal.Verdict, removal.CauseFiling)
 	}
 }

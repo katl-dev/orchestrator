@@ -14,8 +14,8 @@ compactions = 2
 [[result]]
 name = "judgements"
 group = "judgement"
-list = 20
-doc = "One entry for each surprise in the brief, in its order."
+list = 256
+doc = "Cover every surprise exactly once, in order. For a merge group, an entry can cover a consecutive range with the same answer and reason."
 
 [[result]]
 name = "cause"
@@ -36,7 +36,7 @@ doc = "The cause, its evidence and the acceptance section named in the brief."
 [[group.judgement]]
 name = "surprise"
 type = "Line"
-doc = "The surprise's number in the brief, as a decimal string such as \"1\"."
+doc = "The surprise's number as a decimal string such as \"1\". For a merge group only, use a range such as \"1-25\" to give the same judgement for every job in the range."
 
 [[group.judgement]]
 name = "answer"
@@ -69,6 +69,11 @@ the change caused the failure or the evidence is inconclusive. Use `flake`
 for a timing or ordering accident outside the change and `environment`
 for a failure caused by the base, other changes in the group or the CI
 environment. Cite the evidence in `reason`.
+
+For consecutive jobs with the same answer and reason, give one entry with an
+inclusive range in `surprise`, such as `"1-25"`. Cover every job number once,
+in order, with individual numbers or ranges. For a job with insufficient
+evidence, use `real`.
 
 Leave each `calls` list empty. This job has no world. When the brief lists
 jobs and all answers are `flake` or `environment`, fill `cause` with one issue

@@ -110,6 +110,7 @@ const (
 	MergeEnqueueing = "enqueueing"
 	MergeQueued     = "queued"
 	MergeRemoved    = "removed"
+	MergeSquashing  = "squashing"
 	MergeMerged     = "merged"
 )
 

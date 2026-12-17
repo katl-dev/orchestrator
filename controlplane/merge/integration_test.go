@@ -27,6 +27,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
 	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
@@ -229,6 +230,7 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		"number": prNum, "id": "PR-node", "title": "Title", "body": "", "baseRefName": "main",
 		"headRefOid": g.head, "headRefName": workitem.Branch(issue), "merged": g.merged, "state": state,
 		"isInMergeQueue": g.queued,
+		"author":         map[string]any{"__typename": "Bot", "databaseId": 42},
 	}
 	repo := make(map[string]any)
 	switch {
@@ -297,6 +299,7 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		}
 		node := map[string]any{
 			"number": issue, "state": issueState, "labels": g.graphLabels(issue),
+			"author":           map[string]any{"__typename": "Bot", "databaseId": 42},
 			"issueFieldValues": map[string]any{"nodes": []any{}},
 		}
 		if g.blockerWrites != 0 {
@@ -950,7 +953,12 @@ func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admitter := admission.New(f.cache, f.client, nil, nil)
+	if err := f.store.RecordBranchActivity(ctx, []controlplane.ActivityEntry{{
+		ID: 1, ActorID: 42, Ref: "refs/heads/" + workitem.Branch(issue), After: headA, Type: controlplane.ActivityPush,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	admitter := admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
 	start := func() (*controlplane.Leases, func()) {
 		holds := f.newDecisions(nil)
 		filer, err := filing.New(f.store, f.client, admitter, holds, filing.Config{})

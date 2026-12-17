@@ -68,6 +68,8 @@ type fakeRepository struct {
 	blockedBy                       []github.IssueRef
 	blockWrites                     int
 	blockError                      error
+	skipBlockWrite                  bool
+	blockerIssues                   map[int]github.Issue
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -90,6 +92,9 @@ func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, e
 
 func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
 	g.freshReads++
+	if issue, ok := g.blockerIssues[n]; ok {
+		return issue, nil
+	}
 	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy}, nil
 }
 
@@ -125,7 +130,9 @@ func (g *fakeRepository) CompareCommits(context.Context, string, string) ([]gith
 
 func (g *fakeRepository) AddBlockedBy(_ context.Context, _, blocker int) error {
 	g.blockWrites++
-	g.blockedBy = append(g.blockedBy, github.IssueRef{Number: blocker, Repository: "o/r"})
+	if !g.skipBlockWrite {
+		g.blockedBy = append(g.blockedBy, github.IssueRef{Number: blocker, Repository: "o/r"})
+	}
 	return g.blockError
 }
 
