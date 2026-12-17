@@ -8,11 +8,12 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
-// GateRun fixes the gate definition and configuration at grant time.
+// GateRun fixes the gate definition, configuration and comparison base at grant time.
 type GateRun struct {
 	Name         string      `json:"name"`
 	Definition   target.Gate `json:"definition"`
 	ConfigCommit string      `json:"config_commit"`
+	Base         string      `json:"base,omitempty"`
 }
 
 // GateResult holds the gate's observation and the shell it ran in. A shell
@@ -47,4 +48,25 @@ func (s *Store) GateResults(ctx context.Context, workItem string) ([]RecordedGat
 		}
 	}
 	return results, nil
+}
+
+// ActiveGateChecks returns an item's unfinished writes and stray watches.
+func (s *Store) ActiveGateChecks(ctx context.Context, item Key) ([]Key, error) {
+	// "/" sorts immediately before "0", so this range selects the item's prefix.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM gate_checks WHERE id >= ? AND id < ? AND phase != '' ORDER BY id
+	`, item.ID+"/", item.ID+"0")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []Key
+	for rows.Next() {
+		key := Key{Kind: GateCheck}
+		if err := rows.Scan(&key.ID); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
 }

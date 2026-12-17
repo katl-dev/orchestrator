@@ -38,7 +38,7 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease) prepareOut
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	changed, err := r.gateChangedPaths(setup, head)
+	changed, err := r.gateChangedPaths(setup, lease.GetGateBase(), head)
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
@@ -61,13 +61,19 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease) prepareOut
 	return r.runHeadGate(ctx, lease, env, changed)
 }
 
-func (r *Runner) gateChangedPaths(ctx context.Context, head string) ([]string, error) {
+func (r *Runner) gateChangedPaths(ctx context.Context, base, head string) ([]string, error) {
+	if base == "" {
+		// A standalone gate lease without a PR compares to the default branch.
+		base = "HEAD"
+	} else if !commitPattern.MatchString(base) {
+		return nil, fmt.Errorf("gate base %q is not a commit hash", base)
+	}
 	gitDir := r.layout.mirror()
-	base, err := runGit(ctx, "--git-dir", gitDir, "merge-base", "HEAD", head)
+	mergeBase, err := runGit(ctx, "--git-dir", gitDir, "merge-base", base, head)
 	if err != nil {
 		return nil, fmt.Errorf("resolve gate merge base: %w", err)
 	}
-	return gatePaths(ctx, []string{"--git-dir", gitDir}, base, head)
+	return gatePaths(ctx, []string{"--git-dir", gitDir}, mergeBase, head)
 }
 
 // gatePaths preserves Git's path bytes until it can check that they can be

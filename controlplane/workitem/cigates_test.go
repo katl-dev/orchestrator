@@ -50,7 +50,7 @@ func (f *fixture) ciFacts(item itemRecord) Facts {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := f.observeChecks(f.t.Context(), cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
+	if _, err := f.observeChecks(f.t.Context(), f.key, cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
 		f.t.Fatal(err)
 	}
 	return facts
@@ -134,6 +134,32 @@ func TestCIGateWaitsWithoutHoldingReview(t *testing.T) {
 	if _, _, err := f.mergeReady(t.Context(), f.key); err == nil || f.repo.checkReads != before+1 {
 		t.Fatalf("merge readiness did not propagate the live check read: %v", err)
 	}
+
+	t.Run("readiness sees stored runner pass without admission", func(t *testing.T) {
+		f := setupRunnerGate(t, runnerGatePaths, "shell")
+		ctx := t.Context()
+		if err := RecordReview(ctx, f.store, issueNumber, 1, initialGateHead, review.Approve); err != nil {
+			t.Fatal(err)
+		}
+		f.run(initialGateHead, "vm", "pass")
+		r := reconciler{store: f.store, repo: f.client, issues: &fakeRepository{state: "OPEN"}, now: time.Now}
+		if _, _, err := r.mergeReady(ctx, f.key); err != nil {
+			t.Fatal(err)
+		}
+		// Readiness still waits for nits. Check the gate facts independently.
+		cfg, _, _ := f.store.Target()
+		facts := Facts{
+			PR:      &PRFact{Number: f.api.pr, BaseOID: runnerGateBase, Head: initialGateHead},
+			Reviews: []Review{{Head: initialGateHead, Generation: 1, Verdict: review.Approve}},
+		}
+		checks := headChecks{Head: initialGateHead}
+		if _, err := r.observeChecks(ctx, f.key, cfg, Branch(issueNumber), &checks, &facts); err != nil {
+			t.Fatal(err)
+		}
+		if !facts.ChecksPassed || len(checks.Gates) != 1 || checks.Gates[0].Result != ciPass {
+			t.Fatalf("readiness gate evidence = %+v, checks passed = %t", checks.Gates, facts.ChecksPassed)
+		}
+	})
 }
 
 // The fake API refuses check writes while the controller records the link.
@@ -143,7 +169,8 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	f.approveCIHead()
 	const link = "https://example.test/runs/45"
 	api := &gateAPI{
-		t: t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
+		issue: issueNumber,
+		t:     t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
 		checkRuns: []map[string]any{{
 			"id": 45, "name": "CI", "html_url": link, "conclusion": "success",
 			"app": map[string]any{"slug": "github-actions"},
@@ -179,7 +206,8 @@ func TestCIGateTimesOutOnFirstObservationAfterPushDeadline(t *testing.T) {
 	ref := "refs/heads/" + Branch(issueNumber)
 	pushedAt := f.now.Add(-2 * time.Hour).UTC()
 	api := &gateAPI{
-		t: t, state: "OPEN", base: "main", head: head,
+		issue: issueNumber,
+		t:     t, state: "OPEN", base: "main", head: head,
 		checkRuns: []map[string]any{{
 			"id": 45, "name": "CI", "status": "queued",
 			"app": map[string]any{"slug": "github-actions"},
@@ -568,10 +596,12 @@ timeout = "1h"
 		t.Fatalf("non-matching change read diff %d times, checks %d times", f.repo.diffReads, f.repo.checkReads)
 	}
 	f.repo.changedPaths.Paths = []string{"src/main.go"}
+	f.repo.prs[0].BaseOID = "base-oid"
 	f.repo.checkRuns = []github.MergeCheckRun{
 		{ID: 1, Name: "release CI", AppSlug: "github-actions", Conclusion: "neutral"},
 		{ID: 2, Name: "other CI", AppSlug: "github-actions", Conclusion: "skipped"},
 	}
+	// The runner gate shares the comparison against the base commit.
 	f.pass()
 	_, item := f.phase(WaitChecks)
 	if f.repo.diffReads != 2 || f.repo.checkReads != 1 {

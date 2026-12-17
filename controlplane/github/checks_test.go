@@ -427,3 +427,26 @@ func TestKeepCheckKeepsGateSeparate(t *testing.T) {
 	f.assertWrites(t, 2, 2, 2)
 	f.assertRun(t, 1, queued)
 }
+
+// Reject posting a summary over the Checks API limit, cutting a Unicode
+// character in half, or repeatedly patching a check with a bounded summary.
+func TestKeepCheckBoundsSummary(t *testing.T) {
+	f := newCheckFixture(t, false)
+	var saved KeyedCreate
+	check := Check{
+		Head: checkHead, Name: "build", Key: checkHead + "/build",
+		CheckState: CheckState{Status: "completed", Conclusion: "failure", Title: "Build failed"},
+	}
+	check.Summary = strings.Repeat("界", 65535)
+	f.step(t, f.now, &saved, check)
+	f.assertRun(t, 1, check)
+
+	check.Summary += "extra"
+	f.step(t, f.now, &saved, check)
+	f.step(t, f.now, &saved, check)
+	want := check
+	const omitted = "\n\nAdditional output omitted."
+	want.Summary = strings.Repeat("界", 65535-len(omitted)) + omitted
+	f.assertRun(t, 1, want)
+	f.assertWrites(t, 1, 1)
+}

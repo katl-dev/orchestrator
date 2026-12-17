@@ -63,6 +63,8 @@ message SyncRequest {
   repeated MachineRecord machine_records = 14;
   // Orphaned directories claimed by the runner, by owner kind, since startup.
   map<string, int64> disk_orphans = 15;
+  // The runner uses the leased PR base commit to compute a gate's changed paths.
+  bool supports_gate_base = 16;
 }
 
 message MachineRecord {
@@ -242,6 +244,8 @@ message Lease {
   repeated string journey_requires = 32;
   // Present for a lease that runs one gate on start_head without a model.
   Gate run_gate = 29;
+  // The PR base commit used to select the runner gate and compute its paths.
+  string gate_base = 33;
   // When absent, the runner checks the result with no context.
   ResultContext result_context = 30;
   // Present for a mechanical rebase of start_head.

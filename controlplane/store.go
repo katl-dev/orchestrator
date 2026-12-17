@@ -26,20 +26,21 @@ import (
 type Kind string
 
 const (
-	Scope    Kind = "scope"
-	WorkItem Kind = "work_items"
-	Merge    Kind = "merges"
-	Attempt  Kind = "attempts"
-	Review   Kind = "reviews"
-	Release  Kind = "releases"
-	Decision Kind = "decisions"
-	Approval Kind = "approvals"
-	Runner   Kind = "runners"
-	Budget   Kind = "budgets"
-	Filing   Kind = "filings"
+	Scope     Kind = "scope"
+	WorkItem  Kind = "work_items"
+	Merge     Kind = "merges"
+	Attempt   Kind = "attempts"
+	Review    Kind = "reviews"
+	Release   Kind = "releases"
+	Decision  Kind = "decisions"
+	Approval  Kind = "approvals"
+	Runner    Kind = "runners"
+	Budget    Kind = "budgets"
+	Filing    Kind = "filings"
+	GateCheck Kind = "gate_checks"
 )
 
-var tables = [...]Kind{Scope, WorkItem, Merge, Attempt, Review, Release, Decision, Approval, Runner, Budget, Filing}
+var tables = [...]Kind{Scope, WorkItem, Merge, Attempt, Review, Release, Decision, Approval, Runner, Budget, Filing, GateCheck}
 
 func (k Kind) valid() bool {
 	for _, table := range tables {

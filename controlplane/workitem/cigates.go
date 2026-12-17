@@ -63,15 +63,21 @@ func (item *itemRecord) observeCheckHead(pr *PRFact, now time.Time) bool {
 	return true
 }
 
-func (r reconciler) observeChecks(ctx context.Context, cfg target.Config, branch string, checks *headChecks, f *Facts) ([]github.MergeCheckRun, error) {
+type checkObservation struct {
+	runs        []github.MergeCheckRun
+	runnerGates []string
+	gateResults []controlplane.RecordedGateResult
+	changed     github.ChangedPaths
+}
+
+func (r reconciler) observeChecks(ctx context.Context, key controlplane.Key, cfg target.Config, branch string, checks *headChecks, f *Facts) (*checkObservation, error) {
 	_, rule := Compute(*f)
 	if rule < 14 || rule > 16 || f.PR == nil {
 		return nil, nil
 	}
-	var runs []github.MergeCheckRun
+	var observed checkObservation
 	var results []ciGateResult
-	var changed *github.ChangedPaths
-	var readPush bool
+	var readPaths, readAdmission, admitted, readPush bool
 	for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 		gate := cfg.Gates[name]
 		check, matches := gate.Check(f.PR.Base)
@@ -79,35 +85,70 @@ func (r reconciler) observeChecks(ctx context.Context, cfg target.Config, branch
 		if !matches && !runnerGate {
 			continue
 		}
+		if runnerGate && r.material != nil {
+			if !readAdmission {
+				var err error
+				admitted, err = r.material.HeadAdmitted(ctx, key, branch, f.PR.Head)
+				if err != nil {
+					return nil, err
+				}
+				readAdmission = true
+			}
+			// A head that cannot run gates waits without a path read.
+			if !admitted {
+				results = append(results, ciGateResult{Gate: name, Result: ciWait})
+				continue
+			}
+		}
 		if gate.Paths != nil {
-			if changed == nil {
-				diff, err := r.repo.ChangedPaths(ctx, f.PR.Base, f.PR.Head)
+			if !readPaths {
+				base := f.PR.BaseOID
+				if base == "" {
+					base = f.PR.Base
+				}
+				diff, err := r.repo.ChangedPaths(ctx, base, f.PR.Head)
 				if err != nil {
 					return nil, fmt.Errorf("resolve gates for pull request #%d: %w", f.PR.Number, err)
 				}
-				changed = &diff
+				observed.changed, readPaths = diff, true
 			}
-			if !diffMatches(gate.Paths, *changed) {
+			if !diffMatches(gate.Paths, observed.changed) {
 				continue
 			}
 		}
 		if runnerGate {
-			results = append(results, ciGateResult{Gate: name, Result: ciWait})
+			if len(observed.runnerGates) == 0 {
+				var err error
+				observed.gateResults, err = r.store.GateResults(ctx, key.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			observed.runnerGates = append(observed.runnerGates, name)
+			check, err := r.loadGateCheck(ctx, key, f.PR.Head, name)
+			if err != nil {
+				return nil, err
+			}
+			result := ciWait
+			if evidence, ok := gateResultOnHead(observed.gateResults, check, *f.PR, name, gate); ok && evidence.Status == "pass" {
+				result = ciPass
+			}
+			results = append(results, ciGateResult{Gate: name, Result: result})
 			continue
 		}
-		if runs == nil {
+		if observed.runs == nil {
 			var err error
-			runs, err = r.repo.MergeCheckRuns(ctx, f.PR.Head)
+			observed.runs, err = r.repo.MergeCheckRuns(ctx, f.PR.Head)
 			if err != nil {
 				return nil, fmt.Errorf("read check runs for pull request #%d: %w", f.PR.Number, err)
 			}
 			// An empty listing also answers all the remaining gates.
-			if runs == nil {
-				runs = []github.MergeCheckRun{}
+			if observed.runs == nil {
+				observed.runs = []github.MergeCheckRun{}
 			}
 		}
 		var latest github.MergeCheckRun
-		for _, run := range runs {
+		for _, run := range observed.runs {
 			if run.AppSlug == gate.App && run.Name == check && run.ID > latest.ID {
 				latest = run
 			}
@@ -145,7 +186,7 @@ func (r reconciler) observeChecks(ctx context.Context, cfg target.Config, branch
 	}
 	checks.Gates = results
 	applyCheckFacts(f, results)
-	return runs, nil
+	return &observed, nil
 }
 
 func (r reconciler) headPushedAt(ctx context.Context, branch string, checks *headChecks) (time.Time, error) {

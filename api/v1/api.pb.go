@@ -131,9 +131,11 @@ type SyncRequest struct {
 	// Records stay pending until the control plane acknowledges their digests.
 	MachineRecords []*MachineRecord `protobuf:"bytes,14,rep,name=machine_records,json=machineRecords,proto3" json:"machine_records,omitempty"`
 	// Orphaned directories claimed by the runner, by owner kind, since startup.
-	DiskOrphans   map[string]int64 `protobuf:"bytes,15,rep,name=disk_orphans,json=diskOrphans,proto3" json:"disk_orphans,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DiskOrphans map[string]int64 `protobuf:"bytes,15,rep,name=disk_orphans,json=diskOrphans,proto3" json:"disk_orphans,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// The runner uses the leased PR base commit to compute a gate's changed paths.
+	SupportsGateBase bool `protobuf:"varint,16,opt,name=supports_gate_base,json=supportsGateBase,proto3" json:"supports_gate_base,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SyncRequest) Reset() {
@@ -269,6 +271,13 @@ func (x *SyncRequest) GetDiskOrphans() map[string]int64 {
 		return x.DiskOrphans
 	}
 	return nil
+}
+
+func (x *SyncRequest) GetSupportsGateBase() bool {
+	if x != nil {
+		return x.SupportsGateBase
+	}
+	return false
 }
 
 type MachineRecord struct {
@@ -1394,6 +1403,8 @@ type Lease struct {
 	JourneyRequires []string          `protobuf:"bytes,32,rep,name=journey_requires,json=journeyRequires,proto3" json:"journey_requires,omitempty"`
 	// Present for a lease that runs one gate on start_head without a model.
 	RunGate *Gate `protobuf:"bytes,29,opt,name=run_gate,json=runGate,proto3" json:"run_gate,omitempty"`
+	// The PR base commit used to select the runner gate and compute its paths.
+	GateBase string `protobuf:"bytes,33,opt,name=gate_base,json=gateBase,proto3" json:"gate_base,omitempty"`
 	// When absent, the runner checks the result with no context.
 	ResultContext *ResultContext `protobuf:"bytes,30,opt,name=result_context,json=resultContext,proto3" json:"result_context,omitempty"`
 	// Present for a mechanical rebase of start_head.
@@ -1640,6 +1651,13 @@ func (x *Lease) GetRunGate() *Gate {
 		return x.RunGate
 	}
 	return nil
+}
+
+func (x *Lease) GetGateBase() string {
+	if x != nil {
+		return x.GateBase
+	}
+	return ""
 }
 
 func (x *Lease) GetResultContext() *ResultContext {
@@ -3940,7 +3958,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\vPingRequest\"/\n" +
 	"\fPingResponse\x12\x1f\n" +
 	"\vrunner_name\x18\x01 \x01(\tR\n" +
-	"runnerName\"\xe3\b\n" +
+	"runnerName\"\x91\t\n" +
 	"\vSyncRequest\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x16\n" +
 	"\x06labels\x18\x02 \x03(\tR\x06labels\x12J\n" +
@@ -3962,7 +3980,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"work_items\x18\r \x03(\tR\tworkItems\x12G\n" +
 	"\x0fmachine_records\x18\x0e \x03(\v2\x1e.orchestrator.v1.MachineRecordR\x0emachineRecords\x12P\n" +
-	"\fdisk_orphans\x18\x0f \x03(\v2-.orchestrator.v1.SyncRequest.DiskOrphansEntryR\vdiskOrphans\x1a<\n" +
+	"\fdisk_orphans\x18\x0f \x03(\v2-.orchestrator.v1.SyncRequest.DiskOrphansEntryR\vdiskOrphans\x12,\n" +
+	"\x12supports_gate_base\x18\x10 \x01(\bR\x10supportsGateBase\x1a<\n" +
 	"\x0eFreeSlotsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a<\n" +
@@ -4079,7 +4098,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x80\f\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x9d\f\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4118,7 +4137,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x11world_hold_millis\x18\x1c \x01(\x03R\x0fworldHoldMillis\x127\n" +
 	"\x05files\x18\x1b \x03(\v2!.orchestrator.v1.Lease.FilesEntryR\x05files\x12)\n" +
 	"\x10journey_requires\x18  \x03(\tR\x0fjourneyRequires\x120\n" +
-	"\brun_gate\x18\x1d \x01(\v2\x15.orchestrator.v1.GateR\arunGate\x12E\n" +
+	"\brun_gate\x18\x1d \x01(\v2\x15.orchestrator.v1.GateR\arunGate\x12\x1b\n" +
+	"\tgate_base\x18! \x01(\tR\bgateBase\x12E\n" +
 	"\x0eresult_context\x18\x1e \x01(\v2\x1e.orchestrator.v1.ResultContextR\rresultContext\x12\x1f\n" +
 	"\vrebase_onto\x18\x1f \x01(\tR\n" +
 	"rebaseOnto\x1a8\n" +

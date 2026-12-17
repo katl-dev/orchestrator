@@ -138,6 +138,15 @@ func (c *Client) UpdateCheckRun(ctx context.Context, id int64, state CheckState)
 // KeepCheck checkpoints a create and sets the wanted state on all of the App's
 // runs with the key. Requeue on Progress.After even when Done to catch strays.
 func (c *Client) KeepCheck(ctx context.Context, now time.Time, intent *KeyedCreate, check Check, save func(context.Context) error) (Progress, error) {
+	// Use the same bounded summary for writes and for comparing observed state.
+	const summaryLimit = 65535 // Checks API maximum in characters.
+	if len(check.Summary) > summaryLimit {
+		runes := []rune(check.Summary)
+		if len(runes) > summaryLimit {
+			const omitted = "\n\nAdditional output omitted."
+			check.Summary = string(runes[:summaryLimit-len(omitted)]) + omitted
+		}
+	}
 	var runs []CheckRun
 	var lookedUp, created bool
 	progress, err := intent.Step(ctx, now, check.Name, check.Key, Scope{
