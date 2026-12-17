@@ -23,6 +23,29 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
+	patterns := s.config().Roles[config.RoleImplementer].Paths
+	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, globPathspecs(patterns))
+	if err != nil {
+		return err
+	}
+	var editable []Finding
+	var uneditable []string
+	for _, f := range o.review.Findings {
+		if f.Disposition != reviewpolicy.Nit {
+			continue
+		}
+		if slices.Contains(allowed, f.Path) {
+			editable = append(editable, f)
+		} else {
+			uneditable = append(uneditable, f.Path)
+		}
+	}
+	slices.Sort(uneditable)
+	uneditable = slices.Compact(uneditable)
+	bound := nitFileBound(patterns)
+	if len(editable) == 0 {
+		return s.dropNits(ctx, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
+	}
 	work, err := s.ws.checkout(ctx, n, from)
 	if err != nil {
 		return err
@@ -34,17 +57,12 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if report != "" {
 		return s.dropNits(ctx, o, "The development shell did not load: "+oneLine(report, 400))
 	}
-	patterns := s.config().Roles[config.RoleImplementer].Paths
-	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, globPathspecs(patterns))
-	if err != nil {
-		return err
-	}
 	var brief strings.Builder
 	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
 	for _, path := range allowed {
 		fmt.Fprintf(&brief, "- %q\n", path)
 	}
-	brief.WriteString("\n" + nitList(o.review.Findings))
+	brief.WriteString("\n" + nitList(editable))
 	edit, _, err := s.mechanical(ctx, o, config.RoleImplementer, from, env, work, brief.String(), true, nil, func() (bool, string, error) {
 		return s.checkReloaded(ctx, n, &env, work, nil)
 	})
@@ -71,17 +89,25 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 		}
 	}
 	if len(stray) != 0 {
-		bound := "the approved change"
-		if len(patterns) > 0 {
-			bound += " or the implementer's configured paths"
-		}
 		return s.dropNits(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
 	source := *o.review
 	source.Nits = reviewNits{Status: nitMade}
 	note := "The implementer made the nits, the checks passed, and no further review ran."
+	if len(uneditable) > 0 {
+		source.Nits.Uneditable = uneditable
+		source.Nits.Reason = "These nits are in files outside " + bound + ", so the implementer could not make them."
+		note = "The implementer made the nits in the files it may change, the checks passed, and no further review ran."
+	}
 	carry := &pushReview{PR: o.pr.Number, Source: source, Note: note}
 	return s.pushDelivery(ctx, n, work, from, []Attempt{edit}, 0, nil, carry)
+}
+
+func nitFileBound(patterns []string) string {
+	if len(patterns) > 0 {
+		return "the approved change or the implementer's configured paths"
+	}
+	return "the approved change"
 }
 
 func nitList(findings []Finding) string {
