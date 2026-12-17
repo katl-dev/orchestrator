@@ -88,6 +88,72 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 	}
 }
 
+// Reject losing the need after a refusal, looking back only one entry,
+// omitting it from final triage, or showing it twice for a plain stop.
+func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, refusal string
+		limit         int
+		decision      bool
+	}{
+		{name: "link refusal", refusal: "#9 does not exist", limit: 2},
+		{name: "link refusal in final triage", refusal: "#9 does not exist", limit: 1},
+		{name: "refused triage decision", refusal: "#9 is not an open issue", limit: 2, decision: true},
+		{name: "plain stop", limit: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := replanFixture(t, []string{marshal(t, Triage{Action: triageMaintainer})})
+			f.s.config().Limits.Triages = tc.limit
+			need := Need{
+				Kind: needPrerequisite, Summary: "Expiry support is missing.",
+				What: "The lease parser rejects the expiry field.",
+				Why:  "The parser lives in a separate package outside this issue's scope.",
+			}
+			if tc.refusal != "" && !tc.decision {
+				need.Issue = 9
+			}
+			f.seedReplan("", Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need})
+			if tc.refusal != "" {
+				f.seed(func(d *issueDocument) {
+					if tc.decision {
+						d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
+							Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageExisting, Issue: 9},
+						})
+					} else {
+						// An earlier retry spent one triage before the current stop.
+						d.Ledger.Attempts = slices.Insert(d.Ledger.Attempts, 0, Attempt{
+							Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{Action: triageRetry},
+						})
+					}
+					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: tc.refusal})
+				})
+			}
+
+			f.replanStep(actTriage)
+			if len(h.specs) != 1 {
+				t.Fatalf("launched %d attempts, want one triage", len(h.specs))
+			}
+			brief := h.specs[0].Brief
+			const needHeading = "**Need.** prerequisite"
+			present := []string{needHeading, need.What, need.Why}
+			if tc.refusal != "" {
+				present = append(present, tc.refusal)
+			}
+			const finalOnly = "Only `maintainer` may be returned"
+			var absent []string
+			if tc.limit == 1 {
+				present = append(present, finalOnly)
+			} else {
+				absent = append(absent, finalOnly)
+			}
+			briefHas(t, brief, present, absent)
+			if strings.Count(brief, needHeading) > 1 {
+				t.Errorf("brief repeats the need:\n%s", brief)
+			}
+		})
+	}
+}
+
 // Triage needs the check failure and the post-release ledger in chronological
 // order. The earlier allowance must not reappear as history.
 func TestTriageBriefOrdersEvidence(t *testing.T) {

@@ -124,12 +124,12 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 	return b.String(), nil
 }
 
-// writeStop writes what kindling holds about the stop: the need, handovers,
-// the last check report and review, the plan, the history and the open pull
-// request.
+// writeStop writes the need from the stop being triaged, before any trailing
+// triage decisions and refusals. It also writes handovers, the last check
+// report and review, the plan, the history and the open pull request.
 func (s *Kindling) writeStop(b *strings.Builder, o observed) {
 	var need *Need
-	if last := o.ledger.last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
+	if last := o.ledger.beforeTriage().last(); last != nil && last.Outcome == outcomeStopped && last.Need != nil {
 		need = last.Need
 	} else if stop := o.releasedPrerequisite(); stop != nil && len(o.namedOpen) > 0 {
 		// The release starts the history below, so the need is shown here.
