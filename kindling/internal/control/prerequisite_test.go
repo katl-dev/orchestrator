@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
@@ -215,13 +216,15 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 func TestPrerequisiteLinkRefusals(t *testing.T) {
 	epic := github.Issue{Number: 40, Type: &github.IssueType{Name: typeEpic}, SubIssues: github.SubIssuesSummary{Total: 1}}
 	for _, tc := range []struct {
-		name    string
-		numbers []int
-		issues  []github.Issue
-		reason  string
-		edges   map[int][]int
-		parents map[int]int
-		final   bool
+		name     string
+		numbers  []int
+		issues   []github.Issue
+		reason   string
+		edges    map[int][]int
+		parents  map[int]int
+		final    bool
+		recorded bool
+		released bool
 	}{
 		{name: "unnamed", reason: "named no prerequisite issue to link"},
 		{name: "closed", numbers: []int{31}, issues: []github.Issue{{Number: 31, State: "closed"}}, reason: "None of the named prerequisites (#31) is open"},
@@ -243,6 +246,8 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			name: "inherited wait one level down", numbers: []int{30}, issues: []github.Issue{{Number: 32}, epic},
 			edges: map[int][]int{30: {32}, 40: {7}}, parents: map[int]int{32: 40},
 		},
+		{name: "recorded cycle", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}}, reason: "would close a cycle", recorded: true},
+		{name: "released recorded wait", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}}, recorded: true, released: true},
 	} {
 		run := func(t *testing.T, triage bool) {
 			decision := triageRetry
@@ -264,6 +269,17 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 					st.SubIssues = map[int][]github.Issue{40: {st.Issue}}
 				}
 			})
+			if tc.recorded {
+				wait := Attempt{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{7}, Started: time.Now()}
+				if tc.released {
+					wait.ReleasedBlockers = []int{7}
+				}
+				if err := f.s.store.edit(31, func(d *issueDocument) {
+					d.Ledger.Attempts = []Attempt{wait}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			need := prerequisiteNeed(tc.numbers...)
 			history := []Attempt{{Role: config.RolePlanner, Outcome: outcomeStopped, Need: &need}}
 			if triage {
@@ -275,6 +291,13 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			if len(tc.numbers) > 0 {
 				f.replanStep(actUnblock)
 				f.restartReplan()
+			}
+			if tc.released {
+				requireNext(t, f, actWait)
+				if got := f.writes(postPrerequisite); got != 2 {
+					t.Fatalf("wrote %d links, want both prerequisites linked", got)
+				}
+				return
 			}
 			if next := f.next(); next.kind != actTriage || next.final != tc.final {
 				t.Fatalf("next = %+v, want triage with final=%v", next, tc.final)

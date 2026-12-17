@@ -148,22 +148,20 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	if !merged || o.ledger.awaitsDiagnosedFix() {
 		// The dependency read can lag kindling's links. Check the state of
 		// each recorded prerequisite that GitHub did not list as open.
-		if grant := o.ledger.lastGrant(); grant != nil {
-			for _, n := range grant.recordedBlockers() {
-				if slices.Contains(o.blockedBy, n) || slices.Contains(grant.ReleasedBlockers, n) {
-					continue
+		for _, n := range o.ledger.heldBlockers() {
+			if slices.Contains(o.blockedBy, n) {
+				continue
+			}
+			// Reuse a split part's observation to save a request.
+			b, read := splitParts[n]
+			if !read {
+				b, err = s.recordedIssue(ctx, n)
+				if err != nil {
+					return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
 				}
-				// Reuse a split part's observation to save a request.
-				b, read := splitParts[n]
-				if !read {
-					b, err = s.recordedIssue(ctx, n)
-					if err != nil {
-						return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
-					}
-				}
-				if b.State == "open" {
-					o.blockedBy = append(o.blockedBy, n)
-				}
+			}
+			if b.State == "open" {
+				o.blockedBy = append(o.blockedBy, n)
 			}
 		}
 		if o.issue.State == "open" && !o.held() {
