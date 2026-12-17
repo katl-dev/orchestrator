@@ -233,6 +233,9 @@ message Lease {
   Command journey_up = 24;
   Command journey_clean = 25;
   int64 journey_timeout_millis = 26;
+  // How long the runner keeps a failed journey's world for the Journey judge
+  // (docs/design/journeys.md#failure-and-surprises).
+  int64 world_hold_millis = 28;
   // The runner places these input files in the output folder before the
   // first turn. They are not results.
   map<string, bytes> files = 27;

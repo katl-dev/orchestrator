@@ -67,6 +67,43 @@ func TestReadConfigRejectsEmptyValues(t *testing.T) {
 	}
 }
 
+func TestReadConfigRejectsInvalidWorldHold(t *testing.T) {
+	for _, value := range []string{"0", "-1h", "two hours"} {
+		lookup := env(map[string]string{"SETER_REPOSITORY": "o/r", "SETER_WORLD_HOLD": value})
+		_, err := ReadConfig(nil, lookup, "")
+		if err == nil || !strings.Contains(err.Error(), "--world-hold (or SETER_WORLD_HOLD)") {
+			t.Errorf("SETER_WORLD_HOLD=%q gave error %v, want world-hold error", value, err)
+		}
+	}
+}
+
+func TestReadConfigWorldHold(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		args  []string
+		want  time.Duration
+	}{
+		{name: "default", want: 2 * time.Hour},
+		{name: "environment", value: "90m", want: 90 * time.Minute},
+		{name: "flag overrides environment", value: "two hours", args: []string{"--world-hold", "30m"}, want: 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{"SETER_REPOSITORY": "o/r"}
+			if tc.value != "" {
+				values["SETER_WORLD_HOLD"] = tc.value
+			}
+			cfg, err := ReadConfig(tc.args, env(values), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.worldHold != tc.want {
+				t.Errorf("world hold = %v, want %v", cfg.worldHold, tc.want)
+			}
+		})
+	}
+}
+
 func TestRepositoryRequired(t *testing.T) {
 	for _, repository := range []string{"", "repo", "/repo", "owner/", "owner/repo/extra", "owner/re po"} {
 		if _, err := ReadConfig(nil, env(map[string]string{"SETER_REPOSITORY": repository}), ""); err == nil || !strings.Contains(err.Error(), "owner/name") {

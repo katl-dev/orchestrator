@@ -44,6 +44,7 @@ type Config struct {
 	StorePath       string
 	Repository      string
 	storeRecheck    time.Duration
+	worldHold       time.Duration
 	MaintainerToken string
 	RunnerTokens    map[string]string
 	agents          *agent.Config
@@ -100,6 +101,8 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 	flags.StringVar(&cfg.APIAddr, "api-addr", envDefault(lookup, "SETER_API_ADDR", ":50051"), "gRPC API listen address (TCP or unix:/absolute/path)")
 	flags.StringVar(&cfg.MetricsAddr, "metrics-addr", envDefault(lookup, "SETER_METRICS_ADDR", ":9090"), "HTTP metrics listen address")
 	flags.StringVar(&cfg.WebhookAddr, "webhook-addr", envDefault(lookup, "SETER_WEBHOOK_ADDR", ":8080"), "HTTP GitHub webhook listen address (empty disables webhooks)")
+	var rawWorldHold string
+	flags.StringVar(&rawWorldHold, "world-hold", envDefault(lookup, "SETER_WORLD_HOLD", "2h"), "how long the runner keeps a failed journey's world for the Journey judge")
 	cfg.addStoreFlags(flags, lookup)
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
@@ -115,6 +118,11 @@ func ReadConfig(args []string, lookup func(string) (string, bool), githubBaseURL
 	if err := validateStore(cfg.StorePath, cfg.Repository); err != nil {
 		return Config{}, err
 	}
+	worldHold, err := time.ParseDuration(rawWorldHold)
+	if err != nil || worldHold <= 0 {
+		return Config{}, fmt.Errorf("--world-hold (or SETER_WORLD_HOLD) must be a positive Go duration, got %q", rawWorldHold)
+	}
+	cfg.worldHold = worldHold
 
 	appID, _ := lookup("SETER_GITHUB_APP_ID")
 	privateKey, _ := lookup("SETER_GITHUB_APP_PRIVATE_KEY")
@@ -341,7 +349,8 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			return
 		}
 		active := controlplane.NewLeases(store, controlplane.LeaseConfig{
-			Admit: pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
+			WorldHold: cfg.worldHold,
+			Admit:     pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
 		})
 		controller, err := controlplane.NewRunnerController(store, active)
 		if err != nil {
