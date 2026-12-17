@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/target"
 )
 
@@ -51,6 +53,7 @@ type Issue struct {
 	Milestone                             Milestone
 	Assignees                             []Actor
 	Labels                                map[string]Attribution
+	FieldValues                           map[string]string
 	BlockedBy, SubIssues                  []IssueRef
 	CreatedAt, UpdatedAt, ClosedAt        time.Time
 	Author                                Actor
@@ -85,6 +88,7 @@ type Cache struct {
 	issues              map[int]cached[Issue]
 	prs                 map[int]cached[PR]
 	issueWater, prWater time.Time
+	issueFields         []issues.SingleSelectField
 
 	resyncMu sync.Mutex
 }
@@ -221,6 +225,14 @@ func (c *Cache) OpenIssues() []Issue {
 	return result
 }
 
+// IssueFields returns the last complete list of single-select fields and
+// reports whether a list has been read. An empty list can be a complete read.
+func (c *Cache) IssueFields() ([]issues.SingleSelectField, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.issueFields, c.issueFields != nil
+}
+
 func (c *Cache) OpenPRs() []PR {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -250,12 +262,9 @@ func (c *Cache) Run(ctx context.Context, log *slog.Logger) {
 		} else if full {
 			nextFull = start.Add(fullInterval)
 		}
-		var targetErr error
-		if c.recordTarget != nil {
-			targetErr = c.resyncTarget(ctx, log)
-			if targetErr != nil && ctx.Err() == nil {
-				log.Warn("read target configuration", "error", targetErr)
-			}
+		targetErr := c.resyncTarget(ctx, log)
+		if targetErr != nil && ctx.Err() == nil {
+			log.Warn("read target configuration", "error", targetErr)
 		}
 		next := start.Add(incrementalInterval)
 		if nextFull.After(start) && nextFull.Before(next) {
@@ -278,7 +287,9 @@ func (c *Cache) Run(ctx context.Context, log *slog.Logger) {
 }
 
 func (c *Cache) resyncTarget(ctx context.Context, log *slog.Logger) error {
+	fieldsFailed := false
 	data, err := graphQuery[struct {
+		IssueFields      json.RawMessage
 		DefaultBranchRef *struct {
 			Target struct {
 				OID  string
@@ -290,9 +301,30 @@ func (c *Cache) resyncTarget(ctx context.Context, log *slog.Logger) error {
 				}
 			}
 		}
-	}](ctx, c.client, targetConfigQuery, map[string]any{"path": target.ConfigPath})
+	}](ctx, c.client, targetConfigQuery, map[string]any{"path": target.ConfigPath}, func(path []any) bool {
+		if len(path) >= 2 && path[0] == "repository" && path[1] == "issueFields" {
+			fieldsFailed = true
+			return true
+		}
+		return false
+	})
 	if err != nil {
 		return err
+	}
+	// Field errors and null connections leave the last complete list intact.
+	// Decode separately so a malformed field cannot discard the config read.
+	if !fieldsFailed {
+		fields, err := decodeIssueFields(data.IssueFields)
+		if err != nil {
+			log.Warn("read repository issue fields", "error", err)
+		} else if fields != nil {
+			c.mu.Lock()
+			c.issueFields = fields
+			c.mu.Unlock()
+		}
+	}
+	if c.recordTarget == nil {
+		return nil
 	}
 	if data.DefaultBranchRef == nil || data.DefaultBranchRef.Target.OID == "" {
 		return errors.New("GitHub default branch has no head commit")

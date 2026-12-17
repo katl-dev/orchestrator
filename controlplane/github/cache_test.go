@@ -36,7 +36,7 @@ func (h fakeGitHubTransport) RoundTrip(req *http.Request) (*http.Response, error
 func TestResyncAndSettingsCadence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex // Guards the fake GitHub issue and read counters.
-		issue := graphIssue{Number: 7, State: "OPEN", Title: "Original", UpdatedAt: time.Now()}
+		issue := graphIssue{Number: 7, State: "OPEN", Title: "Original", UpdatedAt: time.Now(), IssueFieldValues: &connection[graphIssueFieldValue]{}}
 		var fullPasses, settingsReads int
 		transport := fakeGitHubTransport(func(w http.ResponseWriter, req *http.Request) {
 			mu.Lock()
@@ -57,6 +57,8 @@ func TestResyncAndSettingsCadence(t *testing.T) {
 					repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{issue}})
 				case strings.HasPrefix(query.Query, "query PRs("):
 					repositoryReply(t, w, "pullRequests", map[string]any{})
+				case strings.HasPrefix(query.Query, "query TargetConfig("):
+					repositoryReply(t, w, "issueFields", nil)
 				default:
 					t.Errorf("unexpected GraphQL query: %s", query.Query)
 					w.WriteHeader(http.StatusBadRequest)
@@ -120,9 +122,9 @@ func TestKnownIssueUsesInvalidationAndResync(t *testing.T) {
 	api := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		switch {
 		case strings.HasPrefix(req.Query, "query Issue("):
-			repositoryReply(t, w, "issue", graphIssue{Number: 7, State: "CLOSED"})
+			repositoryReply(t, w, "issue", graphIssue{Number: 7, State: "CLOSED", IssueFieldValues: &connection[graphIssueFieldValue]{}})
 		case strings.HasPrefix(req.Query, "query Issues("):
-			repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{{Number: 7, State: "OPEN"}}})
+			repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{{Number: 7, State: "OPEN", IssueFieldValues: &connection[graphIssueFieldValue]{}}}})
 		case strings.HasPrefix(req.Query, "query PRs("):
 			repositoryReply(t, w, "pullRequests", map[string]any{})
 		default:
@@ -154,12 +156,15 @@ func fakeTargetResync(t *testing.T, targetResponse func(http.ResponseWriter)) *f
 	return fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		switch {
 		case strings.HasPrefix(req.Query, "query Issues("):
-			repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{{Number: 7, State: "OPEN"}}})
+			repositoryReply(t, w, "issues", map[string]any{"nodes": []graphIssue{{Number: 7, State: "OPEN", IssueFieldValues: &connection[graphIssueFieldValue]{}}}})
 		case strings.HasPrefix(req.Query, "query PRs("):
 			repositoryReply(t, w, "pullRequests", map[string]any{})
 		case strings.HasPrefix(req.Query, "query TargetConfig("):
 			if req.Variables.Path != target.ConfigPath {
 				t.Errorf("target path = %q, want %q", req.Variables.Path, target.ConfigPath)
+			}
+			if !strings.Contains(req.Query, "issueFields(first: 25)") {
+				t.Error("target query omits the issue fields page")
 			}
 			targetResponse(w)
 		default:

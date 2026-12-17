@@ -130,7 +130,7 @@ func (g *fakeGitHub) graph(w http.ResponseWriter, r *http.Request) {
 					"number": issue.Number, "title": issue.Title, "body": issue.Body,
 					"state": issue.state, "author": actor(issue.authorID),
 					"updatedAt": issue.updated, "closedAt": issue.closedAt,
-					"issueType": map[string]string{"name": issue.issueType},
+					"issueType": map[string]string{"name": issue.issueType}, "issueFieldValues": map[string]any{"nodes": []any{}},
 				})
 			}
 		}

@@ -99,7 +99,7 @@ func materialClient(t *testing.T) *github.Client {
 			var data string
 			switch {
 			case strings.HasPrefix(req.Query, "query Issue("):
-				data = `"issue":{"number":7,"state":"OPEN","title":"Issue title","body":"Issue body","author":{"__typename":"User","databaseId":7}}`
+				data = `"issue":{"number":7,"state":"OPEN","title":"Issue title","body":"Issue body","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":7}}`
 			case strings.HasPrefix(req.Query, "query IssueComments("):
 				data = `"issue":{"comments":{"nodes":[
 					{"fullDatabaseId":"1","author":{"__typename":"User","databaseId":7},"body":"trusted issue note"},
