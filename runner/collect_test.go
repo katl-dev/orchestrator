@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/roles"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -31,6 +32,29 @@ const (
 )
 
 var washupWork = controlplane.Key{Kind: controlplane.WorkItem, ID: "1"}
+
+// A whitespace-only plan must fail collection before it can be uploaded.
+func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
+	const body = `{"status":"plan","steps":[{"title":"Use the parser","kind":"planned"}],"risk":[],"need":null}`
+	template, err := roles.Load("planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{layout: diskLayout{root: t.TempDir()}}
+	a := &attempt{lease: &apiv1.Lease{AttemptId: "a", WorkItem: "1"}}
+	out := r.layout.outDir(a.lease.GetWorkItem(), a.lease.GetAttemptId())
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "plan.md"), []byte(" \n\t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := r.collectFiles(a, template, []byte(body))
+	var invalid *roles.Invalid
+	if files != nil || !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0].Path != "plan.md" {
+		t.Fatalf("collectFiles = %v, %v, want no files and one problem for plan.md", files, err)
+	}
+}
 
 // processUnits has no mounts. Map the output mount for a single attempt.
 type readFileHarness struct {

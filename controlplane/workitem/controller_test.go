@@ -542,35 +542,69 @@ func TestWorkItemReplaysRecordedPlan(t *testing.T) {
 // Trusting an ended report's outcome would record plans that failed the
 // controller's own template. Ignoring a rejection would retry without bound.
 func TestWorkItemRejectsUnusablePlans(t *testing.T) {
+	type report struct {
+		body string
+		file *string
+	}
+	for _, tc := range []struct {
+		name    string
+		reports [2]report
+	}{
+		{"missing file and invalid result", [2]report{
+			{planResult, nil},
+			{strings.Replace(planResult, "security", "unknown", 1), new(planText)},
+		}},
+		{"empty and whitespace-only files", [2]report{
+			{planResult, new("")},
+			{planResult, new(" \n\t")},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.pass()
+			for i, report := range tc.reports {
+				grant := f.grant(planner, int64(i+1))
+				if report.file != nil {
+					f.uploadPlan(grant, *report.file)
+				}
+				result := harnessResult(t, report.body)
+				f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
+				f.pass()
+				attempt, err := f.store.Attempt(t.Context(), grant.ID)
+				if err != nil || attempt.State != measures.StateSettled || attempt.Settlement != measures.SettlementApplied ||
+					attempt.Outcome != measures.OutcomeFailed || string(attempt.Result) != report.body ||
+					attempt.Usage["model-a"].Input != 13 {
+					t.Fatalf("rejected attempt %d = %+v, error %v", grant.Generation, attempt, err)
+				}
+				f.pass()
+				_, item := f.phase(ToPlan)
+				if len(item.Plans) != 0 {
+					t.Fatalf("rejected attempt recorded plans: %+v", item.Plans)
+				}
+			}
+			f.grant(debugger, 3)
+		})
+	}
+}
+
+// Trimming a valid plan would alter the text the planner gives the author.
+func TestWorkItemImplementerReceivesVerbatimPlan(t *testing.T) {
+	const text = "\nUse the existing parser.  "
 	f := setup(t)
 	f.pass()
-	for i, tc := range []struct {
-		body string
-		file bool
-	}{
-		{planResult, false},
-		{strings.Replace(planResult, "security", "unknown", 1), true},
-	} {
-		grant := f.grant(planner, int64(i+1))
-		if tc.file {
-			f.uploadPlan(grant, planText)
-		}
-		result := harnessResult(t, tc.body)
-		f.sync(controlplane.AttemptReport{ID: grant.ID, Generation: grant.Generation, Result: result})
-		f.pass()
-		attempt, err := f.store.Attempt(t.Context(), grant.ID)
-		if err != nil || attempt.State != measures.StateSettled || attempt.Settlement != measures.SettlementApplied ||
-			attempt.Outcome != measures.OutcomeFailed || string(attempt.Result) != tc.body ||
-			attempt.Usage["model-a"].Input != 13 {
-			t.Fatalf("rejected attempt = %+v, error %v", attempt, err)
-		}
-		f.pass()
-		_, item := f.phase(ToPlan)
-		if len(item.Plans) != 0 {
-			t.Fatalf("rejected attempt recorded plans: %+v", item.Plans)
-		}
+	planned := f.grant(planner, 1)
+	f.uploadPlan(planned, text)
+	f.sync(controlplane.AttemptReport{ID: planned.ID, Generation: planned.Generation, Result: harnessResult(t, planResult)})
+	f.pass()
+	f.pass()
+	_, item := f.phase(ToImplement)
+	if len(item.Plans) != 1 || item.Plans[0].Text != text {
+		t.Fatalf("stored plans = %+v, want one with text %q", item.Plans, text)
 	}
-	f.grant(debugger, 3)
+	grant := f.grant(implementer, 2)
+	if !strings.Contains(grant.Brief, "## Plan\n\n"+text+"\n") {
+		t.Fatalf("implementer brief changed the plan: %q", grant.Brief)
+	}
 }
 
 // A planner report with duplicate risk properties must settle as one failure

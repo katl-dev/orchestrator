@@ -89,6 +89,15 @@ func TestTextCapsAndCharacters(t *testing.T) {
 		}, 30000, true)
 		file, err := field.NewFile("answer.md", declared, "valid text", 20)
 		assertRefused(t, file, err)
+		for _, blank := range []string{"", " ", "\n\t \n"} {
+			file, err := field.NewFile("plan.md", declared, blank, 20)
+			assertRefused(t, file, err)
+		}
+		const text = "\n plan \n"
+		file, err = field.NewFile("plan.md", declared, text, 20)
+		if err != nil || file.Markdown() != text {
+			t.Fatalf("file Markdown = %q, %v, want %q", file.Markdown(), err, text)
+		}
 	})
 }
 

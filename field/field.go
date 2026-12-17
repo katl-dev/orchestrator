@@ -106,6 +106,9 @@ func NewFile(name string, declared []string, s string, max int) (File, error) {
 	if err := validateText(s, max, FileCap, true); err != nil {
 		return File{}, err
 	}
+	if strings.TrimSpace(s) == "" {
+		return File{}, fmt.Errorf("expected text other than whitespace")
+	}
 	return File{text: s}, nil
 }
 
