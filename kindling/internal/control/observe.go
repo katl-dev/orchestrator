@@ -23,6 +23,16 @@ func (s *Kindling) observe(ctx context.Context, n int) (observed, error) {
 	return s.observeIssue(ctx, v, doc)
 }
 
+// A missing recorded issue is neither open nor completed. It neither blocks
+// the source nor earns split credit.
+func (s *Kindling) recordedIssue(ctx context.Context, n int) (github.Issue, error) {
+	issue, err := s.gh.Issue(ctx, n)
+	if github.IsNotFound(err) {
+		return github.Issue{}, nil
+	}
+	return issue, err
+}
+
 func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc issueDocument) (observed, error) {
 	o := observed{
 		issue: v.Issue, branchHead: v.BranchHead, author: config.RoleImplementer,
@@ -94,8 +104,8 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		for _, n := range o.ledger.splitParts() {
 			part, read := splitParts[n]
 			if !read {
-				part, err = s.gh.Issue(ctx, n)
-				if err != nil && !github.IsNotFound(err) {
+				part, err = s.recordedIssue(ctx, n)
+				if err != nil {
 					return o, fmt.Errorf("observe split part #%d: %w", n, err)
 				}
 				splitParts[n] = part
@@ -143,11 +153,10 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 				if slices.Contains(o.blockedBy, n) || slices.Contains(grant.ReleasedBlockers, n) {
 					continue
 				}
-				// A split part may also be a recorded blocker. Reuse the
-				// observation, including when GitHub no longer has the part.
+				// Reuse a split part's observation to save a request.
 				b, read := splitParts[n]
 				if !read {
-					b, err = s.gh.Issue(ctx, n)
+					b, err = s.recordedIssue(ctx, n)
 					if err != nil {
 						return o, fmt.Errorf("observe recorded blocker #%d: %w", n, err)
 					}
@@ -166,10 +175,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 	if stop := o.releasedPrerequisite(); stop != nil {
 		// A model wrote the numbers, so one that does not exist is not open.
 		for _, n := range stop.Need.namedIssues(o.issue.Number) {
-			b, err := s.gh.Issue(ctx, n)
-			if github.IsNotFound(err) {
-				continue
-			}
+			b, err := s.recordedIssue(ctx, n)
 			if err != nil {
 				return o, fmt.Errorf("observe named prerequisite #%d: %w", n, err)
 			}
@@ -302,6 +308,9 @@ func (s *Kindling) observeRebuild(ctx context.Context, o observed) (*rebuildNeed
 	}
 	for _, blocker := range blockers {
 		v, err := s.gh.Observe(ctx, blocker, branchName(blocker))
+		if github.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
