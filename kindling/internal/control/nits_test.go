@@ -53,10 +53,12 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 	if r.Head != head || r.Nits.Status != nitDropped || !strings.Contains(r.Nits.Reason, why) {
 		t.Fatalf("review = %+v, want dropped nits on %s with reason %q", r, head, why)
 	}
+	finding := r.Findings[0]
+	location := fmt.Sprintf("`%s:%d`", finding.Path, finding.Line)
 	for _, c := range f.state().Comments[70] {
 		if strings.Contains(c.Body, "### Dropped nits") &&
-			strings.Contains(c.Body, "a.go:1") && strings.Contains(c.Body, why) &&
-			strings.Contains(c.Body, r.Findings[0].Body) {
+			strings.Contains(c.Body, location) && strings.Contains(c.Body, why) &&
+			strings.Contains(c.Body, finding.Body) {
 			return
 		}
 	}
@@ -285,6 +287,118 @@ func TestNitEditRespectsImplementerPaths(t *testing.T) {
 			}
 			requireNitFiling(t, f, head)
 		})
+	}
+}
+
+// Reject briefing the implementer on forbidden files or reporting their nits
+// as made when the allowed edit succeeds.
+func TestNitEditReportsUneditableFindings(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		bound string
+	}{
+		{path: "README.md", bound: "the approved change or the implementer's configured paths"},
+		{path: "b.go", bound: "the approved change"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
+			f, head := nitFixture(t, h)
+			if tc.path == "README.md" {
+				head = f.push(func(dir string) {
+					if err := os.WriteFile(filepath.Join(dir, tc.path), []byte("Read me.\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				})
+				implementer := f.s.config().Roles[config.RoleImplementer]
+				implementer.Paths = []string{"**/*.go"}
+				f.s.config().Roles[config.RoleImplementer] = implementer
+			}
+			editable := nitAt("a.go", 1)
+			editable.Disposition, editable.Body = reviewpolicy.Nit, "Capitalize the opening word."
+			uneditable := nitAt(tc.path, 1)
+			uneditable.Disposition, uneditable.Body = reviewpolicy.Nit, "Reword the first line."
+			f.seedReview(Review{
+				Head: head, Verdict: outcomeApprove, Profile: "two/c/low",
+				Findings: []Finding{editable, uneditable},
+				Nits:     reviewNits{Status: nitPending},
+			})
+
+			requireNext(t, f, actNits)
+			f.must()
+			f.s.jobs.Wait()
+			if len(h.specs) != 1 {
+				t.Fatalf("expected one nit attempt, got %d", len(h.specs))
+			}
+			if brief := h.specs[0].Brief; !strings.Contains(brief, "### a.go:1") || strings.Contains(brief, "### "+tc.path+":") {
+				t.Fatalf("brief should contain only the editable nit, got %q", brief)
+			}
+			fixed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			if fixed == head {
+				t.Fatal("nit edit was not pushed")
+			}
+			reviews := f.postedReviews()
+			if len(reviews) != 2 || reviews[1].Head != fixed || reviews[1].Nits.Status != nitMade {
+				t.Fatalf("want approval carried to the nit head, got %+v", reviews)
+			}
+			var dropped string
+			for _, c := range f.state().Comments[70] {
+				if strings.Contains(c.Body, "### Dropped nits") {
+					dropped = c.Body
+					break
+				}
+			}
+			if !strings.Contains(dropped, "- `"+tc.path+":1`") || !strings.Contains(dropped, uneditable.Body) ||
+				!strings.Contains(dropped, "outside "+tc.bound+",") ||
+				strings.Contains(dropped, "`a.go:1`") || strings.Contains(dropped, editable.Body) {
+				t.Fatalf("expected only the uneditable nit and its reason in the carried review, got %q", dropped)
+			}
+			requireNext(t, f, actMerge)
+			f.must()
+			if f.mergedHead() != fixed {
+				t.Fatalf("merged %s, want nit head %s", f.mergedHead(), fixed)
+			}
+		})
+	}
+}
+
+// Reject launching an implementer that has no editable nits and reporting its
+// unchanged head as the reason the nits were dropped.
+func TestNitEditSkipsWhenNoFindingIsEditable(t *testing.T) {
+	h := &scriptedReviewer{}
+	f, head := nitFixture(t, h)
+	finding := nitAt("b.go", 1)
+	finding.Disposition = reviewpolicy.Nit
+	f.seedReview(Review{
+		Head: head, Verdict: outcomeApprove, Profile: "two/c/low",
+		Findings: []Finding{finding},
+		Nits:     reviewNits{Status: nitPending},
+	})
+
+	requireNext(t, f, actNits)
+	f.must()
+	f.s.jobs.Wait()
+	if len(h.specs) != 0 {
+		t.Fatalf("expected no nit attempt, got %d", len(h.specs))
+	}
+	requireDroppedNit(t, f, head, `["b.go"] are outside the approved change`)
+	requireNext(t, f, actMerge)
+	f.must()
+	if f.mergedHead() != head {
+		t.Fatalf("merged %s, want the approved head %s", f.mergedHead(), head)
+	}
+}
+
+func TestRenderReviewWithAllNitsMade(t *testing.T) {
+	finding := nitAt("a.go", 1)
+	finding.Disposition = reviewpolicy.Nit
+	r := Review{
+		Verdict:  outcomeApprove,
+		Findings: []Finding{finding},
+		Nits:     reviewNits{Status: nitMade},
+		Carried:  &carriedReview{},
+	}
+	if body := renderReview(r); strings.Contains(body, "### Dropped nits") {
+		t.Fatalf("all nits were made, got %q", body)
 	}
 }
 

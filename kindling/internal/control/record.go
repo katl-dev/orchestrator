@@ -1284,8 +1284,9 @@ const (
 )
 
 type reviewNits struct {
-	Status nitStatus `json:"status"`
-	Reason string    `json:"reason,omitempty"`
+	Status     nitStatus `json:"status"`
+	Reason     string    `json:"reason,omitempty"`
+	Uneditable []string  `json:"uneditable,omitempty"`
 }
 
 // carriedReview marks a review carried to a later head. Its comment links to
@@ -1403,10 +1404,11 @@ func renderReview(r Review) string {
 	case "unknown":
 		fmt.Fprintf(&b, "\n**Model family unknown.** The model family of `%s`, which wrote the head, is not in kindling's configuration, so this judgment may come from the same family.\n", neutralise(r.Author))
 	}
-	if r.Nits.Status == nitDropped {
+	allDropped := r.Nits.Status == nitDropped
+	if allDropped || (r.Nits.Status == nitMade && len(r.Nits.Uneditable) > 0) {
 		fmt.Fprintf(&b, "\n\n### Dropped nits\n\n%s\n", neutralise(r.Nits.Reason))
 		for _, f := range r.Findings {
-			if f.Disposition == reviewpolicy.Nit {
+			if f.Disposition == reviewpolicy.Nit && (allDropped || slices.Contains(r.Nits.Uneditable, f.Path)) {
 				fmt.Fprintf(&b, "\n- `%s:%d`\n\n%s\n", neutralise(f.Path), f.Line, neutralise(f.Body))
 			}
 		}
