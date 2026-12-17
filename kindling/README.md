@@ -668,19 +668,24 @@ With `self.update` on, kindling builds the default branch and switches to it
 without you. An update is due when its build lacks changes under `self.sources`
 and an issue waits for one of them, no job is running, or kindling has run for
 four hours. It is not made for every merge, because the switch drains every slot.
+Kindling checks again when the build is ready. If jobs are running and no
+other condition makes the update due, kindling defers the switch.
 
 1. Kindling writes the default branch's head from its own mirror to
    `<state_dir>/update/source` and builds the flake's `kindling` package from it.
    It keeps working meanwhile and never reads or changes your checkout.
 2. It runs the new binary's `kindling check`, which loads your configuration and
    probes the Nix sandbox and every harness as a start does.
-3. It drains, so the attempts in flight finish, and then replaces its own process
-   with the new binary and the same arguments. The process ID stays the same, so
-   the user service or the terminal still owns it.
+3. It drains, so the attempts in flight finish, then fetches the default branch.
+   If there are changes under `self.sources` since the checked build, it builds
+   and checks the newer head once. If that build or its check fails, kindling
+   logs the failure and uses the earlier build. It replaces its own process with
+   the selected binary and the same arguments. The process ID stays the same,
+   so the user service or the terminal still owns it.
 
-When the build or the check fails, kindling keeps running, gives the reason in the
-log and in `kindling status`, and tries again after 30 minutes. Stopping kindling
-at any point stops it and abandons the update.
+When the initial build or its check fails, kindling keeps running, gives the
+reason in the log and in `kindling status`, and tries again after 30 minutes.
+Stopping kindling abandons the update, including a build after the drain.
 
 The harness versions and role instructions come from the build, so kindling
 refuses `[harnesses.<name>].version` and `roles.<role>.instructions` in the

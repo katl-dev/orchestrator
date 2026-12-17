@@ -26,13 +26,17 @@ const (
 func (s *Kindling) considerUpdate(ctx context.Context, commit string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	due := len(s.awaitingBuild) > 0 || len(s.running) == 0 || time.Since(s.started) >= updateInterval
-	if !s.config().Self.Update || s.draining || s.updating || !due || time.Since(s.updateFailed) < updateRetry {
+	if !s.config().Self.Update || s.stopped || s.draining || s.updating || !s.updateDueLocked() || time.Since(s.updateFailed) < updateRetry {
 		return
 	}
 	s.updating = true
 	s.log.Info("building a newer kindling", "commit", shortSHA(commit))
 	s.jobs.Go(func() { s.update(ctx, commit) })
+}
+
+// updateDueLocked reports whether an update is due. The caller holds mu.
+func (s *Kindling) updateDueLocked() bool {
+	return len(s.awaitingBuild) > 0 || len(s.running) == 0 || time.Since(s.started) >= updateInterval
 }
 
 func (s *Kindling) update(ctx context.Context, commit string) {
@@ -51,7 +55,7 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 
 	s.mu.Lock()
 	s.updating = false
-	if s.draining {
+	if s.stopped || s.draining {
 		s.mu.Unlock()
 		return
 	}
@@ -62,10 +66,62 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 		s.mu.Unlock()
 		return
 	}
-	s.next = binary
+	if !s.updateDueLocked() {
+		s.mu.Unlock()
+		s.log.Info("the kindling switch waits for an idle moment", "commit", shortSHA(commit))
+		return
+	}
+	s.next, s.nextCommit = binary, commit
 	s.mu.Unlock()
 	s.log.Info("draining to switch to a newer kindling", "commit", shortSHA(commit), "binary", binary)
 	s.Drain()
+}
+
+// rebuildAfterDrain checks once for changes that landed while jobs were finishing.
+// The first checked build remains the fallback if refreshing or building fails.
+func (s *Kindling) rebuildAfterDrain(ctx context.Context) {
+	s.mu.Lock()
+	commit := s.nextCommit
+	pending := s.next != "" && !s.stopped
+	s.mu.Unlock()
+	sources := s.config().Self.Sources
+	if !pending || len(sources) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := s.ws.sync(ctx); err != nil {
+		s.log.Error("fetch the default branch after draining", "err", err)
+		return
+	}
+	head, differs, err := s.newerSources(ctx, commit, sources)
+	if err != nil {
+		s.log.Error("check for newer kindling sources after draining", "err", err)
+		return
+	}
+	if !differs {
+		return
+	}
+
+	s.log.Info("building a newer kindling after draining", "commit", shortSHA(head))
+	binary, err := s.buildUpdate(ctx, head)
+	if err != nil {
+		s.log.Error("the kindling build after draining failed", "commit", shortSHA(head), "err", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stopped {
+		s.next, s.nextCommit = binary, head
+	}
 }
 
 // build returns the kindling binary of commit once that binary has accepted
@@ -139,7 +195,10 @@ func outputTail(out []byte) string {
 // newer build that has not happened yet.
 func (s *Kindling) Stop() {
 	s.mu.Lock()
-	s.stopped = true
+	if !s.stopped {
+		s.stopped = true
+		close(s.stop)
+	}
 	s.mu.Unlock()
 	s.Drain()
 }
