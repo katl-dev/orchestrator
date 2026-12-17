@@ -21,6 +21,7 @@ type processUnits struct {
 	starts      map[string]int
 	order       []string
 	specs       map[string]unitSpec
+	stdins      map[string][]byte
 	realSandbox bool
 }
 
@@ -181,7 +182,12 @@ func (u *hostSweepUnits) release(ctx context.Context, name string) error {
 
 func newProcessUnits(t *testing.T) *processUnits {
 	t.Helper()
-	u := &processUnits{processes: make(map[string]*testProcess), starts: make(map[string]int), specs: make(map[string]unitSpec)}
+	u := &processUnits{
+		processes: make(map[string]*testProcess),
+		starts:    make(map[string]int),
+		specs:     make(map[string]unitSpec),
+		stdins:    make(map[string][]byte),
+	}
 	t.Cleanup(func() {
 		names, _ := u.list(context.Background(), "")
 		for _, name := range names {
@@ -194,6 +200,19 @@ func newProcessUnits(t *testing.T) *processUnits {
 }
 
 func (u *processUnits) start(_ context.Context, spec unitSpec) error {
+	info, err := os.Stat(spec.Stdin)
+	if err != nil {
+		return err
+	}
+	var stdin []byte
+	// Capture regular inputs before launch so tests can inspect them after
+	// cleanup. A probe's stdin pipe receives its input after the unit starts.
+	if info.Mode().IsRegular() {
+		stdin, err = os.ReadFile(spec.Stdin)
+		if err != nil {
+			return err
+		}
+	}
 	in, err := os.Open(spec.Stdin)
 	if err != nil {
 		return err
@@ -227,6 +246,7 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	u.starts[spec.Name]++
 	u.order = append(u.order, spec.Name)
 	u.specs[spec.Name] = spec
+	u.stdins[spec.Name] = stdin
 	if _, exists := u.processes[spec.Name]; exists {
 		return errors.New("unit already loaded")
 	}
@@ -334,6 +354,12 @@ func (u *processUnits) spec(name string) unitSpec {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.specs[name]
+}
+
+func (u *processUnits) stdin(name string) []byte {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.stdins[name]
 }
 
 // startOrder returns the names of the units in the order they started.
