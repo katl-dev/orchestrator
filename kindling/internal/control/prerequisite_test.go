@@ -213,23 +213,38 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 // A bad second name must leave the first one untouched. Triage sees the
 // reason once, and its decision supersedes the refused stop.
 func TestPrerequisiteLinkRefusals(t *testing.T) {
+	epic := github.Issue{Number: 40, Type: &github.IssueType{Name: typeEpic}, SubIssues: github.SubIssuesSummary{Total: 1}}
 	for _, tc := range []struct {
 		name    string
 		numbers []int
-		second  *github.Issue
+		issues  []github.Issue
 		reason  string
-		cycle   bool
-		triage  bool
+		edges   map[int][]int
+		parents map[int]int
 		final   bool
 	}{
 		{name: "unnamed", reason: "named no prerequisite issue to link"},
-		{name: "closed", numbers: []int{31}, second: &github.Issue{Number: 31, State: "closed"}, reason: "None of the named prerequisites (#31) is open"},
+		{name: "closed", numbers: []int{31}, issues: []github.Issue{{Number: 31, State: "closed"}}, reason: "None of the named prerequisites (#31) is open"},
 		{name: "missing", numbers: []int{30, 31}, reason: "#31 does not exist", final: true},
-		{name: "pull request", numbers: []int{30, 31}, second: &github.Issue{Number: 31, State: "closed", PullRequest: &github.IssuePR{}}, reason: "#31 is a pull request"},
-		{name: "cycle from stop", numbers: []int{30, 31}, second: &github.Issue{Number: 31}, reason: "would close a cycle", cycle: true},
-		{name: "cycle from triage", numbers: []int{30, 31}, second: &github.Issue{Number: 31}, reason: "would close a cycle", cycle: true, triage: true},
+		{name: "pull request", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31, State: "closed", PullRequest: &github.IssuePR{}}}, reason: "#31 is a pull request"},
+		{
+			name: "direct cycle", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}},
+			edges: map[int][]int{31: {7}},
+		},
+		{
+			name: "cycle through an inherited blocker", numbers: []int{30, 31}, issues: []github.Issue{{Number: 31}, epic},
+			edges: map[int][]int{40: {7}}, parents: map[int]int{31: 40},
+		},
+		{
+			name: "sub-issue names its own epic", numbers: []int{30, 40}, issues: []github.Issue{epic},
+			parents: map[int]int{7: 40},
+		},
+		{
+			name: "inherited wait one level down", numbers: []int{30}, issues: []github.Issue{{Number: 32}, epic},
+			edges: map[int][]int{30: {32}, 40: {7}}, parents: map[int]int{32: 40},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T, triage bool) {
 			decision := triageRetry
 			if tc.final {
 				decision = triageMaintainer
@@ -239,15 +254,19 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 				f.markOrigin(origin{For: 9, Key: "triage", Generation: maxTriageGeneration})
 			}
 			f.add(github.Issue{Number: 30})
-			if tc.second != nil {
-				f.add(*tc.second)
+			for _, i := range tc.issues {
+				f.add(i)
 			}
-			if tc.cycle {
-				f.edit(func(st *ghState) { st.Edges = map[int][]int{31: {7}} })
-			}
+			f.edit(func(st *ghState) {
+				st.Edges = tc.edges
+				st.Parents = tc.parents
+				if st.Parents[7] == 40 {
+					st.SubIssues = map[int][]github.Issue{40: {st.Issue}}
+				}
+			})
 			need := prerequisiteNeed(tc.numbers...)
 			history := []Attempt{{Role: config.RolePlanner, Outcome: outcomeStopped, Need: &need}}
-			if tc.triage {
+			if triage {
 				history = append(history, Attempt{Role: config.RoleTriager, Outcome: outcomeDone, Triage: &Triage{
 					Action: triageExisting, BlockedBy: tc.numbers,
 				}})
@@ -264,7 +283,11 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			if len(h.specs) != 1 {
 				t.Fatalf("calls = %d, want one triage", len(h.specs))
 			}
-			briefHas(t, h.specs[0].Brief, []string{tc.reason}, nil)
+			reason := tc.reason
+			if reason == "" {
+				reason = "would close a cycle"
+			}
+			briefHas(t, h.specs[0].Brief, []string{reason}, nil)
 			if !tc.final {
 				f.replanStep(actUnblock)
 				requireNext(t, f, actPlan)
@@ -272,7 +295,13 @@ func TestPrerequisiteLinkRefusals(t *testing.T) {
 			if f.writes(postPrerequisite) != 0 {
 				t.Fatalf("wrote links for a refused stop or decision: %v", f.state().Edges[7])
 			}
-		})
+		}
+		if tc.reason == "" {
+			t.Run(tc.name+"/planner", func(t *testing.T) { run(t, false) })
+			t.Run(tc.name+"/triage", func(t *testing.T) { run(t, true) })
+		} else {
+			t.Run(tc.name, func(t *testing.T) { run(t, false) })
+		}
 	}
 }
 

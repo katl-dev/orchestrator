@@ -629,8 +629,12 @@ func (c *Client) AddSubIssue(ctx context.Context, parent int, child int64) error
 // IsNotFound reports whether a request failed because what it names does not
 // exist or was deleted.
 func IsNotFound(err error) bool {
-	var e *api.HTTPError
-	return errors.As(err, &e) && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone)
+	var httpErr *api.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusGone
+	}
+	var graphErr *api.GraphQLError
+	return errors.As(err, &graphErr) && len(graphErr.Errors) > 0 && graphErr.Match("NOT_FOUND", "repository.issue")
 }
 
 // IsRefused reports whether GitHub rejected the request with a non-rate-limit

@@ -704,6 +704,28 @@ func TestEdgeWithAnUncheckableBlocker(t *testing.T) {
 	}
 }
 
+// A task's sub-issue links imply no waits in either direction.
+func TestLinksAcrossTaskSubIssues(t *testing.T) {
+	f := newFiling(t)
+	for _, n := range []int{40, 41, 42} {
+		f.add(github.Issue{Number: n, Type: &github.IssueType{Name: "Task"}})
+	}
+	f.edit(func(st *ghState) {
+		st.Parents = map[int]int{41: 40, 42: 41}
+		st.SubIssues = map[int][]github.Issue{40: {st.view(41)}, 41: {st.view(42)}}
+		st.Edges = map[int][]int{41: {7}}
+	})
+	st := f.state()
+	links := []link{{st.Issue, st.view(40)}, {st.Issue, st.view(42)}}
+
+	if err := f.s.addLinks(context.Background(), links, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state().Edges[7]; !slices.Equal(got, []int{40, 42}) || f.writes(postPrerequisite) != 2 {
+		t.Errorf("blockers = %v, writes = %d, want [40 42] and two writes", got, f.writes(postPrerequisite))
+	}
+}
+
 // Triage opens its blocker through the operation: an implementation that still
 // opens it itself has no key, no parent and no duplicate check.
 func TestTriageFilesThroughTheOperation(t *testing.T) {

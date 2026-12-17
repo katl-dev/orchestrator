@@ -143,6 +143,19 @@ func TestOpenIssueGraphReadsNoBlockerConnections(t *testing.T) {
 	}
 }
 
+// A missing issue reported through GraphQL must be distinguishable from a
+// retryable failure to read its graph.
+func TestIssueGraphRecognizesMissingIssue(t *testing.T) {
+	c := newTestClient(t, func(r *http.Request) *http.Response {
+		return jsonResponse(200, `{"data":{"repository":{"issue":null}},"errors":[
+		  {"type":"NOT_FOUND","path":["repository","issue"],"message":"Could not resolve to an Issue with the number of 9."}
+		]}`, nil)
+	})
+	if _, _, err := c.IssueGraph(context.Background(), 9); !IsNotFound(err) {
+		t.Fatalf("IssueGraph error = %v, want not found", err)
+	}
+}
+
 // derive reads a closed sub-issue's reason as GitHub spells it in REST, so a
 // reason left upper-case would count a dropped sub-issue as completed.
 func TestIssueGraphMapsSubIssueFields(t *testing.T) {
