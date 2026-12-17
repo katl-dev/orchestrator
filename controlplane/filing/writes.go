@@ -56,7 +56,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	if !newIssue {
 		kind = draftKind
 		scope.Lookup = func(ctx context.Context) ([]github.Keyed, error) {
-			return p.lookupComments(ctx, rec.Match, key)
+			return p.lookupComments(ctx, rec.Match)
 		}
 		scope.Create = func(ctx context.Context) (int64, error) {
 			// A repeat finds the App's draft comment by its marker.
@@ -75,10 +75,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	return progress, err
 }
 
-// Deliberate duplication: github.MarkedComments, decisions.post and
-// scope.postStrayNotice also look up keyed comment footers. Share the lookup
-// when #745 moves the callers and preserves their respective scopes.
-func (p *pass) lookupComments(ctx context.Context, number int, key string) ([]github.Keyed, error) {
+func (p *pass) lookupComments(ctx context.Context, number int) ([]github.Keyed, error) {
 	app, err := p.filer.gh.AppAccountID(ctx)
 	if err != nil {
 		return nil, err
@@ -87,17 +84,7 @@ func (p *pass) lookupComments(ctx context.Context, number int, key string) ([]gi
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(comments, func(a, b github.Comment) int { return cmp.Compare(a.ID, b.ID) })
-	var objects []github.Keyed
-	for _, comment := range comments {
-		if comment.Author.ID != app {
-			continue
-		}
-		if marker, ok := issues.MarkerKey(comment.Body, issues.ToolPrefix, draftKind); ok && marker == key {
-			objects = append(objects, github.Keyed{ID: comment.ID, Kind: draftKind, Key: key})
-		}
-	}
-	return objects, nil
+	return github.KeyedComments(github.AppComments(comments, app), issues.ToolPrefix, draftKind), nil
 }
 
 func (p *pass) issueBody(draft Draft, rec *draftRecord) string {

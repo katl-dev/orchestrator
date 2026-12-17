@@ -1,13 +1,17 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 // Comment kinds, as the admission rule names the texts it covers.
@@ -27,6 +31,37 @@ type Comment struct {
 	Author    Actor
 	Edit      Attribution
 	CreatedAt time.Time
+}
+
+// AppComments keeps only comments authored by the known App account. A marker
+// from another account is a forgery and must never be checkpointed or retired.
+func AppComments(comments []Comment, app int64) []Comment {
+	if app == 0 {
+		return nil
+	}
+	var own []Comment
+	for _, comment := range comments {
+		if comment.Author.ID == app {
+			own = append(own, comment)
+		}
+	}
+	return own
+}
+
+// KeyedComments matches each footer against kinds in order. The input must
+// already have passed AppComments. ID order lets KeyedCreate keep the lowest ID.
+func KeyedComments(comments []Comment, prefix string, kinds ...string) []Keyed {
+	var objects []Keyed
+	for _, comment := range comments {
+		for _, kind := range kinds {
+			if key, ok := issues.MarkerKey(comment.Body, prefix, kind); ok {
+				objects = append(objects, Keyed{ID: comment.ID, Kind: kind, Key: key})
+				break
+			}
+		}
+	}
+	slices.SortFunc(objects, func(a, b Keyed) int { return cmp.Compare(a.ID, b.ID) })
+	return objects
 }
 
 // Reviews are a pull request's review bodies and review comments. Unread counts

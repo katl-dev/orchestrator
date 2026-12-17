@@ -35,3 +35,53 @@ func TestMarkedComments(t *testing.T) {
 		t.Fatalf("MarkedComments = %v, %v, want %v", got, err, want)
 	}
 }
+
+func TestKeyedAppComments(t *testing.T) {
+	app := Actor{ID: 42}
+	prefix := issues.ToolPrefix
+	draft := issues.Marker(prefix, "draft", "draft-key")
+	plan := issues.Marker(prefix, "plan", "plan-key")
+	for _, tt := range []struct {
+		name     string
+		app      int64
+		comments []Comment
+		want     []Keyed
+	}{
+		{
+			name: "reject other authors",
+			app:  app.ID,
+			comments: []Comment{
+				{ID: 2, Author: app, Body: draft},
+				{ID: 1, Author: Actor{ID: 7}, Body: draft},
+			},
+			want: []Keyed{{ID: 2, Kind: "draft", Key: "draft-key"}},
+		},
+		{
+			name:     "reject zero author for unknown App",
+			comments: []Comment{{ID: 1, Body: draft}},
+		},
+		{
+			name: "match requested kinds and prefix in ascending ID order",
+			app:  app.ID,
+			comments: []Comment{
+				{ID: 5, Author: app, Body: draft},
+				{ID: 4, Author: app, Body: "No marker"},
+				{ID: 3, Author: app, Body: issues.Marker("other", "draft", "other-key")},
+				{ID: 2, Author: app, Body: plan},
+				{ID: 1, Author: app, Body: draft},
+			},
+			want: []Keyed{
+				{ID: 1, Kind: "draft", Key: "draft-key"},
+				{ID: 2, Kind: "plan", Key: "plan-key"},
+				{ID: 5, Kind: "draft", Key: "draft-key"},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := KeyedComments(AppComments(tt.comments, tt.app), prefix, "plan", "draft")
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("keyed App comments = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

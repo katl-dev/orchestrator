@@ -30,12 +30,7 @@ type GitHub interface {
 	OpenPullRequest(ctx context.Context, issue int) (int, error)
 }
 
-type Comment struct {
-	ID   int64
-	Body string
-	// URL is the comment's web address.
-	URL string
-}
+type Comment = github.Comment
 
 type Asker interface {
 	// Send is idempotent per batch ID.
