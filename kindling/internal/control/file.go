@@ -799,7 +799,7 @@ func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]gith
 		return false, fmt.Errorf("%s: %w", what, err)
 	}
 	if cycle {
-		return false, refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d", what, l.blocker.Number, l.waiting.Number))
+		return false, refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d, directly or through an epic", what, l.blocker.Number, l.waiting.Number))
 	}
 	return true, nil
 }
@@ -821,28 +821,48 @@ func (s *Kindling) removeLink(ctx context.Context, l link) error {
 	return err
 }
 
-// reaches walks the open blockers of from, including earlier batch links.
+// reaches walks the open waits of from, including inherited blockers, epic
+// sub-issues and earlier batch links.
 func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior map[int64][]github.Issue) (bool, error) {
 	byID := map[int64]github.Issue{from.ID: from}
+	memo := map[int]ancestor{}
 	return issues.Reaches(from.ID, target.ID, func(id int64) ([]int64, error) {
 		i := byID[id]
-		if id != from.ID {
-			here, err := s.gh.Issue(ctx, i.Number)
+		node, ok := memo[i.Number]
+		var err error
+		if !ok {
+			node.issue, node.blockers, err = s.gh.IssueGraph(ctx, i.Number)
 			if err != nil && !github.IsNotFound(err) {
 				return nil, err
 			}
-			if err != nil || here.ID != id {
-				return nil, refusal(fmt.Sprintf("cannot check the open blockers of #%d (issue ID %d) in this repository", i.Number, id))
-			}
 		}
-		blockers, err := s.openBlockers(ctx, i.Number)
+		if err != nil || node.issue.ID != id {
+			return nil, refusal(fmt.Sprintf("cannot check the open blockers of #%d (issue ID %d) in this repository", i.Number, id))
+		}
+		memo[i.Number] = node
+		ancestors, err := s.lineage(ctx, node.issue.Parent, memo)
 		if err != nil {
 			return nil, err
 		}
+		blockers := slices.Concat(node.blockers, prior[id])
+		for _, a := range ancestors {
+			blockers = append(blockers, a.blockers...)
+		}
+		if node.issue.State == "open" && isParent(node.issue) {
+			children, err := s.gh.SubIssues(ctx, i.Number)
+			if err != nil {
+				return nil, err
+			}
+			blockers = append(blockers, slices.DeleteFunc(children, func(child github.Issue) bool { return child.State != "open" })...)
+		}
 		var ids []int64
-		for _, b := range slices.Concat(blockers, prior[id]) {
-			ids = append(ids, b.ID)
-			byID[b.ID] = b
+		seen := map[int64]bool{}
+		for _, b := range blockers {
+			if !seen[b.ID] {
+				seen[b.ID] = true
+				ids = append(ids, b.ID)
+				byID[b.ID] = b
+			}
 		}
 		return ids, nil
 	})

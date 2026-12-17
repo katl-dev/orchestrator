@@ -563,11 +563,6 @@ func (s *Kindling) observeReady(o *observed, requests []displayRecord[ready], pr
 	}
 }
 
-func (s *Kindling) openBlockers(ctx context.Context, n int) ([]github.Issue, error) {
-	blockers, err := s.gh.BlockedBy(ctx, n)
-	return slices.DeleteFunc(blockers, func(b github.Issue) bool { return b.State != "open" }), err
-}
-
 // summariseCI reduces a head's Actions jobs to one state. A cancelled or skipped
 // job counts as neither passing nor failing.
 func summariseCI(runs []github.Job) (ciState, []github.Job) {
