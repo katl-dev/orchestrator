@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
+
+	"github.com/katl-dev/orchestrator/issues"
 )
 
 const (
@@ -30,6 +33,14 @@ const issueFields = `
 	author ` + actorFields + ` editor ` + actorFields + `
 	assignees(first: 100) { nodes { databaseId } }
 	labels(first: 100) { nodes { name } }
+	issueFieldValues(first: 25) {
+		nodes {
+			__typename
+			... on IssueFieldSingleSelectValue {
+				name field { ... on IssueFieldSingleSelect { name } }
+			}
+		}
+	}
 	blockedBy(first: 100) ` + blockerFields + `
 	subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
 	timelineItems(` + timelineArgs + `) ` + timelineFields + `
@@ -118,6 +129,12 @@ func (c *Client) BranchPullRequests(ctx context.Context, branch string) ([]PR, e
 
 const targetConfigQuery = `query TargetConfig($owner: String!, $repo: String!, $path: String!) {
 	repository(owner: $owner, name: $repo) {
+		issueFields(first: 25) {
+			nodes {
+				__typename
+				... on IssueFieldSingleSelect { id fullDatabaseId name options { name } }
+			}
+		}
 		defaultBranchRef {
 			target {
 				oid
@@ -195,8 +212,59 @@ type graphIssue struct {
 	Milestone                          Milestone
 	Assignees                          connection[graphActor]
 	Labels                             connection[graphLabel]
+	IssueFieldValues                   *connection[graphIssueFieldValue]
 	BlockedBy, SubIssues               connection[graphIssueRef]
 	TimelineItems, TitleHistory        connection[graphEvent]
+}
+
+type graphIssueFieldValue struct {
+	Type  string `json:"__typename"`
+	Name  string
+	Field *struct{ Name string }
+}
+
+type graphIssueField struct {
+	Type           string `json:"__typename"`
+	ID, Name       string
+	FullDatabaseID json.Number
+	Options        []struct{ Name string }
+}
+
+func (f graphIssueField) snapshot() (issues.SingleSelectField, error) {
+	field := issues.SingleSelectField{ID: f.ID, Name: f.Name}
+	if f.FullDatabaseID != "" {
+		id, err := f.FullDatabaseID.Int64()
+		if err != nil {
+			return issues.SingleSelectField{}, fmt.Errorf("GitHub issue field %q database ID: %w", f.Name, err)
+		}
+		field.DatabaseID = id
+	}
+	for _, option := range f.Options {
+		field.Options = append(field.Options, option.Name)
+	}
+	return field, nil
+}
+
+func decodeIssueFields(raw json.RawMessage) ([]issues.SingleSelectField, error) {
+	var page *connection[graphIssueField]
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &page); err != nil || page == nil {
+		return nil, err
+	}
+	fields := make([]issues.SingleSelectField, 0, len(page.Nodes))
+	for _, node := range page.Nodes {
+		if node.Type != "IssueFieldSingleSelect" {
+			continue
+		}
+		field, err := node.snapshot()
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+	}
+	return fields, nil
 }
 
 type graphPR struct {
@@ -231,13 +299,22 @@ func issueRefs(items []graphIssueRef) []IssueRef {
 }
 
 func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, error) {
+	if node.IssueFieldValues == nil {
+		return Issue{}, fmt.Errorf("GitHub issue #%d has unreadable issue field values", node.Number)
+	}
 	issue := Issue{
 		Number: node.Number, State: node.State, StateReason: node.StateReason,
 		Title: node.Title, Body: node.Body, Type: node.IssueType.Name,
 		Milestone: node.Milestone, UpdatedAt: node.UpdatedAt, CreatedAt: node.CreatedAt, ClosedAt: node.ClosedAt, Author: node.Author.actor(),
 		BodyEdit:  Attribution{Actor: node.Editor.actor(), At: node.LastEditedAt, Edited: node.Editor.present() || !node.LastEditedAt.IsZero()},
 		BlockedBy: issueRefs(node.BlockedBy.Nodes), SubIssues: issueRefs(node.SubIssues.Nodes),
-		Labels: make(map[string]Attribution, len(node.Labels.Nodes)),
+		Labels:      make(map[string]Attribution, len(node.Labels.Nodes)),
+		FieldValues: make(map[string]string),
+	}
+	for _, value := range node.IssueFieldValues.Nodes {
+		if value.Type == "IssueFieldSingleSelectValue" && value.Field != nil && value.Field.Name != "" {
+			issue.FieldValues[value.Field.Name] = value.Name
+		}
 	}
 	// A page of completed blockers cannot establish readiness while another
 	// page remains. The inline page covers issues with at most 100 links.
@@ -317,8 +394,9 @@ func (c *Client) issueSnapshot(ctx context.Context, node graphIssue) (Issue, err
 }
 
 // graphPost sends one GraphQL request and returns its data object. The
-// repository's owner and name are always supplied as variables.
-func graphPost(ctx context.Context, c *Client, query string, variables map[string]any) (json.RawMessage, error) {
+// repository's owner and name are always supplied as variables. A caller can
+// accept errors on optional selections by handling their response paths.
+func graphPost(ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (json.RawMessage, error) {
 	variables["owner"], variables["repo"] = c.owner, c.repo
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -339,7 +417,10 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 	}
 	var result struct {
 		Data   json.RawMessage
-		Errors []struct{ Type, Message string }
+		Errors []struct {
+			Type, Message string
+			Path          []any
+		}
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return nil, err
@@ -349,18 +430,21 @@ func graphPost(ctx context.Context, c *Client, query string, variables map[strin
 			return nil, c.auth.limit(response.Header)
 		}
 	}
-	if len(result.Errors) != 0 {
-		if result.Errors[0].Type == "NOT_FOUND" {
+	for _, failure := range result.Errors {
+		if slices.ContainsFunc(handlePathError, func(handle func([]any) bool) bool { return handle(failure.Path) }) {
+			continue
+		}
+		if failure.Type == "NOT_FOUND" {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("GitHub GraphQL: %s", result.Errors[0].Message)
+		return nil, fmt.Errorf("GitHub GraphQL: %s", failure.Message)
 	}
 	return result.Data, nil
 }
 
-func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any) (T, error) {
+func graphQuery[T any](ctx context.Context, c *Client, query string, variables map[string]any, handlePathError ...func([]any) bool) (T, error) {
 	var zero T
-	data, err := graphPost(ctx, c, query, variables)
+	data, err := graphPost(ctx, c, query, variables, handlePathError...)
 	if err != nil {
 		return zero, err
 	}

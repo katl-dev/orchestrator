@@ -244,6 +244,9 @@ func TestResyncBudgetAndAttribution(t *testing.T) {
 		nodes := make([]map[string]any, 0, stop-start)
 		for i := start; i < stop; i++ {
 			node := map[string]any{"number": i + 1, "state": "OPEN", "updatedAt": latest.Add(-time.Duration(i) * time.Second)}
+			if field == "issues" {
+				node["issueFieldValues"] = map[string]any{"nodes": []any{}}
+			}
 			if field == "issues" && i == 0 {
 				node["author"], node["createdAt"] = user(1), base
 				node["editor"], node["lastEditedAt"] = map[string]any{"__typename": "Bot", "databaseId": 3}, base.Add(2*time.Minute)
@@ -350,7 +353,7 @@ func TestDuplicateWebhook(t *testing.T) {
 	// Replay the GUID after refreshing the cache. This detects duplicate stale
 	// marks even if controller queue deduplication hides a second enqueue.
 	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
-		repositoryReply(t, w, "issue", map[string]any{"number": req.Variables.Number, "state": "OPEN"})
+		repositoryReply(t, w, "issue", map[string]any{"number": req.Variables.Number, "state": "OPEN", "issueFieldValues": map[string]any{"nodes": []any{}}})
 	})
 	var queued []int
 	cache := NewCache(fake.Client, func(n int) { queued = append(queued, n) }, nil)
@@ -594,7 +597,7 @@ func TestRateLimitStopsResyncAndReads(t *testing.T) {
 			refuse := true
 			fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 				if !refuse {
-					repositoryReply(t, w, "issue", map[string]any{"number": req.Variables.Number})
+					repositoryReply(t, w, "issue", map[string]any{"number": req.Variables.Number, "issueFieldValues": map[string]any{"nodes": []any{}}})
 					return
 				}
 				if refusal == "secondary" {
@@ -655,7 +658,10 @@ func TestPRSnapshotCarriesAuthorAndText(t *testing.T) {
 func TestRefreshLeavesTheChangeForResync(t *testing.T) {
 	body := "ready"
 	node := func() map[string]any {
-		return map[string]any{"number": 1, "state": "OPEN", "body": body, "updatedAt": time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC)}
+		return map[string]any{
+			"number": 1, "state": "OPEN", "body": body, "updatedAt": time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC),
+			"issueFieldValues": map[string]any{"nodes": []any{}},
+		}
 	}
 	fake := fakeGitHub(t, false, func(w http.ResponseWriter, req fakeQuery) {
 		switch {
@@ -699,6 +705,7 @@ func TestIssueSnapshotKeepsCloseReasonAndAllBlockers(t *testing.T) {
 			}
 			repositoryReply(t, w, "issue", map[string]any{
 				"number": 1, "state": "CLOSED", "stateReason": "NOT_PLANNED",
+				"issueFieldValues": map[string]any{"nodes": []any{}},
 				"blockedBy": map[string]any{
 					"nodes": []any{blocker(2)}, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "next"},
 				},

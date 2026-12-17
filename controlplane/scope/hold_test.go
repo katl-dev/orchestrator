@@ -143,7 +143,7 @@ func holdClient(t *testing.T, actor *atomic.Int64) *github.Client {
 			switch {
 			case strings.HasPrefix(req.Query, "query Issue("):
 				n := req.Variables.Number
-				data = fmt.Sprintf(`"issue":{"number":%d,"state":"OPEN","title":"Work","body":"Work description","author":{"__typename":"User","databaseId":%d}`, n, maintainerID)
+				data = fmt.Sprintf(`"issue":{"number":%d,"state":"OPEN","title":"Work","body":"Work description","issueFieldValues":{"nodes":[]},"author":{"__typename":"User","databaseId":%d}`, n, maintainerID)
 				if id := actor.Load(); n == controlNumber && id != 0 {
 					data += fmt.Sprintf(`,"labels":{"nodes":[{"name":"KINDLING/Action-Needed"}]},
 						"timelineItems":{"nodes":[{"label":{"name":"KINDLING/Action-Needed"},

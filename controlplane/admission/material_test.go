@@ -69,7 +69,7 @@ func at(d time.Duration) time.Time { return base.Add(d) }
 func issueNode(author map[string]any) map[string]any {
 	return map[string]any{
 		"number": 7, "state": "OPEN", "title": "Admit text", "body": "Do it", "createdAt": base, "updatedAt": base,
-		"author": author,
+		"author": author, "issueFieldValues": map[string]any{"nodes": []any{}},
 	}
 }
 

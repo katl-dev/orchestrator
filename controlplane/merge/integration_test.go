@@ -244,7 +244,10 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		if g.closed {
 			issueState = "CLOSED"
 		}
-		repo["issue"] = map[string]any{"number": issue, "state": issueState, "labels": g.graphLabels(issue)}
+		repo["issue"] = map[string]any{
+			"number": issue, "state": issueState, "labels": g.graphLabels(issue),
+			"issueFieldValues": map[string]any{"nodes": []any{}},
+		}
 	default:
 		g.t.Errorf("unexpected GraphQL query %s", raw)
 		w.WriteHeader(http.StatusBadRequest)
