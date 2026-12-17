@@ -45,6 +45,9 @@ type prepared struct {
 type prepareOutcome struct {
 	prepared *prepared
 	gate     *apiv1.GateResult
+	rebased  string
+	rebase   *apiv1.RebaseResult
+	env      sandbox.Env
 	err      error
 	// The old directory belongs to the remover, including its report paths.
 	blockedWorkDir bool
@@ -54,23 +57,27 @@ type prepareOutcome struct {
 	tree string
 }
 
-// prepare starts the attempt's Prepare step, which holds one build slot. It
-// runs with mu held. The step finishes by starting what is waiting again, so
-// the slot is free before the attempt waits for its own.
+// prepare starts the attempt's next preparation step with mu held. It
+// releases the step's slots before starting what is waiting again.
 func (r *Runner) prepare(ctx context.Context, a *attempt) {
 	step, cancel := context.WithCancel(ctx)
 	a.cancelPrepare = cancel
-	r.held["build"]++
+	slots, lease, rebased := a.prepareSlots(), a.lease, a.rebased
+	for slot, count := range slots {
+		r.held[slot] += int(count)
+	}
 	r.running.Go(func() {
 		defer cancel()
-		outcome := r.prepareAttempt(step, a.lease)
+		outcome := r.prepareAttempt(step, lease, rebased)
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		var stopErr *commandStopError
 		uncertain := errors.As(outcome.err, &stopErr)
 		if !uncertain {
-			r.held["build"]--
+			for slot, count := range slots {
+				r.held[slot] -= int(count)
+			}
 			a.cancelPrepare = nil
 		}
 		// An attempt interrupted by shutdown is prepared again after a restart.
@@ -100,6 +107,17 @@ func (r *Runner) prepare(ctx context.Context, a *attempt) {
 
 // finishPrepare runs with mu held.
 func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
+	if outcome.rebase != nil {
+		result := &apiv1.AttemptResult{Outcome: string(measures.OutcomeDone), Rebase: outcome.rebase}
+		if outcome.rebase.GetStatus() == "pushed" {
+			return r.finishPassingPush(a, outcome.rebase.GetCommit(), outcome.env.ID, result)
+		}
+		return r.endAttempt(a, result)
+	}
+	if outcome.rebased != "" {
+		a.rebased = outcome.rebased
+		return nil
+	}
 	if outcome.gate != nil {
 		return r.endAttempt(a, &apiv1.AttemptResult{
 			Outcome: string(measures.OutcomeDone), UsageSequence: 1, Gate: outcome.gate,
@@ -158,9 +176,8 @@ func (r *Runner) finishPrepare(a *attempt, outcome prepareOutcome) error {
 	return r.finishAttempt(a, measures.OutcomeFailed)
 }
 
-// prepareAttempt makes the work item's worktree, realises the shell of the
-// start head and finds what the harness needs from the store. It runs outside mu.
-func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepareOutcome {
+// prepareAttempt runs a preparation step outside mu.
+func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased string) prepareOutcome {
 	// Finish any in-place release before a reopened item can write, including
 	// a log from a failed role lookup. The remover serializes with the drain.
 	if item := lease.GetWorkItem(); pathname.ValidComponent(item) {
@@ -174,6 +191,9 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	}
 	if lease.GetRunGate() != nil {
 		return r.prepareGate(ctx, lease)
+	}
+	if lease.GetRebaseOnto() != "" {
+		return r.prepareRebase(ctx, lease, rebased)
 	}
 	p, err := r.prepareRole(lease)
 	if err != nil {
@@ -238,7 +258,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 	if err != nil {
 		return prepareOutcome{err: err}
 	}
-	env, outcome := r.prepareEnvironment(ctx, lease, tree, timeout, usesWorld(p.role))
+	env, outcome := r.prepareEnvironment(ctx, lease, commit, tree, timeout, usesWorld(p.role))
 	if outcome.err != nil {
 		return outcome
 	}
@@ -264,7 +284,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease) prepare
 
 // prepareEnvironment realises the head's shell, classifies Nix failures by
 // ancestry and seeds the WorkItem's cache under the resulting identity.
-func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tree string, timeout time.Duration, world bool) (sandbox.Env, prepareOutcome) {
+func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, commit, tree string, timeout time.Duration, world bool) (sandbox.Env, prepareOutcome) {
 	env, err := r.realise(ctx, lease.GetWorkItem(), tree, lease.GetEnvironment().GetShell(), timeout)
 	if err != nil {
 		var envErr *envError
@@ -274,7 +294,7 @@ func (r *Runner) prepareEnvironment(ctx context.Context, lease *apiv1.Lease, tre
 		// A timed-out realisation still needs to classify the failure by ancestry.
 		ancestry, cancelAncestry := context.WithTimeout(ctx, timeout)
 		defer cancelAncestry()
-		onDefault, checkErr := r.isDefaultBranchCommit(ancestry, lease.GetStartHead())
+		onDefault, checkErr := r.isDefaultBranchCommit(ancestry, commit)
 		if checkErr != nil {
 			return env, prepareOutcome{err: checkErr}
 		}

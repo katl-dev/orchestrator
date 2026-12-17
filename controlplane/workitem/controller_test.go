@@ -999,3 +999,21 @@ func TestManualRemovalWithPartialActor(t *testing.T) {
 		})
 	}
 }
+
+// Mechanical rebases neither add to nor interrupt the model failure streak.
+func TestNextRoleIgnoresRebases(t *testing.T) {
+	rebase := controlplane.AttemptRecord{
+		Grant: controlplane.Grant{Role: controlplane.RebaseRole}, State: measures.StateExpired,
+	}
+	if got := nextRole(ToImplement, []controlplane.AttemptRecord{rebase, rebase}); got != implementer {
+		t.Fatalf("two expired rebases selected %q, want implementer", got)
+	}
+	failed := controlplane.AttemptRecord{
+		Grant: controlplane.Grant{Role: implementer}, State: measures.StateSettled,
+		Outcome: measures.OutcomeFailed, Settlement: measures.SettlementApplied,
+	}
+	rebase.State, rebase.Outcome, rebase.Settlement = measures.StateSettled, measures.OutcomeDone, measures.SettlementApplied
+	if got := nextRole(ToImplement, []controlplane.AttemptRecord{failed, rebase, failed}); got != debugger {
+		t.Fatalf("a rebase between model failures selected %q, want debugger", got)
+	}
+}

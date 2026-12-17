@@ -792,6 +792,8 @@ func TestDeliveryStopsPrepareBeforeEnding(t *testing.T) {
 	waitUntil(t, "prepare command to start", func() bool {
 		return u.units.(*processUnits).startCount(fetchPrefix+id) == 1
 	})
+	// Admission must reserve the upcoming model slot while preparation holds build.
+	capacity := requestOnce(t, r)
 	receiveOnce(t, r, &apiv1.SyncResponse{Stop: []string{id}, Acknowledged: []string{id}})
 	waitFor(t, u.entered)
 	a := onlyReport(t, r)
@@ -800,6 +802,9 @@ func TestDeliveryStopsPrepareBeforeEnding(t *testing.T) {
 		t.Fatalf("report during command shutdown = %v", a)
 	}
 	waitForAttempts(t, r)
+	if free := capacity.GetFreeSlots(); free["agent"] != 0 || free["build"] != 0 || capacity.GetBuildQueued() {
+		t.Fatalf("capacity during prepare = %v, want agent and build reserved with no queued build", capacity)
+	}
 	if result := onlyReport(t, r).GetResult(); result.GetOutcome() != "stopped" {
 		t.Fatalf("result = %v, want stopped after cleanup", result)
 	}
@@ -822,7 +827,7 @@ func TestDeliveryReseedsCacheAfterReload(t *testing.T) {
 		"/bin/sh", "-c",
 		`test ! -e "$1" || { printf 'old cache entry\n' >&2; exit 1; }`, "refresh", stale,
 	}}
-	p := r.prepareAttempt(t.Context(), lease)
+	p := r.prepareAttempt(t.Context(), lease, "")
 	if p.err != nil {
 		t.Fatal(p.err)
 	}

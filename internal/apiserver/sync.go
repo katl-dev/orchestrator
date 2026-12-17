@@ -186,7 +186,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	return &apiv1.Lease{
 		AttemptId: lease.ID, Generation: lease.Generation, WorkItem: lease.WorkItem,
 		Role: lease.Role, Profile: lease.Profile, Brief: lease.Brief, Slots: slots,
-		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead,
+		TimeLeftMillis: lease.TimeLeft.Milliseconds(), StartHead: lease.StartHead, RebaseOnto: lease.Onto,
 		Prepare: encodeCommand(lease.Prepare, false), Refresh: encodeCommand(lease.Refresh, false), Fix: fix,
 		Context: encodeCommand(lease.Context, false), Focused: encodeCommand(lease.Focused, false), Check: encodeCommand(lease.Check, false),
 		CommandTimeoutMillis: lease.Timeout.Milliseconds(), Flakes: lease.Flakes,
@@ -274,10 +274,17 @@ func decodeResult(result *apiv1.AttemptResult) *controlplane.AttemptResult {
 			return nil
 		}
 	}
+	var rebase *controlplane.RebaseResult
+	if raw := result.GetRebase(); raw != nil {
+		rebase = decodeRebaseResult(raw)
+		if rebase == nil || gate != nil || outcome != measures.OutcomeDone || result.GetEnvironmentError() != "" {
+			return nil
+		}
+	}
 	return &controlplane.AttemptResult{
 		Outcome: outcome, Need: result.GetNeed(), Verdict: result.GetVerdict(),
 		Usage: usage, UsageSequence: sequence, UsageFinal: result.GetUsageFinal(), Body: body, EnvironmentError: result.GetEnvironmentError(),
-		Gate: gate,
+		Gate: gate, Rebase: rebase,
 	}
 }
 
@@ -309,6 +316,45 @@ func decodeGateResult(raw *apiv1.GateResult) *controlplane.GateResult {
 		return nil
 	}
 	return gate
+}
+
+func decodeRebaseResult(raw *apiv1.RebaseResult) *controlplane.RebaseResult {
+	result := &controlplane.RebaseResult{Status: raw.GetStatus()}
+	commit, log, report := raw.GetCommit(), raw.GetLog(), raw.GetReport()
+	hasConflicts := len(raw.GetConflicts()) != 0 || raw.GetOmitted() != 0
+	switch result.Status {
+	case "pushed":
+		if commit == "" || log != "" || report != "" || hasConflicts {
+			return nil
+		}
+		result.Commit = commit
+	case "conflict":
+		if commit == "" || log != "" || report != "" || !hasConflicts || raw.GetOmitted() < 0 {
+			return nil
+		}
+		result.Commit, result.Omitted = commit, raw.GetOmitted()
+		for _, conflict := range raw.GetConflicts() {
+			if conflict.GetPath() == "" {
+				return nil
+			}
+			result.Conflicts = append(result.Conflicts, controlplane.RebaseConflict{
+				Path: conflict.GetPath(), Text: conflict.GetText(),
+			})
+		}
+	case "environment":
+		if commit != "" || log == "" || report != "" || hasConflicts {
+			return nil
+		}
+		result.Log = log
+	case "checks":
+		if commit != "" || log != "" || report == "" || hasConflicts {
+			return nil
+		}
+		result.Report = report
+	default:
+		return nil
+	}
+	return result
 }
 
 // decodePush drops a report that cannot name a push. The runner resends it,

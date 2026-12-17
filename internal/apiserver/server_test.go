@@ -984,3 +984,42 @@ func TestSyncGrantsALeaseThatFillsTheReply(t *testing.T) {
 		t.Fatalf("granted %d leases in a reply of %d bytes, want one that nearly fills the limit", len(reply.GetGranted()), proto.Size(reply))
 	}
 }
+
+// A malformed rebase answer is a heartbeat. In particular, it cannot end
+// the lease with a contradictory status or a second kind of result.
+func TestSyncRenewsRebaseWithInvalidResult(t *testing.T) {
+	store := testSyncStore(t)
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	sync := syncWithLeases(t, leases)
+	if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{
+		WorkItem: "1", Branch: "wi-1", StartHead: "head", Onto: "onto",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	grants := sync(&apiv1.SyncRequest{FreeSlots: map[string]int32{"build": 1}}).GetGranted()
+	if len(grants) != 1 {
+		t.Fatalf("got %d grants, want one", len(grants))
+	}
+	lease := grants[0]
+	pushed := &apiv1.RebaseResult{Status: "pushed", Commit: "commit"}
+	for _, result := range []*apiv1.AttemptResult{
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "unknown"}},
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "pushed", Commit: "commit", Report: "failed"}},
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit"}},
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "conflict", Commit: "commit", Omitted: -1}},
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "environment", Log: "failed", Commit: "commit"}},
+		{Outcome: "done", Rebase: &apiv1.RebaseResult{Status: "checks", Report: "failed", Log: "log"}},
+		{Outcome: "done", Rebase: pushed, Gate: &apiv1.GateResult{Status: "error", Error: "gate error"}},
+		{Outcome: "done", Rebase: pushed, EnvironmentError: "default shell failed"},
+		{Outcome: "failed", Rebase: pushed},
+	} {
+		answer := sync(&apiv1.SyncRequest{Attempts: []*apiv1.AttemptReport{{
+			AttemptId: lease.GetAttemptId(), Generation: lease.GetGeneration(), Result: result,
+		}}})
+		record, err := store.Attempt(t.Context(), lease.GetAttemptId())
+		if err != nil || record.State != measures.StateOpen || record.RebaseResult != nil ||
+			len(answer.GetRenewed()) != 1 || len(answer.GetAcknowledged()) != 0 {
+			t.Fatalf("invalid result %v did not renew the lease: %+v (%v)", result, record, err)
+		}
+	}
+}

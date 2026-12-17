@@ -414,7 +414,7 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 	failures := 0
 	for i := len(attempts) - 1; i >= 0; i-- {
 		a := attempts[i]
-		if a.EnvironmentError != "" {
+		if a.EnvironmentError != "" || a.Role == controlplane.RebaseRole {
 			continue
 		}
 		failed := a.State == measures.StateExpired || a.State == measures.StateSettled &&

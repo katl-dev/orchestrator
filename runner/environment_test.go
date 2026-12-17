@@ -610,7 +610,7 @@ func TestPrepareRetriesATransientFetchFailure(t *testing.T) {
 		}
 		return nil
 	}
-	if outcome := r.prepareAttempt(t.Context(), testLease("attempt", repo.main)); outcome.err != nil {
+	if outcome := r.prepareAttempt(t.Context(), testLease("attempt", repo.main), ""); outcome.err != nil {
 		t.Fatalf("prepare after a transient fetch failure = %v", outcome.err)
 	}
 	if waits != 1 {
@@ -671,7 +671,7 @@ func TestInterruptedPrepareLeavesNoLogForTheRepeat(t *testing.T) {
 	}
 
 	// Prepare runs again and fails with a shorter log; the result must settle.
-	outcome := r.prepareAttempt(t.Context(), lease)
+	outcome := r.prepareAttempt(t.Context(), lease, "")
 	r.mu.Lock()
 	err := r.finishPrepare(a, outcome)
 	r.mu.Unlock()

@@ -44,7 +44,7 @@ func (r *Runner) prepareGate(ctx context.Context, lease *apiv1.Lease) prepareOut
 	}
 	cancel()
 
-	env, outcome := r.prepareEnvironment(ctx, lease, tree, timeout, false)
+	env, outcome := r.prepareEnvironment(ctx, lease, head, tree, timeout, false)
 	if outcome.err != nil {
 		var nix *envError
 		switch {

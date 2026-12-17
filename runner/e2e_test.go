@@ -187,6 +187,7 @@ func onlyReport(t *testing.T, r *Runner) *apiv1.AttemptReport {
 
 type leaseTestSystem struct {
 	store  *controlplane.Store
+	path   string
 	leases *controlplane.Leases
 	start  time.Time
 	offset atomic.Int64
@@ -210,6 +211,7 @@ func startLeaseSystem(t *testing.T) *leaseTestSystem {
 		t.Fatal(err)
 	}
 	sys.store = store
+	sys.path = path
 	sys.leases = controlplane.NewLeases(store, controlplane.LeaseConfig{
 		Now: func() time.Time { return sys.start.Add(time.Duration(sys.offset.Load())) },
 	})
