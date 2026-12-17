@@ -19,6 +19,9 @@ func answerKey(id, answeredBy string) string { return id + "/" + answeredBy }
 func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *controlplane.Resource, record any, posts *map[string]github.KeyedCreate, now time.Time, number int, kind, markerKey, body string) (time.Duration, error) {
 	post := (*posts)[kind]
 	progress, err := post.Step(ctx, now, kind, markerKey, github.Scope{
+		// Deliberate duplication: github.MarkedComments, scope.postStrayNotice and
+		// filing.lookupComments also look up keyed comment footers. Share the
+		// lookup when #745 moves the callers and preserves their respective scopes.
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
 			comments, err := d.gh.Comments(ctx, number)
 			if err != nil {

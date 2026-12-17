@@ -494,8 +494,8 @@ func TestKeepReviewFitsBodyAndInlineFindings(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	got := f.reviews[0]
-	if len(got.Body) > reviewTextLimit || len(got.Comments) != 2 ||
-		len(got.Comments[0].Body) > reviewTextLimit || !strings.HasPrefix(got.Comments[0].Body, "### Finding 4 (block)") {
+	if len(got.Body) > TextLimit || len(got.Comments) != 2 ||
+		len(got.Comments[0].Body) > TextLimit || !strings.HasPrefix(got.Comments[0].Body, "### Finding 4 (block)") {
 		t.Fatalf("body bytes = %d, inline comments = %d", len(got.Body), len(got.Comments))
 	}
 	requireReviewOrder(t, got.Body, "Finding 3 (block)", effect, onMain, evidence, "Finding 1 (nit)", "Left out: Effect.")
@@ -518,8 +518,8 @@ func TestFitReviewTextReservesMarkerAndOmissions(t *testing.T) {
 	heading := "### Finding 1 (block)"
 	label := "**Effect**\n\n"
 	prefix := start + "\n\n" + heading + "\n\n" + label
-	atLimit := strings.Repeat("🦀", (reviewTextLimit-len(prefix)-len(marker))/4)
-	atLimit += strings.Repeat("x", reviewTextLimit-len(prefix)-len(marker)-len(atLimit))
+	atLimit := strings.Repeat("🦀", (TextLimit-len(prefix)-len(marker))/4)
+	atLimit += strings.Repeat("x", TextLimit-len(prefix)-len(marker)-len(atLimit))
 	for _, test := range []struct {
 		name, value, want string
 	}{

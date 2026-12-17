@@ -75,6 +75,9 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	return progress, err
 }
 
+// Deliberate duplication: github.MarkedComments, decisions.post and
+// scope.postStrayNotice also look up keyed comment footers. Share the lookup
+// when #745 moves the callers and preserves their respective scopes.
 func (p *pass) lookupComments(ctx context.Context, number int, key string) ([]github.Keyed, error) {
 	app, err := p.filer.gh.AppAccountID(ctx)
 	if err != nil {

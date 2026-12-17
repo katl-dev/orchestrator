@@ -9,15 +9,18 @@ import (
 	"strings"
 
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 )
 
 type Plan struct {
-	Generation int64      `json:"generation"`
-	Head       string     `json:"head"`
-	Text       string     `json:"text"`
-	Risk       []PlanRisk `json:"risk"`
+	Generation int64              `json:"generation"`
+	Attempt    string             `json:"attempt,omitempty"`
+	Head       string             `json:"head"`
+	Text       string             `json:"text"`
+	Risk       []PlanRisk         `json:"risk"`
+	Post       github.KeyedCreate `json:"post"`
 }
 
 type PlanRisk struct {
