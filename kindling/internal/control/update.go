@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ const (
 	updateTimeout  = 30 * time.Minute
 	updateRetry    = 30 * time.Minute
 )
+
+var errSwitching = errors.New("kindling is switching to a newer build")
 
 // considerUpdate builds commit in the background and drains kindling for the
 // switch to it, when an issue waits for a newer build, when no job is running
@@ -74,7 +77,29 @@ func (s *Kindling) update(ctx context.Context, commit string) {
 	s.next, s.nextCommit = binary, commit
 	s.mu.Unlock()
 	s.log.Info("draining to switch to a newer kindling", "commit", shortSHA(commit), "binary", binary)
+	s.drainForSwitch()
+}
+
+func (s *Kindling) drainForSwitch() {
+	s.mu.Lock()
+	if !s.stopped {
+		s.switching = true
+	}
+	s.mu.Unlock()
 	s.Drain()
+}
+
+func (s *Kindling) switchHalt() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return errSwitching
+	}
+	return nil
+}
+
+func stopping(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, errSwitching)
 }
 
 // rebuildAfterDrain checks once for changes that landed while jobs were finishing.

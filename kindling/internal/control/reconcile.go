@@ -298,7 +298,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	// its slot and takes the waiting issues, so an issue cannot record itself as
 	// waiting after the wake-up that would have requeued it.
 	s.mu.Lock()
-	if s.draining || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
+	if s.draining || s.switching || ctx.Err() != nil || (s.selected != nil && !s.selected[n]) {
 		s.mu.Unlock()
 		return nil
 	}
@@ -338,7 +338,9 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		// could not write its settlement, startup will recover its record.
 		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil) {
 			outcome, detail := outcomeStopped, "operator stopped kindling"
-			if ctx.Err() == nil {
+			if errors.Is(err, errSwitching) {
+				detail = "kindling stopped to switch to a newer build"
+			} else if !stopping(ctx, err) {
 				outcome, detail = outcomeFailed, err.Error()
 			}
 			if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
@@ -346,7 +348,7 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 				err = errors.Join(err, settleErr)
 			}
 		}
-		if err != nil && ctx.Err() == nil {
+		if err != nil && !stopping(ctx, err) {
 			s.log.Error("job failed", "issue", n, "job", kind, "err", err)
 		}
 		s.mu.Lock()

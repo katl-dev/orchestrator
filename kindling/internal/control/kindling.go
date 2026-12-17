@@ -56,17 +56,18 @@ type Kindling struct {
 	drained   chan struct{} // closed by Drain
 	stop      chan struct{} // closed by Stop
 
-	mu       sync.Mutex
-	draining bool               // set by Drain
-	running  map[int]*job       // runtime state: jobs in flight, lost on restart
-	status   map[int]IssueState // the last decision per issue, for the API
-	merged   map[int]Ledger     // issues observed merged during this process
-	waiting  map[int]bool       // fresh jobs that requested a slot and are waiting
-	selected map[int]bool       // the last successful resync
-	holders  map[int]*slotHolder
-	held     int      // slots held by agent attempts, at most cfg.Slots
-	claims   []*claim // running jobs waiting for a slot
-	idle     string   // the idle summary last logged, or "" while there is work
+	mu        sync.Mutex
+	draining  bool               // set by Drain
+	switching bool               // set only by a switch drain, never by Stop
+	running   map[int]*job       // runtime state: jobs in flight, lost on restart
+	status    map[int]IssueState // the last decision per issue, for the API
+	merged    map[int]Ledger     // issues observed merged during this process
+	waiting   map[int]bool       // fresh jobs that requested a slot and are waiting
+	selected  map[int]bool       // the last successful resync
+	holders   map[int]*slotHolder
+	held      int      // slots held by agent attempts, at most cfg.Slots
+	claims    []*claim // running jobs waiting for a slot
+	idle      string   // the idle summary last logged, or "" while there is work
 
 	buildMu      sync.Mutex // serializes resolution without blocking status reads
 	built        string     // build commit, guarded by buildMu

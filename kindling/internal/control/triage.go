@@ -42,7 +42,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	}
 	run, err := s.runAgent(ctx, n, &rec, env, work, agentTurn{text: brief}, nil, nil)
 	if err != nil {
-		if !act.final || ctx.Err() != nil {
+		if !act.final || stopping(ctx, err) {
 			return err
 		}
 		run.outcome, run.detail = outcomeFailed, err.Error()

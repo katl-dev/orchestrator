@@ -96,7 +96,7 @@ func (s *Kindling) freeSlotLocked(h *slotHolder) {
 // when its release immediately triggers arbitration.
 func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCauseFunc) error {
 	s.mu.Lock()
-	for h := s.holders[n]; h != nil; h = s.holders[n] {
+	for h := s.holders[n]; !s.switching && h != nil; h = s.holders[n] {
 		if h.held && !h.yielding {
 			h.cancel = cancel
 			break
@@ -114,7 +114,11 @@ func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCa
 		}
 		s.mu.Lock()
 	}
+	switching := s.switching
 	s.mu.Unlock()
+	if switching {
+		return errSwitching
+	}
 	return ctx.Err()
 }
 
@@ -163,6 +167,11 @@ func (s *Kindling) grantLocked() {
 		close(c.granted)
 	}
 
+	// Waiting jobs can collect a slot and stop at beginTurn. During a
+	// switch they must never interrupt a running child to get that slot.
+	if s.switching {
+		return
+	}
 	needed := s.held - s.config().Slots
 	if !s.draining {
 		for n := range s.waiting {

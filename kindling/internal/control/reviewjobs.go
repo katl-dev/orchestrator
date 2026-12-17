@@ -152,8 +152,8 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 			return problems, nil
 		}
 		err = s.runWithRepair(ctx, n, &checker, env, work, checkBrief, files, readChecks)
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if stopping(ctx, err) {
+			return errors.Join(err, ctx.Err())
 		}
 		if err != nil || checker.Outcome != "" {
 			rec.Outcome, rec.Detail = outcomeFailed, checkerFailedDetail
@@ -260,7 +260,6 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work, brief string, files map[string]string) error {
 	run, err := s.runAgent(ctx, n, rec, env, work, agentTurn{text: brief}, nil, files)
 	if err != nil {
-		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 		return err
 	}
 	rec.Outcome, rec.Detail = run.outcome, run.detail
