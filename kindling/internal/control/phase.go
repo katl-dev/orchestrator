@@ -146,7 +146,7 @@ const (
 	actRestoreNits                   // restore the approved head when required CI fails on its nit edits
 	actRecheck                       // judge whether the review of a mechanically rebased head still holds
 	actTriage                        // run the triager on a stop it may decide
-	actUnblock                       // carry out the triager's or the diagnoser's decision
+	actUnblock                       // apply an unblock decision or link a named prerequisite
 	actFix                           // run the fixer on a design PR head whose CI failed
 	actCloseParent                   // every sub-issue is done: close the parent
 	actAssessClosure
@@ -206,13 +206,31 @@ func held(issue github.Issue, pr *github.PR) bool {
 		pr != nil && pr.State == "open" && !pr.Merged && pr.HasLabel(labelActionNeeded)
 }
 
-// releasedPrerequisite returns the stop behind a release that observation checks
-// the named issues of: the planner's, or another role's when no pull request is
-// open. An issue at the generation bound gets no ordinary triage to link them.
+// releasedPrerequisite returns the stop behind a released hold so observation
+// can check whether its named prerequisites are still open.
 func (o observed) releasedPrerequisite() *Attempt {
-	stop := o.ledger.beforeTriage().releasedPrerequisite()
-	if stop == nil || o.issue.State != "open" || o.generation >= maxTriageGeneration ||
-		stop.Role != config.RolePlanner && o.pr != nil && !o.pr.Merged {
+	if o.issue.State != "open" {
+		return nil
+	}
+	return o.ledger.beforeTriage().releasedPrerequisite()
+}
+
+func (o observed) prerequisiteToLink(limits config.Limits) *Attempt {
+	last := o.ledger.last()
+	if last == nil {
+		return nil
+	}
+	stop := last
+	if last.Outcome == outcomeReleased {
+		if !slices.ContainsFunc(o.namedOpen, func(n int) bool { return !slices.Contains(o.blockedBy, n) }) {
+			return nil
+		}
+		stop = o.releasedPrerequisite()
+	}
+	if !stop.prerequisiteStop() || len(stop.Need.namedIssues(o.issue.Number)) == 0 {
+		return nil
+	}
+	if mechanicalRole(stop.Role) && o.ledger.linkedStops(stop.Role) >= limits.Attempts {
 		return nil
 	}
 	return stop
@@ -288,16 +306,26 @@ func derive(o observed, limits config.Limits) action {
 	switch {
 	case last != nil && last.Outcome == outcomeRefused:
 		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
-		var decision string
-		if prior != nil && prior.Triage != nil {
-			decision = " (" + prior.Triage.Action + ")"
+		released := o.releasedPrerequisite()
+		if prior != nil && (mechanicalRole(prior.Role) || prior.Outcome == outcomeReleased &&
+			(o.generation >= maxTriageGeneration || released != nil && mechanicalRole(released.Role))) {
+			// Resume the ordinary mechanical fallback, or continue after a
+			// release where final triage would hand the issue straight back.
+			o.namedOpen = nil
+			break
 		}
-		reason := stopReason(o, limits) + "\n\nKindling could not carry out the previous decision" + decision + ": " + last.Detail
+		failure := "Kindling could not link the named issues"
+		if prior != nil && prior.Triage != nil {
+			failure = "Kindling could not carry out the previous decision (" + prior.Triage.Action + ")"
+		}
+		reason := stopReason(o, limits) + "\n\n" + failure + ": " + last.Detail
 		return action{kind: actTriage, reason: reason, final: !triageable(o, limits)}
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
-	case last != nil && last.Outcome == outcomeDeferred && len(o.blockedBy) > 0:
+	case last != nil && (last.Outcome == outcomeDeferred || last.Outcome == outcomeLinked) && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
+	case o.prerequisiteToLink(limits) != nil:
+		return action{kind: actUnblock, reason: "link named prerequisites"}
 	case o.needsBuild != nil:
 		return awaitBuild(*o.needsBuild)
 	}
@@ -469,6 +497,9 @@ func step(o observed, limits config.Limits) action {
 		case last.Outcome == outcomeStopped && last.Need != nil:
 			n := last.Need
 			reason := fmt.Sprintf("the %s stopped (%s): %s", last.Role, n.Kind, n.Summary)
+			if n.Kind == needPrerequisite && len(n.namedIssues(o.issue.Number)) == 0 {
+				reason += " (the need named no prerequisite issue to link)"
+			}
 			switch {
 			case n.Kind == needMaintainer:
 				return action{kind: actEscalate, reason: reason, statement: &Statement{
@@ -515,8 +546,8 @@ func step(o observed, limits config.Limits) action {
 		}
 	}
 
-	// The maintainer released a hold on a prerequisite while it was still open, so
-	// planning would stop for the same reason. Triage links or splits.
+	// A released hold still has open prerequisites. When we cannot wait on
+	// their links, this gives triage the reason the issue stopped.
 	if len(o.namedOpen) > 0 {
 		if len(o.blockedBy) > 0 {
 			return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}

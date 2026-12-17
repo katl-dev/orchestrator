@@ -44,12 +44,15 @@ func TestNeedNamedIssues(t *testing.T) {
 
 func TestReleasedPrerequisite(t *testing.T) {
 	other := &Need{Kind: needDesign, Summary: "Blocked by #30: x"}
+	mechanical := stoppedBy(config.RoleResolver, blockedNeed)
+	mechanical[0].Outcome = outcomeNotMechanical
 	for _, tc := range []struct {
 		name     string
 		attempts []Attempt
 		want     bool
 	}{
 		{"planner prerequisite", stoppedBy(config.RolePlanner, blockedNeed), true},
+		{"resolver prerequisite", mechanical, true},
 		{"another kind of need", stoppedBy(config.RolePlanner, other), false},
 		{"not the last entry", append(stoppedBy(config.RolePlanner, blockedNeed), Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed}), false},
 		{"an attempt between the stop and the hold", append([]Attempt{{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: blockedNeed}, {Role: config.RoleImplementer, Outcome: outcomeFailed}}, stoppedBy(config.RolePlanner, other)[1:]...), false},
@@ -71,9 +74,10 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 		o    observed
 		want actionKind
 	}{
-		{"triage instead of the same plan", observed{issue: openIssue(), namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actTriage},
-		{"inside a replan", observed{issue: openIssue(), replan: replan, namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actTriage},
+		{"link before planning", observed{issue: openIssue(), namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
+		{"inside a replan", observed{issue: openIssue(), replan: replan, namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
 		{"a blocker GitHub records", observed{issue: openIssue(), blockedBy: []int{30}, namedOpen: []int{30}, ledger: released(config.RolePlanner, blockedNeed)}, actWait},
+		{"one link already recorded", observed{issue: openIssue(), blockedBy: []int{30}, namedOpen: []int{30, 31}, ledger: released(config.RolePlanner, blockedNeed)}, actUnblock},
 		{"every named issue closed", observed{issue: openIssue(), ledger: released(config.RolePlanner, blockedNeed)}, actPlan},
 		{"another kind of stop", observed{issue: openIssue(), ledger: released(config.RolePlanner, other)}, actPlan},
 	} {
@@ -95,9 +99,8 @@ func TestReleasedPrerequisiteApplies(t *testing.T) {
 		{"planner", observed{}, config.RolePlanner, true},
 		{"planner with a kept pull request", observed{pr: open}, config.RolePlanner, true},
 		{"implementer without a pull request", observed{}, config.RoleImplementer, true},
-		{"implementer with an open pull request", observed{pr: open}, config.RoleImplementer, false},
-		// Only a final triage is left, which would hand the issue straight back.
-		{"at the generation bound", observed{generation: maxTriageGeneration}, config.RolePlanner, false},
+		{"implementer with an open pull request", observed{pr: open}, config.RoleImplementer, true},
+		{"at the generation bound", observed{generation: maxTriageGeneration}, config.RolePlanner, true},
 	} {
 		tc.o.issue, tc.o.ledger = openIssue(), Ledger{Attempts: stoppedBy(tc.role, blockedNeed)}
 		if got := tc.o.releasedPrerequisite() != nil; got != tc.want {
@@ -117,8 +120,8 @@ func releasedFixture(t *testing.T, results ...string) (*fixture, *scriptedReview
 func TestReleasedPrerequisiteObservation(t *testing.T) {
 	t.Run("only the second named issue is open", func(t *testing.T) {
 		f, _ := releasedFixture(t)
-		if got := f.next(); got.kind != actTriage {
-			t.Fatalf("next = %v (%s), want triage", got.kind, got.reason)
+		if got := f.next(); got.kind != actUnblock {
+			t.Fatalf("next = %v (%s), want unblock", got.kind, got.reason)
 		}
 	})
 	t.Run("every named issue closed", func(t *testing.T) {
@@ -144,24 +147,45 @@ func TestReleasedPrerequisiteObservation(t *testing.T) {
 	})
 }
 
-// Triage is asked once: when it says to go ahead, the planner runs, and its
-// brief shows why the issue stopped although the history starts at the release.
-func TestTriageAfterReleasedPrerequisite(t *testing.T) {
-	f, h := releasedFixture(t, marshal(t, Triage{Action: triageRetry, Defect: defectNone, Reason: "The maintainer said to go ahead."}))
+// A released prerequisite can be linked even when the issue cannot run
+// ordinary triage. A refused link there must let work continue.
+func TestLinkReleasedPrerequisite(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		generation int
+		cycle      bool
+	}{
+		{name: "ordinary issue"},
+		{name: "generation bound", generation: maxTriageGeneration},
+		{name: "cycle at generation bound", generation: maxTriageGeneration, cycle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := releasedFixture(t)
+			history := f.ledger()
+			f.record(history[:len(history)-1]...)
+			f.markOrigin(origin{For: 9, Key: "triage", Generation: tc.generation})
+			if tc.cycle {
+				f.edit(func(st *ghState) { st.Edges = map[int][]int{31: {7}} })
+			}
 
-	f.replanStep(actTriage)
-	if len(h.specs) != 1 {
-		t.Fatalf("%d harness calls, want the triager's only", len(h.specs))
-	}
-	briefHas(t, h.specs[0].Brief, []string{
-		blockedNeed.What, blockedNeed.Why, "released the hold while #31", "remained open",
-	}, []string{"#30,"})
-
-	f.replanStep(actUnblock)
-	if got := f.next(); got.kind != actPlan {
-		t.Fatalf("after triage retried, next = %v (%s), want plan", got.kind, got.reason)
-	}
-	if n := (Ledger{Attempts: f.ledger()}).triages(); n != 1 {
-		t.Errorf("triages since the release = %d, want 1", n)
+			f.replanStep(actRelease)
+			f.replanStep(actUnblock)
+			if tc.cycle {
+				if len(f.state().Edges[7]) != 0 || f.document().Ledger.last().Outcome != outcomeRefused {
+					t.Fatal("release should record the cycle refusal without linking")
+				}
+				requireNext(t, f, actPlan)
+			} else {
+				f.replanStep(actWait)
+				if got := f.document().Ledger.last(); got.Outcome != outcomeLinked || !slices.Equal(got.Blockers, []int{31}) {
+					t.Fatalf("last attempt = %+v, want the link to #31", got)
+				}
+				f.edit(func(st *ghState) { st.update(31, func(i *github.Issue) { i.State = "closed" }) })
+				requireNext(t, f, actPlan)
+			}
+			if len(h.specs) != 0 || f.state().Issue.HasLabel(labelActionNeeded) {
+				t.Fatal("the release should neither run a model nor hold the issue")
+			}
+		})
 	}
 }

@@ -97,7 +97,8 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		}
 	}
 	s.noteLane(&o)
-	act := derive(o, s.config().Limits)
+	limits := s.config().Limits
+	act := derive(o, limits)
 	if (o.design() || o.spike()) && len(o.blockedBy) > 0 {
 		switch act.kind {
 		case actImplement, actFix, actRebase, actTriage, actPlan, actReview, actRecheck, actJudgeRisk, actNits:
@@ -153,7 +154,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 	case actEscalate:
 		return hold(*act.statement)
 	case actUnblock:
-		return s.unblock(ctx, o)
+		return s.unblock(ctx, o, limits)
 	case actAssessClosure:
 		return s.start(ctx, o, act, "closure designer", func(ctx context.Context) error { return s.assessClosure(ctx, o) })
 	case actApplyClosure:

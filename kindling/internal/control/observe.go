@@ -146,7 +146,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		}
 	}
 	if !merged || o.ledger.awaitsDiagnosedFix() {
-		// The dependency read can lag triage's links. Check the state of
+		// The dependency read can lag kindling's links. Check the state of
 		// each recorded prerequisite that GitHub did not list as open.
 		if grant := o.ledger.lastGrant(); grant != nil {
 			for _, n := range grant.recordedBlockers() {

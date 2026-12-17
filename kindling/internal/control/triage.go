@@ -183,16 +183,22 @@ func (o observed) readablePlan() bool {
 	return o.planInForce() && strings.TrimSpace(o.plan.Text) != ""
 }
 
-// unblock carries out the ledger's latest triage or diagnosis. Each write looks for its
-// earlier effect first. The terminal ledger entry records completion after
-// the requested changes succeed. A refusal sends the issue back to triage, or
-// on to the maintainer when the decision was the diagnoser's.
-func (s *Kindling) unblock(ctx context.Context, o observed) error {
+// unblock carries out an unblock decision or links a stop's named prerequisites.
+// Each write looks for its earlier effect first. The terminal ledger entry
+// records completion after the requested changes succeed.
+func (s *Kindling) unblock(ctx context.Context, o observed, limits config.Limits) error {
+	o.ledger = o.ledger.withoutSpentDiagnosis()
 	n, last := o.issue.Number, o.ledger.last()
-	t := *last.Triage
+	stop := o.prerequisiteToLink(limits)
+	var t Triage
+	if stop != nil {
+		t = Triage{Action: triageExisting, BlockedBy: stop.Need.namedIssues(n), Reason: stop.Need.Summary}
+	} else {
+		t = *last.Triage
+	}
 	refuse := func(problem string) error {
 		// Once the refusal is recorded, the next pass retries cleanup and
-		// triages again instead of carrying out the same decision.
+		// derives the fallback without retrying the same links.
 		if err := s.appendAttempt(ctx, n, Attempt{Role: roleKindling, Outcome: outcomeRefused, Detail: problem, Started: time.Now()}); err != nil {
 			return err
 		}
@@ -225,12 +231,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	switch t.Action {
 	case triageRetry, triageChange, triageRedo:
 	case triageExisting:
-		blockers = t.existingBlockers()
-		if len(blockers) == 0 {
+		named := t.existingBlockers()
+		if len(named) == 0 {
 			return refuse("The decision did not name any existing blockers.")
 		}
 		var links []link
-		for _, number := range blockers {
+		for _, number := range named {
 			if number == n || number <= 0 {
 				return refuse(fmt.Sprintf("The decision named issue %d as a blocker, which cannot block this one.", number))
 			}
@@ -238,10 +244,20 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 			if err != nil {
 				return err
 			}
+			if stop != nil && b.PullRequest != nil {
+				return refuse(fmt.Sprintf("#%d is a pull request.", number))
+			}
+			if stop != nil && b.State == "closed" {
+				continue
+			}
 			if problem != "" {
 				return refuse(problem)
 			}
+			blockers = append(blockers, number)
 			links = append(links, link{waiting: o.issue, blocker: b})
+		}
+		if len(links) == 0 {
+			return refuse(fmt.Sprintf("None of the named prerequisites (%s) is open.", issueRefs(named)))
 		}
 		// Released first, since a stale wait on this issue can be what makes a
 		// new blocker close a cycle. What these issues needed has merged, so the
@@ -249,15 +265,12 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 		if err := s.releaseDependants(ctx, o.issue, released); err != nil {
 			return err
 		}
-		for _, l := range links {
-			err := s.addLink(ctx, l, nil)
+		if err := s.addLinks(ctx, links, nil); err != nil {
 			var rejected refusal
 			if errors.As(err, &rejected) {
 				return refuse(rejected.Error())
 			}
-			if err != nil {
-				return err
-			}
+			return err
 		}
 	case triageTask, triageDesign, triageSplit:
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
@@ -365,6 +378,9 @@ func (s *Kindling) unblock(ctx context.Context, o observed) error {
 	}
 	s.log.Info("unblocking", "issue", n, "action", t.Action, "reason", detail)
 	completed := Attempt{Role: roleKindling, Outcome: outcomeDeferred, Detail: detail, Started: time.Now()}
+	if stop != nil {
+		completed.Outcome = outcomeLinked
+	}
 	if t.replans() {
 		completed.Outcome = outcomeReplanned
 		completed.Replan = &replanCompletion{TriageStarted: last.Started, Blockers: blockers, SplitPart: splitPart}
@@ -401,7 +417,7 @@ func (s *Kindling) releasable(ctx context.Context, source github.Issue, named []
 }
 
 // releaseDependants stops the dependants waiting on source. A dependant that
-// triage deferred also holds source in its ledger, which counts without a link.
+// kindling blocked also holds source in its ledger, which counts without a link.
 // That record is settled first, so a repeat finds any unfinished dependant by
 // its link.
 func (s *Kindling) releaseDependants(ctx context.Context, source github.Issue, dependants []github.Issue) error {

@@ -27,6 +27,10 @@ decision the implementer must make.
 End your turn as soon as the markers are resolved. Do not run tests or checks:
 kindling runs them after you, and they fail while any marker remains.
 
+For a `prerequisite` need, put the open issue number in `issue`. For several,
+put the first in `issue` and list all the open issue numbers in `summary`,
+beginning exactly `Blocked by #N, #M:`.
+
 ## Result
 
 - `status`: `done` when every marker is resolved, `stopped` with a `design` need for a decision, a `prerequisite` need for work that must land first, or a `maintainer` need for a step only the maintainer can take.
