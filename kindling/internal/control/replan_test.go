@@ -134,30 +134,6 @@ func briefHas(t *testing.T, brief string, present, absent []string) {
 	}
 }
 
-func TestPlannerReportsUnmergedDependencyToTriage(t *testing.T) {
-	const question = "Blocked by #30: needs the typed Need from its change."
-	f, h := replanFixture(t, []string{
-		marshal(t, plannerResult{Status: outcomeStopped, Need: Need{Kind: needPrerequisite, Summary: "Needs the typed Need", What: question, Why: "The change is not merged.", Issue: 30}}),
-		marshal(t, Triage{Action: triageExisting, Issue: 30, Reason: "The plan needs the typed Need.", Defect: defectNone}),
-	})
-	f.add(github.Issue{Number: 30, Title: "Add the typed Need"})
-
-	f.replanStep(actPlan)
-	f.replanStep(actTriage)
-	if len(h.specs) != 2 {
-		t.Fatalf("got %d model calls, want a planner and a triager", len(h.specs))
-	}
-	briefHas(t, h.specs[1].Brief, []string{question}, nil)
-	f.replanStep(actUnblock)
-
-	if got := f.state().Edges[7]; !slices.Equal(got, []int{30}) {
-		t.Errorf("source blockers = %v, want [30]", got)
-	}
-	if next := f.next(); next.kind != actWait || next.reason != "blocked by #30" {
-		t.Errorf("next = %s (%s), want to wait on #30", next.kind, next.reason)
-	}
-}
-
 func plannerSplitNeed() Need {
 	return Need{
 		Kind:    needSplit,

@@ -30,6 +30,10 @@ you; you do not need to.
 
 For tools missing from the shell, add them to `flake.nix` and return an `environment` need with the command names. Use `handover` when the fix cannot converge or fit in the attempt, `prerequisite` for work that must land first, and `maintainer` for a step only the maintainer can take.
 
+For a `prerequisite` need, put the open issue number in `issue`. For several,
+put the first in `issue` and list all the open issue numbers in `summary`,
+beginning exactly `Blocked by #N, #M:`.
+
 ## Follow-ups
 
 A fix may also show work outside the issue's "Done when" that is needed. Return

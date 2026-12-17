@@ -193,6 +193,20 @@ func (s *Kindling) resync(ctx context.Context) {
 			if err != nil {
 				s.log.Error("read issue state", "issue", n, "err", err)
 			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+				// A dependency write may have landed before the stop was settled.
+				// Reconcile it to finish any remaining links and record the wait.
+				o := observed{issue: i, ledger: doc.Ledger.withoutSpentDiagnosis(), blockedBy: blockedBy[n]}
+				if stop := o.releasedPrerequisite(); stop != nil {
+					for _, b := range stop.Need.namedIssues(n) {
+						if _, open := localByNumber[b]; open {
+							o.namedOpen = append(o.namedOpen, b)
+						}
+					}
+				}
+				if o.prerequisiteToLink(s.config().Limits) != nil {
+					ready[n] = true
+					continue
+				}
 				blockers := blockersOf[n]
 				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
 				continue

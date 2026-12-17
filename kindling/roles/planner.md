@@ -87,12 +87,11 @@ issue and designs leave open, stop with a `maintainer` need and state the decisi
 
 If the plan would rest on code that is not on the default branch, such as a
 type, function or file that an open pull request or another open issue adds,
-do not plan against it. Stop with a `prerequisite` need whose `summary` begins
-`Blocked by #N:`, or `Blocked by #N, #M:` for several, naming every open issue
-(not pull request) whose change the plan needs, then says in a few words what
-is needed, within 120 characters. Set `issue` to the first of them. Kindling
-routes the result to triage, which links the issues so this one waits until
-their changes merge.
+stop with a `prerequisite` need. Put the open issue number in `issue`. For
+several, put the first in `issue` and list all the open issue numbers in
+`summary`, beginning exactly `Blocked by #N, #M:`. Follow the list with what
+the plan needs, within 120 characters. Kindling links the open issues and
+waits for them to close.
 
 ## Length
 

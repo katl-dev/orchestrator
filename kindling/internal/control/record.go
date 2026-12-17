@@ -184,7 +184,8 @@ const (
 	outcomeEscalated     = "escalated"      // not an attempt; see above
 	outcomeReleased      = "released"       // not an attempt; see above
 	outcomeDeferred      = "deferred"       // grants attempts by the rule in attemptAllowance
-	outcomeRefused       = "refused"        // not an attempt: kindling could not carry out a triage decision
+	outcomeLinked        = "linked"         // records prerequisites without granting attempts
+	outcomeRefused       = "refused"        // kindling could not apply an unblock decision or link a stop
 	outcomeReplanned     = "replanned"      // kindling: carried out a replan decision
 	outcomeRestored      = "restored"       // kindling restored the approved head after failed nit CI
 	outcomeRebased       = "rebased"        // not an attempt: kindling rebased From onto the base without conflicts
@@ -470,7 +471,7 @@ type replanCompletion struct {
 
 func (a *Attempt) recordedBlockers() []int {
 	switch a.Outcome {
-	case outcomeDeferred:
+	case outcomeDeferred, outcomeLinked:
 		return mergeBlockers(a.Blockers, a.Blocker)
 	case outcomeReplanned:
 		if a.Replan != nil {
@@ -744,8 +745,8 @@ func (l Ledger) releasedPrerequisite() *Attempt {
 		a := &l.Attempts[i]
 		switch {
 		case a.operatorStopped():
-		case a.Outcome == outcomeStopped:
-			if a.Need != nil && a.Need.Kind == needPrerequisite {
+		case a.Outcome == outcomeStopped || a.Outcome == outcomeNotMechanical:
+			if a.prerequisiteStop() {
 				return a
 			}
 			return nil
@@ -756,6 +757,34 @@ func (l Ledger) releasedPrerequisite() *Attempt {
 		}
 	}
 	return nil
+}
+
+func (a *Attempt) prerequisiteStop() bool {
+	return a != nil && (a.Outcome == outcomeStopped || a.Outcome == outcomeNotMechanical) &&
+		!a.Nit && a.ClosureFor.IsZero() && a.Need != nil && a.Need.Kind == needPrerequisite
+}
+
+func mechanicalRole(role string) bool {
+	return role == config.RoleResolver || role == config.RoleFixer
+}
+
+// linkedStops bounds waits introduced by mechanical jobs, which can run again
+// on a new head without spending an author attempt.
+func (l Ledger) linkedStops(role string) int {
+	var count int
+	var previous *Attempt
+	attempts := l.sinceRelease()
+	for i := range attempts {
+		a := &attempts[i]
+		if a.operatorStopped() {
+			continue
+		}
+		if a.Outcome == outcomeLinked && previous.prerequisiteStop() && previous.Role == role {
+			count++
+		}
+		previous = a
+	}
+	return count
 }
 
 func (l Ledger) raised() bool {

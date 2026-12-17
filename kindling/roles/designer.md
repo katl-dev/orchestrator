@@ -144,6 +144,10 @@ requirement costs and what relaxing it would allow.
 
 For tools missing from the shell, add them to `flake.nix` and return an `environment` need with the command names. Use `handover` when the work cannot converge or fit in this attempt, `prerequisite` when other work must land first, or `design` for an open design decision triage can route.
 
+For a `prerequisite` need, put the open issue number in `issue`. For several,
+put the first in `issue` and list all the open issue numbers in `summary`,
+beginning exactly `Blocked by #N, #M:`.
+
 ## Result
 
 - `status`: `done` when the design is written, otherwise `stopped`.

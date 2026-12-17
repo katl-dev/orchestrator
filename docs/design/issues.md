@@ -130,7 +130,7 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 | Parent | Its type is Epic, it has a sub-issue, open or closed, and it is not held | Nothing is worked on it. It waits while a sub-issue is open and closes when every one is done ([Sub-issues](#sub-issues)) |
 | Epic | Its type is Epic, it has no sub-issue and it is not held | Nothing; it stays open ([Epics](#epics)) |
 | Escalating | The last entry of the issue's history calls for the maintainer, or a mechanical cause does, and the hold is not yet recorded | Posts the statement, adds the label, records the hold |
-| Carrying out | The last entry of the issue's history is an ordinary triage decision | Files or finds the blocker, links it, applies a replan decision, or records a retry |
+| Carrying out | The issue has a named prerequisite to check or an ordinary triage decision to apply | Files or finds the blocker, links it, applies a replan decision, or records a retry |
 | Grooming | It is a spike, it is open, and the pull request that carries its latest report has merged | Files the report's follow-ups, moves the spike's dependants onto them and closes the spike ([Spikes](#spikes)) |
 | Waiting | GitHub records an open issue as blocking it, or it is in a dependency cycle | Nothing; the status comment names what it waits for |
 | Triage | The last entry of the issue's history is a stop that triage may decide | Runs the triager |
@@ -140,7 +140,7 @@ An issue's state is derived on every pass from GitHub and the issue's history in
 stateDiagram-v2
   [*] --> Unselected
   Unselected --> Working: selected
-  Working --> Waiting: open blocker
+  Working --> Waiting: open blocker or named prerequisite linked
   Waiting --> Working: blockers closed
   Working --> Triage: stop
   Triage --> Waiting: blocker linked
@@ -168,10 +168,10 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Transition | Made by | Recorded as |
 | --- | --- | --- |
 | Selected or unselected | The maintainer, by labels; the control loop when a design issue or a spike starts or stops blocking selected work | The labels and dependency links themselves |
-| Working to Waiting | The maintainer, by adding a blocked-by link; the control loop, carrying out a triage decision or grooming a spike | The link, and a `deferred`, `replanned` or `groomed` history entry when the control loop made it |
+| Working to Waiting | The maintainer, by adding a blocked-by link. The control loop, by linking a named prerequisite, carrying out a triage decision or grooming a spike | The link and, when the control loop made it, a `linked`, `deferred`, `replanned` or `groomed` history entry |
 | Triage to Working | The control loop, after applying a replan decision with no open blocker | The `replanned` history entry and the rewritten issue body |
 | Waiting to Working | Whoever closes the blocker: a merge by the control loop, the control loop closing a groomed spike, or the maintainer | The blocker's closed state |
-| Working to Triage | The control loop, when an attempt stops or a limit is reached | The attempt's history entry with its need |
+| Working to Triage | The control loop, when a stop needs triage or a limit is reached | The attempt's history entry with its need and any link refusal |
 | Triage to Assessing closure | The control loop, when triage recommends closure | The triage decision and the source scope and pull request it saw |
 | Assessing closure to Triage or Transferring work | The control loop, according to the designer's assessment | The assessment and its history entry |
 | Transferring work to Done | The control loop, after verifying the transfers and pull request disposal | The record of moved requirements, the closing comment and the issue closed as not planned |
@@ -183,7 +183,7 @@ An open blocker makes an issue wait whether or not it has a pull request. A link
 | Working to Grooming | The control loop, by merging a spike's report | The merged pull request, which names the spike without closing it |
 | Grooming to Done | The control loop, once every dependant waits on what the report says it needs | A `groomed` history entry, a closing comment and the closed issue |
 
-**GitHub dependencies** record what an issue waits for. The control loop adds a blocked-by link when it carries out a triage decision or grooms a spike. It removes one only when triage releases a dependant ([Triage](#triage)). A triage deferral also records the blockers it linked in the store, and a release settles that record too. The issue waits while any of those blockers is open, even when GitHub's dependency read does not yet show the link. Before adding a link the control loop walks the blocker's own open blockers, and it refuses a link that would close a cycle; the decision that asked for it is then invalid. On every resync it also looks for cycles among open issues, which only hand-made links can now produce, and the lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move.
+**GitHub dependencies** record what an issue waits for. The control loop adds blocked-by links for named prerequisites, unblock decisions and spike grooming. It removes a link when an unblock decision releases a dependant ([Triage](#triage)). The control loop records the blockers it linked for a stop or a deferral in the store. A dependant release settles that record too. The issue waits while any of those blockers is open, even when GitHub's dependency read does not yet show the link. Before writing a set of named prerequisites or blockers from an `existing` decision, the control loop walks every new blocker's open dependencies. If any link would close a cycle, it refuses the whole set. On every resync it also looks for cycles among open issues. The lowest-numbered selected issue in a cycle becomes Action needed with the cycle spelled out, since nothing else would ever move.
 
 **Order.** When more issues are ready than can be worked at once, they are taken in the work order of [control-plane.md](control-plane.md#the-work-order). Without a release configured it is the rank order. An issue's effective priority is the highest of its own priority and those of the open issues that wait on it, directly or through other issues. An issue at the top effective priority comes first; then an issue whose work has started before one whose work has not; then by effective priority, highest first, an issue with none after any with one; then by the number of open selected issues that wait on it, directly or through other issues; then the lower issue number.
 
@@ -246,11 +246,13 @@ Every role that can fail to finish returns `stopped` with a need in place of `bl
 | --- | --- | --- | --- | --- |
 | `environment` | A tool the change needs is not in the development shell, and the turn has added it to the shell's declaration | A list of command names, each a Line | The control loop reloads the shell and resumes the same session. No check runs, nothing is committed and no round is spent | None |
 | `handover` | Its own build, test and fix loop is not converging, or the task is more than one attempt can finish | Prose for what it tried, the state of the worktree and what it concluded, and a Choice of what it suggests ([delivery.md](delivery.md#handing-over)) | By rule: a fresh session, the next profile, or triage. The worktree is kept for whichever follows | None, unless it reaches triage |
-| `prerequisite` | Another change must land first | | Triage | Triager |
+| `prerequisite` | Another change must land first | The open issue in `issue` if known. For several, put the first in `issue` and list them all in a summary beginning `Blocked by #N, #M:` | Link open prerequisites and wait. Use triage when code cannot link them | None when linked. Triager on the triage path |
 | `design` | A decision the designs leave open must be made first | | Triage | Triager |
 | `maintainer` | Only the maintainer can provide it | A Choice of category and Prose for the steps | Action needed, directly | None |
 
 A Planner or implementer that finds the Done-when already met on the default branch returns `met` as a completion outcome, with an account and references to commits on that branch or paths in its tree. The control loop checks each reference and closes the issue with the account and references in a comment, without a further model call. A result the control loop cannot check, or one returned while a pull request is open, goes to triage.
+
+The control loop checks all names on a stopped attempt and links the open issues before waiting for them to close. It skips closed issues. A missing number, a pull request, a dependency cycle or the absence of an open issue sends the stop to triage with the reason. A maintainer release also links named prerequisites that are still open and missing from the issue's blockers. If all names have closed, the issue continues. The resolver and the fixer can each introduce at most the configured attempt limit's worth of waits between releases. At that limit, or if a mechanical stop's links are refused, the normal conflict or CI path continues. A stopped nit edit or closure assessment follows its own path.
 
 An exhausted attempt or review limit, including reviews that do not converge, is a further cause, raised by the control loop and not by an agent, and it goes to triage. A turn that a runtime, spend or compaction limit stops is treated as a `handover` whose text the control loop obtains or builds ([delivery.md](delivery.md#handing-over)).
 
@@ -289,6 +291,8 @@ This need goes straight to Action needed and no model may overrule it. The two p
 ## Triage
 
 The triager is one bounded attempt that decides what unblocks a stopped issue. It reads the repository read-only and changes nothing. It is a kind of Decision ([roles.md](roles.md)).
+
+Linking named prerequisites spends no triage or diagnosis allowance and works at the generation bound. It grants no attempts and preserves the history used to count attempts and review rounds. The control loop records a refusal so it can proceed without retrying those links. When a refusal reaches triage, the brief includes the reason. Kindling uses final triage when ordinary triage is unavailable. If a released hold at the generation bound cannot be linked, the issue resumes its work without another final triage.
 
 **Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan in force if there is one, the number and head of any open pull request, one line per attempt in the issue's history, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
 

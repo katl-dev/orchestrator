@@ -764,18 +764,44 @@ func (s *Kindling) linked(ctx context.Context, l link) (bool, error) {
 // addLink records l unless GitHub already does, which detects a repeat, and
 // refuses a link that would close a cycle.
 func (s *Kindling) addLink(ctx context.Context, l link, prior map[int64][]github.Issue) error {
+	return s.addLinks(ctx, []link{l}, prior)
+}
+
+// addLinks checks the whole set before writing any link. All links in a
+// multi-link set have the same waiting issue, so each cycle check is independent.
+func (s *Kindling) addLinks(ctx context.Context, links []link, prior map[int64][]github.Issue) error {
+	var pending []link
+	for _, l := range links {
+		add, err := s.checkLink(ctx, l, prior)
+		if err != nil {
+			return err
+		}
+		if add {
+			pending = append(pending, l)
+		}
+	}
+	for _, l := range pending {
+		// checkLink observes any write from an earlier pass.
+		if err := s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Kindling) checkLink(ctx context.Context, l link, prior map[int64][]github.Issue) (bool, error) {
 	if linked, err := s.linked(ctx, l); err != nil || linked {
-		return err
+		return false, err
 	}
 	what := fmt.Sprintf("#%d cannot be recorded as blocked by #%d", l.waiting.Number, l.blocker.Number)
 	cycle, err := s.reaches(ctx, l.blocker, l.waiting, prior)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return false, fmt.Errorf("%s: %w", what, err)
 	}
 	if cycle {
-		return refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d", what, l.blocker.Number, l.waiting.Number))
+		return false, refusal(fmt.Sprintf("%s: it would close a cycle, since #%d already waits on #%d", what, l.blocker.Number, l.waiting.Number))
 	}
-	return s.gh.AddBlockedBy(ctx, l.waiting.Number, l.blocker.ID)
+	return true, nil
 }
 
 // removeLink removes l unless GitHub no longer records it, which detects a
