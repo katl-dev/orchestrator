@@ -510,7 +510,7 @@ func (l Ledger) planApplication(started time.Time) *Attempt {
 	}
 	for i := range l.Attempts {
 		a := &l.Attempts[i]
-		if a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head != "" && a.PlanStarted.Equal(started) {
+		if !a.Nit && a.Role == config.RoleImplementer && a.Outcome == outcomeDone && a.Head != "" && a.PlanStarted.Equal(started) {
 			return a
 		}
 	}
@@ -880,7 +880,7 @@ const roleArchitect = "architect"
 // were once recorded as the implementer's, and the planner's as the architect's,
 // so those entries still count.
 func authored(a Attempt, role string) bool {
-	if !a.ClosureFor.IsZero() {
+	if a.Nit || !a.ClosureFor.IsZero() {
 		return false
 	}
 	return a.Role == role ||
@@ -1000,7 +1000,7 @@ func (l Ledger) lastDesigned() *Attempt {
 // it.
 func (l Ledger) followUpAttempts() []Attempt {
 	pushed := func(a Attempt, role string) bool {
-		return a.Role == role && a.Outcome == outcomeDone && a.Head != ""
+		return !a.Nit && a.Role == role && a.Outcome == outcomeDone && a.Head != ""
 	}
 	start := -1
 	for i := len(l.Attempts) - 1; i >= 0 && start < 0; i-- {
@@ -1045,7 +1045,7 @@ func (a Attempt) rewrote() bool {
 // nitDelivery returns the nit delivery whose approved start head can be restored.
 func (l Ledger) nitDelivery(head string) *Attempt {
 	for _, a := range slices.Backward(l.Attempts) {
-		if a.Nit && a.Role == config.RoleFixer && a.Outcome == outcomeDone && a.Head == head && a.From != "" {
+		if a.Nit && a.Outcome == outcomeDone && a.Head == head && a.From != "" {
 			return &a
 		}
 	}
@@ -1088,7 +1088,7 @@ func (l Ledger) keptChange(head, scouted string) bool {
 			holds = true
 		}
 		if a.rewrote() && a.From != head {
-			if a.Outcome != outcomeRebased && !holds {
+			if a.Outcome != outcomeRebased && !a.Nit && !holds {
 				return false
 			}
 			head, holds = a.From, false
@@ -1210,6 +1210,9 @@ func renderLedger(l Ledger) string {
 		role := a.Role
 		if a.Plan {
 			role += " (plan)"
+		}
+		if a.Nit {
+			role += " (nits)"
 		}
 		need := ""
 		if a.Need != nil {
@@ -1403,7 +1406,7 @@ func renderReview(r Review) string {
 	if r.Nits.Status == nitDropped {
 		fmt.Fprintf(&b, "\n\n### Dropped nits\n\n%s\n", neutralise(r.Nits.Reason))
 		for _, f := range r.Findings {
-			if len(f.Edits) > 0 {
+			if f.Disposition == reviewpolicy.Nit {
 				fmt.Fprintf(&b, "\n- `%s:%d`\n\n%s\n", neutralise(f.Path), f.Line, neutralise(f.Body))
 			}
 		}

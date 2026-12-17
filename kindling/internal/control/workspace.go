@@ -231,18 +231,21 @@ func conflictMarkers(dir string, files []string) ([]string, error) {
 	return found, nil
 }
 
-// changes lists what head's change against its merge base with base touches
-// under paths. Renames are not followed, so moving a file out of a path
-// touches it.
-func (w *workspace) changes(ctx context.Context, base, head string, paths []string) ([]string, error) {
-	mirror := w.mirror()
-	common, err := w.git(ctx, mirror, nil, "merge-base", base, head)
+// branchChanges lists what head changes from its merge base with base.
+func (w *workspace) branchChanges(ctx context.Context, base, head string, paths []string) ([]string, error) {
+	common, err := w.git(ctx, w.mirror(), nil, "merge-base", base, head)
 	if err != nil {
 		return nil, err
 	}
+	return w.changes(ctx, common, head, paths)
+}
+
+// changes lists paths changed between two trees, including deletions and both
+// paths of a rename.
+func (w *workspace) changes(ctx context.Context, from, to string, paths []string) ([]string, error) {
 	return gitdiff.Paths(func(args ...string) ([]byte, error) {
-		return w.gitOutput(ctx, mirror, "", nil, args...)
-	}, common, head, paths...)
+		return w.gitOutput(ctx, w.mirror(), "", nil, args...)
+	}, from, to, paths...)
 }
 
 // changeID names the change rev makes against its merge base with base: the
@@ -281,7 +284,7 @@ func (w *workspace) changedFrom(ctx context.Context, dir, base, pathspec string)
 }
 
 func (w *workspace) differs(ctx context.Context, from, to string, paths []string) (bool, error) {
-	pathsChanged, err := w.changes(ctx, from, to, paths)
+	pathsChanged, err := w.branchChanges(ctx, from, to, paths)
 	return len(pathsChanged) > 0, err
 }
 
@@ -746,9 +749,7 @@ func (w *workspace) added(ctx context.Context, base, head string, code, tests, c
 		return 0, nil
 	}
 	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base + "..." + head, "--"}
-	for _, path := range code {
-		args = append(args, ":(glob)"+path)
-	}
+	args = append(args, globPathspecs(code)...)
 	for _, path := range tests {
 		args = append(args, ":(exclude,glob)"+path)
 	}
@@ -894,15 +895,20 @@ func (w *workspace) marked(ctx context.Context, rev, marker string) ([]Mark, err
 	return marks, nil
 }
 
+func globPathspecs(patterns []string) []string {
+	paths := make([]string, len(patterns))
+	for i, pattern := range patterns {
+		paths[i] = ":(glob)" + pattern
+	}
+	return paths
+}
+
 func (w *workspace) matching(ctx context.Context, dir string, patterns []string) (map[string]bool, error) {
 	paths := map[string]bool{}
 	if len(patterns) == 0 {
 		return paths, nil
 	}
-	args := []string{"ls-files", "-z", "--"}
-	for _, path := range patterns {
-		args = append(args, ":(glob)"+path)
-	}
+	args := append([]string{"ls-files", "-z", "--"}, globPathspecs(patterns)...)
 	out, err := w.gitRaw(ctx, dir, nil, args...)
 	for path := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
 		if path != "" {

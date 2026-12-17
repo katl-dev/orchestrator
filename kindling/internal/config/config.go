@@ -230,9 +230,9 @@ const (
 	RoleChecker       = "checker"
 	RolePlanner       = "planner"      // plans an issue before its first implementer attempt
 	RoleResolver      = "resolver"     // resolves rebase conflicts mechanically
-	RoleFixer         = "fixer"        // fixes a rebase or design change that fails checks, or applies approved nits
+	RoleFixer         = "fixer"        // fixes a rebase or design change that fails checks
 	RoleRiskJudge     = "risk-judge"   // decides whether a head needs the risky-change reviewer
-	RoleRechecker     = "rechecker"    // judges whether a review still holds after a mechanical rebase or nit edit
+	RoleRechecker     = "rechecker"    // judges whether a review still holds after a mechanical rebase
 	RoleDesigner      = "designer"     // writes a design issue's change in place of the implementer
 	RoleInvestigator  = "investigator" // writes a spike's report and its follow-ups
 	RoleTriager       = "triager"      // decides what unblocks an issue that cannot proceed

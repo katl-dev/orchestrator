@@ -898,6 +898,11 @@ func (o observed) archFollowsScout() bool {
 }
 
 func architectureStep(o observed, head string) action {
+	// The carried approval also settles scouting for the nit edit, even
+	// when the approved head had too little code to trigger a scout.
+	if o.review != nil && o.review.Head == head && o.review.Nits.Status == nitMade {
+		return action{}
+	}
 	if o.ledger.incompleteArchitecture(head, o.planScope()) != nil {
 		return action{}
 	}

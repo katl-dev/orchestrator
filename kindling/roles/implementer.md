@@ -12,6 +12,12 @@
   full suite. Kindling runs `scripts/check`, the linters and the formatter after
   each turn, and resumes you with a short report when one fails.
 
+## Nits
+
+In a nit job, make only the listed nits and stay within the files named in the
+brief. Return an empty `follow_ups` list. Kindling keeps the existing commit
+message. In a fix round, make the review's nits along with the blocking findings.
+
 ## Follow-ups
 
 - Kindling files your follow-ups once your pull request merges, under this

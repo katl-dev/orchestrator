@@ -1,3 +1,11 @@
+## Cosmetic edits
+
+This section overrides the template's Cosmetic edits section. For a cosmetic
+finding, state what is wrong and where. Give the line edits when they are easy
+to quote and use `edit: null` otherwise. Keep Consequence `cosmetic` when the
+edit is long or hard to quote. A change to a value, a condition or a test
+expectation is still outside the definition of cosmetic.
+
 ## Follow-ups
 
 Kindling uses each finding's title and observable done_when to render a draft

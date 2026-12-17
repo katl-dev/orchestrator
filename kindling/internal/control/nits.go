@@ -2,13 +2,11 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	shared "github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
@@ -18,9 +16,9 @@ import (
 func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	n, from := o.issue.Number, o.pr.Head.SHA
 	if slices.ContainsFunc(o.ledger.Attempts, func(a Attempt) bool {
-		return a.Nit && a.Role == config.RoleFixer && a.From == from && a.Outcome == outcomeAbandoned
+		return a.Nit && a.From == from && a.Outcome == outcomeAbandoned
 	}) {
-		return s.dropNits(ctx, o, "The fixer was interrupted before the edit could be checked and delivered.")
+		return s.dropNits(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
 	if err := s.ws.sync(ctx); err != nil {
 		return err
@@ -36,84 +34,67 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if report != "" {
 		return s.dropNits(ctx, o, "The development shell did not load: "+oneLine(report, 400))
 	}
-	list, edits, err := nitList(o.review.Findings)
+	patterns := s.config().Roles[config.RoleImplementer].Paths
+	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, globPathspecs(patterns))
 	if err != nil {
 		return err
 	}
-	brief := "Make the listed nits on the approved head. Return no drafts.\n\n" + list
-	fixer, _, err := s.mechanical(ctx, o, config.RoleFixer, from, env, work, brief, true, nil, func() (bool, string, error) {
+	var brief strings.Builder
+	fmt.Fprintf(&brief, "# Nit job\n\n/work holds the approved head %s. Make only the listed nits. Kindling keeps the existing commit message. Return an empty `follow_ups` list.\n\nYou may change only these files:\n", from)
+	for _, path := range allowed {
+		fmt.Fprintf(&brief, "- %q\n", path)
+	}
+	brief.WriteString("\n" + nitList(o.review.Findings))
+	edit, _, err := s.mechanical(ctx, o, config.RoleImplementer, from, env, work, brief.String(), true, nil, func() (bool, string, error) {
 		return s.checkReloaded(ctx, n, &env, work, nil)
 	})
-	if err != nil || fixer.Outcome != outcomeDone {
-		return s.dropNits(ctx, o, nitFailure(fixer), fixer)
+	if err != nil || edit.Outcome != outcomeDone {
+		return s.dropNits(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}
-	fixer.Head, err = s.ws.amend(ctx, work)
+	edit.Head, err = s.ws.amend(ctx, work)
 	if err != nil {
-		return s.dropNits(ctx, o, err.Error(), fixer)
+		return s.dropNits(ctx, o, err.Error(), edit)
 	}
-	if fixer.Head == from {
-		return s.dropNits(ctx, o, "The fixer did not change the approved head.", fixer)
+	if edit.Head == from {
+		return s.dropNits(ctx, o, "The implementer left the approved head unchanged.", edit)
 	}
-	diff, err := s.ws.lineDiff(ctx, from, fixer.Head, nil)
-	if err == nil {
-		err = reviewpolicy.CheckNitDiff(diff, edits)
-	}
+	// Bound the delivered tree after amending so the check's fix commands
+	// are subject to the same file limit as the implementer's edits.
+	changed, err := s.ws.changes(ctx, from, edit.Head, nil)
 	if err != nil {
-		return s.dropNits(ctx, o, "The final interdiff did not pass the nit line check: "+err.Error(), fixer)
+		return s.dropNits(ctx, o, "Could not check the paths changed by the nit edit: "+err.Error(), edit)
 	}
-
-	// Keep the completed fixer's spend while the re-checker judges its edit.
-	if err := s.store.saveRunning(n, fixer); err != nil {
-		return s.dropNits(ctx, o, err.Error(), fixer)
+	var stray []string
+	for _, path := range changed {
+		if !slices.Contains(allowed, path) {
+			stray = append(stray, fmt.Sprintf("%q", path))
+		}
 	}
-	profiles := s.config().Roles[config.RoleRechecker].Profiles
-	profile, err := shared.SelectIndependent(profiles, &fixer.Profile, "", s.family)
-	if err != nil {
-		return s.dropNits(ctx, o, err.Error(), fixer)
-	}
-	checker := Attempt{
-		Role: config.RoleRechecker, Profile: profile, Head: fixer.Head, EnvID: env.ID, Started: time.Now(),
-		PlanStarted: o.planScope(), Nit: true,
-	}
-	brief = "Judge the nit edit in /launch/interdiff.patch. Does it make exactly the listed edits and preserve behaviour?\n\n" + list
-	err = s.runRechecker(ctx, n, &checker, env, work, brief, map[string]string{"interdiff.patch": diff})
-	if err != nil || checker.Outcome != outcomeHolds {
-		return s.dropNits(ctx, o, nitFailure(checker), fixer, checker)
+	if len(stray) != 0 {
+		bound := "the approved change"
+		if len(patterns) > 0 {
+			bound += " or the implementer's configured paths"
+		}
+		return s.dropNits(ctx, o, "The nit edit touched files outside "+bound+": "+strings.Join(stray, ", ")+".", edit)
 	}
 	source := *o.review
 	source.Nits = reviewNits{Status: nitMade}
-	source.Family, source.Author = s.familyRelation(&fixer.Profile, checker.Profile)
-	note := fmt.Sprintf("`%s` confirmed that the fixer's edit makes only the listed nits. %s", profile, checker.Detail)
+	note := "The implementer made the nits, the checks passed, and no further review ran."
 	carry := &pushReview{PR: o.pr.Number, Source: source, Note: note}
-	// Keep the re-checker after the rewrite so keptChange can find its verdict.
-	return s.pushDelivery(ctx, n, work, from, []Attempt{fixer, checker}, 0, nil, carry)
+	return s.pushDelivery(ctx, n, work, from, []Attempt{edit}, 0, nil, carry)
 }
 
-func nitFailure(a Attempt) string {
-	return fmt.Sprintf("The %s ended with %s. %s", a.Role, a.Outcome, a.Detail)
-}
-
-// nitList renders the same quotes for the fixer and the re-checker, and
-// supplies those lines to the mechanical guard.
-func nitList(findings []Finding) (string, []reviewpolicy.LineEdit, error) {
+func nitList(findings []Finding) string {
 	var b strings.Builder
 	b.WriteString("## Listed nits\n\nLine numbers refer to the reviewed head.\n")
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	var edits []reviewpolicy.LineEdit
 	for _, finding := range findings {
-		if len(finding.Edits) == 0 {
+		if finding.Disposition != reviewpolicy.Nit {
 			continue
 		}
-		fmt.Fprintf(&b, "\n### %s:%d\n\n%s\n\n", finding.Path, finding.Line, finding.Body)
-		if err := enc.Encode(finding.Edits); err != nil {
-			return "", nil, err
-		}
-		for _, e := range finding.Edits {
-			edits = append(edits, reviewpolicy.LineEdit{Path: e.At.Path, Text: e.Text, Replace: e.Replace})
-		}
+		fmt.Fprintf(&b, "\n### %s:%d\n\n%s\n", finding.Path, finding.Line, finding.Body)
+		writeNitEdits(&b, finding.Edits)
 	}
-	return b.String(), edits, nil
+	return b.String()
 }
 
 // dropNits settles the original review and its attempts before publishing.
@@ -126,7 +107,7 @@ func (s *Kindling) dropNits(ctx context.Context, o observed, reason string, atte
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
 		for _, a := range attempts {
 			d.removeRunning(a.Started)
-			if a.Role == config.RoleFixer {
+			if a.Nit {
 				a.Head = ""
 			}
 			d.Ledger.Attempts = append(d.Ledger.Attempts, a)

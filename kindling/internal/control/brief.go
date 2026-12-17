@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 // Briefs carry only text written by allowed authors: the issue, their comments
@@ -616,8 +617,22 @@ func writeReview(b *strings.Builder, r *Review) {
 			// A review stored before the checker carried this text in the draft.
 			fmt.Fprintf(b, "\n  Follow-up title: %s\n\n%s", f.Draft.Title, f.Draft.Body)
 		}
+		if f.Disposition == reviewpolicy.Nit {
+			writeNitEdits(b, f.Edits)
+		}
 	}
 	b.WriteString("\n")
+}
+
+func writeNitEdits(b *strings.Builder, edits []templateLineEdit) {
+	if len(edits) == 0 {
+		return
+	}
+	b.WriteString("\n\n")
+	enc := json.NewEncoder(b)
+	enc.SetEscapeHTML(false)
+	// The edit fields are JSON strings, integers and slices written to memory.
+	_ = enc.Encode(edits)
 }
 
 // writePlan adds the recorded plan the change is held to.

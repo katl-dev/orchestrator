@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
+	reviewpolicy "github.com/katl-dev/orchestrator/review"
 )
 
 const makeNit = "sed -i '1s/^line/Line/' a.go"
@@ -20,17 +22,28 @@ func nitFixture(t *testing.T, h *scriptedReviewer) (*fixture, string) {
 	f, head := reviewFixture(t, h, false, "")
 	f.s.config().Slots = 1
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
-	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.s.config().Roles[config.RoleRechecker] = config.RoleSpec{Profiles: []string{"two/c/low", "two/d/low"}}
 	f.edit(func(st *ghState) { st.TrackPR = true })
-	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: head})
+	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: head, Started: time.Now(), Session: "author-session"})
 	return f, head
 }
 
-func nitFixerDone() string { return mustJSON(implementerResult{Status: outcomeDone}) }
-
-func nitVerdict(verdict string) string {
-	return mustJSON(recheckerResult{Verdict: verdict, Summary: "Judged the listed edit."})
+func requireNitFiling(t *testing.T, f *fixture, head string, titles ...string) {
+	t.Helper()
+	f.edit(func(st *ghState) {
+		st.PR.Head.SHA, st.PR.State, st.PR.Merged = head, "closed", true
+	})
+	f.must()
+	var got []string
+	for _, issue := range f.created() {
+		got = append(got, issue.Title)
+	}
+	slices.Sort(got)
+	slices.Sort(titles)
+	if !slices.Equal(got, titles) {
+		t.Fatalf("filed %q, want %q", got, titles)
+	}
 }
 
 func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
@@ -51,14 +64,22 @@ func requireDroppedNit(t *testing.T, f *fixture, head, why string) {
 }
 
 // Reject merging before nits settle, testing a different head than the one
-// pushed, re-reviewing the edit, and losing the approving review's follow-ups.
+// pushed, re-reviewing the edit, and replacing the author or review follow-ups
+// with the optional implementer's result.
 func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	raw := reviewResultJSON(outcomeApprove, nitAt("a.go", 1), followUpAt("a.go", 2, leaseDraft()))
+	unwanted := tableDraft()
+	unwanted.Key, unwanted.Title = "unwanted-nit-draft", "An unrelated nit draft"
 	h := &scriptedReviewer{
-		results: []string{raw, confirmReview(raw), nitFixerDone(), nitVerdict(outcomeHolds)},
-		scripts: []string{"", "", makeNit},
+		results: []string{raw, confirmReview(raw), doneResult(t, unwanted)},
+		scripts: []string{"", "", makeNit + "\necho 'another line in the same file' >> a.go"},
 	}
 	f, start := nitFixture(t, h)
+	implementer := f.s.config().Roles[config.RoleImplementer]
+	implementer.Paths = []string{"**/*.go"}
+	f.s.config().Roles[config.RoleImplementer] = implementer
+	author := f.lastAttempt(config.RoleImplementer)
+	f.seed(func(d *issueDocument) { d.addAttemptDrafts(7, author, []draft{tableDraft()}) })
 	if err := f.runReview(); err != nil {
 		t.Fatal(err)
 	}
@@ -75,48 +96,273 @@ func TestNitEditCarriesApprovalAndFollowUps(t *testing.T) {
 	if f.repo.run(f.repo.origin, "show", "-s", "--format=%P%n%B", fixed) != f.repo.run(f.repo.origin, "show", "-s", "--format=%P%n%B", start) {
 		t.Fatal("nit edit must amend the last commit and keep its message")
 	}
-	fixer, checker := f.lastAttempt(config.RoleFixer), f.lastAttempt(config.RoleRechecker)
-	if !fixer.Nit || !checker.Nit || checker.Profile != "two/d/low" || len(h.specs) != 4 ||
-		!strings.Contains(h.specs[2].Brief, `"text":"line 1"`) || !strings.Contains(h.specs[3].Brief, `"replace":["Line 1"]`) {
-		t.Fatalf("expected one nit fixer and an independent re-checker with the same nit list, got %+v and %+v", fixer, checker)
+	edit := f.lastAttempt(config.RoleImplementer)
+	if !edit.Nit || edit.Head != fixed || edit.From != start || len(h.specs) != 3 ||
+		!strings.Contains(h.specs[2].Brief, `"text":"line 1"`) || !strings.Contains(h.specs[2].Brief, `"replace":["Line 1"]`) {
+		t.Fatalf("expected one implementer attempt with the nit list, got %+v after %d launches", edit, len(h.specs))
+	}
+	if got := f.document().Ledger.followUpAttempts(); len(got) != 1 || !got[0].Started.Equal(author.Started) {
+		t.Fatalf("follow-up attempts = %+v, want the original author", got)
+	}
+	reviews := f.postedReviews()
+	if len(reviews) != 2 || reviews[1].Nits.Status != nitMade || reviews[1].Family != reviews[0].Family || reviews[1].Author != reviews[0].Author {
+		t.Fatalf("want the original approval carried to the nit head, got %+v", reviews)
 	}
 	requireNext(t, f, actMerge)
 	f.must()
 	if f.mergedHead() != fixed {
 		t.Fatalf("merged %s, want nit head %s", f.mergedHead(), fixed)
 	}
-	f.edit(func(st *ghState) {
-		st.PR.Head.SHA, st.PR.State, st.PR.Merged = fixed, "closed", true
-	})
-	f.must()
-	if filed := f.created(); len(filed) != 1 || filed[0].Title != leaseDraft().Title {
-		t.Fatalf("filed = %+v, want approving review's follow-up", filed)
-	}
+	requireNitFiling(t, f, fixed, leaseDraft().Title, tableDraft().Title)
 }
 
 func (f *fixture) seedPendingNit(head string) {
 	f.t.Helper()
 	finding := nitAt("a.go", 1)
-	line := "line 1"
-	finding.Edits = []templateLineEdit{{At: finding.Location, Text: &line, Replace: []string{"Line 1"}}}
+	finding.Disposition = reviewpolicy.Nit
 	f.seedReview(Review{Head: head, Verdict: outcomeApprove, Profile: "two/c/low", Findings: []Finding{finding}, Nits: reviewNits{Status: nitPending}})
 }
 
-// Reject checking the diff before fix commands, escalating an optional job,
-// accepting a stale verdict, or repeating an interrupted nit fixer.
+const (
+	editlessNit  = "Capitalize the opening word."
+	firstNitEdit = `"edit":[{"at":{"path":"a.go","line":1},"text":"line 1","replace":["Line 1"]}]`
+)
+
+// Reject accepting a cosmetic finding without edits but leaving it unsettled
+// or filing it, including when the checker supplies the cosmetic consequence.
+// A nit rewrite must also retain the completed scout and risk judgments.
+func TestNitWithoutEditsMergesOnCarriedApproval(t *testing.T) {
+	for _, corrected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checker-corrected=%t", corrected), func(t *testing.T) {
+			nit := nitAt("a.go", 1)
+			nit.Body = editlessNit
+			raw := reviewResultJSON(outcomeApprove, nit)
+			raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
+			check := confirmReview(raw)
+			if corrected {
+				raw = strings.Replace(raw, `"consequence":"cosmetic"`, `"consequence":"diagnostics"`, 1)
+			}
+			h := &scriptedReviewer{results: []string{raw, check, doneResult(t)}, scripts: []string{"", "", makeNit}}
+			f, start := nitFixture(t, h)
+			f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, MinAdded: 1}
+			f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Roles[config.RoleRiskJudge] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			scout := Attempt{Role: config.RoleScout, Head: start, Outcome: outcomeDone, Started: time.Now(), Trigger: scoutAdded}
+			f.record(f.lastAttempt(config.RoleImplementer), scout,
+				Attempt{Role: config.RoleArchitecture, Head: start, Outcome: outcomeStructured},
+				Attempt{Role: config.RoleRiskJudge, Head: start, Outcome: outcomeOrdinary})
+			if err := f.s.recordScout(t.Context(), 7, 70, scoutReport{Head: start, Started: scout.Started}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.runReview(); err != nil {
+				t.Fatal(err)
+			}
+			r := f.postedReviews()[0]
+			if r.Verdict != outcomeApprove || len(r.Findings) != 1 || r.Findings[0].Disposition != reviewpolicy.Nit ||
+				len(r.Findings[0].Edits) != 0 || len(followUpDrafts(r.Findings)) != 0 {
+				t.Fatalf("want an approving nit without edits or a draft, got %+v", r)
+			}
+			requireNext(t, f, actNits)
+			f.must()
+			f.s.jobs.Wait()
+			o, err := f.s.observe(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.risk.unjudged {
+				t.Fatal("the ordinary risk judgment did not carry to the nit head")
+			}
+			requireNext(t, f, actMerge)
+			f.must()
+			fixed := f.mergedHead()
+			if len(h.specs) != 3 || fixed == "" || fixed == start {
+				t.Fatalf("merged %q after %d launches, want the nit edit after one implementer launch", fixed, len(h.specs))
+			}
+			for _, want := range []string{editlessNit, "a.go:1", start, `- "a.go"`, "follow_ups"} {
+				if !strings.Contains(h.specs[2].Brief, want) {
+					t.Errorf("nit brief missing %q: %s", want, h.specs[2].Brief)
+				}
+			}
+			requireNitFiling(t, f, fixed)
+		})
+	}
+}
+
+// Reject scouting a nit head when its source needed no scout. A trailing
+// comment edit counts as an added code line even after a comment-only PR.
+func TestNitEditDoesNotStartFirstScout(t *testing.T) {
+	nit := nitAt("a.go", 3)
+	nit.Body = "Capitalize the trailing comment."
+	raw := reviewResultJSON(outcomeApprove, nit)
+	raw = strings.Replace(raw, `"edit":[{"at":{"path":"a.go","line":3},"text":"line 3","replace":["Line 3"]}]`, `"edit":null`, 1)
+	h := &scriptedReviewer{
+		results: []string{raw, confirmReview(raw), doneResult(t)},
+		scripts: []string{"", "", "sed -i 's@// answer@// Answer@' a.go"},
+	}
+	f, _ := nitFixture(t, h)
+	const code = "package answer\n\nvar value = 42 // answer\n"
+	f.repo.commit("main", map[string]string{"a.go": code}, "add answer")
+	start := f.repo.commit("comment-only", map[string]string{"a.go": code + "\n// Another comment.\n"}, "add comment")
+	f.repo.run(f.repo.origin, "branch", "-f", branchName(7), start)
+	f.edit(func(st *ghState) { st.PR.Head.SHA = start })
+	f.record(Attempt{Role: config.RoleImplementer, Profile: "two/d/low", Outcome: outcomeDone, Head: start})
+	f.s.config().Architecture = config.Architecture{Code: []string{"**/*.go"}, Comments: []string{"//"}, MinAdded: 1}
+	f.s.config().Roles[config.RoleScout] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Roles[config.RoleArchitecture] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	requireNext(t, f, actReview)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	requireNext(t, f, actNits)
+	f.must()
+	f.s.jobs.Wait()
+	requireNext(t, f, actMerge)
+	f.must()
+	fixed := f.mergedHead()
+	if len(h.specs) != 3 || fixed == "" || fixed == start {
+		t.Fatalf("merged %q after %d launches, want the nit head after one implementer launch", fixed, len(h.specs))
+	}
+	requireNitFiling(t, f, fixed)
+}
+
+// Reject treating the display severity shared by structure findings as a nit.
+func TestStructureFindingDoesNotStartNitJob(t *testing.T) {
+	raw := strings.Replace(reviewResultJSON(outcomeApprove, blockingAt("a.go", 1, groundRegression, 0)),
+		`"question":"defect"`, `"question":"structure"`, 1)
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw)}}
+	f, head := nitFixture(t, h)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	r := f.postedReviews()[0]
+	if len(r.Findings) != 1 || r.Findings[0].Disposition != reviewpolicy.Structure {
+		t.Fatalf("want a structure finding, got %+v", r)
+	}
+	requireNext(t, f, actMerge)
+	f.must()
+	if f.mergedHead() != head || len(h.specs) != 2 {
+		t.Fatalf("merged %s after %d launches, want the reviewed head without a nit job", f.mergedHead(), len(h.specs))
+	}
+}
+
+// Reject letting an approved PR's file list override the implementer's globs.
+// A fix command that writes the same forbidden file must also drop the edit.
+func TestNitEditRespectsImplementerPaths(t *testing.T) {
+	const forbidden = "echo 'extra' >> README.md"
+	for _, fixCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fix-command=%t", fixCommand), func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
+			f, _ := nitFixture(t, h)
+			head := f.push(func(dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("Read me.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+			implementer := f.s.config().Roles[config.RoleImplementer]
+			implementer.Paths = []string{"**/*.go"}
+			f.s.config().Roles[config.RoleImplementer] = implementer
+			if fixCommand {
+				f.s.config().Commands.Fix = [][]string{{"bash", "-ec", forbidden}}
+			} else {
+				h.scripts[0] += "\n" + forbidden
+			}
+			f.seedPendingNit(head)
+			requireNext(t, f, actNits)
+			f.must()
+			f.s.jobs.Wait()
+			requireDroppedNit(t, f, head, `"README.md"`)
+			if got := f.postedReviews()[0].Nits.Reason; !strings.Contains(got, "configured paths") {
+				t.Fatalf("drop reason does not explain the role restriction: %s", got)
+			}
+			if len(h.specs) != 1 || strings.Contains(h.specs[0].Brief, `- "README.md"`) || !strings.Contains(h.specs[0].Brief, `- "a.go"`) {
+				t.Fatalf("expected only a.go in the allowed list of one attempt, got %+v", h.specs)
+			}
+			requireNext(t, f, actMerge)
+			f.must()
+			if f.mergedHead() != head {
+				t.Fatalf("merged %s, want the approved head %s", f.mergedHead(), head)
+			}
+			requireNitFiling(t, f, head)
+		})
+	}
+}
+
+// Reject spending an author attempt, changing the next author's profile, or
+// using an earlier session. The result repair may resume the nit's own session.
+func TestNitAttemptUsesNoAuthorAllowance(t *testing.T) {
+	h := &scriptedReviewer{results: []string{`{"status":"done"}`, doneResult(t)}, scripts: []string{makeNit}}
+	f, head := nitFixture(t, h)
+	f.s.config().Limits.Attempts = 2
+	author := f.lastAttempt(config.RoleImplementer)
+	f.record(author, Attempt{Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeFailed, Started: time.Now()})
+	f.seedPendingNit(head)
+	profiles := f.s.config().Roles[config.RoleImplementer].Profiles
+	before := f.document().Ledger
+	wantSpent := before.spentAttempts(config.RoleImplementer)
+	wantProfile, wantResume := chooseAuthor(before, config.RoleImplementer, profiles, f.s.canResume)
+	if wantSpent != f.s.config().Limits.Attempts || wantProfile == profiles[0] {
+		t.Fatal("fixture must spend the whole allowance and advance the ordinary author profile")
+	}
+	requireNext(t, f, actNits)
+	f.must()
+	f.s.jobs.Wait()
+	requireNext(t, f, actMerge)
+	after := f.document().Ledger
+	profile, resume := chooseAuthor(after, config.RoleImplementer, profiles, f.s.canResume)
+	if spent := after.spentAttempts(config.RoleImplementer); spent != wantSpent || profile != wantProfile || resume != wantResume {
+		t.Fatalf("author spent %d attempts, next profile and session %q and %q, want %d, %q and %q", spent, profile, resume, wantSpent, wantProfile, wantResume)
+	}
+	edit := f.lastAttempt(config.RoleImplementer)
+	if edit.Profile != profiles[0] || len(h.specs) != 2 || h.specs[0].Resume != "" || h.specs[1].Resume != "s1" {
+		t.Fatalf("want a fresh first-profile nit attempt with one same-session repair, got %+v after %d launches", edit, len(h.specs))
+	}
+}
+
+// Reject losing the edit-less nit or the quoted edit in a blocking fix round.
+func TestNitFindingsReachBlockingFixRound(t *testing.T) {
+	nit := nitAt("a.go", 1)
+	nit.Body = editlessNit
+	raw := reviewResultJSON(outcomeChanges, nit, nitAt("a.go", 2), blockingAt("a.go", 3, groundRegression, 0))
+	raw = strings.Replace(raw, firstNitEdit, `"edit":null`, 1)
+	h := &scriptedReviewer{results: []string{raw, confirmReview(raw), doneResult(t)}, scripts: []string{"", "", makeNit}}
+	f, _ := nitFixture(t, h)
+	if err := f.runReview(); err != nil {
+		t.Fatal(err)
+	}
+	requireNext(t, f, actImplement)
+	f.must()
+	f.s.jobs.Wait()
+	if len(h.specs) != 3 {
+		t.Fatalf("want reviewer, checker and implementer, got %d launches", len(h.specs))
+	}
+	for _, want := range []string{"block `a.go:3`", editlessNit, "a.go:1", `"text":"line 2"`, `"replace":["Line 2"]`} {
+		if !strings.Contains(h.specs[2].Brief, want) {
+			t.Errorf("fix brief missing %q: %s", want, h.specs[2].Brief)
+		}
+	}
+}
+
+// Reject bounding the edit before fix commands, missing added or deleted
+// paths, escalating an optional job, or repeating an interrupted nit attempt.
 func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 	need := Need{Kind: needMaintainer, Summary: "Needs judgment", What: "The edit is ambiguous.", Why: "It changes the meaning.", Category: "requirement", Do: "Choose the meaning."}
+	done := doneResult(t)
+	met := templated(t, implementerResult{Status: outcomeMet, Met: metClaim{Account: "This already holds.", Refs: []string{"a.go"}}})
 	for _, tc := range []struct {
 		name, script, result, reason string
-		fix                          bool
+		fix, check                   string
 		prior                        string
-		checker                      string
 	}{
-		{name: "uncited line", script: makeNit + "; echo 'extra' >> a.go", result: nitFixerDone(), reason: "unlisted diff line"},
-		{name: "fix command touches uncited line", script: makeNit, result: nitFixerDone(), reason: "unlisted diff line", fix: true},
-		{name: "maintainer need", result: mustJSON(implementerResult{Status: outcomeStopped, Need: need}), reason: "Needs judgment"},
-		{name: "harness failure with earlier failure", script: "exit 1", result: nitFixerDone(), reason: "failed", prior: outcomeFailed},
-		{name: "stale", script: makeNit, result: nitFixerDone(), reason: "stale", checker: outcomeStale},
+		{name: "stray edit", script: makeNit + "\necho 'extra' >> a.txt", result: done, reason: `outside the approved change: "a.txt"`},
+		{name: "new file", script: makeNit + "\ntouch stray.txt", result: done, reason: `outside the approved change: "stray.txt"`},
+		{name: "deletion", script: makeNit + "\nrm b.txt", result: done, reason: `outside the approved change: "b.txt"`},
+		{name: "rename", script: makeNit + "\nmv b.txt stray.txt", result: done, reason: `outside the approved change: "b.txt", "stray.txt"`},
+		{name: "fix command touches another file", script: makeNit, result: done, reason: `outside the approved change: "a.txt"`, fix: "echo 'extra' >> a.txt"},
+		{name: "failed checks", script: makeNit, result: done, reason: "checks still failing", check: "grep -q '^line 1$' a.go"},
+		{name: "maintainer need", result: templated(t, implementerResult{Status: outcomeStopped, Need: need}), reason: "Needs judgment"},
+		{name: "met", result: met, reason: outcomeNotMechanical},
+		{name: "harness failure with earlier failure", script: "exit 1", result: done, reason: "failed", prior: outcomeFailed},
 		{name: "abandoned", reason: "interrupted", prior: outcomeAbandoned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,18 +370,18 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if tc.result != "" {
 				h.results, h.scripts = []string{tc.result}, []string{tc.script}
 			}
-			if tc.checker != "" {
-				h.results = append(h.results, nitVerdict(tc.checker))
-			}
 			f, head := nitFixture(t, h)
 			f.seedPendingNit(head)
-			if tc.fix {
-				f.s.config().Commands.Fix = [][]string{{"bash", "-ec", "echo 'extra' >> a.go"}}
+			if tc.fix != "" {
+				f.s.config().Commands.Fix = [][]string{{"bash", "-ec", tc.fix}}
+			}
+			if tc.check != "" {
+				f.s.config().Commands.Check = []string{"bash", "-ec", tc.check}
 			}
 			if tc.prior != "" {
 				f.seed(func(d *issueDocument) {
 					d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
-						Role: config.RoleFixer, Outcome: tc.prior, From: head, Nit: tc.prior == outcomeAbandoned, Started: time.Now(),
+						Role: config.RoleImplementer, Outcome: tc.prior, From: head, Nit: tc.prior == outcomeAbandoned, Started: time.Now(),
 					})
 				})
 			}
@@ -148,12 +394,13 @@ func TestNitEditDropsAndMergesApprovedHead(t *testing.T) {
 			if f.mergedHead() != head || len(h.specs) != len(h.results) {
 				t.Fatalf("merged %s after %d launches, want %s after %d", f.mergedHead(), len(h.specs), head, len(h.results))
 			}
-			if tc.name == "maintainer need" && f.lastAttempt(config.RoleFixer).Outcome != outcomeNotMechanical {
-				t.Fatal("the optional fixer need must end as not mechanical")
+			if tc.name == "maintainer need" && f.lastAttempt(config.RoleImplementer).Outcome != outcomeNotMechanical {
+				t.Fatal("the optional implementer need must end as not mechanical")
 			}
-			if tc.prior == outcomeFailed && f.lastAttempt(config.RoleFixer).Profile != "two/c/low" {
-				t.Fatal("the nit fixer must use the first profile")
+			if tc.prior == outcomeFailed && f.lastAttempt(config.RoleImplementer).Profile != "two/c/low" {
+				t.Fatal("the nit attempt must use the first profile")
 			}
+			requireNitFiling(t, f, head)
 		})
 	}
 }
@@ -192,9 +439,9 @@ func TestNitPhaseRespectsRebaseAndLegacyReviews(t *testing.T) {
 // Reject using the ordinary conflict or CI-fix route for a failed nit head
 // and recording the restoration as a rewrite back to its own ancestor.
 func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
-	for _, movedBase := range []bool{false, true} {
-		t.Run(fmt.Sprintf("behind-and-conflicting=%t", movedBase), func(t *testing.T) {
-			h := &scriptedReviewer{results: []string{nitFixerDone(), nitVerdict(outcomeHolds)}, scripts: []string{makeNit}}
+	for _, role := range []string{config.RoleImplementer, config.RoleFixer} {
+		t.Run(role, func(t *testing.T) {
+			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
 			f, start := nitFixture(t, h)
 			f.seedPendingNit(start)
 			f.must()
@@ -203,12 +450,18 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			if fixed == start {
 				t.Fatal("fixture never pushed the edit")
 			}
+			// A prior Kindling release would have recorded this edit as a fixer.
+			f.seed(func(d *issueDocument) {
+				for i := range d.Ledger.Attempts {
+					if d.Ledger.Attempts[i].Nit {
+						d.Ledger.Attempts[i].Role = role
+					}
+				}
+			})
 			f.edit(func(st *ghState) {
 				st.MainSHA = fixed
 				st.MainJobs = []github.Job{{Name: "validate", Status: "completed", Conclusion: "failure"}}
-				if movedBase {
-					st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(bool), "dirty"
-				}
+				st.Behind, st.PR.Mergeable, st.PR.MergeableState = 1, new(bool), "dirty"
 			})
 			requireNext(t, f, actRestoreNits)
 			f.must()
@@ -222,9 +475,10 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 			})
 			requireNext(t, f, actMerge)
 			f.must()
-			if f.mergedHead() != start || len(h.specs) != 2 {
-				t.Fatalf("merged %s after %d launches, want %s after two", f.mergedHead(), len(h.specs), start)
+			if f.mergedHead() != start || len(h.specs) != 1 {
+				t.Fatalf("merged %s after %d launches, want %s after one", f.mergedHead(), len(h.specs), start)
 			}
+			requireNitFiling(t, f, start)
 		})
 	}
 }
@@ -234,7 +488,7 @@ func TestNitCIFailureRestoresApprovedHead(t *testing.T) {
 func TestNitPushRecovery(t *testing.T) {
 	for _, landed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("landed=%t", landed), func(t *testing.T) {
-			h := &scriptedReviewer{results: []string{nitFixerDone(), nitVerdict(outcomeHolds)}, scripts: []string{makeNit}}
+			h := &scriptedReviewer{results: []string{doneResult(t)}, scripts: []string{makeNit}}
 			f, start := nitFixture(t, h)
 			f.seedPendingNit(start)
 			hook := filepath.Join(f.repo.origin, ".git", "hooks", "pre-receive")
@@ -266,8 +520,8 @@ func TestNitPushRecovery(t *testing.T) {
 			f.reopenStore()
 			f.must()
 			f.s.jobs.Wait()
-			if f.mergedHead() != want || len(h.specs) != 2 || f.document().Push != nil {
-				t.Fatalf("merged %s after %d launches, want %s after two and no pending push", f.mergedHead(), len(h.specs), want)
+			if f.mergedHead() != want || len(h.specs) != 1 || f.document().Push != nil {
+				t.Fatalf("merged %s after %d launches, want %s after one and no pending push", f.mergedHead(), len(h.specs), want)
 			}
 			if !landed {
 				requireDroppedNit(t, f, start, "did not land")
@@ -279,11 +533,11 @@ func TestNitPushRecovery(t *testing.T) {
 // Reject rewriting quoted text or losing the null that marks an insertion.
 func TestNitBriefKeepsPlainText(t *testing.T) {
 	f := nitAt("a.go", 1)
+	f.Disposition = reviewpolicy.Nit
 	f.Edits = []templateLineEdit{{At: f.Location, Replace: []string{"\t// a < b && b > c"}}}
-	list, edits, err := nitList([]Finding{f})
-	if err != nil || !strings.Contains(list, `"text":null,"replace":["\t// a < b && b > c"]`) ||
-		len(edits) != 1 || edits[0].Text != nil || edits[0].Replace[0] != f.Edits[0].Replace[0] {
-		t.Fatalf("list = %q, edits = %+v, error = %v", list, edits, err)
+	list := nitList([]Finding{f})
+	if !strings.Contains(list, `"text":null,"replace":["\t// a < b && b > c"]`) {
+		t.Fatalf("list = %q", list)
 	}
 }
 

@@ -294,11 +294,11 @@ func TestWorkspaceChangesPreservesPathsFromMergeBase(t *testing.T) {
 	base := r.commit("main", map[string]string{"base-only.go": "package base\n"}, "main advances")
 	r.fetch()
 
-	got, err := r.ws.changes(t.Context(), base, head, nil)
+	got, err := r.ws.branchChanges(t.Context(), base, head, nil)
 	if want := []string{" leading.txt", "nested/a.go", "nested/b.txt"}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("changes = %q, %v, want %q", got, err, want)
 	}
-	got, err = r.ws.changes(t.Context(), base, head, []string{":(glob)**/*.go"})
+	got, err = r.ws.branchChanges(t.Context(), base, head, []string{":(glob)**/*.go"})
 	if want := []string{"nested/a.go"}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("changes with a pathspec = %q, %v, want %q", got, err, want)
 	}
