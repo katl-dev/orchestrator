@@ -126,6 +126,40 @@ func assertWorldText(t *testing.T, path, want string) {
 	}
 }
 
+func acknowledgeWorldAttempt(t *testing.T, r *Runner, id string) {
+	t.Helper()
+	if err := r.receive(t.Context(), &apiv1.SyncResponse{Acknowledged: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func closeWorldRunner(t *testing.T, r *Runner) {
+	t.Helper()
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r.runtimeLock != nil {
+		if err := r.runtimeLock.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func reopenWorldRunner(t *testing.T, r *Runner) *Runner {
+	t.Helper()
+	restarted, err := New(r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.db.Close() })
+	restarted.units, restarted.nix, restarted.poll, restarted.currentUser = r.units, r.nix, r.poll, r.currentUser
+	restarted.checkNix(t.Context())
+	if err := restarted.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return restarted
+}
+
 func TestWorldLifecycle(t *testing.T) {
 	// Reject stopping a successful up or sweeping units whose names share
 	// the released world's prefix.
@@ -351,24 +385,12 @@ if [[ ! -f "$2" ]]; then exit 1; fi
 	writeTestFile(t, filepath.Join(r.layout.worldDir("orphan"), "leaf"), "orphan")
 	writeTestFile(t, filepath.Join(r.layout.worldDir("dir-only"), "leaf"), "orphan")
 
-	if err := r.db.Close(); err != nil {
+	// Reopen a database with world records from before holds were supported.
+	if _, err := r.db.Exec("DROP TABLE kept_worlds"); err != nil {
 		t.Fatal(err)
 	}
-	if r.runtimeLock != nil {
-		if err := r.runtimeLock.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restarted, err := New(r.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = restarted.db.Close() })
-	restarted.units, restarted.nix, restarted.poll, restarted.currentUser = u, r.nix, r.poll, r.currentUser
-	restarted.checkNix(t.Context())
-	if err := restarted.adopt(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	closeWorldRunner(t, r)
+	restarted := reopenWorldRunner(t, r)
 	assertRemovalAbsent(t, restarted.layout.hostRuntime(vmPrefix+"alive.call"))
 	if names, err := u.list(t.Context(), vmPrefix+"alive."); err != nil || len(names) != 0 {
 		t.Fatalf("interrupted calls survived adoption: %v, %v", names, err)
@@ -406,5 +428,132 @@ if [[ ! -f "$2" ]]; then exit 1; fi
 	restarted.reconcileDisk(t.Context())
 	if after := u.startOrder(); !slices.Equal(before, after) {
 		t.Fatalf("repeated reconcile started units: before %v, after %v", before, after)
+	}
+}
+
+func TestKeptWorldSurvivesAcknowledgementAndRestart(t *testing.T) {
+	// Reject liveness tied to the starter, a zero-length default hold, and
+	// slot accounting that counts both owners or drops the world's reservation.
+	u := newProcessUnits(t)
+	r, _ := worldFixture(t, u)
+	r.cfg.Slots = map[string]int{"build": 1, "vm": 3}
+	dir := t.TempDir()
+	cleanLog, allowClean := filepath.Join(dir, "clean"), filepath.Join(dir, "allow-clean")
+	lease := worldLease(t, r, "starter", cleanLog)
+	lease.JourneyClean.Args = testWorldArgv(`
+[[ -f "$2" ]]
+`+worldCleanScript, cleanLog, allowClean)
+	lease.Slots["vm"] = 2
+	const id = "kept"
+	startTestWorld(t, r, lease, id)
+	a := r.attempts[lease.AttemptId]
+	r.reserve(a, 1)
+	before := time.Now()
+	if err := r.keepWorld(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.loadWorld(t.Context(), id)
+	if err != nil || w.deadline.Before(before.Add(2*time.Hour-time.Millisecond)) ||
+		w.deadline.After(time.Now().Add(2*time.Hour)) {
+		t.Fatalf("default deadline = %v, %v, want two hours from now", w.deadline, err)
+	}
+	lease.WorldHoldMillis = 1
+	if err := r.keepWorld(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := r.loadWorld(t.Context(), id); err != nil || !again.deadline.Equal(w.deadline) {
+		t.Fatalf("repeat changed deadline to %v, %v", again.deadline, err)
+	}
+	checkSlots := func(r *Runner, want int32) {
+		t.Helper()
+		req, err := r.request()
+		if err != nil || req.GetFreeSlots()["vm"] != want {
+			t.Fatalf("free slots = %v, %v, want %d vm", req.GetFreeSlots(), err, want)
+		}
+		if !r.fits(map[string]int32{"vm": want}) || r.fits(map[string]int32{"vm": want + 1}) {
+			t.Fatalf("admission does not match %d free vm slots", want)
+		}
+	}
+	checkSlots(r, 1)
+	r.reserve(a, -1)
+	checkSlots(r, 1)
+	acknowledgeWorldAttempt(t, r, lease.AttemptId)
+	checkSlots(r, 1)
+	closeWorldRunner(t, r)
+	r = reopenWorldRunner(t, r)
+	checkSlots(r, 1)
+	r.reconcileWorlds(t.Context())
+	startTestWorld(t, r, worldLease(t, r, "other", cleanLog), "other")
+	if err := r.releaseWorld(t.Context(), "other"); err != nil {
+		t.Fatal(err)
+	}
+	assertWorldText(t, cleanLog, "{\"live\":[\"kept\"]}\n")
+	if state, err := u.state(t.Context(), vmPrefix+id); err != nil || !state.Active {
+		t.Fatalf("kept unit = %+v, %v", state, err)
+	}
+	if err := r.releaseWorld(t.Context(), id); err == nil {
+		t.Fatal("clean succeeded before the fixture allowed it")
+	}
+	checkSlots(r, 1)
+	closeWorldRunner(t, r)
+	r = reopenWorldRunner(t, r)
+	checkSlots(r, 1)
+	writeTestFile(t, allowClean, "")
+	r.reconcileWorlds(t.Context())
+	assertWorldGone(t, r, id)
+	checkSlots(r, 3)
+}
+
+func TestKeptWorldExpires(t *testing.T) {
+	// Reject a deadline that ignores the lease, disappears on restart or
+	// allows calls and liveness to continue while the judge is still held.
+	for _, mode := range []string{"unbound", "offline", "bound"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := worldFixture(t, newProcessUnits(t))
+			cleanLog := filepath.Join(t.TempDir(), "clean")
+			lease := worldLease(t, r, "starter", cleanLog)
+			vectorWorld(t, r, lease, "expiring", "expiring", []string{})
+			hold := 250 * time.Millisecond
+			if mode == "bound" {
+				hold = time.Second
+			}
+			lease.WorldHoldMillis = hold.Milliseconds()
+			before := time.Now()
+			if err := r.keepWorld(t.Context(), "expiring"); err != nil {
+				t.Fatal(err)
+			}
+			w, err := r.loadWorld(t.Context(), "expiring")
+			if err != nil || w.deadline.Before(before.Add(hold-time.Millisecond)) || w.deadline.After(time.Now().Add(hold)) {
+				t.Fatalf("deadline = %v, %v, want %v from now", w.deadline, err, hold)
+			}
+			if mode == "bound" {
+				judge := worldLease(t, r, "judge", cleanLog)
+				if err := r.handWorld(t.Context(), w.id, judge.AttemptId); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				acknowledgeWorldAttempt(t, r, lease.AttemptId)
+			}
+			if mode == "offline" {
+				closeWorldRunner(t, r)
+			}
+			time.Sleep(time.Until(w.deadline))
+			if mode == "offline" {
+				r = reopenWorldRunner(t, r)
+			}
+			if mode == "bound" {
+				judge := r.attempts["judge"].lease
+				_, reply := callWorld(t, worldSocket(t, r, judge), "", "operator", "ping")
+				if reply.Status != 2 || !strings.Contains(string(reply.Output), "world expiring is gone: its hold passed") {
+					t.Fatalf("expired world reply = %+v", reply)
+				}
+			}
+			if err := r.handWorld(t.Context(), w.id, "judge"); !errors.Is(err, errWorldHoldPassed) {
+				t.Fatalf("expired handoff = %v, want hold passed", err)
+			}
+			r.reconcileWorlds(t.Context())
+			assertWorldGone(t, r, w.id)
+			assertWorldText(t, cleanLog, "{\"live\":[]}\n")
+		})
 	}
 }

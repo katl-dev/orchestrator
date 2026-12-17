@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,19 +24,21 @@ import (
 	"github.com/katl-dev/orchestrator/internal/runnerclient"
 	"github.com/katl-dev/orchestrator/roles"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const (
 	worldArgsLimit = 1 << 20
 	worldLineBytes = 4096
+	journeyJudge   = "journey-judge"
 )
 
 func usesWorld(role *roles.Template) bool {
-	return role.Role == "journey-runner"
+	return role.Role == "journey-runner" || role.Role == journeyJudge
 }
 
 var (
-	errNoCallerWorld        = errors.New("the attempt has no ready world")
+	errNoCallerWorld        = errors.New("the attempt has no world, or its world is gone")
 	errMultipleCallerWorlds = errors.New("the attempt has more than one ready world")
 )
 
@@ -43,7 +46,10 @@ func (r *Runner) callerWorld(ctx context.Context, attempt string) (worldRecord, 
 	ctx, cancel := context.WithTimeout(ctx, hostManagerTimeout)
 	defer cancel()
 	var w worldRecord
-	rows, err := r.db.QueryContext(ctx, selectWorlds+" WHERE attempt_id = ? AND released = 0 AND up_output IS NOT NULL LIMIT 2", attempt)
+	rows, err := r.db.QueryContext(ctx, selectWorlds+`
+		WHERE released = 0 AND up_output IS NOT NULL
+		AND (bound_attempt = ? OR (bound_attempt IS NULL AND attempt_id = ?))
+		ORDER BY bound_attempt IS NOT NULL DESC LIMIT 2`, attempt, attempt)
 	if err != nil {
 		return w, err
 	}
@@ -58,19 +64,29 @@ func (r *Runner) callerWorld(ctx context.Context, attempt string) (worldRecord, 
 		return w, err
 	}
 	if rows.Next() {
-		return w, errMultipleCallerWorlds
+		var next worldRecord
+		if err := next.scan(rows); err != nil {
+			return worldRecord{}, err
+		}
+		if next.bound == w.bound {
+			return worldRecord{}, errMultipleCallerWorlds
+		}
 	}
 	return w, rows.Err()
 }
 
 func (r *Runner) prepareWorldDocs(ctx context.Context, lease *apiv1.Lease) (string, error) {
 	w, err := r.callerWorld(ctx, lease.GetAttemptId())
-	if err != nil {
+	var up target.UpOutput
+	switch {
+	case errors.Is(err, errNoCallerWorld) && lease.GetRole() == journeyJudge:
+	case err != nil:
 		return "", err
-	}
-	up, err := w.allowlist()
-	if err != nil {
-		return "", err
+	default:
+		up, err = w.allowlist()
+		if err != nil {
+			return "", err
+		}
 	}
 
 	dir := r.layout.docsDir(lease.GetWorkItem(), lease.GetAttemptId())
@@ -106,6 +122,7 @@ func (r *Runner) prepareWorldDocs(ctx context.Context, lease *apiv1.Lease) (stri
 
 type worldCall struct {
 	Number     uint64     `json:"number"`
+	Attempt    string     `json:"attempt"`
 	World      string     `json:"world"`
 	Position   string     `json:"position"`
 	Kind       string     `json:"kind"`
@@ -191,6 +208,10 @@ func (r *Runner) planWorldCall(ctx context.Context, caller Caller, call *worldCa
 		return w, nil
 	}
 	call.World = w.id
+	if w.holdPassed(time.Now()) {
+		call.refuse(w.holdError().Error())
+		return w, nil
+	}
 	up, err := w.allowlist()
 	if err != nil {
 		call.Error = err.Error()
@@ -256,7 +277,7 @@ func (r *Runner) serveWorld(ctx context.Context, caller Caller, conn net.Conn) {
 
 func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.Conn, uploadTimeout time.Duration) {
 	defer func() { _ = conn.Close() }()
-	call := worldCall{Start: time.Now().UTC(), Arguments: []string{}}
+	call := worldCall{Attempt: caller.Attempt, Start: time.Now().UTC(), Arguments: []string{}}
 	var input []byte
 	// One deadline covers the full upload, including discarding over-limit arguments.
 	if err := conn.SetReadDeadline(time.Now().Add(uploadTimeout)); err != nil {
@@ -267,7 +288,12 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		readDone()
 	}
 	w, argv := r.planWorldCall(ctx, caller, &call)
-	dir := r.layout.worldReportsDir(caller.WorkItem, caller.Attempt)
+	// Replies name files under the mount made when the attempt started.
+	// That directory still owns the calls after the world record goes away.
+	dir := caller.worldRecords
+	if dir == "" {
+		dir = r.worldCallDir(w, caller.WorkItem, caller.Attempt)
+	}
 	op, err := claimWorldCall(dir, &call)
 	if err != nil {
 		_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
@@ -293,7 +319,9 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 		if err == nil || state.ExitStatus > 0 || state.Exited && !state.Failed {
 			call.ExitStatus = &state.ExitStatus
 		}
-		if err != nil && state == (unitState{}) {
+		if errors.Is(err, errWorldHoldPassed) || errors.Is(err, errNoCallerWorld) {
+			call.refuse(err.Error())
+		} else if err != nil && state == (unitState{}) {
 			call.Error = err.Error()
 		}
 	}
@@ -325,6 +353,10 @@ func (r *Runner) serveWorldWithin(ctx context.Context, caller Caller, conn net.C
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(serviceHeaderTimeout))
 	_ = json.NewEncoder(conn).Encode(call.reply(spec, filepath.Join(sandboxlayout.WorldDir, name)))
+}
+
+func (r *Runner) worldCallDir(w worldRecord, item, attempt string) string {
+	return r.layout.worldReportsDir(cmp.Or(w.workItem, item), cmp.Or(w.attempt, attempt))
 }
 
 func (c worldCall) reply(spec unitSpec, path string) runnerclient.WorldReply {

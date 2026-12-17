@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -123,6 +124,12 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(runnerEventsTable)
 	}
 	if err == nil {
+		_, err = db.Exec(keptWorldsTable)
+	}
+	if err == nil {
+		_, err = db.Exec(attemptWorldRecordsTable)
+	}
+	if err == nil {
 		err = initEnvironmentUses(db)
 	}
 	if err != nil {
@@ -165,6 +172,60 @@ const worldsTable = `CREATE TABLE IF NOT EXISTS worlds (
 	cache_variable TEXT NOT NULL,
 	command_timeout_millis INTEGER NOT NULL
 )`
+
+// keptWorldsTable records a world's hold independently of its starting attempt.
+// It is a table of its own because an existing runner.db is not migrated.
+const keptWorldsTable = `CREATE TABLE IF NOT EXISTS kept_worlds (
+	world_id TEXT PRIMARY KEY NOT NULL,
+	work_item TEXT NOT NULL,
+	deadline_millis INTEGER NOT NULL,
+	vm_slots INTEGER NOT NULL,
+	bound_attempt TEXT
+)`
+
+// The mounted record directory belongs to the attempt and can outlive its
+// world. It is a table of its own because an existing runner.db is not migrated.
+const attemptWorldRecordsTable = `CREATE TABLE IF NOT EXISTS attempt_world_records (
+	attempt_id TEXT PRIMARY KEY NOT NULL,
+	directory TEXT NOT NULL
+)`
+
+func (r *Runner) saveWorldRecords(ctx context.Context, id, dir string) error {
+	ctx, cancel := context.WithTimeout(ctx, hostManagerTimeout)
+	defer cancel()
+	// A repeated launch before the attempt starts replaces its mount choice.
+	_, err := r.db.ExecContext(ctx, `INSERT INTO attempt_world_records VALUES (?, ?)
+		ON CONFLICT(attempt_id) DO UPDATE SET directory = excluded.directory`, id, dir)
+	return err
+}
+
+func (r *Runner) loadWorldRecords(ctx context.Context, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostManagerTimeout)
+	defer cancel()
+	var dir string
+	err := r.db.QueryRowContext(ctx, "SELECT directory FROM attempt_world_records WHERE attempt_id = ?", id).Scan(&dir)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return dir, err
+}
+
+func (r *Runner) loadKeptSlots() error {
+	ctx, cancel := context.WithTimeout(context.Background(), hostManagerTimeout)
+	defer cancel()
+	// A release mark can survive a failed cleanup. Its slots stay held until
+	// teardown deletes the record.
+	worlds, err := r.loadWorlds(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range worlds {
+		if w.kept {
+			r.keptVM[w.id] = keptSlots{start: w.attempt, vm: w.vm}
+		}
+	}
+	return nil
+}
 
 // initEnvironmentUses conservatively gives each held item a use of every
 // pre-existing environment. The old rows do not say which trees an item used
@@ -433,6 +494,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
 		"DELETE FROM runner_events WHERE attempt_id = ?",
+		"DELETE FROM attempt_world_records WHERE attempt_id = ?",
 		"DELETE FROM command_results WHERE attempt_id = ?",
 		"DELETE FROM host_command_results WHERE attempt_id = ?",
 		"DELETE FROM command_result_cursors WHERE attempt_id = ?",

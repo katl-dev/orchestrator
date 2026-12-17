@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	worldUp    = "journeys.up"
-	worldClean = "clean"
+	worldUp          = "journeys.up"
+	worldClean       = "clean"
+	defaultWorldHold = 2 * time.Hour
 )
 
 type worldRecord struct {
@@ -27,6 +28,10 @@ type worldRecord struct {
 	released                          bool
 	output, cleanArgv                 []byte
 	cleanMillis, commandMillis        int64
+	kept                              bool
+	workItem, bound                   string
+	deadline                          time.Time
+	vm                                int
 }
 
 func (w worldRecord) environmentOwner() string { return "vm/" + w.id }
@@ -55,11 +60,22 @@ func (r *Runner) lockWorlds(ctx context.Context) (func(), error) {
 }
 
 const selectWorlds = `SELECT id, attempt_id, released, up_output, clean_argv,
-	clean_timeout_millis, shell, cache_variable, command_timeout_millis FROM worlds`
+	clean_timeout_millis, shell, cache_variable, command_timeout_millis,
+	world_id IS NOT NULL, COALESCE(work_item, ''), COALESCE(deadline_millis, 0),
+	COALESCE(vm_slots, 0), COALESCE(bound_attempt, '')
+	FROM worlds LEFT JOIN kept_worlds ON world_id = id`
 
 func (w *worldRecord) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&w.id, &w.attempt, &w.released, &w.output, &w.cleanArgv,
-		&w.cleanMillis, &w.shell, &w.cacheVariable, &w.commandMillis)
+	var deadline int64
+	if err := row.Scan(&w.id, &w.attempt, &w.released, &w.output, &w.cleanArgv,
+		&w.cleanMillis, &w.shell, &w.cacheVariable, &w.commandMillis,
+		&w.kept, &w.workItem, &deadline, &w.vm, &w.bound); err != nil {
+		return err
+	}
+	if w.kept {
+		w.deadline = time.UnixMilli(deadline)
+	}
+	return nil
 }
 
 func (r *Runner) loadWorld(ctx context.Context, id string) (worldRecord, error) {
@@ -87,8 +103,106 @@ func (r *Runner) loadWorlds(ctx context.Context) ([]worldRecord, error) {
 
 // worldLive runs with mu held. The record protects an up in progress as well
 // as a world whose output the caller already has.
-func (r *Runner) worldLive(w worldRecord) bool {
-	return !w.released && r.attempts[w.attempt] != nil
+func (r *Runner) worldLive(w worldRecord, now time.Time) bool {
+	if w.released {
+		return false
+	}
+	if w.kept {
+		return !w.holdPassed(now) && (w.bound == "" || r.attempts[w.bound] != nil)
+	}
+	return r.attempts[w.attempt] != nil
+}
+
+func (w worldRecord) holdPassed(now time.Time) bool {
+	return w.kept && !now.Before(w.deadline)
+}
+
+var errWorldHoldPassed = errors.New("its hold passed")
+
+func (w worldRecord) holdError() error {
+	return fmt.Errorf("world %s is gone: %w", w.id, errWorldHoldPassed)
+}
+
+func (w worldRecord) holder() string {
+	if w.bound != "" {
+		return w.bound
+	}
+	return w.attempt
+}
+
+func (r *Runner) keepWorld(ctx context.Context, id string) error {
+	unlock, err := r.lockWorlds(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	w, err := r.loadWorld(ctx, id)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.attempts[w.attempt]
+	if w.released || w.output == nil || a == nil {
+		return fmt.Errorf("world %s is not ready to keep", id)
+	}
+	// Read the original reservation on a repeat, including after a failed reply.
+	if w.kept {
+		r.keptVM[id] = keptSlots{start: w.attempt, vm: w.vm}
+		return nil
+	}
+	// Leases written before the hold field use the default.
+	hold := millis(a.lease.GetWorldHoldMillis())
+	if hold == 0 {
+		hold = defaultWorldHold
+	}
+	vm := int(a.lease.GetSlots()["vm"])
+	// The world ID detects a repeat and preserves its original deadline and slots.
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO kept_worlds (world_id, work_item, deadline_millis, vm_slots)
+		VALUES (?, ?, ?, ?) ON CONFLICT(world_id) DO NOTHING`,
+		id, a.lease.GetWorkItem(), time.Now().Add(hold).UnixMilli(), vm); err != nil {
+		return err
+	}
+	r.keptVM[id] = keptSlots{start: w.attempt, vm: vm}
+	return nil
+}
+
+// handWorld binds the world before the next attempt prepares its sandbox.
+func (r *Runner) handWorld(ctx context.Context, id, attempt string) error {
+	unlock, err := r.lockWorlds(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	w, err := r.loadWorld(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("world %s is gone", id)
+	}
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if w.holdPassed(now) {
+		return w.holdError()
+	}
+	if !w.kept || !r.worldLive(w, now) {
+		return fmt.Errorf("world %s is not live and kept", id)
+	}
+	a := r.attempts[attempt]
+	if a == nil || attempt == w.attempt || a.lease.GetWorkItem() != w.workItem {
+		return fmt.Errorf("world %s requires a second held attempt of work item %s", id, w.workItem)
+	}
+	// The stored binding makes a repeat a no-op and rules out reassignment.
+	if w.bound == attempt {
+		return nil
+	}
+	if w.bound != "" {
+		return fmt.Errorf("world %s is already bound to attempt %s", id, w.bound)
+	}
+	_, err = r.db.ExecContext(ctx, "UPDATE kept_worlds SET bound_attempt = ? WHERE world_id = ?", attempt, id)
+	return err
 }
 
 func (r *Runner) startWorld(ctx context.Context, lease *apiv1.Lease, input target.UpInput) (target.UpOutput, error) {
@@ -148,7 +262,7 @@ func (r *Runner) registerWorld(ctx context.Context, w worldRecord) (context.Cont
 	switch {
 	case err == nil:
 		r.mu.Lock()
-		live := r.worldLive(old)
+		live := r.worldLive(old, time.Now())
 		r.mu.Unlock()
 		if live {
 			return nil, nil, fmt.Errorf("world %s is already live", w.id)
@@ -229,6 +343,9 @@ func (r *Runner) runWorldCommand(ctx context.Context, id, owner, call string, ar
 		return unitState{}, unitSpec{}, err
 	}
 	w, err := r.loadWorld(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errNoCallerWorld
+	}
 	if err != nil {
 		unlock()
 		return unitState{}, unitSpec{}, err
@@ -238,8 +355,13 @@ func (r *Runner) runWorldCommand(ctx context.Context, id, owner, call string, ar
 	var done func()
 	// An identifier may have been released and reused since the caller
 	// selected it. Check the owner under the gate before starting a unit.
+	now := time.Now()
 	switch {
-	case w.attempt != owner || !r.worldLive(w) || w.output == nil:
+	case w.holder() != owner:
+		err = errNoCallerWorld
+	case w.holdPassed(now):
+		err = w.holdError()
+	case !r.worldLive(w, now) || w.output == nil:
 		err = fmt.Errorf("world %s is not ready for commands", id)
 	case r.worldCommands[name].done != nil:
 		err = fmt.Errorf("world %s is already running command %s", id, call)
@@ -373,8 +495,9 @@ func (r *Runner) tearDownWorld(ctx context.Context, w worldRecord) error {
 	var interrupted []string
 	var quiesce []worldCommand
 	r.mu.Lock()
+	now := time.Now()
 	for _, record := range worlds {
-		if r.worldLive(record) {
+		if r.worldLive(record, now) {
 			live = append(live, record.id)
 		} else if record.output == nil {
 			interrupted = append(interrupted, record.id)
@@ -431,7 +554,16 @@ func (r *Runner) tearDownWorld(ctx context.Context, w worldRecord) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM worlds WHERE id = ?", w.id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kept_worlds WHERE world_id = ?", w.id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	delete(r.keptVM, w.id)
+	r.mu.Unlock()
+	return nil
 }
 
 func worldUnitID(name string) string {
@@ -524,7 +656,7 @@ func (r *Runner) reconcileWorlds(ctx context.Context) {
 	for _, w := range worlds {
 		recorded[w.id] = true
 		r.mu.Lock()
-		live := r.worldLive(w)
+		live := r.worldLive(w, time.Now())
 		r.mu.Unlock()
 		if !live {
 			if err := r.tearDownWorld(ctx, w); err != nil {

@@ -197,7 +197,7 @@ func TestWorldCommand(t *testing.T) {
 		assertWorldText(t, filepath.Join(dir, number+".in"), "refused input")
 	}
 	_, reply = callWorld(t, none, "", "operator", "ping")
-	if reply.Status != 2 || !strings.Contains(string(reply.Output), "no ready world") || len(u.startOrder()) != starts {
+	if reply.Status != 2 || !strings.Contains(string(reply.Output), "its world is gone") || len(u.startOrder()) != starts {
 		t.Fatalf("refusals started a unit or returned the wrong result: %q, %+v", reply.Output, u.startOrder())
 	}
 
@@ -393,6 +393,27 @@ func TestWorldCommandRetainsNumberAndFinishesAfterHangup(t *testing.T) {
 
 func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
 	// Reject mounting any worktree, the mirror, a cache or the world's state.
+	testJourneyWorldMounts(t, "journey-runner", true, false)
+}
+
+func TestJourneyJudgeWorldHandoff(t *testing.T) {
+	// Reject calls from a sibling attempt, a fresh record for the judge, and
+	// keeping a bound world after the judge's result is acknowledged.
+	testJourneyWorldMounts(t, "journey-judge", true, false)
+}
+
+func TestJourneyJudgeRecordsCallsAfterWorldTeardown(t *testing.T) {
+	// Reject reusing the starter's call numbers for refusals after teardown.
+	testJourneyWorldMounts(t, "journey-judge", true, true)
+}
+
+func TestJourneyJudgeWithoutWorld(t *testing.T) {
+	// Reject requiring a live world for the judge to start.
+	testJourneyWorldMounts(t, "journey-judge", false, false)
+}
+
+func testJourneyWorldMounts(t *testing.T, role string, withWorld, expires bool) {
+	t.Helper()
 	gate, release := gateDecode(t, buildHarness(t))
 	cfg := runnerConfig(t, &uploadClient{}, "token", gate)
 	cfg.Root = servicesRoot(t)
@@ -410,9 +431,48 @@ func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
 	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
 		t.Fatal(err)
 	}
-	lease := worldLease(t, r, "owner", filepath.Join(t.TempDir(), "clean"))
-	lease.Role, lease.StartHead, lease.ConfigCommit = "journey-runner", start, base
-	vectorWorld(t, r, lease, "journey", "journey", []string{"manual[1]"})
+	clean := filepath.Join(t.TempDir(), "clean")
+	lease := worldLease(t, r, "owner", clean)
+	lease.Role, lease.StartHead, lease.ConfigCommit = role, start, base
+	recordAttempt := lease.AttemptId
+	var authors []string
+	if withWorld {
+		vectorWorld(t, r, lease, "journey", "journey", []string{"manual[1]"})
+	}
+	if withWorld && role == "journey-judge" {
+		first := worldSocket(t, r, lease)
+		for _, want := range []string{"1", "2"} {
+			if number, reply := callWorld(t, first, "", "operator", "ping"); number != want || reply.Status != 0 {
+				t.Fatalf("starting attempt's call %s = %+v, want successful call %s", number, reply, want)
+			}
+			authors = append(authors, lease.AttemptId)
+		}
+		r.removeServices(lease.AttemptId)
+		if err := r.keepWorld(t.Context(), "journey"); err != nil {
+			t.Fatal(err)
+		}
+		acknowledgeWorldAttempt(t, r, lease.AttemptId)
+		lease = worldLease(t, r, "judge", clean)
+		lease.Role, lease.StartHead, lease.ConfigCommit = role, start, base
+		for range 2 {
+			if err := r.handWorld(t.Context(), "journey", lease.AttemptId); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sibling := worldLease(t, r, "sibling", clean)
+		if err := r.handWorld(t.Context(), "journey", sibling.AttemptId); err == nil {
+			t.Fatal("rebound the judge's world to a sibling")
+		}
+		_, reply := callWorld(t, worldSocket(t, r, sibling), "", "operator", "ping")
+		if reply.Status != 2 || !strings.Contains(string(reply.Output), "gone") {
+			t.Fatalf("sibling attempt's reply = %+v", reply)
+		}
+		r.removeServices(sibling.AttemptId)
+		if _, _, err := r.runWorldCommand(t.Context(), "journey", recordAttempt, "stale",
+			[]string{"false"}, nil, "", time.Second); err == nil {
+			t.Fatal("starting attempt retained command access after handoff")
+		}
+	}
 	prepared := r.prepareAttempt(t.Context(), lease, "")
 	if prepared.err != nil {
 		t.Fatal(prepared.err)
@@ -435,10 +495,11 @@ func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
 	u := r.units.(*processUnits)
 	args := u.spec(unitPrefix + lease.AttemptId).Argv
 	docs := r.layout.docsDir(lease.WorkItem, lease.AttemptId)
+	records := r.layout.worldReportsDir(lease.WorkItem, recordAttempt)
 	for _, mount := range []struct{ source, dest string }{
 		{docs, sandboxlayout.WorkDir},
 		{r.executable, sandboxlayout.RunnerBinDir + "/world"},
-		{r.layout.worldReportsDir(lease.WorkItem, lease.AttemptId), sandboxlayout.WorldDir},
+		{records, sandboxlayout.WorldDir},
 	} {
 		i := slices.Index(args, mount.dest)
 		if i < 2 || args[i-2] != "--ro-bind" || args[i-1] != mount.source {
@@ -451,13 +512,64 @@ func TestJourneyRunnerMountsOnlyWorldDocs(t *testing.T) {
 		}
 	}
 	entries, err := os.ReadDir(docs)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "manual[1]" {
+	if err != nil {
 		t.Fatalf("docs = %v, %v", entries, err)
 	}
+	socket := boundSocket(t, u, lease.AttemptId)
+	if !withWorld {
+		if len(entries) != 0 {
+			t.Fatalf("docs without a world = %v, want empty", entries)
+		}
+		_, reply := callWorld(t, socket, "", "operator", "ping")
+		if reply.Status != 2 || !strings.Contains(string(reply.Output), "gone") {
+			t.Fatalf("judge without a world: %+v", reply)
+		}
+		return
+	}
+	if len(entries) != 1 || entries[0].Name() != "manual[1]" {
+		t.Fatalf("docs = %v, want only manual[1]", entries)
+	}
 	assertWorldText(t, filepath.Join(docs, "manual[1]"), "trusted documentation\n")
-	_, reply := callWorld(t, boundSocket(t, u, lease.AttemptId), "", "operator", "ping")
-	if reply.Status != 0 {
-		t.Fatalf("agent socket: %s", reply.Output)
+	for range 2 {
+		number, reply := callWorld(t, socket, "", "operator", "ping")
+		authors = append(authors, lease.AttemptId)
+		if number != strconv.Itoa(len(authors)) || reply.Status != 0 {
+			t.Fatalf("agent socket call %s = %+v, want successful call %d", number, reply, len(authors))
+		}
+	}
+	if expires {
+		// Advance the persisted deadline after the judge starts so teardown
+		// cannot race with handoff or preparation on a slow machine.
+		if _, err := r.db.Exec("UPDATE kept_worlds SET deadline_millis = 0 WHERE world_id = ?", "journey"); err != nil {
+			t.Fatal(err)
+		}
+		r.reconcileWorlds(t.Context())
+		assertWorldGone(t, r, "journey")
+		number, reply := callWorld(t, socket, "", "operator", "ping")
+		if number != "5" || reply.Status != 2 || !strings.Contains(string(reply.Output), "gone") {
+			t.Fatalf("post-teardown call %s = %+v, want refused call 5", number, reply)
+		}
+		if record := readWorldCall(t, records, number); !strings.Contains(record.Refusal, "gone") {
+			t.Fatalf("post-teardown record = %+v, want refusal", record)
+		}
+		authors = append(authors, lease.AttemptId)
+	}
+	for i, want := range authors {
+		record := readWorldCall(t, records, strconv.Itoa(i+1))
+		if record.Number != uint64(i+1) || record.Attempt != want {
+			t.Fatalf("record %d = %+v, want attempt %s", i+1, record, want)
+		}
+	}
+	if role == "journey-judge" {
+		release()
+		waitForAttempts(t, r)
+		if a.phase != ended {
+			t.Fatalf("judge phase = %s, want ended", a.phase)
+		}
+		acknowledgeWorldAttempt(t, r, lease.AttemptId)
+		r.reconcileWorlds(t.Context())
+		assertWorldGone(t, r, "journey")
+		assertWorldText(t, clean, "{\"live\":[]}\n")
 	}
 }
 

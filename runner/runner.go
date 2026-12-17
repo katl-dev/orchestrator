@@ -112,6 +112,7 @@ type Runner struct {
 	waiting      []*attempt
 	arrivals     uint64
 	held         map[string]int
+	keptVM       map[string]keptSlots
 	running      sync.WaitGroup
 	pushing      sync.WaitGroup // The pusher, which ends only with Run.
 	resultOffset int
@@ -135,6 +136,7 @@ type Runner struct {
 
 type attempt struct {
 	lease                    *apiv1.Lease
+	reserved                 bool
 	timeLeft                 time.Duration
 	phase                    phase
 	stopRequested            bool
@@ -171,6 +173,11 @@ type attempt struct {
 	eventSequence   int64
 	replayingEvents bool
 	deferredEvents  []*apiv1.AttemptEvent
+}
+
+type keptSlots struct {
+	start string
+	vm    int
 }
 
 // New locks the configured user runtime directory until Run returns and
@@ -231,6 +238,7 @@ func New(cfg Config) (_ *Runner, err error) {
 		serviceStops:      make(map[string]func()),
 		worldGate:         make(chan struct{}, 1),
 		worldCommands:     make(map[string]worldCommand),
+		keptVM:            make(map[string]keptSlots),
 		credentialMatches: map[string]int64{credentialPush: 0, credentialResult: 0},
 		pendingMachines:   make(map[string][]byte),
 		releasing:         make(map[string]bool),
@@ -263,6 +271,10 @@ func New(cfg Config) (_ *Runner, err error) {
 	if err := r.loadAttempts(); err != nil {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("load runner attempts: %w", err)
+	}
+	if err := r.loadKeptSlots(); err != nil {
+		_ = r.db.Close()
+		return nil, fmt.Errorf("load kept world slots: %w", err)
 	}
 	return r, nil
 }
@@ -376,7 +388,7 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 	for slot, total := range r.cfg.Slots {
 		free[slot] = 0
 		if r.units != nil && r.nixReady && r.cfg.Slots["build"] > 0 {
-			free[slot] = total - r.held[slot]
+			free[slot] = total - r.heldSlot(slot)
 		}
 	}
 	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
@@ -819,11 +831,26 @@ func (r *Runner) reserve(a *attempt, direction int) {
 	for slot, count := range a.lease.GetSlots() {
 		r.held[slot] += direction * int(count)
 	}
+	a.reserved = direction > 0
+}
+
+// heldSlot runs with mu held. A starting attempt's reservation already
+// accounts for its kept world's VM slots while that reservation is active.
+func (r *Runner) heldSlot(slot string) int {
+	held := r.held[slot]
+	if slot == "vm" {
+		for _, kept := range r.keptVM {
+			if a := r.attempts[kept.start]; a == nil || !a.reserved {
+				held += kept.vm
+			}
+		}
+	}
+	return held
 }
 
 func (r *Runner) fits(slots map[string]int32) bool {
 	for slot, count := range slots {
-		if int(count) > r.cfg.Slots[slot]-r.held[slot] {
+		if int(count) > r.cfg.Slots[slot]-r.heldSlot(slot) {
 			return false
 		}
 	}
