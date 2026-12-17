@@ -30,6 +30,7 @@ const (
 // and the issue store on each reconcile.
 type observed struct {
 	investigation *Attempt
+	suspended     *suspendedJob
 	issue         github.Issue
 	// author is the role that writes the issue's change: the designer for a
 	// design issue, otherwise the implementer. Empty means the implementer.

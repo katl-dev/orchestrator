@@ -41,6 +41,7 @@ type issueStore struct {
 type issueDocument struct {
 	Push               *pendingPush                   `json:"push,omitempty"`
 	Running            []Attempt                      `json:"running,omitempty"`
+	Suspended          *suspendedJob                  `json:"suspended,omitempty"`
 	Ledger             Ledger                         `json:"ledger"`
 	LedgerDisplay      *display                       `json:"ledger_display,omitempty"`
 	Plans              []displayRecord[Plan]          `json:"plans,omitempty"`

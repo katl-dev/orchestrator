@@ -86,7 +86,9 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 	// result rather than from the checks.
 	var refused, prevRefused bool
 	turn := agentTurn{text: brief, resume: resume}
-	res.record.Rounds = 1
+	if res.record.Rounds == 0 {
+		res.record.Rounds = 1
+	}
 	for {
 		run, err := r.attempt(&res.record, turn)
 		if err != nil {

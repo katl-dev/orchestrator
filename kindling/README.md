@@ -687,8 +687,11 @@ other condition makes the update due, kindling defers the switch.
    probes the Nix sandbox and every harness as a start does.
 3. It drains, letting running harness children, checks and GitHub writes
    finish and recording their results. A job that reaches another turn or check
-   stops there. Its running attempt keeps its reported spend and consumes no
-   allowance. Uncommitted author work is kept for the next process to apply.
+   suspends there, keeping the attempt's reported spend and consuming no
+   allowance. The next process resumes in the retained worktree, continuing
+   with the pending check or using the finished result. If the worktree or
+   branch head no longer matches, it starts again from the current state and
+   restores any kept author work.
    Once the jobs have ended, kindling fetches the default branch.
    If there are changes under `self.sources` since the checked build, it builds
    and checks the newer head once. If that build or its check fails, kindling
@@ -748,7 +751,7 @@ still needs a newer build before kindling runs it.
 
 | Considered | Outcome |
 | --- | --- |
-| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor. The switch drain settles interrupted attempts as uncharged stops and keeps author work. A build that passes the check and then fails at once is started again every minute until you stop the service and install a working one. |
+| Kindling builds the newer version, checks it and replaces its own process | Chosen. Kindling's sources change many times a day, and each manual rebuild needed you to notice it, stop kindling and start it again. The running binary builds and checks its successor. The switch drain suspends rounds so the next build can run a pending check or use a finished result in the retained worktree. A build that passes the check and then fails at once is started again every minute until you stop the service and install a working one. |
 | Have the service start the installed copy again after a failure | Rejected. That copy falls behind with every update, and may refuse the store or lack what the configuration now sets. |
 | Let kindling edit your configuration when a change needs it | Rejected. The file holds the limits you set on kindling. A change that needs a setting ships its default in the build instead. |
 | A supervisor beside kindling that builds, checks and restarts it | Rejected. It is a second program to build, test and keep working for what kindling can do before it exits. |

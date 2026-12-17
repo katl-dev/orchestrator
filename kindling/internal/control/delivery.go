@@ -29,14 +29,14 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
 		}
 	}
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, o.issue.Number, base)
+	work, err := s.jobCheckout(ctx, o.issue.Number, base)
 	if err != nil {
 		return err
 	}
 	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
+	if _, ok := s.resumedWork(o.issue.Number); ok {
+		return s.deliver(ctx, o, d)
+	}
 	if o.spike() {
 		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
 	} else {
@@ -67,24 +67,33 @@ type delivery struct {
 func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
+	sj, resuming := s.resumedWork(n)
 	first := d.brief
-	applied, patch, err := s.ws.restore(ctx, d.work, n)
-	if err != nil {
-		s.log.Warn("restore kept work", "issue", n, "err", err)
-	}
+	var applied bool
 	var startingTree string
-	if applied {
-		first += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
-	} else if patch != "" {
-		d.files = maps.Clone(d.files)
-		if d.files == nil {
-			d.files = make(map[string]string)
-		}
-		d.files["kept.patch"] = patch
-		first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
-		startingTree, err = s.ws.worktreeTree(ctx, d.work)
+	if resuming {
+		first, d.conflicted, d.files, d.dependants = sj.Brief, sj.Conflicted, sj.Files, sj.Dependants
+		d.expected = sj.Expected
+	} else {
+		var patch string
+		var err error
+		applied, patch, err = s.ws.restore(ctx, d.work, n)
 		if err != nil {
-			s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+			s.log.Warn("restore kept work", "issue", n, "err", err)
+		}
+		if applied {
+			first += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
+		} else if patch != "" {
+			d.files = maps.Clone(d.files)
+			if d.files == nil {
+				d.files = make(map[string]string)
+			}
+			d.files["kept.patch"] = patch
+			first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
+			startingTree, err = s.ws.worktreeTree(ctx, d.work)
+			if err != nil {
+				s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+			}
 		}
 	}
 
@@ -117,11 +126,11 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}()
-	env, unloadable, err := s.loadEnv(ctx, n, d.work, applied || len(d.conflicted) != 0)
+	env, unloadable, err := s.loadEnv(ctx, n, d.work, resuming || applied || len(d.conflicted) != 0)
 	if err != nil {
 		return err
 	}
-	if unloadable != "" {
+	if !resuming && unloadable != "" {
 		// Conflict markers can keep a tree's declarations from loading; the
 		// implementer is there to remove them.
 		if len(d.conflicted) == 0 {
@@ -130,7 +139,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
 		}
 	}
-	if len(s.config().Commands.Prepare) > 0 && unloadable == "" {
+	if !resuming && len(s.config().Commands.Prepare) > 0 && unloadable == "" {
 		ok, report, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
@@ -147,6 +156,13 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Info("prepare failed on the conflicted tree", "issue", n, "report", lastLines(report, 3))
 		}
 	}
+
+	s.mu.Lock()
+	if j := s.running[n]; j != nil {
+		j.snapshot.Work, j.snapshot.Expected, j.snapshot.Brief = d.work, d.expected, first
+		j.snapshot.Conflicted, j.snapshot.Files, j.snapshot.Dependants = d.conflicted, d.files, d.dependants
+	}
+	s.mu.Unlock()
 
 	var fixerFailure, reportPath string
 	var investigation investigatorResult
@@ -551,14 +567,11 @@ func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string,
 // attempt, which only costs the attempt limit one spare.
 func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) error {
 	n, head := o.issue.Number, act.fix.head
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, n, head)
+	work, err := s.jobCheckout(ctx, n, head)
 	if err != nil {
 		return err
 	}
-	env, unloadable, err := s.prepare(ctx, n, work)
+	env, unloadable, err := s.prepareJobWork(ctx, n, work)
 	if err != nil {
 		return err
 	}

@@ -576,14 +576,29 @@ func TestImportPreservesEveryDocumentState(t *testing.T) {
 			}},
 			LedgerDisplay: &pending,
 		},
+		{
+			Suspended: &suspendedJob{
+				Kind: "implement", Work: "/state/work/issue-9/src", Head: "base", Expected: "old",
+				Brief: "Apply the plan.",
+				Attempts: []suspendedAttempt{{
+					Attempt: Attempt{
+						Role: config.RoleImplementer, Profile: "one/a/low", Started: start.Add(2 * time.Minute),
+						Session: "s2", Rounds: 1, Cost: 3, SessionUsage: []agent.Usage{tokens},
+					},
+					Run: &storedRun{
+						Session: "s2", Result: json.RawMessage(replanDelivery), SessionUsage: []agent.Usage{tokens},
+					},
+				}},
+			},
+		},
 	}
-	requirePopulatedFields(t, docs[0], docs[1])
+	requirePopulatedFields(t, docs...)
 	requirePopulatedFields(t, docs[0].PullRequests[70])
 	requirePopulatedFields(t, *docs[0].LedgerDisplay, *docs[1].LedgerDisplay)
 	requirePopulatedFields(t, *docs[0].Push)
 	requirePopulatedFields(t, *docs[0].Push.Carry)
 
-	files := map[int][]byte{9: []byte(legacyLedgerDocument)}
+	files := map[int][]byte{10: []byte(legacyLedgerDocument)}
 	for i, doc := range docs {
 		data, err := json.Marshal(doc)
 		if err != nil {
