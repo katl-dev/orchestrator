@@ -21,7 +21,12 @@ var draftKeyPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func (p *pass) validate() string {
 	if len(p.batch.Drafts) > p.filer.cfg.MaxBatch {
-		return fmt.Sprintf("The batch has %d drafts, above the cap of %d.", len(p.batch.Drafts), p.filer.cfg.MaxBatch)
+		// Apply the cap only when the batch still has a draft to decide.
+		for _, draft := range p.batch.Drafts {
+			if p.Drafts[draft.Key] == nil {
+				return fmt.Sprintf("The batch has %d drafts, above the cap of %d.", len(p.batch.Drafts), p.filer.cfg.MaxBatch)
+			}
+		}
 	}
 	seen := make(map[string]bool, len(p.batch.Drafts))
 	for i, draft := range p.batch.Drafts {

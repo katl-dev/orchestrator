@@ -199,6 +199,48 @@ func TestFilingRefusesWholeBatchAndRevalidatesOnRelease(t *testing.T) {
 	}
 }
 
+// Rejects rechecking the cap on a partly filed batch or skipping the cap as
+// soon as any draft has a saved decision.
+func TestFilingKeepsDecidedBatchUnderLoweredCap(t *testing.T) {
+	first := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
+	second := makeDraft(t, "archive", "Log archival", "Rotated journal files are compressed.")
+	third := makeDraft(t, "allocate", "Allocate stripes", "Arrange disk sectors into parity stripes.")
+
+	t.Run("partly filed", func(t *testing.T) {
+		f := setup(t, 20)
+		f.api.mu.Lock()
+		// Lose the second create response so the pass pauses after saving the first issue.
+		f.api.issueOutcomes = []string{"", "closed"}
+		f.api.mu.Unlock()
+		b := batch(first, second, third)
+		f.until(b, func(r Result) bool { return r.Issues[0] != 0 && !filed(r) })
+
+		f.reopen(2)
+		result, _ := f.until(b, filed)
+		if !slices.Equal(result.Issues, []int{100, 101, 102}) {
+			t.Errorf("filed issues = %v, want one issue per draft", result.Issues)
+		}
+		if f.label(home) == issues.ActionNeededLabel {
+			t.Error("home acquired Action needed")
+		}
+		f.api.mu.Lock()
+		defer f.api.mu.Unlock()
+		if slices.Contains(f.api.writes, "comment-7") || slices.Contains(f.api.writes, "label-7") {
+			t.Errorf("filing wrote a refusal hold: %v", f.api.writes)
+		}
+	})
+
+	t.Run("grown batch", func(t *testing.T) {
+		f := setup(t, 2)
+		b := batch(first, second)
+		f.until(b, filed)
+
+		f.reopen(2)
+		b.Drafts = append(b.Drafts, third)
+		f.until(b, func(r Result) bool { return r.State == Held && f.label(home) == issues.ActionNeededLabel })
+	})
+}
+
 // Rejects raising a second statement or adding the label again when its
 // first write landed but the gate checkpoint failed.
 func TestFilingHoldRecoversEachWriteAcrossRestart(t *testing.T) {
