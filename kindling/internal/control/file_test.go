@@ -1153,18 +1153,20 @@ func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 	assertFiledPriority(t, f.created()[0], "p0")
 }
 
-// Reject failing the filing or retrying the write when GitHub cannot set the
-// priority field, and treating a response with no field name as a failure.
+// Reject failing the filing when GitHub cannot set priority, repeating
+// a refused create with the field, or treating an omitted name as a lost value.
 func TestFilingReportsUnsetPriorityOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*ghState)
 		want  string
+		posts int
 	}{
-		{"set without name in response", func(*ghState) {}, "p1"},
-		{"dropped", func(st *ghState) { st.DropFieldValues = true }, ""},
-		{"field missing", func(st *ghState) { st.OmitPriorityField = true }, ""},
-		{"option missing", func(st *ghState) { st.OmitPriorityOption = "p1" }, ""},
+		{"set without name in response", func(*ghState) {}, "p1", 1},
+		{"dropped", func(st *ghState) { st.DropFieldValues = true }, "", 1},
+		{"refused", func(st *ghState) { st.RefuseFieldValues = true }, "", 2},
+		{"field missing", func(st *ghState) { st.OmitPriorityField = true }, "", 1},
+		{"option missing", func(st *ghState) { st.OmitPriorityOption = "p1" }, "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFiling(t)
@@ -1175,7 +1177,7 @@ func TestFilingReportsUnsetPriorityOnce(t *testing.T) {
 			d.KindlingChange = true
 
 			n := f.mustFile(d)[0].Issue.Number
-			if got := f.mustFile(d)[0].Issue.Number; got != n || f.writes("POST issues") != 1 {
+			if got := f.mustFile(d)[0].Issue.Number; got != n || f.writes("POST issues") != tc.posts || len(f.created()) != 1 {
 				t.Fatalf("repeated filing returned #%d, originally #%d, writes %v", got, n, f.state().Writes)
 			}
 			assertFiledPriority(t, f.state().view(n), tc.want)
@@ -1185,10 +1187,27 @@ func TestFilingReportsUnsetPriorityOnce(t *testing.T) {
 				}
 				return
 			}
-			want := fmt.Sprintf("issue field Priority was not set to p1 on #%d", n)
+			want := fmt.Sprintf("issue=%d field=Priority option=p1", n)
 			if strings.Count(logs.String(), want) != 1 {
 				t.Errorf("logs %q, want one error containing %q", logs.String(), want)
 			}
 		})
+	}
+}
+
+// Reject treating a rate-limited create as a refusal and retrying without priority.
+func TestFilingReturnsPriorityRateLimit(t *testing.T) {
+	f := newFiling(t)
+	f.edit(func(st *ghState) {
+		st.RefuseFieldValues = true
+		st.FieldRateLimited = true
+	})
+	d := leaseDraft()
+	d.KindlingChange = true
+	if _, err := f.fileDrafts(d); err == nil || !strings.Contains(err.Error(), "secondary rate limit") {
+		t.Fatalf("filing error = %v, want secondary rate limit", err)
+	}
+	if posted, created := f.writes("POST issues"), len(f.created()); posted != 1 || created != 0 {
+		t.Fatalf("posted %d times and created %d issues, want one post and no issue", posted, created)
 	}
 }

@@ -128,22 +128,34 @@ func (t *transport) store(key string, c cached) {
 	t.cache[key] = c
 }
 
-// observeLimit records a limit the response says is spent: no requests remain
-// before the reset, or GitHub asked for a pause with Retry-After.
+// rateLimitHeader identifies the header that tells us when a spent limit
+// resets. A response can indicate a limit even if its reset cannot be parsed.
+func rateLimitHeader(status int, h http.Header) string {
+	switch {
+	case h.Get("X-RateLimit-Remaining") == "0":
+		return "X-RateLimit-Reset"
+	case (status == http.StatusForbidden || status == http.StatusTooManyRequests) && h.Get("Retry-After") != "":
+		return "Retry-After"
+	default:
+		return ""
+	}
+}
+
+// observeLimit records a limit the response says is spent.
 func (t *transport) observeLimit(res string, resp *http.Response) {
 	h := resp.Header
 	if name := h.Get("X-RateLimit-Resource"); name != "" {
 		res = name
 	}
 	var reset time.Time
-	switch {
-	case h.Get("X-RateLimit-Remaining") == "0":
+	switch rateLimitHeader(resp.StatusCode, h) {
+	case "X-RateLimit-Reset":
 		s, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
 		if err != nil {
 			return
 		}
 		reset = time.Unix(s, 0)
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+	case "Retry-After":
 		s, err := strconv.Atoi(h.Get("Retry-After"))
 		if err != nil {
 			return

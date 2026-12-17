@@ -30,6 +30,7 @@ type Client struct {
 	rest    *api.RESTClient
 	graphQL *api.GraphQLClient
 	auth    *appTransport
+	log     *slog.Logger
 }
 
 // New returns a client for repo, owner/name, signed in as the given App.
@@ -70,7 +71,7 @@ func New(repo string, app App, transport http.RoundTripper, log *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Repo: repo, rest: rest, graphQL: graphQL, auth: auth}, nil
+	return &Client{Repo: repo, rest: rest, graphQL: graphQL, auth: auth, log: next.log}, nil
 }
 
 type Issue struct {
@@ -111,7 +112,7 @@ type IssueType struct {
 
 type IssueFieldValue struct {
 	FieldID   int64               `json:"issue_field_id"`
-	FieldName string              `json:"issue_field_name"`
+	FieldName string              `json:"issue_field_name,omitempty"`
 	Option    *SingleSelectOption `json:"single_select_option"`
 }
 
@@ -290,6 +291,15 @@ func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	return all, nil
 }
 
+func (c *Client) listIssues(ctx context.Context, path string) ([]Issue, error) {
+	issues, err := list[Issue](ctx, c, path)
+	if err != nil {
+		return nil, err
+	}
+	c.nameFields(ctx, c.Repo, issues)
+	return issues, nil
+}
+
 func (c *Client) DefaultBranch(ctx context.Context) (string, error) {
 	out, err := c.api(ctx, "GET", "repos/"+c.Repo, nil)
 	if err != nil {
@@ -310,7 +320,7 @@ func (c *Client) OpenIssues(ctx context.Context, labels []string) ([]Issue, erro
 	if len(labels) > 0 {
 		path += "&labels=" + strings.Join(labels, ",")
 	}
-	all, err := list[Issue](ctx, c, path)
+	all, err := c.listIssues(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +340,7 @@ func (c *Client) Items(ctx context.Context, since time.Time) ([]Issue, error) {
 	if !since.IsZero() {
 		path += "&since=" + since.UTC().Format(time.RFC3339)
 	}
-	return list[Issue](ctx, c, path)
+	return c.listIssues(ctx, path)
 }
 
 func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
@@ -342,8 +352,12 @@ func (c *Client) issue(ctx context.Context, repo string, n int) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
-	var i Issue
-	return i, json.Unmarshal(out, &i)
+	var issues [1]Issue
+	if err := json.Unmarshal(out, &issues[0]); err != nil {
+		return Issue{}, err
+	}
+	c.nameFields(ctx, repo, issues[:])
+	return issues[0], nil
 }
 
 // ErrIssueBodyChanged reports a stale guarded issue edit.
@@ -377,7 +391,7 @@ func (c *Client) SetIssueBody(ctx context.Context, n int, body string, expected 
 
 // SubIssues lists issue n's sub-issues, open and closed.
 func (c *Client) SubIssues(ctx context.Context, n int) ([]Issue, error) {
-	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", c.Repo, n))
+	return c.listIssues(ctx, fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", c.Repo, n))
 }
 
 // CloseIssue closes issue n as completed. Closing a closed issue changes
@@ -579,12 +593,12 @@ func (c *Client) FileAt(ctx context.Context, path, ref string) (string, error) {
 
 // BlockedBy lists the issues GitHub records as blocking issue n.
 func (c *Client) BlockedBy(ctx context.Context, n int) ([]Issue, error) {
-	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
+	return c.listIssues(ctx, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by?per_page=100", c.Repo, n))
 }
 
 // Blocking lists the issues that issue n blocks, as GitHub records them.
 func (c *Client) Blocking(ctx context.Context, n int) ([]Issue, error) {
-	return list[Issue](ctx, c, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocking?per_page=100", c.Repo, n))
+	return c.listIssues(ctx, fmt.Sprintf("repos/%s/issues/%d/dependencies/blocking?per_page=100", c.Repo, n))
 }
 
 // AddBlockedBy records that the issue with ID blocker blocks issue n. GitHub
@@ -614,6 +628,21 @@ func (c *Client) AddSubIssue(ctx context.Context, parent int, child int64) error
 func IsNotFound(err error) bool {
 	var e *api.HTTPError
 	return errors.As(err, &e) && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone)
+}
+
+// IsRefused reports whether GitHub rejected the request with a non-rate-limit
+// 400, 403 or 422.
+func IsRefused(err error) bool {
+	var e *api.HTTPError
+	if !errors.As(err, &e) || rateLimitHeader(e.StatusCode, e.Headers) != "" {
+		return false
+	}
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
 }
 
 // CreateIssue opens an issue with the given type and field options when supplied.

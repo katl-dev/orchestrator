@@ -85,6 +85,12 @@ type ghState struct {
 	DropFieldValues    bool
 	OmitPriorityField  bool
 	OmitPriorityOption string
+	// RefuseFieldValues rejects a create carrying a field. FieldRateLimited
+	// makes that response a rate limit instead of a validation error.
+	RefuseFieldValues bool
+	FieldRateLimited  bool
+	StripFieldNames   bool
+	FailFieldLookup   bool
 	// PRBody is the body of the pull request as last created or edited.
 	PRBody string
 	// TrackPR reads open heads from the repository and stores new pull
@@ -267,8 +273,23 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := func(v any) {
+		if st.StripFieldNames && r.Method == "GET" {
+			switch issues := v.(type) {
+			case github.Issue:
+				v = stripFakeFieldNames(issues)
+			case []github.Issue:
+				for j := range issues {
+					issues[j] = stripFakeFieldNames(issues[j])
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	apiError := func(status int, message string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		out(map[string]string{"message": message})
 	}
 	// The escaped path keeps a label's slash inside its segment.
 	route := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "repos/o/r/")
@@ -330,6 +351,10 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
 		case strings.Contains(body["query"].(string), "issueFields("):
+			if st.FailFieldLookup {
+				apiError(http.StatusForbidden, "injected field lookup failure")
+				return
+			}
 			nodes := []any{}
 			if !st.OmitPriorityField {
 				var options []map[string]string
@@ -400,6 +425,17 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				st.PRBody, _ = body["body"].(string)
 			}
 		case r.Method == "POST" && route == "issues":
+			values, _ := body["issue_field_values"].([]any)
+			if len(values) > 0 && st.RefuseFieldValues {
+				st.save(g.file)
+				if st.FieldRateLimited {
+					w.Header().Set("Retry-After", "60")
+					apiError(http.StatusForbidden, "secondary rate limit")
+				} else {
+					apiError(http.StatusUnprocessableEntity, "field value refused")
+				}
+				return
+			}
 			// Issues opened in a test are numbered from 100.
 			n := 100
 			for _, ok := st.find(n); ok; _, ok = st.find(n) {
@@ -415,7 +451,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if typ, ok := body["type"].(string); ok {
 				i.Type = &github.IssueType{Name: typ}
 			}
-			if values, ok := body["issue_field_values"].([]any); ok && !st.DropFieldValues && !st.OmitPriorityField {
+			if !st.DropFieldValues && !st.OmitPriorityField {
 				for _, value := range values {
 					field := value.(map[string]any)
 					option, _ := field["value"].(string)
@@ -429,11 +465,7 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			st.Others[n] = otherIssue{Issue: i}
 			// The create response may omit the field name.
-			i.FieldValues = slices.Clone(i.FieldValues)
-			for k := range i.FieldValues {
-				i.FieldValues[k].FieldName = ""
-			}
-			answer = i
+			answer = stripFakeFieldNames(i)
 		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
 			parent, _ := strconv.Atoi(parts[1])
 			for _, i := range st.all() {
@@ -704,6 +736,14 @@ func fakeRepoOf(i github.Issue) string {
 }
 
 const fakePriorityID = 8000
+
+func stripFakeFieldNames(i github.Issue) github.Issue {
+	i.FieldValues = slices.Clone(i.FieldValues)
+	for j := range i.FieldValues {
+		i.FieldValues[j].FieldName = ""
+	}
+	return i
+}
 
 var fakePriorityOptions = []string{"p0", "p1", "p2", "p3"}
 

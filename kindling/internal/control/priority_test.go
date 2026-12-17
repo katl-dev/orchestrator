@@ -287,6 +287,7 @@ touch %q
 
 // Reject selection by the task filter alone, selection of every design, or
 // bypassing author admission, exclusion, the maintainer hold or blockers.
+// A field-only design must also stay selected when REST omits its field name.
 func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	f := priorityFixture(t)
 	f.s.config().Models, f.s.config().Roles = independenceConfig()
@@ -296,7 +297,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	for n, labels := range map[int][]string{
 		10: {design, labelP2, labelP0},
 		11: {design, labelP1},
-		12: {design, labelP2},
+		12: {design},
 		13: {design},
 		14: {design, labelP0, "kindling/skip"},
 		15: {design, labelP0, labelActionNeeded},
@@ -308,6 +309,9 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 		22: {"unselected"},
 	} {
 		issue := labelled(n, labels...)
+		if n == 12 {
+			issue.FieldValues = fakePriorityValue("p3")
+		}
 		if n == 22 {
 			issue.Type = typed(typeEpic) // the parent of #11 and #13
 		}
@@ -317,6 +321,7 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	outsider.User.Login = "outsider"
 	f.add(outsider)
 	f.edit(func(st *ghState) {
+		st.StripFieldNames = true
 		st.Edges = map[int][]int{17: {20}, 19: {18}, 21: {22}}
 		st.Parents = map[int]int{11: 22, 13: 22}
 		st.SubIssues = map[int][]github.Issue{22: {st.view(11), st.view(13)}}

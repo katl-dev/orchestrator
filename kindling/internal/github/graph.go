@@ -147,7 +147,11 @@ func (c *Client) openBlockers(ctx context.Context, g gqlIssue) ([]Issue, error) 
 }
 
 func (c *Client) query(ctx context.Context, query string, vars map[string]any, response any) error {
-	owner, name, _ := strings.Cut(c.Repo, "/")
+	return c.queryRepo(ctx, c.Repo, query, vars, response)
+}
+
+func (c *Client) queryRepo(ctx context.Context, repo, query string, vars map[string]any, response any) error {
+	owner, name, _ := strings.Cut(repo, "/")
 	vars["owner"], vars["name"] = owner, name
 	if err := c.graphQL.DoWithContext(ctx, query, vars, response); err != nil {
 		// go-gh has decoded data already. When field values alone are
@@ -187,8 +191,7 @@ func (f gqlSelectField) restID() (int64, error) {
 	return id, nil
 }
 
-// SingleSelectFieldID returns the REST ID of a repository field offering option.
-func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (int64, error) {
+func (c *Client) singleSelectFields(ctx context.Context, repo string) ([]gqlSelectField, error) {
 	const query = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     issueFields(first: 50) { nodes { ... on IssueFieldSingleSelect {
@@ -203,10 +206,48 @@ func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (
 			} `json:"issueFields"`
 		} `json:"repository"`
 	}
-	if err := c.query(ctx, query, map[string]any{}, &resp); err != nil {
+	if err := c.queryRepo(ctx, repo, query, map[string]any{}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Repository.IssueFields.Nodes, nil
+}
+
+// nameFields fills single-select names omitted by REST, leaving unknown values
+// unnamed so callers can fall back to labels.
+func (c *Client) nameFields(ctx context.Context, repo string, issues []Issue) {
+	var unnamed []*IssueFieldValue
+	for _, issue := range issues {
+		for j := range issue.FieldValues {
+			value := &issue.FieldValues[j]
+			if value.FieldID != 0 && value.FieldName == "" {
+				unnamed = append(unnamed, value)
+			}
+		}
+	}
+	if len(unnamed) == 0 {
+		return
+	}
+	fields, err := c.singleSelectFields(ctx, repo)
+	if err != nil {
+		c.log.Warn("could not resolve issue field names", "repository", repo, "err", err)
+		return
+	}
+	names := make(map[string]string, len(fields))
+	for _, field := range fields {
+		names[field.FullDatabaseID] = field.Name
+	}
+	for _, value := range unnamed {
+		value.FieldName = names[strconv.FormatInt(value.FieldID, 10)]
+	}
+}
+
+// SingleSelectFieldID returns the REST ID of a repository field offering option.
+func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (int64, error) {
+	fields, err := c.singleSelectFields(ctx, c.Repo)
+	if err != nil {
 		return 0, err
 	}
-	for _, field := range resp.Repository.IssueFields.Nodes {
+	for _, field := range fields {
 		if field.Name != name {
 			continue
 		}

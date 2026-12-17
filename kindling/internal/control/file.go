@@ -555,21 +555,32 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	option := priorityOptions[s.draftPriority(d, external)]
 	var fields map[int64]string
 	var fieldID int64
-	var lookupErr error
+	var fieldErr error
 	if option != "" {
-		fieldID, lookupErr = s.gh.SingleSelectFieldID(ctx, priorityField, option)
-		if lookupErr == nil {
+		fieldID, fieldErr = s.gh.SingleSelectFieldID(ctx, priorityField, option)
+		if fieldErr == nil {
 			fields = map[int64]string{fieldID: option}
 		}
 	}
-	i, err := s.gh.CreateIssue(ctx, neutralise(oneLine(d.Title, 200)), text, labels, typ, fields)
+	title := neutralise(oneLine(d.Title, 200))
+	i, err := s.gh.CreateIssue(ctx, title, text, labels, typ, fields)
+	if len(fields) != 0 && github.IsRefused(err) {
+		// This 4xx refusal means GitHub created nothing, so the second create
+		// cannot duplicate the issue. The origin marker detects every other repeat.
+		fieldErr = err
+		i, err = s.gh.CreateIssue(ctx, title, text, labels, typ, nil)
+	}
 	if err != nil {
 		return github.Issue{}, err
 	}
-	if option != "" && (lookupErr != nil || i.FieldOptionByID(fieldID) != option) {
-		s.log.Error(fmt.Sprintf("issue field %s was not set to %s on #%d", priorityField, option, i.Number), "err", lookupErr)
+	if option != "" && (fieldErr != nil || i.FieldOptionByID(fieldID) != option) {
+		s.logUnsetPriority(i.Number, option, fieldErr)
 	}
 	return i, nil
+}
+
+func (s *Kindling) logUnsetPriority(number int, option string, err error) {
+	s.log.Error("issue priority was not set", "issue", number, "field", priorityField, "option", option, "err", err)
 }
 
 func (s *Kindling) draftPriority(d draft, external map[int]github.Issue) priority {

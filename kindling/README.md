@@ -462,7 +462,9 @@ The single-select `Priority` issue field sets scheduling priority. Its options,
 highest first, are `p0`, `p1`, `p2` and `p3`. A field value takes precedence over
 labels. An unrecognised option counts as no priority. While issues are being
 migrated, an empty field falls back to the highest of the issue's
-`priority/p0`, `priority/p1` and `priority/p2` labels. An issue with no priority
+`priority/p0`, `priority/p1` and `priority/p2` labels. When REST omits a field
+name, Kindling looks it up by field ID. If the lookup fails, Kindling logs
+the failure and ranks the issue by its labels. An issue with no priority
 ranks below `p3`.
 Its effective priority is the highest of its own and those of all open issues
 in the repository that wait on it, directly or indirectly. Priority inheritance
@@ -908,9 +910,9 @@ Any open issue explicitly named in the draft's `blocks` raises that priority to
 `p0`. Acceptance tasks for their own parent epics are exempt from
 that count. The rule applies to every drafting role. An existing issue found
 by duplicate matching or by replaying a filing keeps its priority and labels.
-If Kindling cannot look up the field or option, or GitHub drops the value on
-create, the issue is still filed and Kindling logs its number and the intended
-field and option.
+If Kindling cannot look up the field or option, or GitHub drops or refuses the
+value on create, the issue is filed without the value and Kindling logs its
+number and the intended field and option.
 
 Every issue kindling opens goes through one operation, triage's, the
 designer's and the follow-ups' included. The designer's drafts are filed after its
