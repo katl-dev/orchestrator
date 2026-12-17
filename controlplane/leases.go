@@ -51,6 +51,9 @@ type Job struct {
 	// after passing the job to Want.
 	Files map[string][]byte
 
+	// TrimFileTails allows sync to shorten diagnostic files to fit the reply.
+	TrimFileTails bool
+
 	// ResultContext is optional and applies only to model jobs.
 	ResultContext *ResultContext
 }
@@ -83,7 +86,8 @@ type SyncReport struct {
 	MachineRecords    []MachineReport
 	// AdmitGrant may reserve space for a candidate in the encoded reply.
 	// The answer includes every report decision and previously admitted grant.
-	AdmitGrant func(SyncAnswer, LeaseGrant) bool
+	// It may shorten the candidate's files when TrimFileTails is set.
+	AdmitGrant func(SyncAnswer, *LeaseGrant) bool
 }
 
 // PlanUsageReading carries one observation of a pool's reported limits.
@@ -164,6 +168,7 @@ type LeaseGrant struct {
 	Journeys     target.Journeys
 	Files        map[string][]byte
 
+	TrimFileTails bool
 	ResultContext *ResultContext
 }
 
@@ -608,8 +613,11 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
+			// Reply admission can shorten tails on this candidate without
+			// changing the files in queued demand.
 			lease.Files = maps.Clone(job.Files)
 			lease.ResultContext = job.ResultContext
+			lease.TrimFileTails = job.TrimFileTails
 			for _, name := range slices.Sorted(maps.Keys(cfg.Gates)) {
 				gate := cfg.Gates[name]
 				if len(gate.Command) != 0 {
@@ -624,7 +632,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 				return false
 			}
 			lease.ID, lease.Generation = candidate.ID, candidate.Generation
-			return report.AdmitGrant == nil || report.AdmitGrant(*answer, lease)
+			return report.AdmitGrant == nil || report.AdmitGrant(*answer, &lease)
 		})
 		if err != nil {
 			return err

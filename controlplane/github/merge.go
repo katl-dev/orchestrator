@@ -147,9 +147,14 @@ func (c *Client) Compare(ctx context.Context, base, head string) (int, string, e
 }
 
 type MergeCheckRun struct {
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	URL        string `json:"html_url"`
+	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	AppSlug    string `json:"-"`
+	SuiteID    int64  `json:"-"`
+	Title      string `json:"-"`
 }
 
 // MergeCheckRuns reads all pages of check runs for one commit.
@@ -160,11 +165,21 @@ func (c *Client) MergeCheckRuns(ctx context.Context, commit string) ([]MergeChec
 	}
 	var checks []MergeCheckRun
 	for _, run := range listed {
-		checks = append(checks, MergeCheckRun{
+		check := MergeCheckRun{
+			ID:         run.ID,
 			Name:       run.Name,
 			URL:        cmp.Or(run.HTMLURL, run.DetailsURL, run.APIURL),
+			Status:     run.Status,
 			Conclusion: run.Conclusion,
-		})
+			Title:      run.Output.Title,
+		}
+		if run.App != nil {
+			check.AppSlug = run.App.Slug
+		}
+		if run.CheckSuite != nil {
+			check.SuiteID = run.CheckSuite.ID
+		}
+		checks = append(checks, check)
 	}
 	return checks, nil
 }

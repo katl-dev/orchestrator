@@ -73,5 +73,7 @@ func TestMergeWebhooksRequeueWorkItems(t *testing.T) {
 		}
 	}
 	deliver("pull_request", `{"repository":{"full_name":"o/r"},"pull_request":{"number":24,"head":{"ref":"seter/issue-7"}}}`, "7")
+	deliver("check_run", `{"repository":{"full_name":"o/r"},"check_run":{"check_suite":{"head_branch":"seter/issue-7"},"pull_requests":[]}}`, "7")
+	deliver("check_suite", `{"repository":{"full_name":"o/r"},"check_suite":{"head_branch":"seter/issue-8","pull_requests":[]}}`, "8")
 	deliver("merge_group", `{"repository":{"full_name":"o/r"},"merge_group":{"head_ref":"refs/heads/gh-readonly-queue/main/pr-24-abc"}}`, "7", "8", "9")
 }

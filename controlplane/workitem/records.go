@@ -37,6 +37,7 @@ type itemRecord struct {
 	NextRole       string      `json:"next_role,omitempty"`
 	ClosedObserved bool        `json:"closed_observed,omitempty"`
 	PublishedText  *queue.Text `json:"published_text,omitempty"`
+	Checks         *headChecks `json:"checks,omitempty"`
 }
 
 type reviewRecord struct {

@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
 )
 
@@ -31,8 +32,12 @@ type issueSource interface {
 }
 
 type repository interface {
+	BranchActivity(context.Context, string) ([]github.Activity, error)
 	BranchPullRequests(context.Context, string) ([]github.PR, error)
 	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
+	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
+	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
+	JobLog(context.Context, int64, int) ([]byte, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
 	AppAccountID(context.Context) (int64, error)
 	CloseIssue(context.Context, int) error
@@ -49,6 +54,8 @@ type reconciler struct {
 	material   materialSource
 	decisions  *decisions.Decisions
 	moveBranch func(context.Context, controlplane.Key) (time.Duration, error)
+	now        func() time.Time
+	ciReports  map[string]ciReport
 }
 
 // NewController creates the controller for admitted WorkItems.
@@ -60,6 +67,7 @@ func NewController(store *controlplane.Store, leases *controlplane.Leases, pacin
 func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, repo repository, issues issueSource, material materialSource, holds *decisions.Decisions) reconciler {
 	r := reconciler{
 		store: store, leases: leases, budget: pacing, repo: repo, issues: issues, material: material, decisions: holds,
+		now: time.Now, ciReports: make(map[string]ciReport),
 	}
 	r.moveBranch = controlplane.NewBranchStep(store, repo, r.labelBeforeMove)
 	return r
@@ -93,6 +101,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if row.Revision == 0 {
 		// Branch moves are also queued for attempts predating WorkItem admission.
 		r.leases.Withdraw(key.ID)
+		delete(r.ciReports, key.ID)
 		return branchWait, nil
 	}
 	wait := interval
@@ -102,6 +111,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	cfg, _, configured := r.store.Target()
 	if !configured {
 		r.leases.Withdraw(key.ID)
+		delete(r.ciReports, key.ID)
 		return wait, nil
 	}
 	var item itemRecord
@@ -112,12 +122,22 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if err != nil {
 		return 0, err
 	}
-	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel)
+	newHead := item.observeCheckHead(facts.PR, r.now())
+	runs, err := r.observeChecks(ctx, cfg, Branch(item.Issue), item.Checks, &facts)
+	if err != nil {
+		if newHead {
+			// Clear the previous head's evidence even if GitHub could not
+			// report the checks. The revision fences this observation.
+			err = errors.Join(err, r.writeItem(ctx, key, row, item, row.Phase, "observed pull request head"))
+		}
+		return 0, err
+	}
+	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel, runs)
 }
 
 // MergeReadiness computes readiness from current facts before a merge write.
 func MergeReadiness(store *controlplane.Store, gh *github.Client, cache *github.Cache) func(context.Context, controlplane.Key) (int, string, error) {
-	r := reconciler{store: store, repo: gh, issues: cache}
+	r := reconciler{store: store, repo: gh, issues: cache, now: time.Now}
 	return r.mergeReady
 }
 
@@ -137,6 +157,12 @@ func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, 
 	facts, err := r.observe(ctx, key, item, cfg.Risk.Label, cfg.Work.ReviewRounds, true)
 	if err != nil {
 		return 0, "", err
+	}
+	if facts.verdict() == review.Approve {
+		item.observeCheckHead(facts.PR, r.now())
+		if _, err := r.observeChecks(ctx, cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
+			return 0, "", err
+		}
 	}
 	pr, head := readyHead(facts)
 	return pr, head, nil
@@ -185,7 +211,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if len(prs) != 0 {
 		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
 		f.PR = &PRFact{
-			Number: pr.Number, Head: pr.HeadOID, AuthorID: pr.Author.ID,
+			Number: pr.Number, Head: pr.HeadOID, Base: pr.BaseRef, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
 		}
 		if merge.PR == pr.Number {
@@ -271,7 +297,7 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 	return nil
 }
 
-func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, readyLabel string) error {
+func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, readyLabel string, runs []github.MergeCheckRun) error {
 	phase, rule := Compute(f)
 	role := ""
 	if !slices.ContainsFunc(f.Attempts, busy) {
@@ -279,6 +305,9 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	}
 	if role == "" {
 		r.leases.Withdraw(key.ID)
+	}
+	if rule != 14 || role == "" {
+		delete(r.ciReports, key.ID)
 	}
 	merged := phase == Done && f.PR != nil && f.PR.Merged
 	if merged && f.IssueClosed {
@@ -294,18 +323,12 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	newlyClosed := closedObserved && !item.ClosedObserved
 	item.NextRole = role
 	item.ClosedObserved = closedObserved
-	data, err := json.Marshal(item)
-	if err != nil {
-		return err
-	}
 	if newlyClosed || merged && f.IssueClosed {
 		// A fresh close observation can supersede a cached OPEN. Invalidate
 		// once so the next pass can use the cache without treating it as a reopen.
 		r.issues.InvalidateIssue(item.Issue)
 	}
-	_, err = r.store.Write(ctx, key, controlplane.Change{
-		ExpectedRevision: row.Revision, Phase: string(phase), Data: data, Cause: fmt.Sprintf("rule %d: %s", rule, phase),
-	})
+	err := r.writeItem(ctx, key, row, item, string(phase), fmt.Sprintf("rule %d: %s", rule, phase))
 	if errors.Is(err, controlplane.ErrConflict) {
 		r.leases.Withdraw(key.ID)
 		r.store.Requeue(key)
@@ -339,7 +362,18 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	for _, attempt := range f.Attempts {
 		generation = max(generation, attempt.Generation)
 	}
-	return r.dispatch(ctx, key, item, f, rule, role, generation+1, readyLabel)
+	return r.dispatch(ctx, key, item, f, rule, role, generation+1, readyLabel, runs)
+}
+
+func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, phase, cause string) error {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	_, err = r.store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: phase, Data: data, Cause: cause,
+	})
+	return err
 }
 
 func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) error {
@@ -435,7 +469,7 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 	return role
 }
 
-func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string) error {
+func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item itemRecord, f Facts, rule int, role string, generation int64, readyLabel string, runs []github.MergeCheckRun) error {
 	profile, ok := r.budget.Choose(role, 0, nil)
 	if !ok {
 		r.leases.Withdraw(key.ID)
@@ -478,6 +512,15 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation,
+	}
+	if rule == 14 && (role == implementer || role == debugger) && f.ChecksFailed {
+		report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)
+		if err != nil {
+			return err
+		}
+		job.Brief += "\n## Failed checks\n\n" + report.text
+		job.Files = report.files
+		job.TrimFileTails = true
 	}
 	// Want replaces demand by WorkItem. Sync consumes it once and checks that
 	// the grant still has the generation this brief was made for.

@@ -26,8 +26,9 @@ type ActivityEntry struct {
 	Type    string
 }
 
-func recordedActivityType(t string) bool {
-	return t == ActivityPush || t == ActivityForcePush || t == ActivityBranchCreation
+// IsBranchPush reports whether the activity type records a direct branch push.
+func IsBranchPush(activityType string) bool {
+	return activityType == ActivityPush || activityType == ActivityForcePush || activityType == ActivityBranchCreation
 }
 
 // RecordBranchActivity records entries of a pull request branch. A repeat is
@@ -36,7 +37,7 @@ func recordedActivityType(t string) bool {
 // the call is recorded.
 func (s *Store) RecordBranchActivity(ctx context.Context, entries []ActivityEntry) error {
 	for _, entry := range entries {
-		if !recordedActivityType(entry.Type) {
+		if !IsBranchPush(entry.Type) {
 			return fmt.Errorf("activity entry %d has unrecorded type %q", entry.ID, entry.Type)
 		}
 	}

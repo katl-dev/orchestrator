@@ -72,14 +72,26 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 		remaining -= pushTokenReserve
 	}
 	firstGrant := true
-	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant controlplane.LeaseGrant) bool {
+	report.AdmitGrant = func(answer controlplane.SyncAnswer, grant *controlplane.LeaseGrant) bool {
 		if firstGrant {
 			remaining -= proto.Size(encodeAnswer(answer))
 			firstGrant = false
 		}
-		size := proto.Size(&apiv1.SyncResponse{Granted: []*apiv1.Lease{encodeLease(grant)}})
+		encoded := encodeLease(*grant)
+		reply := &apiv1.SyncResponse{Granted: []*apiv1.Lease{encoded}}
+		size := proto.Size(reply)
 		if size > remaining {
-			return false
+			if !grant.TrimFileTails || len(grant.Files) == 0 {
+				return false
+			}
+			if !apitransport.FitLeaseFiles(grant.Files, func(files map[string][]byte) bool {
+				encoded.Files = files
+				return proto.Size(reply) <= remaining
+			}) {
+				return false
+			}
+			encoded.Files = grant.Files
+			size = proto.Size(reply)
 		}
 		remaining -= size
 		return true
