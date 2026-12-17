@@ -1385,6 +1385,9 @@ type Lease struct {
 	JourneyUp            *Command `protobuf:"bytes,24,opt,name=journey_up,json=journeyUp,proto3" json:"journey_up,omitempty"`
 	JourneyClean         *Command `protobuf:"bytes,25,opt,name=journey_clean,json=journeyClean,proto3" json:"journey_clean,omitempty"`
 	JourneyTimeoutMillis int64    `protobuf:"varint,26,opt,name=journey_timeout_millis,json=journeyTimeoutMillis,proto3" json:"journey_timeout_millis,omitempty"`
+	// How long the runner keeps a failed journey's world for the Journey judge
+	// (docs/design/journeys.md#failure-and-surprises).
+	WorldHoldMillis int64 `protobuf:"varint,28,opt,name=world_hold_millis,json=worldHoldMillis,proto3" json:"world_hold_millis,omitempty"`
 	// The runner places these input files in the output folder before the
 	// first turn. They are not results.
 	Files map[string][]byte `protobuf:"bytes,27,rep,name=files,proto3" json:"files,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -1606,6 +1609,13 @@ func (x *Lease) GetJourneyClean() *Command {
 func (x *Lease) GetJourneyTimeoutMillis() int64 {
 	if x != nil {
 		return x.JourneyTimeoutMillis
+	}
+	return 0
+}
+
+func (x *Lease) GetWorldHoldMillis() int64 {
+	if x != nil {
+		return x.WorldHoldMillis
 	}
 	return 0
 }
@@ -4061,7 +4071,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xa9\v\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xd5\v\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4096,7 +4106,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\n" +
 	"journey_up\x18\x18 \x01(\v2\x18.orchestrator.v1.CommandR\tjourneyUp\x12=\n" +
 	"\rjourney_clean\x18\x19 \x01(\v2\x18.orchestrator.v1.CommandR\fjourneyClean\x124\n" +
-	"\x16journey_timeout_millis\x18\x1a \x01(\x03R\x14journeyTimeoutMillis\x127\n" +
+	"\x16journey_timeout_millis\x18\x1a \x01(\x03R\x14journeyTimeoutMillis\x12*\n" +
+	"\x11world_hold_millis\x18\x1c \x01(\x03R\x0fworldHoldMillis\x127\n" +
 	"\x05files\x18\x1b \x03(\v2!.orchestrator.v1.Lease.FilesEntryR\x05files\x120\n" +
 	"\brun_gate\x18\x1d \x01(\v2\x15.orchestrator.v1.GateR\arunGate\x12E\n" +
 	"\x0eresult_context\x18\x1e \x01(\v2\x1e.orchestrator.v1.ResultContextR\rresultContext\x12\x1f\n" +

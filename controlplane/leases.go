@@ -19,10 +19,11 @@ import (
 	"github.com/katl-dev/orchestrator/target"
 )
 
-// LeaseConfig sets the heartbeat threshold. The lease grace by priority comes
-// from the target configuration's [work] table.
+// LeaseConfig sets the heartbeat threshold and world hold. The lease grace by
+// priority comes from the target configuration's [work] table.
 type LeaseConfig struct {
 	LostAfter time.Duration
+	WorldHold time.Duration
 	Now       func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
 	Admit         func(Grant) bool
@@ -166,6 +167,7 @@ type LeaseGrant struct {
 	RunGate      *LeaseGate
 	Gates        []LeaseGate
 	Journeys     target.Journeys
+	WorldHold    time.Duration
 	Files        map[string][]byte
 
 	TrimFileTails bool
@@ -201,6 +203,7 @@ type Leases struct {
 // NewLeases starts a new reconciliation grace for runners with persisted leases.
 func NewLeases(store *Store, cfg LeaseConfig) *Leases {
 	cfg.LostAfter = cmp.Or(cfg.LostAfter, time.Minute)
+	cfg.WorldHold = cmp.Or(cfg.WorldHold, 2*time.Hour)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -613,6 +616,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 			lease.Fix, lease.Context, lease.Focused = cfg.Commands.Fix, cfg.Commands.Context, cfg.Commands.Focused
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
 			lease.Rounds, lease.Journeys = job.Rounds, cfg.Journeys
+			lease.WorldHold = l.cfg.WorldHold
 			// Reply admission can shorten tails on this candidate without
 			// changing the files in queued demand.
 			lease.Files = maps.Clone(job.Files)

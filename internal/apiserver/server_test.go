@@ -289,7 +289,7 @@ area_prefix = "area/"
 			Shell: "delivery", Systems: []string{"x86_64-linux", "aarch64-linux"},
 			CacheVariable: "REPO_CACHE", Paths: []string{"/dev/kvm"},
 		},
-		ConfigCommit: "config-head", RoundLimit: 3,
+		ConfigCommit: "config-head", RoundLimit: 3, WorldHoldMillis: 7_200_000,
 	}
 	if !proto.Equal(got[0], want) {
 		t.Fatalf("lease = %v, want %v", got[0], want)
@@ -297,6 +297,7 @@ area_prefix = "area/"
 }
 
 func TestSyncMarksHostOperations(t *testing.T) {
+	const worldHold = 90 * time.Minute
 	base := "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
 		"[gates.b]\ncommand = [\"gate-b\"]\ntimeout = \"2m\"\n" +
 		"[gates.a]\ncommand = [\"gate-a\"]\ntimeout = \"3m\"\nhost = true\n" +
@@ -314,7 +315,7 @@ func TestSyncMarksHostOperations(t *testing.T) {
 			if err := store.RecordTarget([]byte(tc.config+"[labels]\ndesign = [\"design\"]\nspike = [\"spike\"]\nbug = [\"bug\"]\npriorities = [\"p0\"]\narea_prefix = \"area/\"\n"), "config-head"); err != nil {
 				t.Fatal(err)
 			}
-			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+			leases := controlplane.NewLeases(store, controlplane.LeaseConfig{WorldHold: worldHold})
 			if err := leases.Want(controlplane.Job{Grant: controlplane.Grant{WorkItem: "1", Role: "author"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -355,6 +356,9 @@ func TestSyncMarksHostOperations(t *testing.T) {
 			}
 			if lease.GetJourneyTimeoutMillis() != (4 * time.Minute).Milliseconds() {
 				t.Errorf("journey timeout = %d", lease.GetJourneyTimeoutMillis())
+			}
+			if got, want := lease.GetWorldHoldMillis(), worldHold.Milliseconds(); got != want {
+				t.Errorf("world hold = %d ms, want %d ms", got, want)
 			}
 		})
 	}

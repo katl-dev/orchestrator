@@ -120,6 +120,19 @@ func TestLeaseRejectsStaleBriefGeneration(t *testing.T) {
 	}
 }
 
+func TestModelLeaseCarriesDefaultWorldHold(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
+	if err := store.RecordTarget([]byte(leaseTestTarget), "config"); err != nil {
+		t.Fatal(err)
+	}
+	leases := NewLeases(store, LeaseConfig{})
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
+	grant := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
+	if grant.WorldHold != 2*time.Hour {
+		t.Errorf("world hold = %v, want 2h", grant.WorldHold)
+	}
+}
+
 func TestLeaseCarriesOnlyRunnerGates(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "store.db"))
 	const config = `
