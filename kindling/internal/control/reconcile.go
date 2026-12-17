@@ -53,6 +53,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
+	if v.Issue.State != "open" && doc.Suspended != nil {
+		if _, err := s.store.takeSuspended(n, false); err != nil {
+			return err
+		}
+	}
 	if v.Issue.State == "open" && doc.Ledger.raised() {
 		return s.finishHold(ctx, v.Issue, v.PR)
 	}
@@ -105,6 +110,26 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
+	if o.suspended != nil {
+		switch act.kind {
+		case actFileDrafts, actGroom:
+			// Filing may still need the diagnosis that suspended during filing.
+			if o.suspended.Kind == "diagnosis" {
+				break
+			}
+			fallthrough
+		case actMerge, actQueue, actCloseMet, actCloseParent, actApplyClosure:
+			if _, err := s.store.takeSuspended(n, false); err != nil {
+				return err
+			}
+			doc, err := s.store.load(n)
+			if err != nil {
+				return err
+			}
+			o.ledger, o.suspended = doc.Ledger, nil
+		}
+	}
+
 	capWait, atLimit := atCap(o, s.config().Limits)
 	s.mu.Lock()
 	if atLimit && o.pr == nil && act == capWait {

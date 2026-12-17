@@ -13,16 +13,18 @@ import (
 const switchStopDetail = "kindling stopped to switch to a newer build"
 
 type suspendedJob struct {
-	Kind       string             `json:"kind"`
-	Work       string             `json:"work"`
-	Head       string             `json:"head"`
-	Expected   string             `json:"expected,omitempty"`
-	Brief      string             `json:"brief,omitempty"`
-	Conflicted []string           `json:"conflicted,omitempty"`
-	Files      map[string]string  `json:"files,omitempty"`
-	Dependants []int              `json:"dependants,omitempty"`
-	Rebase     *suspendedRebase   `json:"rebase,omitempty"`
-	Attempts   []suspendedAttempt `json:"attempts"`
+	Kind         string              `json:"kind"`
+	Work         string              `json:"work"`
+	Head         string              `json:"head"`
+	Expected     string              `json:"expected,omitempty"`
+	Brief        string              `json:"brief,omitempty"`
+	Conflicted   []string            `json:"conflicted,omitempty"`
+	Files        map[string]string   `json:"files,omitempty"`
+	Dependants   []int               `json:"dependants,omitempty"`
+	Rebase       *suspendedRebase    `json:"rebase,omitempty"`
+	StartingTree string              `json:"starting_tree,omitempty"`
+	DesignFix    *suspendedDesignFix `json:"design_fix,omitempty"`
+	Attempts     []suspendedAttempt  `json:"attempts"`
 }
 
 type suspendedAttempt struct {
@@ -38,6 +40,7 @@ type storedRun struct {
 	Resume       string          `json:"resume,omitempty"`
 	Result       json.RawMessage `json:"result,omitempty"`
 	SessionUsage []agent.Usage   `json:"session_usage,omitempty"`
+	Progress     *roundProgress  `json:"progress,omitempty"`
 }
 
 // Moving the owned checkpoints out of Running makes a repeated suspension a no-op.
@@ -84,12 +87,34 @@ func (s *issueStore) takeSuspended(n int, resume bool) (*suspendedJob, error) {
 	return sj, err
 }
 
+func (s *issueStore) suspendedIssues(ctx context.Context) ([]int, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.db == nil {
+		return nil, errors.New("kindling store is closed")
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT number FROM issues WHERE json_type(document, '$.suspended') = 'object'")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var issues []int
+	for rows.Next() {
+		var n int
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		issues = append(issues, n)
+	}
+	return issues, rows.Err()
+}
+
 func (s *Kindling) suspendJob(ctx context.Context, n int, j *job) error {
 	sj := j.snapshot
 	if sj.Work == "" {
 		return errors.New("job has no worktree")
 	}
-	head, err := s.ws.git(ctx, sj.Work, nil, "rev-parse", "HEAD")
+	head, err := s.ws.head(ctx, sj.Work)
 	if err != nil {
 		return err
 	}
@@ -103,7 +128,7 @@ func (s *Kindling) restoreSuspended(ctx context.Context, n int, j *job, sj *susp
 	}
 	resume := sj.Kind == j.Kind && sj.Expected == j.snapshot.Expected && sj.Work != ""
 	if resume {
-		head, err := s.ws.git(ctx, sj.Work, nil, "rev-parse", "HEAD")
+		head, err := s.ws.head(ctx, sj.Work)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -197,4 +222,10 @@ type suspendedRebase struct {
 	Resolved   *Attempt          `json:"resolved,omitempty"`
 	FixerBrief string            `json:"fixer_brief,omitempty"`
 	FixerTree  string            `json:"fixer_tree,omitempty"`
+}
+
+// The designer's failed check has handed the worktree to the embedded fixer.
+type suspendedDesignFix struct {
+	Brief  string `json:"brief"`
+	Report string `json:"report"`
 }

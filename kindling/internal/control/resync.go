@@ -176,6 +176,18 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		recovery = append(recovery, n)
 	}
+	// The open graph excludes issues closed while Kindling was switching,
+	// including those that never had a pull request.
+	suspended, err := s.store.suspendedIssues(ctx)
+	if err != nil {
+		s.log.Error("list suspended issues", "err", err)
+	}
+	for _, n := range suspended {
+		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
+			recovery = append(recovery, n)
+		}
+	}
+
 	s.mu.Lock()
 	running := make(map[int]bool, len(s.running))
 	for n := range s.running {

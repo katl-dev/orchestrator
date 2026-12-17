@@ -37,7 +37,7 @@ type machineRecord struct {
 }
 
 func (s *Kindling) recordExecution(ctx context.Context, env sandbox.Env, work, cache, path, harness, version string) (executionEvidence, error) {
-	head, err := s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+	head, err := s.ws.head(ctx, work)
 	if err != nil {
 		return executionEvidence{}, err
 	}

@@ -152,7 +152,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		rebased = rec.Head
 		phase.Resolved = &rec
 	} else {
-		rebased, err = s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+		rebased, err = s.ws.head(ctx, work)
 		if err != nil {
 			return record(err)
 		}
@@ -264,7 +264,19 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 			return s.reloadEnvironment(ctx, n, work, &env, tools)
 		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			return s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
+			run, err := s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
+			if err == nil && run.progress != nil && run.progress.ReloadedResult != nil {
+				// The replay returns the saved report. Restore the shell the
+				// next turn will use, since this process started from HEAD.
+				next, report, loadErr := s.loadEnv(ctx, n, work, true)
+				if loadErr != nil {
+					return run, loadErr
+				}
+				if report == "" {
+					env = next
+				}
+			}
+			return run, err
 		},
 		check: check,
 		halt:  s.switchHalt,

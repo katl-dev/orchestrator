@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/katl-dev/orchestrator/gitdiff"
@@ -41,6 +42,13 @@ func (w *workspace) mirror() string { return filepath.Join(w.root, "mirror.git")
 
 func (w *workspace) issueDir(n int) string {
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
+}
+
+// head bounds the local lookup during both switch drain and job admission.
+func (w *workspace) head(ctx context.Context, work string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return w.git(ctx, work, nil, "rev-parse", "HEAD")
 }
 
 // git runs git with hooks disabled, because worktrees hold agent-written files.
@@ -170,7 +178,7 @@ func (w *workspace) commit(ctx context.Context, dir, message string) (string, er
 	if _, err := w.git(ctx, dir, []byte(message), "commit", "-q", "-F", "-"); err != nil {
 		return "", err
 	}
-	return w.git(ctx, dir, nil, "rev-parse", "HEAD")
+	return w.head(ctx, dir)
 }
 
 // push moves branch to head only if it is still at expected ("" meaning it
@@ -555,7 +563,7 @@ func (w *workspace) amend(ctx context.Context, dir string) (string, error) {
 			return "", err
 		}
 	}
-	return w.git(ctx, dir, nil, "rev-parse", "HEAD")
+	return w.head(ctx, dir)
 }
 
 // discard returns dir to its HEAD commit, dropping uncommitted changes and

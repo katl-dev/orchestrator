@@ -26,10 +26,11 @@ type agentRun struct {
 	session      string // reported by the harness
 	resume       string // session requested for this run, if any
 	result       json.RawMessage
-	sessionUsage []agent.Usage // cumulative for the session
-	usage        []modelUsage  // priced deltas for this run
-	cost         float64       // of this run alone
-	other        []string      // models used besides the profile's
+	sessionUsage []agent.Usage  // cumulative for the session
+	usage        []modelUsage   // priced deltas for this run
+	cost         float64        // of this run alone
+	other        []string       // models used besides the profile's
+	progress     *roundProgress // set on replay, before consuming the saved result
 	turns        []executionEvidence
 }
 
@@ -63,6 +64,7 @@ func (a *Attempt) addRun(run agentRun) {
 type agentTurn struct {
 	text, resume, freshBrief string
 	timeout                  time.Duration
+	progress                 *roundProgress
 }
 
 // runAgent retries a launch interrupted for a slot in the same logical round.
@@ -77,7 +79,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 		err := s.store.saveRunning(n, *rec)
 		return agentRun{
 			outcome: saved.Outcome, detail: saved.Detail, session: saved.Session,
-			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage,
+			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage, progress: saved.Progress,
 		}, err
 	}
 	fresh := turn.freshBrief
@@ -101,7 +103,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 				}
 				s.noteRun(n, rec.Started, &storedRun{
 					Outcome: run.outcome, Detail: run.detail, Session: run.session,
-					Resume: run.resume, Result: result, SessionUsage: run.sessionUsage,
+					Resume: run.resume, Result: result, SessionUsage: run.sessionUsage, Progress: turn.progress,
 				})
 			}
 			return run, err

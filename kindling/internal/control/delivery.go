@@ -20,6 +20,12 @@ import (
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
+	_, resuming := s.resumedWork(o.issue.Number)
+	if o.suspended != nil && !resuming {
+		// The observation predates settlement of the suspended attempt.
+		// Its earlier successful session is no longer safe to resume.
+		resume = ""
+	}
 	base, expected := s.defaultRef(), o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
@@ -34,7 +40,7 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 		return err
 	}
 	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
-	if _, ok := s.resumedWork(o.issue.Number); ok {
+	if resuming {
 		return s.deliver(ctx, o, d)
 	}
 	if o.spike() {
@@ -73,7 +79,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	var startingTree string
 	if resuming {
 		first, d.conflicted, d.files, d.dependants = sj.Brief, sj.Conflicted, sj.Files, sj.Dependants
-		d.expected = sj.Expected
+		d.expected, startingTree = sj.Expected, sj.StartingTree
 	} else {
 		var patch string
 		var err error
@@ -161,6 +167,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	if j := s.running[n]; j != nil {
 		j.snapshot.Work, j.snapshot.Expected, j.snapshot.Brief = d.work, d.expected, first
 		j.snapshot.Conflicted, j.snapshot.Files, j.snapshot.Dependants = d.conflicted, d.files, d.dependants
+		j.snapshot.StartingTree = startingTree
 	}
 	s.mu.Unlock()
 
@@ -172,6 +179,36 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	baseline := o.ledger.sessionBaseline(d.resume)
 	var active *Attempt
+	designFix := sj.DesignFix
+	noteDesignFix := func(phase *suspendedDesignFix) {
+		designFix = phase
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if j := s.running[n]; j != nil {
+			j.snapshot.DesignFix = phase
+		}
+	}
+	runDesignFix := func() (bool, string, error) {
+		phase := designFix
+		rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, phase.Brief, false, nil, func() (bool, string, error) {
+			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
+				return false, report, err
+			}
+			return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
+		})
+		// The embedded fixer has finished even if the designer is interrupted later.
+		if err == nil || !stopping(ctx, err) {
+			err = errors.Join(err, s.appendAttempt(ctx, n, rec))
+		}
+		if err == nil && rec.Outcome != outcomeDone {
+			fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
+		}
+		if !errors.Is(err, errSwitching) {
+			noteDesignFix(nil)
+		}
+		return rec.Outcome == outcomeDone, phase.Report, err
+	}
+
 	r := rounds{
 		max:     s.config().Limits.Rounds,
 		role:    o.authorRole(),
@@ -187,6 +224,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		},
 		halt: s.switchHalt,
 		check: func() (bool, string, error) {
+			if designFix != nil {
+				return runDesignFix()
+			}
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
 			report, err := s.refresh(ctx, n, &env, d.work, true)
@@ -228,20 +268,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if err != nil {
 				return false, "", err
 			}
-			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, brief, false, nil, func() (bool, string, error) {
-				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
-					return false, report, err
-				}
-				return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
-			})
-			// The embedded fixer has finished even if the designer is interrupted later.
-			if err == nil || !stopping(ctx, err) {
-				err = errors.Join(err, s.appendAttempt(ctx, n, rec))
-			}
-			if err == nil && rec.Outcome != outcomeDone {
-				fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
-			}
-			return rec.Outcome == outcomeDone, report, err
+			noteDesignFix(&suspendedDesignFix{Brief: brief, Report: report})
+			return runDesignFix()
 		},
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.canResume(d.profile),
