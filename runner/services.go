@@ -34,6 +34,7 @@ type Service struct {
 // Caller identifies the attempt whose socket accepted a service call.
 type Caller struct {
 	Attempt, WorkItem, Role string
+	worldRecords            string
 }
 
 // startServices returns the directory to bind, or an empty path if the role
@@ -50,6 +51,14 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 	}
 
 	id := lease.GetAttemptId()
+	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
+	if usesWorld(role) {
+		records, err := r.loadWorldRecords(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("load world records mount: %w", err)
+		}
+		caller.worldRecords = records
+	}
 	dir := r.layout.servicesDir(id)
 	path := filepath.Join(dir, filepath.Base(sandboxlayout.ServicesSocket))
 	r.servicesMu.Lock()
@@ -83,7 +92,6 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 		_ = socketDir.Close()
 	})
 	r.serviceStops[id] = stop
-	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}
 	r.running.Go(func() {
 		onCancel := context.AfterFunc(ctx, stop)
 		defer onCancel()

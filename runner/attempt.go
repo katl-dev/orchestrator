@@ -64,7 +64,12 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	dirs := []string{out, scratch}
 	if usesWorld(p.role) {
 		cache, mirror, cacheVariable = "", "", ""
-		records = r.layout.worldReportsDir(item, id)
+		w, err := r.callerWorld(ctx, id)
+		if err != nil && !errors.Is(err, errNoCallerWorld) {
+			slog.Warn("find world records", "attempt", id, "err", err)
+			return r.finishAttempt(a, measures.OutcomeFailed)
+		}
+		records = r.worldCallDir(w, item, id)
 		dirs = append(dirs, records)
 	} else {
 		dirs = append(dirs, cache)
@@ -98,6 +103,11 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 	a.signIn.harness, a.signIn.needs, a.signIn.binds = p.harness, p.launch.Needs, signIns
 	if err := a.signIn.read(); err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
+	}
+	if records != "" {
+		if err := r.saveWorldRecords(ctx, id, records); err != nil {
+			return fmt.Errorf("save world records mount: %w", err)
+		}
 	}
 	services, err := r.startServices(ctx, lease, p.role)
 	if err != nil {
