@@ -18,8 +18,8 @@ In a nit job, make only the listed nits and stay within the files named in the
 brief. Return an empty `follow_ups` list. Kindling keeps the existing commit
 message. In a fix round, make the review's nits along with the blocking findings.
 
-For a `prerequisite` need, put the open issue number in `issue`. For several,
-put the first in `issue` and list all the open issue numbers in `summary`,
+For a `prerequisite` need, put the open issue number in `need.issue`. For several,
+put the first in `need.issue` and list all the open issue numbers in `need.missing`,
 beginning exactly `Blocked by #N, #M:`.
 
 ## Follow-ups

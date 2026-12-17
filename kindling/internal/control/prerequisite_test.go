@@ -51,7 +51,7 @@ func TestLinkNamedPrerequisites(t *testing.T) {
 		{name: "generation bound", generation: maxTriageGeneration, role: config.RolePlanner, open: []int{30}},
 		{name: "multiple", role: config.RolePlanner, open: []int{30, 31}},
 		{name: "mixed", role: config.RolePlanner, open: []int{30}, closed: []int{31}},
-		{name: "implementer", spent: 2, role: config.RoleImplementer, open: []int{30}},
+		{name: "implementer", spent: 2, role: config.RoleImplementer, open: []int{30, 31}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			need := prerequisiteNeed(slices.Concat(tc.open, tc.closed)...)
@@ -136,25 +136,51 @@ func TestPrerequisiteLinksPreserveAuthorAttemptLimits(t *testing.T) {
 	}
 }
 
+// Reject resync treating a partially applied stop as an idle blocked issue.
 func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name, fail string
 		lost       bool
+		partial    bool
+		released   bool
 	}{
 		{name: "after the stop"},
 		{name: "lost link response", fail: postPrerequisite, lost: true},
 		{name: "before the ledger write", fail: "POST issues/7/comments"},
+		{name: "partially linked set", fail: postPrerequisite, lost: true, partial: true},
+		{name: "partially linked release", fail: postPrerequisite, lost: true, partial: true, released: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, h := replanFixture(t, []string{prerequisiteResult(t, config.RolePlanner, prerequisiteNeed(30))})
-			f.add(github.Issue{Number: 30})
+			numbers := []int{30}
+			if tc.partial {
+				numbers = append(numbers, 31)
+			}
+			f, h := replanFixture(t, []string{prerequisiteResult(t, config.RolePlanner, prerequisiteNeed(numbers...))})
+			f.edit(func(st *ghState) { st.ListGraph = true })
+			for _, n := range numbers {
+				f.add(github.Issue{Number: n})
+			}
 			f.replanStep(actPlan)
+			pending := outcomeStopped
+			if tc.released {
+				f.edit(func(st *ghState) {
+					st.Issue.Labels = append(st.Issue.Labels, github.Label{Name: labelActionNeeded})
+				})
+				f.replanStep(actRecordHold)
+				f.edit(func(st *ghState) {
+					st.Issue.Labels = slices.DeleteFunc(st.Issue.Labels, func(l github.Label) bool {
+						return l.Name == labelActionNeeded
+					})
+				})
+				f.replanStep(actRelease)
+				pending = outcomeReleased
+			}
 			if tc.fail != "" {
 				f.edit(func(st *ghState) { st.FailOn, st.Lost = tc.fail, tc.lost })
 				if err := f.reconcile(); err == nil {
 					t.Fatal("expected an interrupted link")
 				}
-				if !slices.Equal(f.state().Edges[7], []int{30}) || f.document().Ledger.last().Outcome != outcomeStopped {
+				if !slices.Equal(f.state().Edges[7], []int{30}) || f.document().Ledger.last().Outcome != pending {
 					t.Fatalf("need one edge and an unprocessed stop, got %v and %q", f.state().Edges[7], f.outcomes())
 				}
 			} else {
@@ -162,7 +188,10 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 				f.edit(func(st *ghState) { st.HideEdges = 7 })
 			}
 			f.restartReplan()
-			f.replanStep(actUnblock)
+			if err := f.reconcileRecovery(); err != nil {
+				t.Fatal(err)
+			}
+			f.s.jobs.Wait()
 			f.restartReplan()
 			f.replanStep(actWait)
 			var linked []Attempt
@@ -172,9 +201,9 @@ func TestPrerequisiteLinkSurvivesRestart(t *testing.T) {
 				}
 			}
 			st := f.state()
-			if !slices.Equal(slices.Concat(st.Edges[7], st.Hidden[7]), []int{30}) ||
-				len(linked) != 1 || !slices.Equal(linked[0].Blockers, []int{30}) ||
-				len(h.specs) != 1 || f.writes(postPrerequisite) != 1 {
+			if !slices.Equal(slices.Concat(st.Edges[7], st.Hidden[7]), numbers) ||
+				len(linked) != 1 || !slices.Equal(linked[0].Blockers, numbers) ||
+				len(h.specs) != 1 || f.writes(postPrerequisite) != len(numbers) {
 				t.Fatalf("links = %+v, calls = %d, writes = %d", linked, len(h.specs), f.writes(postPrerequisite))
 			}
 		})
