@@ -244,9 +244,9 @@ func TestPassingRoundsArePushedReportedRecordedAndMoveTheBranch(t *testing.T) {
 		}
 		return false
 	})
-	stdin, err := os.ReadFile(launched.Stdin)
-	if err != nil {
-		t.Fatal(err)
+	stdin := units.stdin(launched.Name)
+	if len(stdin) == 0 {
+		t.Fatal("the second attempt has no captured stdin")
 	}
 	everything := strings.Join(append(append([]string{string(stdin)}, launched.Argv...), launched.Env...), "\x00")
 	if strings.Contains(everything, testPushToken) || strings.Contains(everything, pushTokenEnv) {
