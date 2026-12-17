@@ -101,11 +101,41 @@ type Issue struct {
 	// UpdatedAt moves on any change to the issue itself, a comment included.
 	UpdatedAt time.Time `json:"updated_at"`
 	// Type is the issue's type, nil for an issue without one.
-	Type *IssueType `json:"type"`
+	Type        *IssueType        `json:"type"`
+	FieldValues []IssueFieldValue `json:"issue_field_values,omitempty"`
 }
 
 type IssueType struct {
 	Name string `json:"name"`
+}
+
+type IssueFieldValue struct {
+	FieldID   int64               `json:"issue_field_id"`
+	FieldName string              `json:"issue_field_name"`
+	Option    *SingleSelectOption `json:"single_select_option"`
+}
+
+type SingleSelectOption struct {
+	Name string `json:"name"`
+}
+
+// FieldOption returns the selected option for the named field, if any.
+func (i Issue) FieldOption(name string) string {
+	return i.fieldOption(func(v IssueFieldValue) bool { return v.FieldName == name })
+}
+
+// FieldOptionByID reads a selection even when REST omitted the field's name.
+func (i Issue) FieldOptionByID(id int64) string {
+	return i.fieldOption(func(v IssueFieldValue) bool { return v.FieldID == id })
+}
+
+func (i Issue) fieldOption(matches func(IssueFieldValue) bool) string {
+	for _, v := range i.FieldValues {
+		if v.Option != nil && matches(v) {
+			return v.Option.Name
+		}
+	}
+	return ""
 }
 
 // ParentOf returns the number of i's parent, 0 for none and for a parent in
@@ -586,13 +616,24 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusGone)
 }
 
-// CreateIssue opens an issue, of issue type typ when it is not empty. It is not
-// safe to repeat by itself: a caller detects a repeat by listing the issues
-// first.
-func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, typ string) (Issue, error) {
+// CreateIssue opens an issue with the given type and field options when supplied.
+// A caller detects a repeat by listing the issues first. GitHub can drop field
+// values silently, so the caller checks the returned issue.
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels []string, typ string, fields map[int64]string) (Issue, error) {
 	req := map[string]any{"title": title, "body": body, "labels": labels}
 	if typ != "" {
 		req["type"] = typ
+	}
+	if len(fields) > 0 {
+		type fieldValue struct {
+			ID    int64  `json:"field_id"`
+			Value string `json:"value"`
+		}
+		values := make([]fieldValue, 0, len(fields))
+		for id, option := range fields {
+			values = append(values, fieldValue{ID: id, Value: option})
+		}
+		req["issue_field_values"] = values
 	}
 	out, err := c.api(ctx, "POST", "repos/"+c.Repo+"/issues", req)
 	if err != nil {

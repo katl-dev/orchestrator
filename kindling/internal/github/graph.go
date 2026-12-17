@@ -2,11 +2,14 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cli/go-gh/v2/pkg/api"
 )
 
 // The GraphQL reads below fetch in one request what the REST endpoints take
@@ -14,11 +17,14 @@ import (
 // mapped to what the REST API says, so callers cannot tell the two apart.
 //
 // Each connection is read to a fixed size. A connection that does not fit is
-// read again over REST rather than truncated, except labels: an issue carries
-// far fewer than a page of them.
+// read again over REST rather than truncated, except for labels and field
+// values, for which a page covers ordinary use.
 
 const (
-	issueFields   = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }`
+	issueFields = `fullDatabaseId number updatedAt title state stateReason issueType { name } subIssuesSummary { total } parent { number repository { nameWithOwner } } author { __typename login } labels(first: 50) { nodes { name } } issueDependenciesSummary { blockedBy }
+    issueFieldValues(first: 50) { nodes { ... on IssueFieldSingleSelectValue {
+      name field { ... on IssueFieldSingleSelect { fullDatabaseId name } }
+    } } }`
 	blockerFields = `blockedBy(first: 50) { pageInfo { hasNextPage } nodes { ` + issueFields + ` } }`
 	// The poll reads a blocker's identity and state only. Its full fields would
 	// be charged once per possible blocker of every listed issue, about 50
@@ -70,6 +76,12 @@ type gqlIssue struct {
 	Labels struct {
 		Nodes []Label `json:"nodes"`
 	} `json:"labels"`
+	FieldValues struct {
+		Nodes []struct {
+			Name  string         `json:"name"`
+			Field gqlSelectField `json:"field"`
+		} `json:"nodes"`
+	} `json:"issueFieldValues"`
 	Dependencies struct {
 		BlockedBy int `json:"blockedBy"`
 	} `json:"issueDependenciesSummary"`
@@ -97,6 +109,18 @@ func (g gqlIssue) issue(repo string) (Issue, error) {
 	}
 	if g.Parent != nil && strings.EqualFold(g.Parent.Repository.NameWithOwner, repo) {
 		i.Parent = g.Parent.Number
+	}
+	for _, v := range g.FieldValues.Nodes {
+		if v.Field.FullDatabaseID == "" {
+			continue
+		}
+		id, err := v.Field.restID()
+		if err != nil {
+			return Issue{}, fmt.Errorf("issue %d: %w", g.Number, err)
+		}
+		i.FieldValues = append(i.FieldValues, IssueFieldValue{
+			FieldID: id, FieldName: v.Field.Name, Option: &SingleSelectOption{Name: v.Name},
+		})
 	}
 	return i, nil
 }
@@ -126,9 +150,72 @@ func (c *Client) query(ctx context.Context, query string, vars map[string]any, r
 	owner, name, _ := strings.Cut(c.Repo, "/")
 	vars["owner"], vars["name"] = owner, name
 	if err := c.graphQL.DoWithContext(ctx, query, vars, response); err != nil {
+		// go-gh has decoded data already. When field values alone are
+		// forbidden, keep the issue data so scheduling can use labels.
+		if onlyFieldValuesForbidden(err) {
+			return nil
+		}
 		return fmt.Errorf("graphql: %w", err)
 	}
 	return nil
+}
+
+func onlyFieldValuesForbidden(err error) bool {
+	var gqlErr *api.GraphQLError
+	if !errors.As(err, &gqlErr) || len(gqlErr.Errors) == 0 {
+		return false
+	}
+	for _, item := range gqlErr.Errors {
+		if item.Type != "FORBIDDEN" || !slices.Contains(item.Path, "issueFieldValues") {
+			return false
+		}
+	}
+	return true
+}
+
+type gqlSelectField struct {
+	FullDatabaseID string               `json:"fullDatabaseId"`
+	Name           string               `json:"name"`
+	Options        []SingleSelectOption `json:"options"`
+}
+
+func (f gqlSelectField) restID() (int64, error) {
+	id, err := strconv.ParseInt(f.FullDatabaseID, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("issue field %q id %q: %w", f.Name, f.FullDatabaseID, err)
+	}
+	return id, nil
+}
+
+// SingleSelectFieldID returns the REST ID of a repository field offering option.
+func (c *Client) SingleSelectFieldID(ctx context.Context, name, option string) (int64, error) {
+	const query = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issueFields(first: 50) { nodes { ... on IssueFieldSingleSelect {
+      fullDatabaseId name options { name }
+    } } }
+  }
+}`
+	var resp struct {
+		Repository struct {
+			IssueFields struct {
+				Nodes []gqlSelectField `json:"nodes"`
+			} `json:"issueFields"`
+		} `json:"repository"`
+	}
+	if err := c.query(ctx, query, map[string]any{}, &resp); err != nil {
+		return 0, err
+	}
+	for _, field := range resp.Repository.IssueFields.Nodes {
+		if field.Name != name {
+			continue
+		}
+		if !slices.Contains(field.Options, SingleSelectOption{Name: option}) {
+			return 0, fmt.Errorf("issue field %q has no option %q", name, option)
+		}
+		return field.restID()
+	}
+	return 0, fmt.Errorf("single-select issue field %q not found", name)
 }
 
 type MergeQueueState struct {

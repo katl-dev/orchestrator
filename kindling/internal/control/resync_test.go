@@ -314,6 +314,48 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 	}
 }
 
+// Reject reading priority only over REST, letting a label override the field,
+// and treating p3 as unprioritised when ordering, inheriting or selecting.
+func TestResyncRanksByIssuePriorityField(t *testing.T) {
+	f := priorityFixture(t)
+	for _, tc := range []struct {
+		number int
+		option string
+		labels []string
+	}{
+		{8, "", []string{labelTask}},
+		{9, "unknown", []string{labelTask, labelP0}},
+		{10, "p3", []string{"kind/design"}},
+		{11, "", []string{labelTask}},
+		{12, "p2", []string{labelTask}},
+		{13, "p1", []string{labelTask, labelP0}},
+		{14, "", []string{labelTask, labelP1}},
+		{15, "p0", []string{labelTask}},
+		{16, "p3", []string{labelTask}},
+	} {
+		i := labelled(tc.number, tc.labels...)
+		if tc.option != "" {
+			i.FieldValues = fakePriorityValue(tc.option)
+		}
+		f.add(i)
+	}
+	f.edit(func(st *ghState) { st.Edges = map[int][]int{16: {11}} })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	f.s.resync(ctx)
+	want := []int{15, 13, 14, 12, 11, 10, 8, 9}
+	var got []int
+	for f.s.queue.len() > 0 {
+		n := nextPriorityIssue(t, ctx, f.s)
+		f.s.queue.done(n)
+		got = append(got, n)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("resync queues %v, want %v", got, want)
+	}
+}
+
 // Reject per-waiter reports, divergent waiting reasons, and a stall that
 // persists when a selected task gets a pull request. The fake also records
 // every GitHub mutation.

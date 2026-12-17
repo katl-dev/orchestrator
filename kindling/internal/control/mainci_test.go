@@ -34,7 +34,6 @@ func (f *fixture) watch() {
 
 func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 	f := newFiling(t)
-	f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 	f.edit(func(st *ghState) { st.MainLog = "setup\nerror: GOFLAGS overlaps\n```\nclosing fence\n" })
 	f.head(redHead,
 		github.Job{Name: "Checks", Status: "completed", Conclusion: "success"},
@@ -49,7 +48,8 @@ func TestDefaultBranchFailureFilesOneBug(t *testing.T) {
 		t.Fatalf("filed %d issues, want 1 for every failed job of the commit", len(got))
 	}
 	issue := got[0]
-	for _, l := range []string{labelTask, labelBug, "priority/p0"} {
+	assertFiledPriority(t, issue, "p0")
+	for _, l := range []string{labelTask, labelBug} {
 		if !issue.HasLabel(l) {
 			t.Errorf("labels = %v, want %s", issue.Labels, l)
 		}

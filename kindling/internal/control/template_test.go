@@ -269,7 +269,6 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 	}
 	f, h := newImplementer(t, result)
 	f.s.config().Limits.AuthorFollowUps = 5
-	f.s.config().Issues.PriorityLabels = []string{labelP0}
 
 	if err := f.runAuthor(); err != nil {
 		t.Fatal(err)
@@ -312,12 +311,8 @@ func TestTemplateFollowUpsAreRecordedAndFiledUnderTheirEpic(t *testing.T) {
 		t.Errorf("the acceptance task is blocked by %v, want its siblings %v", got, []int{first, second})
 	}
 	// Only the follow-up that names kindling/ gets a priority.
-	for n, want := range map[int]bool{first: false, acceptance: true} {
-		i := f.state().view(n)
-		if i.HasLabel(labelP0) || i.HasLabel(labelP1) != want {
-			t.Errorf("#%d labels %v, want p1 = %v and no p0", n, labelNames(i), want)
-		}
-	}
+	assertFiledPriority(t, f.state().view(first), "")
+	assertFiledPriority(t, f.state().view(acceptance), "p1")
 }
 
 // A key that names no earlier follow-up goes back in the turn with its path,
@@ -472,7 +467,7 @@ func TestReloadBetweenIdenticalCheckFailuresIsNoProgress(t *testing.T) {
 // A follow-up a fixer marked as touching kindling/ keeps the mark when the
 // implementer returns it unchanged, though its text does not name the path.
 // Wrong implementation: recomputing the flag from the text alone, which drops
-// the issue's priority/p0 at filing.
+// the issue's p0 priority at filing.
 func TestCarriedFollowUpKeepsItsKindlingMark(t *testing.T) {
 	kept := leaseDraft()
 	kept.KindlingChange = true

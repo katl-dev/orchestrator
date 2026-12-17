@@ -1,10 +1,12 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -759,23 +761,33 @@ func (f *fixture) createdLabels() []string {
 	return names
 }
 
-// Each case rejects an implementation that mislabels it: every filing a bug, a
-// missing value read as a defect, every defect given the top priority, the
-// wrong or every priority, or labelling only the task path.
+// assertFiledPriority also checks the complete label set for migrated writes.
+func assertFiledPriority(t *testing.T, i github.Issue, want string) {
+	t.Helper()
+	if got := i.FieldOptionByID(fakePriorityID); got != want {
+		t.Errorf("#%d Priority = %q, want %q", i.Number, got, want)
+	}
+	for _, l := range i.Labels {
+		if strings.HasPrefix(l.Name, "priority/") {
+			t.Errorf("#%d has priority label %q", i.Number, l.Name)
+		}
+	}
+}
+
+// Rejects misclassifying a defect or assigning the top priority to every defect.
 func TestTriageLabelsADefect(t *testing.T) {
 	for name, tt := range map[string]struct {
-		action, defect string
-		want           []string
+		action, defect, option string
+		want                   []string
 	}{
-		"none":                  {triageTask, defectNone, []string{"kind/task", "kindling"}},
-		"a ledger entry before": {triageTask, "", []string{"kind/task", "kindling"}},
-		"merged":                {triageTask, defectMerged, []string{"bug", "kind/task", "kindling"}},
-		"fails a check":         {triageTask, defectFailsCheck, []string{"bug", "kind/task", "kindling", "priority/p0"}},
-		"a design that fails":   {triageDesign, defectFailsCheck, []string{"bug", "kind/design", "priority/p0"}},
+		"none":                  {triageTask, defectNone, "", []string{"kind/task", "kindling"}},
+		"a ledger entry before": {triageTask, "", "", []string{"kind/task", "kindling"}},
+		"merged":                {triageTask, defectMerged, "", []string{"bug", "kind/task", "kindling"}},
+		"fails a check":         {triageTask, defectFailsCheck, "p0", []string{"bug", "kind/task", "kindling"}},
+		"a design that fails":   {triageDesign, defectFailsCheck, "p0", []string{"bug", "kind/design"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFiling(t)
-			f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 			f.record(f.triagedDefect(tt.action, tt.defect))
 
 			f.must()
@@ -783,29 +795,7 @@ func TestTriageLabelsADefect(t *testing.T) {
 			if got := f.createdLabels(); !slices.Equal(got, tt.want) {
 				t.Errorf("labels %v, want %v", got, tt.want)
 			}
-		})
-	}
-}
-
-// Rejects a hard-coded priority label and indexing an empty list.
-func TestDefectPriorityComesFromConfiguration(t *testing.T) {
-	for name, tt := range map[string]struct {
-		priorities []string
-		want       []string
-	}{
-		"the first configured": {[]string{"priority/high", "priority/p0"}, []string{"bug", "kind/task", "kindling", "priority/high"}},
-		"none configured":      {nil, []string{"bug", "kind/task", "kindling"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFiling(t)
-			f.s.config().Issues.PriorityLabels = tt.priorities
-			f.record(f.triagedDefect(triageTask, defectFailsCheck))
-
-			f.must()
-
-			if got := f.createdLabels(); !slices.Equal(got, tt.want) {
-				t.Errorf("labels %v, want %v", got, tt.want)
-			}
+			assertFiledPriority(t, f.created()[0], tt.option)
 		})
 	}
 }
@@ -814,14 +804,16 @@ func TestDefectPriorityComesFromConfiguration(t *testing.T) {
 // overrule a priority the maintainer set.
 func TestRepeatedDefectKeepsItsLabels(t *testing.T) {
 	f := newFiling(t)
-	f.s.config().Issues.PriorityLabels = []string{"priority/p0", "priority/p1"}
 	d := leaseDraft()
-	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}})
+	f.add(github.Issue{Number: 50, Title: d.Title, Body: d.Body, Labels: []github.Label{{Name: "priority/p1"}}, FieldValues: fakePriorityValue("p3")})
 	f.record(f.triagedDefect(triageTask, defectFailsCheck))
 
 	f.must()
 
 	st := f.state()
+	if got := st.view(50).FieldOption("Priority"); got != "p3" {
+		t.Errorf("matched issue Priority = %q, want p3", got)
+	}
 	var labels []string
 	for _, l := range st.view(50).Labels {
 		labels = append(labels, l.Name)
@@ -1033,15 +1025,18 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	marked, ordinary, duplicate := leaseDraft(), tableDraft(), budgetDraft()
 	marked.Kind, marked.KindlingChange = draftDesign, true
 	duplicate.KindlingChange = true
-	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP2}}})
+	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP2}}, FieldValues: fakePriorityValue("p3")})
 
 	filed := f.mustFile(marked, ordinary, duplicate)
 	ctx := context.Background()
-	labels := func(n int, want ...string) {
+	check := func(n int, option string, want ...string) {
 		t.Helper()
 		i, err := f.s.gh.Issue(ctx, n)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got := i.FieldOption("Priority"); got != option {
+			t.Errorf("#%d Priority = %q, want %q", n, got, option)
 		}
 		var got []string
 		for _, l := range i.Labels {
@@ -1052,19 +1047,19 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 		}
 	}
 	n := filed[0].Issue.Number
-	labels(n, "kind/design", labelP1)
-	labels(filed[1].Issue.Number, labelTask, "kindling")
-	labels(50, labelP2)
+	check(n, "p1", "kind/design")
+	check(filed[1].Issue.Number, "", labelTask, "kindling")
+	check(50, "p3", labelP2)
 
-	// The maintainer may adjust a filed issue's labels before a replay.
+	// The maintainer may adjust a filed issue's priority before a replay.
 	f.edit(func(st *ghState) {
 		st.update(n, func(i *github.Issue) {
-			i.Labels = []github.Label{{Name: "kind/design"}, {Name: labelP2}}
+			i.FieldValues = fakePriorityValue("p2")
 		})
 	})
 	f.mustFile(marked, ordinary, duplicate)
-	labels(n, "kind/design", labelP2)
-	labels(50, labelP2)
+	check(n, "p2", "kind/design")
+	check(50, "p3", labelP2)
 	if got := f.writes("POST issues"); got != 2 {
 		t.Errorf("created %d issues, want just the two new drafts", got)
 	}
@@ -1075,35 +1070,38 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 		ordinary   = 8
 		acceptance = 9
 		wrongEpic  = 10
-		high       = "priority/high"
 	)
 	tests := []struct {
-		name           string
-		kindling       bool
-		blocks         []int
-		defect         string
-		priorityLabels []string
-		want           []string
+		name     string
+		kindling bool
+		blocks   []int
+		defect   string
+		option   string
+		want     []string
 	}{
 		{
 			// Reject p1 for every kindling draft.
 			name: "ordinary blocker", kindling: true, blocks: []int{ordinary},
-			want: []string{labelTask, "kindling", labelP0},
+			option: "p0",
+			want:   []string{labelTask, "kindling"},
 		},
 		{
 			// Reject p0 from any nonempty blocks list or from ignoring REST parents.
 			name: "only an acceptance task", kindling: true, blocks: []int{acceptance},
-			want: []string{labelTask, "kindling", labelP1},
+			option: "p1",
+			want:   []string{labelTask, "kindling"},
 		},
 		{
 			// Reject an acceptance task cancelling p0 when another issue is blocked.
 			name: "acceptance task and ordinary issue", kindling: true, blocks: []int{acceptance, ordinary},
-			want: []string{labelTask, "kindling", labelP0},
+			option: "p0",
+			want:   []string{labelTask, "kindling"},
 		},
 		{
 			// Reject treating any Accepts line as an acceptance task.
 			name: "Accepts names a different epic", kindling: true, blocks: []int{wrongEpic},
-			want: []string{labelTask, "kindling", labelP0},
+			option: "p0",
+			want:   []string{labelTask, "kindling"},
 		},
 		{
 			// Reject assigning a priority from blocks alone.
@@ -1111,21 +1109,10 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 			want: []string{labelTask, "kindling"},
 		},
 		{
-			// Reject appending both the configured label and p1.
+			// Reject applying the ordinary kindling priority to a check failure.
 			name: "check failure", kindling: true, defect: defectFailsCheck,
-			priorityLabels: []string{high, labelP0},
-			want:           []string{labelBug, labelTask, "kindling", high},
-		},
-		{
-			// Reject p0 taking precedence over or joining the configured label.
-			name: "check failure and ordinary blocker", kindling: true, blocks: []int{ordinary}, defect: defectFailsCheck,
-			priorityLabels: []string{high, labelP0},
-			want:           []string{labelBug, labelTask, "kindling", high},
-		},
-		{
-			// Reject skipping the kindling priority when the defect has no configured label.
-			name: "check failure without configured priorities", kindling: true, defect: defectFailsCheck,
-			want: []string{labelBug, labelTask, "kindling", labelP1},
+			option: "p0",
+			want:   []string{labelBug, labelTask, "kindling"},
 		},
 	}
 	for _, tt := range tests {
@@ -1139,11 +1126,11 @@ func TestDraftPriorityForBlockersAndCheckFailures(t *testing.T) {
 			f.edit(func(st *ghState) {
 				st.Parents = map[int]int{acceptance: 40, wrongEpic: 40}
 			})
-			f.s.config().Issues.PriorityLabels = tt.priorityLabels
 			d := leaseDraft()
 			d.KindlingChange, d.Blocks, d.Defect = tt.kindling, tt.blocks, tt.defect
 
 			filed := f.mustFile(d)
+			assertFiledPriority(t, filed[0].Issue, tt.option)
 
 			if got := labelNames(filed[0].Issue); !slices.Equal(got, tt.want) {
 				t.Errorf("filed labels %v, want %v", got, tt.want)
@@ -1160,7 +1147,48 @@ func TestKindlingTriagePriorityOnCreation(t *testing.T) {
 
 	f.must()
 
-	if got, want := f.createdLabels(), []string{labelBug, labelTask, "kindling", labelP0}; !slices.Equal(got, want) {
+	if got, want := f.createdLabels(), []string{labelBug, labelTask, "kindling"}; !slices.Equal(got, want) {
 		t.Errorf("triage labels %v, want %v", got, want)
+	}
+	assertFiledPriority(t, f.created()[0], "p0")
+}
+
+// Reject failing the filing or retrying the write when GitHub cannot set the
+// priority field, and treating a response with no field name as a failure.
+func TestFilingReportsUnsetPriorityOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*ghState)
+		want  string
+	}{
+		{"set without name in response", func(*ghState) {}, "p1"},
+		{"dropped", func(st *ghState) { st.DropFieldValues = true }, ""},
+		{"field missing", func(st *ghState) { st.OmitPriorityField = true }, ""},
+		{"option missing", func(st *ghState) { st.OmitPriorityOption = "p1" }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFiling(t)
+			f.edit(tc.setup)
+			var logs bytes.Buffer
+			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+			d := leaseDraft()
+			d.KindlingChange = true
+
+			n := f.mustFile(d)[0].Issue.Number
+			if got := f.mustFile(d)[0].Issue.Number; got != n || f.writes("POST issues") != 1 {
+				t.Fatalf("repeated filing returned #%d, originally #%d, writes %v", got, n, f.state().Writes)
+			}
+			assertFiledPriority(t, f.state().view(n), tc.want)
+			if tc.want != "" {
+				if logs.Len() != 0 {
+					t.Errorf("successful field write logged an error: %s", &logs)
+				}
+				return
+			}
+			want := fmt.Sprintf("issue field Priority was not set to p1 on #%d", n)
+			if strings.Count(logs.String(), want) != 1 {
+				t.Errorf("logs %q, want one error containing %q", logs.String(), want)
+			}
+		})
 	}
 }

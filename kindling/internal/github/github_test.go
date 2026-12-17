@@ -309,7 +309,7 @@ func TestParentOfReadsOnlyThisRepository(t *testing.T) {
 	}
 }
 
-func TestCreateIssueSendsATypeOnlyWhenGiven(t *testing.T) {
+func TestCreateIssueSendsTypeAndFieldValuesOnlyWhenGiven(t *testing.T) {
 	var bodies []map[string]any
 	c := newTestClient(t, func(r *http.Request) *http.Response {
 		var body map[string]any
@@ -317,13 +317,26 @@ func TestCreateIssueSendsATypeOnlyWhenGiven(t *testing.T) {
 		bodies = append(bodies, body)
 		return jsonResponse(201, `{"number":5}`, nil)
 	})
-	for _, typ := range []string{"", "Epic"} {
-		if _, err := c.CreateIssue(context.Background(), "t", "b", []string{"l"}, typ); err != nil {
-			t.Fatal(err)
-		}
+	ctx := context.Background()
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateIssue(ctx, "t", "b", []string{"l"}, "Epic", map[int64]string{8000: "p1"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, ok := bodies[0]["type"]; ok || bodies[1]["type"] != "Epic" {
 		t.Errorf("requests %v", bodies)
+	}
+	if _, ok := bodies[0]["issue_field_values"]; ok {
+		t.Errorf("sent field values with no selection: %v", bodies[0])
+	}
+	values, ok := bodies[1]["issue_field_values"].([]any)
+	if !ok || len(values) != 1 {
+		t.Fatalf("want one field value in %v", bodies[1])
+	}
+	value, ok := values[0].(map[string]any)
+	if !ok || value["field_id"] != float64(8000) || value["value"] != "p1" {
+		t.Errorf("field value = %v, want numeric ID 8000 and p1", values[0])
 	}
 }
 

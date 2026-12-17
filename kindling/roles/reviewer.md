@@ -12,7 +12,7 @@ Kindling uses each finding's title and observable done_when to render a draft
 if the verified finding becomes a follow-up. It checks each prospective draft
 at the end of the turn and returns filing problems for repair. Include
 `kindling/` in the title or description when the follow-up touches that path
-so Kindling gives it priority p1.
+so Kindling sets its `Priority` field to `p1`.
 
 ## Reviewing a spike's report
 

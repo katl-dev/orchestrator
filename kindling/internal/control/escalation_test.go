@@ -81,6 +81,10 @@ type ghState struct {
 	// DropType makes a PATCH leave the type unchanged, as GitHub does for a
 	// sign-in without the access.
 	DropType bool
+	// DropFieldValues makes GitHub silently discard field values on create.
+	DropFieldValues    bool
+	OmitPriorityField  bool
+	OmitPriorityOption string
 	// PRBody is the body of the pull request as last created or edited.
 	PRBody string
 	// TrackPR reads open heads from the repository and stores new pull
@@ -325,6 +329,20 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				node = st.issueNode(number)
 			}
 			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": node}}})
+		case strings.Contains(body["query"].(string), "issueFields("):
+			nodes := []any{}
+			if !st.OmitPriorityField {
+				var options []map[string]string
+				for _, name := range fakePriorityOptions {
+					if name != st.OmitPriorityOption {
+						options = append(options, map[string]string{"name": name})
+					}
+				}
+				nodes = append(nodes, map[string]any{
+					"fullDatabaseId": strconv.FormatInt(fakePriorityID, 10), "name": "Priority", "options": options,
+				})
+			}
+			out(map[string]any{"data": map[string]any{"repository": map[string]any{"issueFields": map[string]any{"nodes": nodes}}}})
 		default: // OpenIssueGraph, the resync's issue list
 			if !st.ListIssues && !st.ListGraph {
 				http.Error(w, "unexpected issue list", http.StatusNotFound)
@@ -338,6 +356,9 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				node := st.issueNode(i.Number)
 				if !strings.Contains(body["query"].(string), " body ") {
 					delete(node, "body")
+				}
+				if !strings.Contains(body["query"].(string), "issueFieldValues(") {
+					delete(node, "issueFieldValues")
 				}
 				nodes = append(nodes, node)
 			}
@@ -394,10 +415,24 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if typ, ok := body["type"].(string); ok {
 				i.Type = &github.IssueType{Name: typ}
 			}
+			if values, ok := body["issue_field_values"].([]any); ok && !st.DropFieldValues && !st.OmitPriorityField {
+				for _, value := range values {
+					field := value.(map[string]any)
+					option, _ := field["value"].(string)
+					if field["field_id"] == float64(fakePriorityID) && slices.Contains(fakePriorityOptions, option) && option != st.OmitPriorityOption {
+						i.FieldValues = fakePriorityValue(option)
+					}
+				}
+			}
 			if st.Others == nil {
 				st.Others = map[int]otherIssue{}
 			}
 			st.Others[n] = otherIssue{Issue: i}
+			// The create response may omit the field name.
+			i.FieldValues = slices.Clone(i.FieldValues)
+			for k := range i.FieldValues {
+				i.FieldValues[k].FieldName = ""
+			}
 			answer = i
 		case r.Method == "POST" && parts[len(parts)-1] == "sub_issues":
 			parent, _ := strconv.Atoi(parts[1])
@@ -668,6 +703,16 @@ func fakeRepoOf(i github.Issue) string {
 	return "o/r"
 }
 
+const fakePriorityID = 8000
+
+var fakePriorityOptions = []string{"p0", "p1", "p2", "p3"}
+
+func fakePriorityValue(option string) []github.IssueFieldValue {
+	return []github.IssueFieldValue{{
+		FieldID: fakePriorityID, FieldName: "Priority", Option: &github.SingleSelectOption{Name: option},
+	}}
+}
+
 // issueNode renders an issue and its open blockers as GraphQL answers
 // issueFields and blockerFields.
 func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.Issue) map[string]any {
@@ -685,6 +730,15 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 	if i.Type != nil {
 		typeNode = map[string]any{"name": i.Type.Name}
 	}
+	var values []map[string]any
+	for _, v := range i.FieldValues {
+		if v.Option != nil {
+			values = append(values, map[string]any{
+				"name":  v.Option.Name,
+				"field": map[string]string{"fullDatabaseId": strconv.FormatInt(v.FieldID, 10), "name": v.FieldName},
+			})
+		}
+	}
 	return map[string]any{
 		"issueType":      typeNode,
 		"fullDatabaseId": strconv.FormatInt(i.ID, 10), "number": i.Number, "title": i.Title, "body": i.Body,
@@ -692,6 +746,7 @@ func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.
 		"subIssuesSummary": map[string]any{"total": i.SubIssues.Total}, "parent": parentNode, "updatedAt": i.UpdatedAt,
 		"author":                   map[string]any{"__typename": "User", "login": i.User.Login},
 		"labels":                   map[string]any{"nodes": i.Labels},
+		"issueFieldValues":         map[string]any{"nodes": values},
 		"issueDependenciesSummary": map[string]any{"blockedBy": len(blockers)},
 		"blockedBy":                map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes},
 	}

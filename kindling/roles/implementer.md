@@ -33,7 +33,7 @@ message. In a fix round, make the review's nits along with the blocking findings
   `## Done when` is not recognised, and a second Done-when becomes part of the
   first.
 - A follow-up whose work touches `kindling/` names `kindling/` in its title or
-  body, in exactly that form, so that kindling gives it priority `p1`, or
+  body, in exactly that form, so that kindling sets its `Priority` field to `p1`, or
   `p0` when it blocks an open issue other than an epic's acceptance task.
   Write the path in no other follow-up.
 - A review's follow-up findings are filed as their own issues when the pull

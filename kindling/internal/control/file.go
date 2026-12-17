@@ -535,16 +535,13 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 	case draftEpic:
 		labels, typ = []string{labelEpic}, typeEpic
 	}
-	// Labels ride on the create, whose repeat the origin marker detects; an
-	// issue that already stands for the draft is never relabelled.
+	// Labels and priority ride on the create, whose repeat the origin marker
+	// detects. An issue that already stands for the draft keeps both.
 	if d.Defect == defectMerged || d.Defect == defectFailsCheck {
 		labels = append(labels, labelBug)
 	}
-	if priority := s.draftPriority(d, external); priority != "" {
-		labels = append(labels, priority)
-	}
 	labels = slices.DeleteFunc(slices.Concat(labels, d.Areas), func(l string) bool {
-		return l == labelActionNeeded || l == labelDuplicate
+		return l == labelActionNeeded || l == labelDuplicate || strings.HasPrefix(l, "priority/")
 	})
 	slices.Sort(labels)
 	labels = slices.Compact(labels)
@@ -555,24 +552,41 @@ func (s *Kindling) createDraft(ctx context.Context, source int, note string, d d
 		text += fmt.Sprintf("**Accepts:** #%d\n\n", parent)
 	}
 	text += fmt.Sprintf("%s\n\n%s\n", note, marker)
-	return s.gh.CreateIssue(ctx, neutralise(oneLine(d.Title, 200)), text, labels, typ)
+	option := priorityOptions[s.draftPriority(d, external)]
+	var fields map[int64]string
+	var fieldID int64
+	var lookupErr error
+	if option != "" {
+		fieldID, lookupErr = s.gh.SingleSelectFieldID(ctx, priorityField, option)
+		if lookupErr == nil {
+			fields = map[int64]string{fieldID: option}
+		}
+	}
+	i, err := s.gh.CreateIssue(ctx, neutralise(oneLine(d.Title, 200)), text, labels, typ, fields)
+	if err != nil {
+		return github.Issue{}, err
+	}
+	if option != "" && (lookupErr != nil || i.FieldOptionByID(fieldID) != option) {
+		s.log.Error(fmt.Sprintf("issue field %s was not set to %s on #%d", priorityField, option, i.Number), "err", lookupErr)
+	}
+	return i, nil
 }
 
-func (s *Kindling) draftPriority(d draft, external map[int]github.Issue) string {
-	if priorities := s.config().Issues.PriorityLabels; d.Defect == defectFailsCheck && len(priorities) > 0 {
-		return priorities[0]
+func (s *Kindling) draftPriority(d draft, external map[int]github.Issue) priority {
+	if d.Defect == defectFailsCheck {
+		return p0
 	}
 	if !d.KindlingChange {
-		return ""
+		return unprioritised
 	}
 	for _, n := range d.Blocks {
 		i := external[n]
 		parent := s.gh.ParentOf(i)
 		if parent == 0 || !acceptsRE(parent).MatchString(i.Body) {
-			return labelP0
+			return p0
 		}
 	}
-	return labelP1
+	return p1
 }
 
 // putUnderParents makes each issue filed for a draft a sub-issue of the parent
