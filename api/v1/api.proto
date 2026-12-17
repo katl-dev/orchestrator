@@ -239,6 +239,7 @@ message Lease {
   // The runner places these input files in the output folder before the
   // first turn. They are not results.
   map<string, bytes> files = 27;
+  repeated string journey_requires = 32;
   // Present for a lease that runs one gate on start_head without a model.
   Gate run_gate = 29;
   // When absent, the runner checks the result with no context.

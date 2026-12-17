@@ -78,11 +78,10 @@ type Runner struct {
 	pushWake    chan struct{}
 	// pushProtocols are the git transports a push may use. Production pushes
 	// to GitHub over HTTPS only.
-	pushProtocols []string
-	loadRole      func(string) (*roles.Template, error)
-	nix           nixCommand
-	currentUser   func() (*user.User, error)
-
+	pushProtocols  []string
+	loadRole       func(string) (*roles.Template, error)
+	nix            nixCommand
+	currentUser    func() (*user.User, error)
 	observeMachine func(context.Context) machine.Record
 	runnerName     string // Authenticated name, used by the sync loop.
 
@@ -166,6 +165,12 @@ type attempt struct {
 	delivery      *deliveryJob  // Present only in the process driving the loop.
 	turn          *deliveryTurn // Durable inputs for decoding the latest turn.
 	clock         *turnClock    // In-memory timing for the current turn.
+
+	requests        map[int]*requestRun
+	activeRequest   *requestRun
+	eventSequence   int64
+	replayingEvents bool
+	deferredEvents  []*apiv1.AttemptEvent
 }
 
 // New locks the configured user runtime directory until Run returns and
@@ -235,6 +240,7 @@ func New(cfg Config) (_ *Runner, err error) {
 		r.cfg.Services = make(map[string]Service)
 	}
 	r.cfg.Services[sandboxlayout.WorldCommand] = Service{Uses: usesWorld, Serve: r.serveWorld}
+	r.cfg.Services[requestService] = Service{Uses: (*roles.Template).AllowsRequests, Serve: r.serveRequest}
 	r.observeMachine = r.readMachine
 	if cfg.Sandbox.Bwrap != "" && cfg.Sandbox.Pasta != "" && cfg.Sandbox.CABundle != "" {
 		r.units = systemdUnits{}
@@ -628,6 +634,9 @@ func (r *Runner) stop(ctx context.Context, id string) error {
 		}
 		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, ""))
 	}
+	if a.activeRequest != nil {
+		a.activeRequest.cancel(errTurnEnded)
+	}
 	// The persisted stop is repeated on adoption. Stopping an absent unit is a no-op.
 	return r.units.stop(ctx, unitPrefix+id)
 }
@@ -757,7 +766,7 @@ func (r *Runner) startWaiting(ctx context.Context) error {
 }
 
 func (a *attempt) runningCommandStep() bool {
-	return a.cancelPrepare != nil || a.delivery != nil && a.delivery.cancelCheck != nil
+	return a.cancelPrepare != nil || a.activeRequest != nil || a.delivery != nil && a.delivery.cancelCheck != nil
 }
 
 func (a *attempt) waitingSlots() map[string]int32 {

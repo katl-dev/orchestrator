@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,14 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		box.RunnerCommands = []string{sandboxlayout.WorldCommand}
 		box.WorldRecords = records
 	}
+	if p.role.AllowsRequests() {
+		box.Requests = r.layout.requestsDir(lease)
+		if err := os.MkdirAll(box.Requests, 0o700); err != nil {
+			return r.finishAttempt(a, measures.OutcomeFailed)
+		}
+		box.RequestClient = r.executable
+		box.ExtraEnv = append(slices.Clone(box.ExtraEnv), sandboxlayout.RequestWaitEnv+"="+p.harness.Capabilities().RequestWait().String())
+	}
 	argv, err := box.Argv(p.launch.Argv)
 	if err != nil {
 		return r.finishAttempt(a, measures.OutcomeFailed)
@@ -201,6 +210,7 @@ func (r *Runner) saveEndedAttempt(a *attempt, result *apiv1.AttemptResult) error
 		return err
 	}
 	a.phase, a.result = updated.phase, updated.result
+	r.cleanEndedArtifacts(a)
 	return nil
 }
 
@@ -256,11 +266,14 @@ func (r *Runner) adopt(ctx context.Context) error {
 			if role.Access == agent.Write && a.turn == nil {
 				a.turn = &deliveryTurn{}
 			}
-			if len(r.cfg.Services) != 0 {
-				services, err = r.startServices(ctx, a.lease, role)
-				if err != nil {
+			if role.AllowsRequests() {
+				if err := os.MkdirAll(r.layout.requestsDir(a.lease), 0o700); err != nil {
 					return err
 				}
+			}
+			services, err = r.startServices(ctx, a.lease, role)
+			if err != nil {
+				return err
 			}
 		}
 		if services == "" {
@@ -287,6 +300,7 @@ func (r *Runner) adopt(ctx context.Context) error {
 			}
 			a.clock = newTurnClock(limits)
 		}
+		a.replayingEvents = true
 		r.watch(ctx, a, harness, model, replay)
 	}
 	return nil
@@ -310,6 +324,10 @@ func (r *Runner) pauseTurn(attemptID string) *turnHold {
 // watch starts with mu held. Decoding and file polling run outside it.
 func (r *Runner) watch(ctx context.Context, a *attempt, harness agent.Harness, model string, replay bool) {
 	latest, turn, clock := a.usageLatest, a.turn, a.clock
+	a.eventSequence = 0
+	if turn != nil {
+		a.eventSequence = turn.eventsBase
+	}
 	var endClock func() turnTiming
 	if clock != nil {
 		enforce, cancel := context.WithCancel(ctx)
@@ -362,16 +380,45 @@ func (r *Runner) enforceTurn(ctx context.Context, name string, clock *turnClock)
 }
 
 func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Harness, model string, latest *apiv1.UsageSnapshot, turn *deliveryTurn, replay bool, endClock func() turnTiming) error {
+	closedRequests := false
 	if endClock != nil {
-		defer endClock()
+		defer func() {
+			if !closedRequests {
+				endClock()
+				_ = r.closeRequests(a)
+			}
+		}()
 	}
 	id := a.lease.GetAttemptId()
 	files := r.layout.reports(a.lease.GetWorkItem(), id)
-	var sequence int64
+	var base int64
 	var resume *agent.Session
 	if turn != nil {
-		sequence, resume = turn.eventsBase, turn.resume
+		base, resume = turn.eventsBase, turn.resume
 		files.stream = turn.streamPath(files.stream)
+	}
+	r.mu.Lock()
+	adopted := a.replayingEvents
+	r.mu.Unlock()
+	var stored []*apiv1.AttemptEvent
+	if adopted {
+		var err error
+		stored, err = r.storedRunnerEvents(id, base)
+		if err != nil {
+			return err
+		}
+	}
+	// A crash after the turn event was written can leave the attempt started.
+	// In that case the durable event already closes this turn.
+	turnRecorded := slices.ContainsFunc(stored, func(event *apiv1.AttemptEvent) bool {
+		return event.Kind == apitransport.EventTurn
+	})
+	r.mu.Lock()
+	stored = a.replayRunnerEvents(stored)
+	err := r.finishEventReplay(a, stored)
+	r.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	follow := &followReader{ctx: ctx, units: r.units, name: unitPrefix + id, path: files.stream, poll: r.poll, stopped: replay}
 	defer func() {
@@ -399,7 +446,6 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		if err != nil {
 			return err
 		}
-		sequence++
 		usage.Add(event)
 		switch event.Kind {
 		case agent.EventResult:
@@ -413,12 +459,14 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		if r.attempts[id] != a {
 			return nil
 		}
+		sequence := a.eventSequence + 1
 		if sequence > a.eventsAcked {
-			data = r.screenEvent(a, event.Kind, data)
-			if len(data) > maxEventData {
-				data = fmt.Appendf(nil, `{"Kind":%q,"Truncated":true}`, event.Kind)
-			}
-			a.pending = append(a.pending, &apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
+			data = r.eventData(a, string(event.Kind), data)
+		}
+		a.appendEvent(&apiv1.AttemptEvent{Sequence: sequence, Kind: string(event.Kind), Data: data})
+		stored = a.replayRunnerEvents(stored)
+		if writeErr = r.finishEventReplay(a, stored); writeErr != nil {
+			return writeErr
 		}
 		if !replay && event.Kind == agent.EventUsage {
 			total := usage
@@ -449,15 +497,26 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 	if _, err := io.Copy(io.Discard, follow); err != nil {
 		return err
 	}
+	r.mu.Lock()
+	stored = a.replayRunnerEvents(stored)
+	sequence, totalEvents, acked := a.eventSequence, a.eventsTotal, a.eventsAcked
+	r.mu.Unlock()
+	if len(stored) != 0 || sequence < max(acked, totalEvents) {
+		return fmt.Errorf("event replay has a gap after %d", sequence)
+	}
 	if replay {
-		if sequence != a.eventsTotal {
-			return fmt.Errorf("replayed %d events, expected %d", sequence, a.eventsTotal)
+		if sequence != totalEvents {
+			return fmt.Errorf("replayed %d events, expected %d", sequence, totalEvents)
 		}
 		return nil
 	}
 	// A fix turn reuses the unit name. Wait for the enforcer to finish before
 	// releasing the unit or making the next turn eligible to start.
 	timing := endClock()
+	closedRequests = true
+	if err := r.closeRequests(a); err != nil {
+		return err
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -481,7 +540,6 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 		return nil
 	}
 	if r.attempts[id] == a {
-		a.clock = nil
 		if decodeErr == nil {
 			switch end {
 			case agent.EndDone:
@@ -501,7 +559,15 @@ func (r *Runner) decodeAttempt(ctx context.Context, a *attempt, harness agent.Ha
 			result.Outcome = string(measures.OutcomeStopped)
 			result.UsageFinal = false
 		}
-		a.eventsTotal, a.logTotal = sequence, logSize
+		if !turnRecorded {
+			if err := r.runnerEvent(a, apitransport.EventTurn, turnEvent{
+				RuntimeMillis: timing.runtime.Milliseconds(), RequestMillis: timing.requestTime.Milliseconds(),
+				LimitReached: limitReached,
+			}); err != nil {
+				return err
+			}
+		}
+		a.eventsTotal, a.logTotal = a.eventSequence, logSize
 		total := usage
 		if turn != nil {
 			total = turn.totalUsage(usage)

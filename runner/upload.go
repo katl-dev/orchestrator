@@ -59,6 +59,18 @@ func (r *Runner) uploadAttempt(ctx context.Context, id string) error {
 	for {
 		r.mu.Lock()
 		batch := eventBatch(a.pending, a.eventsAcked)
+		if len(batch) > 0 && a.phase == started && batch[len(batch)-1].GetSequence() > a.eventsTotal {
+			// Preserve the sequence through the end of a possibly delivered
+			// batch even if the upload response is lost. In a finished turn
+			// eventsTotal is replaced with the turn's final sequence.
+			updated := *a
+			updated.eventsTotal = batch[len(batch)-1].GetSequence()
+			if err := r.saveAttempt(&updated); err != nil {
+				r.mu.Unlock()
+				return err
+			}
+			a.eventsTotal = updated.eventsTotal
+		}
 		r.mu.Unlock()
 		if len(batch) == 0 {
 			break

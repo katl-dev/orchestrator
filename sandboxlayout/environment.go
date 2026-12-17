@@ -19,9 +19,9 @@ func FixedEnvironment(home, user, caBundle string) map[string]string {
 }
 
 // ValidateCacheVariable keeps the cache setting from replacing a fixed
-// variable, the command search path, or the host unit's runtime directory.
+// variable or a launcher setting.
 func ValidateCacheVariable(name string) error {
-	if _, fixed := FixedEnvironment("", "", "")[name]; fixed || name == "PATH" || name == "XDG_RUNTIME_DIR" {
+	if _, fixed := FixedEnvironment("", "", "")[name]; fixed || name == "PATH" || name == "XDG_RUNTIME_DIR" || name == RequestWaitEnv {
 		return fmt.Errorf("environment.cache_variable %q is reserved", name)
 	}
 	return nil

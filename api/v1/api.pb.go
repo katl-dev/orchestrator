@@ -1390,7 +1390,8 @@ type Lease struct {
 	WorldHoldMillis int64 `protobuf:"varint,28,opt,name=world_hold_millis,json=worldHoldMillis,proto3" json:"world_hold_millis,omitempty"`
 	// The runner places these input files in the output folder before the
 	// first turn. They are not results.
-	Files map[string][]byte `protobuf:"bytes,27,rep,name=files,proto3" json:"files,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Files           map[string][]byte `protobuf:"bytes,27,rep,name=files,proto3" json:"files,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	JourneyRequires []string          `protobuf:"bytes,32,rep,name=journey_requires,json=journeyRequires,proto3" json:"journey_requires,omitempty"`
 	// Present for a lease that runs one gate on start_head without a model.
 	RunGate *Gate `protobuf:"bytes,29,opt,name=run_gate,json=runGate,proto3" json:"run_gate,omitempty"`
 	// When absent, the runner checks the result with no context.
@@ -1623,6 +1624,13 @@ func (x *Lease) GetWorldHoldMillis() int64 {
 func (x *Lease) GetFiles() map[string][]byte {
 	if x != nil {
 		return x.Files
+	}
+	return nil
+}
+
+func (x *Lease) GetJourneyRequires() []string {
+	if x != nil {
+		return x.JourneyRequires
 	}
 	return nil
 }
@@ -4071,7 +4079,7 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\x05moved\x18\x03 \x01(\bR\x05moved\"K\n" +
 	"\tPushToken\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12(\n" +
-	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\xd5\v\n" +
+	"\x10time_left_millis\x18\x02 \x01(\x03R\x0etimeLeftMillis\"\x80\f\n" +
 	"\x05Lease\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1e\n" +
@@ -4108,7 +4116,8 @@ const file_api_v1_api_proto_rawDesc = "" +
 	"\rjourney_clean\x18\x19 \x01(\v2\x18.orchestrator.v1.CommandR\fjourneyClean\x124\n" +
 	"\x16journey_timeout_millis\x18\x1a \x01(\x03R\x14journeyTimeoutMillis\x12*\n" +
 	"\x11world_hold_millis\x18\x1c \x01(\x03R\x0fworldHoldMillis\x127\n" +
-	"\x05files\x18\x1b \x03(\v2!.orchestrator.v1.Lease.FilesEntryR\x05files\x120\n" +
+	"\x05files\x18\x1b \x03(\v2!.orchestrator.v1.Lease.FilesEntryR\x05files\x12)\n" +
+	"\x10journey_requires\x18  \x03(\tR\x0fjourneyRequires\x120\n" +
 	"\brun_gate\x18\x1d \x01(\v2\x15.orchestrator.v1.GateR\arunGate\x12E\n" +
 	"\x0eresult_context\x18\x1e \x01(\v2\x1e.orchestrator.v1.ResultContextR\rresultContext\x12\x1f\n" +
 	"\vrebase_onto\x18\x1f \x01(\tR\n" +

@@ -213,6 +213,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		WorldHoldMillis:      lease.WorldHold.Milliseconds(),
 		Files:                lease.Files,
 		ResultContext:        encodeResultContext(lease.ResultContext),
+		JourneyRequires:      journeys.Requires,
 	}
 }
 

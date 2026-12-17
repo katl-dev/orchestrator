@@ -248,3 +248,41 @@ func TestArgvOmitsAbsentDevices(t *testing.T) {
 		t.Errorf("device binds in %q", args)
 	}
 }
+
+func TestRequestMountsFollowTheProfile(t *testing.T) {
+	// Reject writable reports in Agent and any attempt mount in Check.
+	agentBox := fixtureBox(t, Agent)
+	agentBox.Requests, agentBox.RequestClient = t.TempDir(), "/tools/seter-runner"
+	args, err := agentBox.Argv([]string{"request", "list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range [][]string{
+		{"--ro-bind", agentBox.Requests, sandboxlayout.RequestsDir},
+		{"--ro-bind", agentBox.RequestClient, sandboxlayout.RequestClient},
+		{"--setenv", "PATH", sandboxlayout.RunnerBinDir + ":" + agentBox.Env.Vars["PATH"]},
+	} {
+		i := slices.Index(args, want[1])
+		if i < 1 || !slices.Equal(args[i-1:i+2], want) {
+			t.Errorf("missing argv segment %q", want)
+		}
+	}
+	agentBox.Output = t.TempDir()
+	if _, err := agentBox.Argv([]string{"true"}); err == nil {
+		t.Fatal("Agent accepted a writable command output folder")
+	}
+	check := fixtureBox(t, Check)
+	check.Output = t.TempDir()
+	args, err = check.Argv([]string{"true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args, check.Output)
+	if i < 1 || !slices.Equal(args[i-1:i+2], []string{"--bind", check.Output, check.Output}) {
+		t.Fatalf("missing writable output: %q", args)
+	}
+	check.Requests = t.TempDir()
+	if _, err := check.Argv([]string{"true"}); err == nil {
+		t.Fatal("Check accepted the agent's requests mount")
+	}
+}

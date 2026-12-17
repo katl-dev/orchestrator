@@ -15,9 +15,12 @@ const (
 	Hostname   = "seter"
 	DNSForward = "169.254.0.53"
 
-	RunnerBinDir = "/run/seter-bin"
-	WorldDir     = "/world"
-	WorldCommand = "world"
+	RequestsDir    = "/requests"
+	RunnerBinDir   = "/run/seter-bin"
+	RequestClient  = RunnerBinDir + "/request"
+	RequestWaitEnv = "SETER_REQUEST_WAIT"
+	WorldDir       = "/world"
+	WorldCommand   = "world"
 
 	ServicesDir    = "/run/seter"
 	ServicesSocket = ServicesDir + "/services.sock"

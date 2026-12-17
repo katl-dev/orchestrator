@@ -8,11 +8,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 )
 
 //go:embed *.md
 var templates embed.FS
+
+//go:embed sandbox/request.md
+var requestInstructions string
 
 // Names returns the names of the embedded role templates, in sorted order.
 func Names() []string {
@@ -43,11 +47,20 @@ func Load(role string) (*Template, error) {
 	return Parse(role, common, body)
 }
 
+// AllowsRequests reports whether a runner turn has write access and request time.
+func (t *Template) AllowsRequests() bool {
+	return t.Access == agent.Write && t.Limits.RequestRuntime > 0
+}
+
 // SandboxInstructions renders the role's shared prefix for a runner attempt.
 func (t *Template) SandboxInstructions() string {
 	var instructions strings.Builder
 	fmt.Fprintf(&instructions, "%s\n\n%s\n\nThe worktree is at %s. Read launch material from %s, write result files to %s, and use %s for scratch files.\n",
 		t.CommonBody, t.Body, sandboxlayout.WorkDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.TmpDir)
+	if t.AllowsRequests() {
+		instructions.WriteByte('\n')
+		instructions.WriteString(requestInstructions)
+	}
 	files := t.Files()
 	if len(files) == 0 {
 		return instructions.String()

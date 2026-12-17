@@ -459,7 +459,7 @@ printf 'mutated by the check\n' > passed`
 		t.Fatalf("delivery result = %v, want done with both turns' final usage", result)
 	}
 	events, err := f.sys.store.AttemptEvents(t.Context(), id)
-	if err != nil || len(events) != 6 || events[3].Sequence != 4 || events[3].Kind != agent.EventUsage {
+	if err != nil || len(events) != 8 || events[4].Sequence != 5 || events[4].Kind != agent.EventUsage {
 		t.Errorf("event stream = %+v, %v, want both turns in one stream", events, err)
 	}
 }

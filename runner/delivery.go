@@ -455,11 +455,11 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 	return report, spec, err
 }
 
-func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state unitState, stdout, commit string, maxBytes int) (target.CheckReport, error) {
+func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state unitState, stdout, source string, maxBytes int) (target.CheckReport, error) {
 	if state.TimedOut || state.Failed && state.ExitStatus == 0 {
 		return target.CheckReport{}, errors.New("check did not exit normally")
 	}
-	file, err := os.Open(stdout)
+	file, err := openRegularFile(stdout)
 	if err != nil {
 		return target.CheckReport{}, err
 	}
@@ -478,7 +478,7 @@ func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state 
 	inspect, cancel := context.WithTimeout(ctx, time.Duration(lease.GetCommandTimeoutMillis())*time.Millisecond)
 	defer cancel()
 	report, err := target.ParseCheckReport(output, state.ExitStatus, func(path string) (int, bool) {
-		return r.committedLineCount(inspect, commit, path)
+		return r.treeLineCount(inspect, source, path)
 	})
 	if err := inspect.Err(); err != nil {
 		return target.CheckReport{}, err
@@ -486,12 +486,12 @@ func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state 
 	return report, err
 }
 
-// committedLineCount uses the submitted tree for locations because setup and
-// the command can both change the checkout. Only regular files have lines.
-func (r *Runner) committedLineCount(ctx context.Context, commit, path string) (int, bool) {
+// treeLineCount uses the recorded source for locations because setup and the
+// command can both change the checkout. Only regular files have lines.
+func (r *Runner) treeLineCount(ctx context.Context, source, path string) (int, bool) {
 	mirror := r.layout.mirror()
 	entry, err := runGit(ctx, "--git-dir", mirror, "--literal-pathspecs", "ls-tree",
-		"--format=%(objectmode) %(objectname)", commit, "--", path)
+		"--format=%(objectmode) %(objectname)", source, "--", path)
 	if err != nil {
 		return 0, false
 	}
@@ -665,7 +665,7 @@ func commandLogTail(path string) string {
 }
 
 func readCommandLogTail(path string, keepBlankLines bool) (lines []string, truncated bool) {
-	file, err := os.Open(path)
+	file, err := openRegularFile(path)
 	if err != nil {
 		return nil, false
 	}

@@ -20,6 +20,8 @@ Build the control plane OCI layout with `nix build path:.#seter-control-plane-im
 
 Run the sandbox integration suite on a runner with `nix develop path:. -c go test -tags runnerhost ./runner/sandbox`. It needs unprivileged user namespaces, `/dev/net/tun`, and working DNS (`SETER_SANDBOX_TEST_NAME` defaults to `github.com`). The controlled TCP listener uses a non-loopback IPv4 address that pasta has not copied into the guest, so a runner with a single IPv4 address needs an additional local address for the test. The KVM test also needs a usable `/dev/kvm` and skips when it is unavailable. On Ubuntu, AppArmor must allow user namespaces for bwrap and pasta. From this suite, `scripts/check` runs `TestSandboxHidesHost`, so the check environment must allow nested unprivileged user namespaces.
 
+Run the request-client sandbox fixture with `nix develop path:. -c go test -tags runnerhost -run '^TestRequestClientInSandbox$' ./runner`. It needs the Agent profile's namespace support and `/dev/net/tun`. The host gate case also needs a usable `/dev/kvm`. `scripts/check` runs the fixture and it skips cases whose devices are unavailable.
+
 The designs are held to the Documentation rules by `internal/designcheck`, a Go test that `scripts/check` runs with the other tests; `nix develop path:. -c go test ./internal/designcheck` runs it alone.
 
 After editing a Protocol Buffers schema under `api/`, run `nix develop path:. -c scripts/generate-api` and include the generated Go files in the change. `scripts/check` regenerates them in a temporary directory and fails if they differ.

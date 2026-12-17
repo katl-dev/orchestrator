@@ -146,6 +146,7 @@ func (r *Runner) finishPassingPush(a *attempt, commit, environment string, resul
 		return err
 	}
 	a.phase, a.result = updated.phase, updated.result
+	r.cleanEndedArtifacts(a)
 	r.wakePusher()
 	return nil
 }

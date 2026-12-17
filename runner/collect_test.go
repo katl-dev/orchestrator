@@ -59,11 +59,11 @@ func TestCollectFilesRejectsWhitespaceOnlyPlan(t *testing.T) {
 // processUnits has no mounts. Map the output mount for a single attempt.
 type readFileHarness struct {
 	*fake.Harness
-	runner      *Runner
-	makeFiles   func(string) error
-	breakSignIn string
-	decoded     bool
-	spec        agent.Spec
+	runner                *Runner
+	makeFiles             func(string) error
+	breakSignIn           string
+	readsUntilSignInBreak int
+	spec                  agent.Spec
 }
 
 // testAttemptOutput is used during the first Prepare, which runs outside mu.
@@ -156,14 +156,21 @@ func TestPlannerCollectsPlanBeforeReportingResult(t *testing.T) {
 
 func (h *readFileHarness) Decode(resume *agent.Session, stream io.Reader, emit func(agent.Event) error) error {
 	err := h.Harness.Decode(resume, stream, emit)
-	h.decoded = true
+	if h.breakSignIn != "" {
+		// After decoding, the turn event is screened before the result body.
+		h.readsUntilSignInBreak = 2
+	}
 	return err
 }
 
 func (h *readFileHarness) SignInSecrets(path string, data []byte) ([]string, error) {
+	if h.readsUntilSignInBreak == 0 {
+		return h.Harness.SignInSecrets(path, data)
+	}
+	h.readsUntilSignInBreak--
 	// The document's scan can finish with the data it read. Replace the sign-in
 	// file with a directory so the later file scan fails even when run as root.
-	if h.decoded && h.breakSignIn != "" {
+	if h.readsUntilSignInBreak == 0 {
 		if err := os.Remove(h.breakSignIn); err != nil {
 			return nil, err
 		}

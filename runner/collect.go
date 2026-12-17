@@ -171,19 +171,31 @@ func (r *Runner) collectFiles(a *attempt, template *roles.Template, body []byte)
 }
 
 func readResultFile(path string, maxChars int) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := openRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("result file is not regular")
-	}
 	// One extra byte makes a file over the byte limit fail validation
 	// instead of accepting a prefix. The cap itself counts characters.
 	return io.ReadAll(io.LimitReader(file, int64(utf8.UTFMax*maxChars)+1))
+}
+
+// openRegularFile rejects special files left by a command without waiting
+// for another process to open a pipe.
+func openRegularFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	return file, nil
 }

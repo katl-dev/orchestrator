@@ -141,6 +141,9 @@ func TestPrepare(t *testing.T) {
 				t.Errorf("argv = %q, missing %q", argv, arg)
 			}
 		}
+		if got := slices.Contains(argv, "sandbox_workspace_write.network_access=true"); got != (test.mode == "workspace-write") {
+			t.Errorf("%s network access override = %v", test.mode, got)
+		}
 		schemaArg := slices.Index(argv, "--output-schema")
 		if schemaArg < 0 || schemaArg+1 >= len(argv) || argv[schemaArg+1] != filepath.Join(spec.LaunchDir, "result-schema.json") {
 			t.Fatalf("argv = %q, missing launch directory schema", argv)

@@ -90,6 +90,8 @@ type Box struct {
 	Out            string
 	Output         string // operation evidence, writable at the same absolute path
 	Services       string
+	Requests       string
+	RequestClient  string
 	RunnerBin      string
 	RunnerCommands []string
 	WorldRecords   string
@@ -202,6 +204,12 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if b.WorldRecords != "" {
 		args = append(args, "--ro-bind", b.WorldRecords, sandboxlayout.WorldDir)
 	}
+	if b.Requests != "" {
+		args = append(args, "--ro-bind", b.Requests, sandboxlayout.RequestsDir)
+	}
+	if b.RequestClient != "" {
+		args = append(args, "--ro-bind", b.RequestClient, sandboxlayout.RequestClient)
+	}
 	for _, signIn := range b.SignIns {
 		args = append(args, "--bind", signIn.Host, signIn.Sandbox)
 	}
@@ -219,7 +227,7 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(b.RunnerCommands) != 0 {
+	if len(b.RunnerCommands) != 0 || b.RequestClient != "" {
 		vars["PATH"] = sandboxlayout.RunnerBinDir + ":" + vars["PATH"]
 	}
 	for _, key := range slices.Sorted(maps.Keys(vars)) {
@@ -230,7 +238,8 @@ func (b Box) Argv(cmd []string) ([]string, error) {
 
 func (b Box) validate(p permissions) error {
 	if !p.attempt && (b.Launch != "" || b.Out != "" || b.Services != "" || b.WorldRecords != "" ||
-		b.RunnerBin != "" || len(b.RunnerCommands)+len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
+		b.Requests != "" || b.RequestClient != "" || b.RunnerBin != "" ||
+		len(b.RunnerCommands)+len(b.Harness)+len(b.SignIns)+len(b.ExtraEnv) != 0) {
 		return fmt.Errorf("%s profile does not allow attempt mounts or adapter environment variables", b.Profile)
 	}
 	if !p.devices && len(b.Devices) != 0 {
@@ -266,13 +275,15 @@ func (b Box) validate(p permissions) error {
 		{"services", b.Services, false},
 		{"runner executable", b.RunnerBin, len(b.RunnerCommands) != 0},
 		{"world records", b.WorldRecords, false},
+		{"requests", b.Requests, false},
+		{"request client", b.RequestClient, false},
 	} {
 		if (field.required || field.path != "") && !absolutePath(field.path) {
 			return fmt.Errorf("%s path must be clean and absolute: %q", field.name, field.path)
 		}
 	}
 	if b.Mirror != "" {
-		for _, reserved := range []string{sandboxlayout.WorkDir, sandboxlayout.WorldDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.CacheDir, sandboxlayout.HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
+		for _, reserved := range []string{sandboxlayout.WorkDir, sandboxlayout.WorldDir, sandboxlayout.LaunchDir, sandboxlayout.OutDir, sandboxlayout.RequestsDir, sandboxlayout.CacheDir, sandboxlayout.HomeDir, "/nix", "/etc", "/dev", "/proc", "/usr", "/bin", "/run", "/sys"} {
 			if b.Mirror == reserved || within(b.Mirror, reserved) || within(reserved, b.Mirror) {
 				return fmt.Errorf("mirror path %q overlaps sandbox path %q", b.Mirror, reserved)
 			}

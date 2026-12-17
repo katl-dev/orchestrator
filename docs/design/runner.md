@@ -602,7 +602,7 @@ The agent calls the world command: the `world` subcommand of `seter-runner`, fro
 
 **Requirement.** An attempt that writes a change can have the runner build it and run a targeted gate on it inside one turn, and read the gate's own evidence, because the focused check cannot build an image or boot a VM and a round through the runner's gates costs a whole round and up to a gate's timeout. katl requires the author of a boot, install, update or disk-layout change to run the VM tests the change adds or modifies, on both kernel flavours, and to read which tests passed from that run's own summary (katl's `AGENTS.md`). Nothing the request returns is evidence ([delivery.md](delivery.md#the-inner-loop)).
 
-**The command.** The agent calls the request command: the `request` subcommand of `seter-runner`, from the runner's closure, on the sandbox's `PATH` as `request`, which talks to the runner over the attempt's socket as the world command does ([Services an attempt calls](#sandboxes)). Its verbs:
+**The command.** The runner binds its static executable at `/run/seter-bin/request` and puts that directory first on the sandbox's `PATH`. The executable runs the `request` subcommand of `seter-runner` and talks to the runner over the attempt's socket as the world command does ([Services an attempt calls](#sandboxes)). Its verbs:
 
 | Verb | Does |
 | --- | --- |
