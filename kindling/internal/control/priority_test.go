@@ -50,13 +50,13 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	f.s.config().Slots = 0
 	f.record(Attempt{Role: config.RoleImplementer, Outcome: outcomeFailed, Started: time.Now()})
 	f.must() // reconcile observes issue 7's ledger
-	f.add(labelled(11, labelTask, labelP2))
-	f.add(labelled(12, labelTask, labelP1))
+	f.add(prioritised(labelled(11, labelTask), "p2"))
+	f.add(prioritised(labelled(12, labelTask), "p1"))
 	f.add(labelled(13, labelTask))
-	f.add(labelled(14, labelP0))
-	f.add(labelled(15, labelP0))
+	f.add(prioritised(labelled(14), "p0"))
+	f.add(prioritised(labelled(15), "p0"))
 	f.add(labelled(16))
-	f.add(labelled(17, labelP0))
+	f.add(prioritised(labelled(17), "p0"))
 	f.add(labelled(18))
 	f.edit(func(st *ghState) {
 		st.Edges = map[int][]int{14: {13}, 13: {11}, 16: {12}}
@@ -82,11 +82,11 @@ func TestResyncInheritsPriorityFromUnselectedWaiters(t *testing.T) {
 	}
 	checkOrder(11, 7, 12)
 
-	f.edit(func(st *ghState) { st.update(14, func(i *github.Issue) { i.Labels = nil }) })
+	f.edit(func(st *ghState) { st.update(14, func(i *github.Issue) { i.FieldValues = nil }) })
 	checkOrder(7, 12, 11)
 	st := f.state()
-	if !st.view(11).HasLabel(labelP2) || st.view(11).HasLabel(labelP0) || !st.view(12).HasLabel(labelP1) || len(st.Writes) != 0 {
-		t.Errorf("resync changed tracker state: labels %v and %v, writes %v", st.view(11).Labels, st.view(12).Labels, st.Writes)
+	if len(st.Writes) != 0 {
+		t.Errorf("resync changed tracker state: writes %v", st.Writes)
 	}
 }
 
@@ -143,7 +143,8 @@ func (priorityHarness) Decode(stream io.Reader, emit func(agent.Event) error) er
 // p0, and a continuation whose checkout, session or allowance is reset wrongly.
 // An interrupted launch must remain visible in the same ledger entry.
 func TestP0InterruptsAndContinuesDelivery(t *testing.T) {
-	f := priorityFixture(t, labelTask, labelP1)
+	f := priorityFixture(t, labelTask)
+	f.edit(func(st *ghState) { st.Issue.FieldValues = fakePriorityValue("p1") })
 	f.s.config().Limits.Attempts, f.s.config().Limits.Rounds = 1, 1
 	f.s.config().Models = map[string]config.Model{"two/c": {ID: "test", Price: agent.Price{Input: 1}}}
 	f.s.config().Roles = map[string]config.RoleSpec{
@@ -217,7 +218,7 @@ touch %q
 	}
 	addP0 := func(n int) {
 		t.Helper()
-		f.add(labelled(n, labelTask, labelP0))
+		f.add(prioritised(labelled(n, labelTask), "p0"))
 		seedPlan(n)
 		f.s.resync(ctx)
 	}
@@ -294,30 +295,33 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	f.s.config().Roles[config.RoleTriager] = config.RoleSpec{Profiles: []string{"two/c/low"}}
 	const design = "kind/design"
-	for n, labels := range map[int][]string{
-		10: {design, labelP2, labelP0},
-		11: {design, labelP1},
-		12: {design},
-		13: {design},
-		14: {design, labelP0, "kindling/skip"},
-		15: {design, labelP0, labelActionNeeded},
-		17: {design, labelP0},
-		18: {design},
-		19: {labelTask},
-		20: {"unselected"},
-		21: {labelTask},
-		22: {"unselected"},
+	for n, tc := range map[int]struct {
+		option string
+		labels []string
+	}{
+		10: {"p0", []string{design}},
+		11: {"p1", []string{design}},
+		12: {"p3", []string{design}},
+		13: {"", []string{design}},
+		14: {"p0", []string{design, "kindling/skip"}},
+		15: {"p0", []string{design, labelActionNeeded}},
+		17: {"p0", []string{design}},
+		18: {"", []string{design}},
+		19: {"", []string{labelTask}},
+		20: {"", []string{"unselected"}},
+		21: {"", []string{labelTask}},
+		22: {"", []string{"unselected"}},
 	} {
-		issue := labelled(n, labels...)
-		if n == 12 {
-			issue.FieldValues = fakePriorityValue("p3")
+		issue := labelled(n, tc.labels...)
+		if tc.option != "" {
+			issue = prioritised(issue, tc.option)
 		}
 		if n == 22 {
 			issue.Type = typed(typeEpic) // the parent of #11 and #13
 		}
 		f.add(issue)
 	}
-	outsider := labelled(16, design, labelP0)
+	outsider := prioritised(labelled(16, design), "p0")
 	outsider.User.Login = "outsider"
 	f.add(outsider)
 	f.edit(func(st *ghState) {
@@ -369,10 +373,11 @@ func TestResyncRunsPrioritisedDesigns(t *testing.T) {
 // A design whose PR fails CI still waits for its open blocker. In particular
 // it cannot queue a fixer request that can interrupt a lower-priority holder.
 func TestBlockedPriorityDesignWithFailedCIWaitsForBlocker(t *testing.T) {
-	f := priorityFixture(t, "kind/design", labelP0)
+	f := priorityFixture(t, "kind/design")
 	f.approvedPR(write(t, "design.md"))
 	f.add(labelled(10))
 	f.edit(func(st *ghState) {
+		st.Issue.FieldValues = fakePriorityValue("p0")
 		st.Edges = map[int][]int{7: {10}}
 		st.CIConclusion = "failure"
 	})

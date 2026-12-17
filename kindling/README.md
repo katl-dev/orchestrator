@@ -462,13 +462,10 @@ epic with no sub-issues as empty. The rules are in
 ### Which issue takes a slot
 
 The single-select `Priority` issue field sets scheduling priority. Its options,
-highest first, are `p0`, `p1`, `p2` and `p3`. A field value takes precedence over
-labels. An unrecognised option counts as no priority. While issues are being
-migrated, an empty field falls back to the highest of the issue's
-`priority/p0`, `priority/p1` and `priority/p2` labels. When REST omits a field
-name, Kindling looks it up by field ID. If the lookup fails, Kindling logs
-the failure and ranks the issue by its labels. An issue with no priority
-ranks below `p3`.
+highest first, are `p0`, `p1`, `p2` and `p3`. An empty field or unrecognised
+option counts as no priority. When REST omits a field name, Kindling looks it
+up by field ID. If the lookup fails, Kindling logs the failure and ranks the
+issue as having no priority. An issue with no priority ranks below `p3`.
 Its effective priority is the highest of its own and those of all open issues
 in the repository that wait on it, directly or indirectly. Priority inheritance
 includes waiters outside the work selection. Each resync recomputes it from

@@ -1025,7 +1025,7 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	marked, ordinary, duplicate := leaseDraft(), tableDraft(), budgetDraft()
 	marked.Kind, marked.KindlingChange = draftDesign, true
 	duplicate.KindlingChange = true
-	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: labelP2}}, FieldValues: fakePriorityValue("p3")})
+	f.add(github.Issue{Number: 50, Title: duplicate.Title, Body: duplicate.Body, Labels: []github.Label{{Name: "priority/p2"}}, FieldValues: fakePriorityValue("p3")})
 
 	filed := f.mustFile(marked, ordinary, duplicate)
 	ctx := context.Background()
@@ -1049,7 +1049,7 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	n := filed[0].Issue.Number
 	check(n, "p1", "kind/design")
 	check(filed[1].Issue.Number, "", labelTask, "kindling")
-	check(50, "p3", labelP2)
+	check(50, "p3", "priority/p2")
 
 	// The maintainer may adjust a filed issue's priority before a replay.
 	f.edit(func(st *ghState) {
@@ -1059,7 +1059,7 @@ func TestKindlingDraftPriorityOnCreation(t *testing.T) {
 	})
 	f.mustFile(marked, ordinary, duplicate)
 	check(n, "p2", "kind/design")
-	check(50, "p3", labelP2)
+	check(50, "p3", "priority/p2")
 	if got := f.writes("POST issues"); got != 2 {
 		t.Errorf("created %d issues, want just the two new drafts", got)
 	}
