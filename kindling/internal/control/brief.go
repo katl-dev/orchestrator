@@ -259,8 +259,8 @@ func (s *Kindling) investigateBrief(ctx context.Context, o observed, fix *fixInp
 	return b.String(), numbers, nil
 }
 
-// writeHandovers passes forward the work left by attempts since the last
-// successful delivery by this author.
+// writeHandovers passes forward the work left by non-nit attempts since the
+// last successful delivery by this author.
 func writeHandovers(b *strings.Builder, l Ledger, role string) {
 	start := len(l.Attempts)
 	for start > 0 {
@@ -273,6 +273,9 @@ func writeHandovers(b *strings.Builder, l Ledger, role string) {
 
 	heading := false
 	for _, a := range l.Attempts[start:] {
+		if a.Nit {
+			continue
+		}
 		n := a.Need
 		if n == nil || n.Kind != needHandover {
 			continue

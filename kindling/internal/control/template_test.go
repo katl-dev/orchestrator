@@ -516,6 +516,38 @@ func TestRefusedDraftsAreNotReportedAsFailedChecks(t *testing.T) {
 	}
 }
 
+// Reject forwarding nit handovers, losing ordinary handovers before a nit,
+// and writing a heading when every handover is excluded.
+func TestWriteHandoversSkipsNits(t *testing.T) {
+	delivery := Attempt{Role: config.RoleImplementer, Outcome: outcomeDone}
+	ordinary := Attempt{
+		Role:    config.RoleFixer,
+		Outcome: outcomeStopped,
+		Need:    &Need{Kind: needHandover, What: "ordinary handover"},
+	}
+	nit := Attempt{
+		Role:    config.RoleImplementer,
+		Outcome: outcomeStopped,
+		Nit:     true,
+		Need:    &Need{Kind: needHandover, What: "nit handover"},
+	}
+
+	t.Run("ordinary and nit", func(t *testing.T) {
+		var brief strings.Builder
+		writeHandovers(&brief, Ledger{Attempts: []Attempt{delivery, ordinary, nit}}, config.RoleImplementer)
+		if got := brief.String(); !strings.Contains(got, "ordinary handover") || strings.Contains(got, "nit handover") {
+			t.Errorf("want only the ordinary handover, got %q", got)
+		}
+	})
+	t.Run("nit only", func(t *testing.T) {
+		var brief strings.Builder
+		writeHandovers(&brief, Ledger{Attempts: []Attempt{delivery, nit}}, config.RoleImplementer)
+		if got := brief.String(); strings.Contains(got, "## Handovers") {
+			t.Errorf("want no handovers heading, got %q", got)
+		}
+	})
+}
+
 // Only the author handles an escalated conflict with the follow-ups in force
 // to replace; the resolver's result has no field for them.
 func TestConflictBriefShowsFollowUpsOnlyToTheAuthor(t *testing.T) {
