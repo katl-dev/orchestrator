@@ -149,7 +149,7 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 			"app": map[string]any{"slug": "github-actions"},
 		}},
 	}
-	f.reconciler = newReconciler(f.store, f.leases, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
+	f.reconciler = newReconciler(f.store, f.leases, f.budget, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
 	f.pass()
 	_, item := f.phase(MakeNits)
 	if item.Checks.Head != api.head || len(item.Checks.Gates) != 1 || item.Checks.Gates[0].URL != link {
@@ -190,7 +190,7 @@ func TestCIGateTimesOutOnFirstObservationAfterPushDeadline(t *testing.T) {
 			{"ref": ref, "after": head, "activity_type": "force_push", "timestamp": pushedAt},
 		},
 	}
-	f.reconciler = newReconciler(f.store, f.leases, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
+	f.reconciler = newReconciler(f.store, f.leases, f.budget, newGateClient(t, api), f.repo, fakeMaterial(true), nil)
 	f.reconciler.now = func() time.Time { return f.now }
 	f.pass()
 	_, item := f.phase(ToFix)
@@ -223,7 +223,7 @@ func TestCIGateTimeoutSurvivesReconcilerRestart(t *testing.T) {
 			}
 			f.noGrant()
 			f.now = f.now.Add(time.Hour)
-			f.reconciler = newReconciler(f.store, f.newLeases(), f.repo, f.repo, fakeMaterial(true), nil)
+			f.reconciler = newReconciler(f.store, f.newLeases(), f.budget, f.repo, f.repo, fakeMaterial(true), nil)
 			f.reconciler.now = func() time.Time { return f.now }
 			f.pass()
 			_, item = f.phase(ToFix)
@@ -404,7 +404,11 @@ func TestCIGateLargeFixLeaseFitsSyncReply(t *testing.T) {
 	api := apiv1.NewAPIClient(apitest.Connect(t, server))
 	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer runner-token")
 	held := strings.Repeat("closed-work", 10<<10)
-	reply, err := api.Sync(ctx, &apiv1.SyncRequest{WorkItems: []string{held}})
+	reply, err := api.Sync(ctx, &apiv1.SyncRequest{
+		WorkItems: []string{held},
+		Labels:    []string{"fixture"},
+		FreeSlots: map[string]int32{"agent": 1},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
