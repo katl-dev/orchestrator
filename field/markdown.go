@@ -44,6 +44,49 @@ func CodeBlock(value string) string {
 	return fence + "\n" + value + "\n" + fence
 }
 
+// OpenFence reports the byte offset of the opener line and the delimiter
+// needed to close a top-level Markdown fence still open at the end of s.
+func OpenFence(s string) (start int, closing string, open bool) {
+	for offset := 0; offset < len(s); {
+		end := strings.IndexAny(s[offset:], "\r\n")
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += offset
+		}
+		lineStart := offset
+		line := s[offset:end]
+		offset = end + 1
+		if end+1 < len(s) && s[end] == '\r' && s[end+1] == '\n' {
+			offset++
+		}
+
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) > 3 || len(trimmed) < 3 {
+			continue
+		}
+		marker := trimmed[:1]
+		if marker != "`" && marker != "~" {
+			continue
+		}
+		rest := strings.TrimLeft(trimmed, marker)
+		delimiter := trimmed[:len(trimmed)-len(rest)]
+		if closing != "" {
+			if strings.HasPrefix(delimiter, closing) && strings.Trim(rest, " \t") == "" {
+				closing = ""
+			}
+			continue
+		}
+		if len(delimiter) >= 3 && (marker == "~" || !strings.Contains(rest, "`")) {
+			start, closing = lineStart, delimiter
+		}
+	}
+	if closing == "" {
+		return 0, "", false
+	}
+	return start, closing, true
+}
+
 func backtickFence(value string, minimum int) string {
 	run, width := 0, minimum
 	for _, c := range value {

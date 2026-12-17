@@ -9,6 +9,36 @@ import (
 	"github.com/katl-dev/orchestrator/field"
 )
 
+func TestOpenFence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		start   int
+		closing string
+	}{
+		{name: "plain prose needs no closer", body: "plain text\n"},
+		{name: "a balanced block needs no closer", body: "```go\ncode\n```\nafter"},
+		{name: "a short run cannot close a longer opener", body: "````\n```\n", closing: "````"},
+		{name: "a longer run can close a shorter opener", body: "```\ncode\n````"},
+		{name: "a tilde opener needs a tilde closer", body: "~~~go\ncode", closing: "~~~"},
+		{name: "a different marker cannot close a fence", body: "```\n~~~\n", closing: "```"},
+		{name: "an inline run cannot open a fence", body: "text ```go\n"},
+		{name: "backticks in the info string invalidate an opener", body: "```a`b\n"},
+		{name: "four spaces invalidate an opener", body: "    ```\n"},
+		{name: "offset counts bytes and includes indentation", body: "é\r\n   ```go\r\ncode", start: len("é\r\n"), closing: "```"},
+		{name: "text after the run invalidates a closer", body: "```\n```x", closing: "```"},
+		{name: "four spaces invalidate a closer", body: "```\n    ```", closing: "```"},
+		{name: "a closer permits up to three spaces and trailing whitespace", body: "```\r\n   ``` \t\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, closing, open := field.OpenFence(tc.body)
+			if start != tc.start || closing != tc.closing || open != (tc.closing != "") {
+				t.Errorf("OpenFence(%q) = (%d, %q, %t), want (%d, %q, %t)", tc.body, start, closing, open, tc.start, tc.closing, tc.closing != "")
+			}
+		})
+	}
+}
+
 func TestFieldTypesAreOpaque(t *testing.T) {
 	// A named string or a struct with a public field would let callers bypass validation.
 	for _, typ := range []reflect.Type{

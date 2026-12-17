@@ -1469,7 +1469,15 @@ func renderReview(r Review) string {
 			for _, nit := range nits {
 				b.WriteString(nit.location)
 				if share > 0 {
-					fmt.Fprintf(&b, "\n%s\n", truncateBytes(neutralise(nit.body), share))
+					cut := truncateBytes(neutralise(nit.body), share)
+					if start, closing, open := field.OpenFence(cut); open {
+						if len(cut)+1+len(closing) <= share+len("…") {
+							cut += "\n" + closing
+						} else {
+							cut = cut[:start] + "…"
+						}
+					}
+					fmt.Fprintf(&b, "\n%s\n", cut)
 				}
 			}
 		}
