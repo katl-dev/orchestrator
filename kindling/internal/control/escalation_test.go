@@ -29,9 +29,10 @@ import (
 )
 
 type ghState struct {
-	Issue    github.Issue
-	PR       *github.PR
-	OtherPRs []github.PR
+	RepositoryLabels map[string]string
+	Issue            github.Issue
+	PR               *github.PR
+	OtherPRs         []github.PR
 	// PRReviews are the GitHub reviews of the pull request.
 	PRReviews []github.Review
 	// MergedSHA is the head guard of the last merge request.
@@ -527,10 +528,16 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			answer = map[string]any{"data": map[string]any{"enqueuePullRequest": map[string]any{"mergeQueueEntry": map[string]string{"id": "entry"}}}}
 		case route == "graphql":
 			st.PR.Draft = false
+		case route == "labels":
+			if st.RepositoryLabels == nil {
+				st.RepositoryLabels = map[string]string{}
+			}
+			st.RepositoryLabels[body["name"].(string)] = body["color"].(string)
 		case parts[len(parts)-1] == "labels" && parts[1] == "70":
 			st.PR.Labels = append(st.PR.Labels, github.Label{Name: body["labels"].([]any)[0].(string)})
 		case r.Method == "DELETE" && parts[1] == "70":
-			st.PR.Labels = nil
+			name, _ := url.PathUnescape(parts[3])
+			st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool { return l.Name == name })
 		case r.Method == "POST" && parts[len(parts)-1] == "comments":
 			n, _ := strconv.Atoi(parts[1])
 			answer = st.comment(n, "me", body["body"].(string))
@@ -575,6 +582,13 @@ func (g fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case parts[0] == "labels":
+		name, _ := url.PathUnescape(parts[1])
+		if _, ok := st.RepositoryLabels[name]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		out(github.Label{Name: name})
 	case route == "issues":
 		all := st.all()
 		if r.URL.Query().Get("state") == "open" {
@@ -1197,7 +1211,11 @@ func TestAskingToMergeRepeats(t *testing.T) {
 			t.Run(strconv.Itoa(at)+" lost="+strconv.FormatBool(lost), func(t *testing.T) {
 				f := newFixture(t)
 				f.approvedPR(write(t, "kindling/main.go"))
-				f.edit(func(st *ghState) { st.FailAt, st.Lost = len(st.Writes)+at, lost })
+				f.edit(func(st *ghState) {
+					// Keep fault injection on the three writes required for approval.
+					st.PR.Labels = append(st.PR.Labels, github.Label{Name: "kindling/status/Needs approval"})
+					st.FailAt, st.Lost = len(st.Writes)+at, lost
+				})
 				if err := f.reconcile(); err == nil {
 					t.Fatalf("write %d did not fail: %q", at, f.state().Writes)
 				}

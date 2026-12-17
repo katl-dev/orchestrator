@@ -811,6 +811,18 @@ func (c *Client) Enqueue(ctx context.Context, n int, head string) error {
 	return nil
 }
 
+// EnsureRepositoryLabel creates a missing label, preserving existing colours.
+// A fresh lookup settles a lost create response on the next pass.
+func (c *Client) EnsureRepositoryLabel(ctx context.Context, name, color string) error {
+	path := "repos/" + c.Repo + "/labels"
+	_, err := c.api(ctx, "GET", path+"/"+url.PathEscape(name), nil)
+	if !IsNotFound(err) {
+		return err
+	}
+	_, err = c.api(ctx, "POST", path, map[string]string{"name": name, "color": color})
+	return err
+}
+
 // AddLabel sets a label. Repeating it is a no-op.
 //
 // Deliberate duplication: AddLabel in controlplane/github/issues.go sets

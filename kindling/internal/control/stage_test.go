@@ -1,0 +1,69 @@
+package control
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/katl-dev/orchestrator/kindling/internal/github"
+)
+
+// A generic wait label would hide the difference between CI and a prerequisite.
+func TestPRStage(t *testing.T) {
+	for _, tt := range []struct {
+		want string
+		o    observed
+	}{
+		{"Running CI", observed{ci: ciPending, blockedBy: []int{9}}},
+		{"Blocked", observed{ci: ciPending, blockedBy: []int{9}, ledger: Ledger{Attempts: []Attempt{{Role: roleKindling, Outcome: outcomeDeferred}}}}},
+		{"Resolving conflicts", observed{conflict: true}},
+		{"Review", observed{ci: ciSuccess}},
+		{"Fixing findings", rejected(inForce, reviewed(outcomeChanges))},
+	} {
+		o := tt.o
+		o.issue = openIssue()
+		o.pr = openPR("h1", true)
+		a := derive(o, testLimits)
+		if got := prStage(o, a); got != tt.want {
+			t.Errorf("%s: got %q, want %q", a.reason, got, tt.want)
+		}
+	}
+}
+
+// Replacing the entire label set would silently release holds and erase
+// labels the maintainer added. A stale stage must never authorise a merge.
+func TestPRStageReconciles(t *testing.T) {
+	f, _ := waitingPR(t)
+	const approval = "kindling/status/Needs approval"
+	if f.state().RepositoryLabels[approval] != "d1242f" || !f.state().PR.HasLabel(approval) {
+		t.Fatalf("approval stage missing: %v", f.prLabels())
+	}
+
+	f.edit(func(st *ghState) {
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: "keep"}, github.Label{Name: "kindling/status/Ready to merge"})
+	})
+	f.must()
+	if merged(f.state()) || !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, approval, "keep"}) {
+		t.Fatalf("after repair: %v", f.prLabels())
+	}
+	writes := len(f.state().Writes)
+	f.must()
+	if len(f.state().Writes) != writes {
+		t.Fatalf("repeated writes: %v", f.state().Writes[writes:])
+	}
+
+	f.edit(func(st *ghState) { st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded}) })
+	f.must()
+	if !slices.Equal(f.prLabels(), []string{labelMaintainerMerge, "keep", labelActionNeeded}) {
+		t.Fatalf("held: %v", f.prLabels())
+	}
+}
+
+func TestStageWriteFailureDoesNotPreventMerge(t *testing.T) {
+	f := newFixture(t)
+	f.approvedPR(write(t, "docs/a.md"))
+	f.edit(func(st *ghState) { st.FailOn = "POST issues/70/labels" })
+	f.must()
+	if st := f.state(); st.FailOn != "" || !merged(st) {
+		t.Fatalf("writes: %v", st.Writes)
+	}
+}
