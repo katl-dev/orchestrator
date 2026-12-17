@@ -483,6 +483,21 @@ or round allowance. Continuation lasts for the life of the kindling process.
 After an abrupt exit, recover unpublished edits from the issue worktree before
 kindling replaces it. Published work is recovered from GitHub.
 
+### Reading the pull request list
+
+Kindling gives each open pull request it works a colour-coded
+`kindling/status/` label. The label shows the next step, including work
+waiting for a slot. For example, purple marks review, orange marks fixes
+and rebases, blue covers CI and triage, grey marks blockers and green
+marks the path to merge. Red asks for the maintainer's attention. When
+the pull request carries `kindling/action-needed`, that label alone
+shows the hold.
+
+Kindling creates missing status labels as it uses them and preserves
+existing colours. Reserve the `kindling/status/` prefix for this display.
+Kindling repairs missing or stale labels on the next pass over the pull
+request. A failed update can leave the display behind while work continues.
+
 ### Which pull request rebases
 
 The merge lane governs rebases of green pull requests while `merge.queue` is off.

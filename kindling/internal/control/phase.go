@@ -167,6 +167,7 @@ func (k actionKind) String() string {
 
 type action struct {
 	kind          actionKind
+	waitStage     string
 	scout         *scoutInput
 	reason        string
 	followClosure bool
@@ -314,7 +315,7 @@ func derive(o observed, limits config.Limits) action {
 		// A trusted login approved this change: merge it as any other.
 		return act
 	case merging && len(o.own) > 0 && o.ready:
-		return action{kind: actWait, reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.pr.Number)}
+		return action{kind: actWait, waitStage: "Needs approval", reason: fmt.Sprintf("PR #%d changes kindling; waiting for the maintainer's approving review", o.pr.Number)}
 	case merging && len(o.own) > 0:
 		return action{kind: actAskMerge, reason: fmt.Sprintf("PR #%d is ready and changes kindling", o.pr.Number)}
 	}
@@ -324,7 +325,7 @@ func derive(o observed, limits config.Limits) action {
 // awaitBuild waits instead of raising Action needed, whose label only the
 // maintainer can remove: a build that contains the commit ends the wait.
 func awaitBuild(need rebuildNeed) action {
-	return action{kind: actWait, reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
+	return action{kind: actWait, waitStage: "Waiting for build", reason: fmt.Sprintf("waiting for a kindling build that contains %s, which merged blocker #%d; this build is %s",
 		shortSHA(need.merged), need.blocker, shortSHA(need.built))}
 }
 
@@ -592,9 +593,9 @@ func step(o observed, limits config.Limits) action {
 	case len(o.groupFailed) > 0:
 		return ciFix(o, limits, head, o.groupFailed, true, "the merge group of "+shortSHA(head)+" failed")
 	case o.ci == ciPending:
-		return action{kind: actWait, reason: "CI running on " + shortSHA(head)}
+		return action{kind: actWait, waitStage: "Running CI", reason: "CI running on " + shortSHA(head)}
 	case o.mergeQueue.Queued:
-		return action{kind: actWait, reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
+		return action{kind: actWait, waitStage: "Queued", reason: fmt.Sprintf("PR #%d is in the merge queue", o.pr.Number)}
 	case o.asked:
 		return implement(o, limits, &fixInput{head: head, asked: true, requested: o.requested}, "the maintainer asked for changes")
 	// A design change is not reviewed, whatever review the PR holds.
@@ -617,17 +618,17 @@ func step(o observed, limits config.Limits) action {
 	case o.ci != ciSuccess:
 		// No runs yet is not a pass: right after a push, Actions has not
 		// registered the head's runs.
-		return action{kind: actWait, reason: "approved; waiting for CI to report on " + shortSHA(head)}
+		return action{kind: actWait, waitStage: "Waiting for CI", reason: "approved; waiting for CI to report on " + shortSHA(head)}
 	case o.behind && !o.queueConfigured:
 		// Failed heads that are behind rebase above. For a green head,
 		// rebasing lets CI check exactly what the merge will produce. Only
 		// the lane's head rebases, or every merge sends all the others to CI
 		// at once.
 		if o.laneUnsettled {
-			return action{kind: actWait, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.pr.Number)}
+			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting until kindling has seen every issue once since it started, so the merge order is complete", o.pr.Number)}
 		}
 		if o.laneAhead != 0 {
-			return action{kind: actWait, reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
+			return action{kind: actWait, waitStage: "Waiting to merge", reason: fmt.Sprintf("PR #%d is behind the default branch; waiting for PR #%d, ahead of it in the merge order", o.pr.Number, o.laneAhead)}
 		}
 		return rebase(o, limits, fmt.Sprintf("PR #%d is behind the default branch", o.pr.Number))
 	case !o.design() && reviewed && o.review.Nits.Status == nitPending:

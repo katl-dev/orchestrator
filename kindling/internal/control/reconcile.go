@@ -120,6 +120,16 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 		delete(s.awaitingBuild, n)
 	}
 	s.mu.Unlock()
+	if o.pr != nil && o.pr.State == "open" && !o.pr.Merged {
+		// The display is best effort. The next observation repairs a partial update.
+		stage := prStage(o, act)
+		if act.kind == actEscalate && s.diagnosable(o, act.statement.Cause) {
+			stage = "Diagnosis"
+		}
+		if err := s.showStage(ctx, o.pr, stage); err != nil {
+			s.log.Warn("show pull request stage", "pr", o.pr.Number, "err", err)
+		}
+	}
 	if s.setStatus(o, act, nil) {
 		// Waiting and nothing to do are observations; every other step is work.
 		level := slog.LevelInfo
