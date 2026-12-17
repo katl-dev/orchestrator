@@ -304,6 +304,7 @@ func derive(o observed, limits config.Limits) action {
 	}
 
 	last := o.ledger.last()
+	grant := o.ledger.lastGrant()
 	switch {
 	case last != nil && last.Outcome == outcomeRefused:
 		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
@@ -323,7 +324,7 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actTriage, reason: reason, final: !triageable(o, limits)}
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
-	case last != nil && (last.Outcome == outcomeDeferred || last.Outcome == outcomeLinked) && len(o.blockedBy) > 0:
+	case grant != nil && (grant.Outcome == outcomeDeferred || grant.Outcome == outcomeLinked) && len(o.blockedBy) > 0:
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	case o.prerequisiteToLink(limits) != nil:
 		return action{kind: actUnblock, reason: "link named prerequisites"}
