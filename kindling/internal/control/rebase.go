@@ -23,7 +23,7 @@ import (
 // describes is the same. Only a clean rebase that needed no fix keeps the
 // review.
 func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error {
-	n, from, base := o.issue.Number, o.pr.Head.SHA, "origin/"+s.defaultBranch
+	n, from, base := o.issue.Number, o.pr.Head.SHA, s.defaultRef()
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}

@@ -45,7 +45,7 @@ func (s *Kindling) loadEnv(ctx context.Context, n int, work string, prospective 
 	}
 	report := "The development shell no longer loads:\n\n" + err.Error()
 
-	base, err := s.ws.checkoutBase(ctx, n, "origin/"+s.defaultBranch)
+	base, err := s.ws.checkoutBase(ctx, n, s.defaultRef())
 	if err != nil {
 		return sandbox.Env{}, "", err
 	}

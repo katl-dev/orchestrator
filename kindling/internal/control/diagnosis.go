@@ -171,7 +171,7 @@ func (s *Kindling) diagnose(ctx context.Context, o observed, st Statement, rec *
 	if err != nil {
 		return nil, err
 	}
-	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
+	work, env, _, err := s.readOnlyCheckout(ctx, n, s.defaultRef())
 	if err != nil {
 		return nil, err
 	}

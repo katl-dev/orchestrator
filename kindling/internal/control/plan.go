@@ -16,7 +16,7 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	n := o.issue.Number
 	profile := escalate(o.ledger, config.RolePlanner, s.config().Roles[config.RolePlanner].Profiles, 0)
 	started := time.Now()
-	work, env, _, err := s.readOnlyCheckout(ctx, n, "origin/"+s.defaultBranch)
+	work, env, _, err := s.readOnlyCheckout(ctx, n, s.defaultRef())
 	if err != nil {
 		return err
 	}

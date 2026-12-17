@@ -20,7 +20,7 @@ import (
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
-	base, expected := "origin/"+s.defaultBranch, o.branchHead
+	base, expected := s.defaultRef(), o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
 	} else {
@@ -378,7 +378,7 @@ func spikeReportPattern(n int) string {
 }
 
 func (s *Kindling) spikeReport(ctx context.Context, work string, n int) (path, report string, err error) {
-	paths, err := s.ws.changedFrom(ctx, work, "origin/"+s.defaultBranch, spikeReportPattern(n))
+	paths, err := s.ws.changedFrom(ctx, work, s.defaultRef(), spikeReportPattern(n))
 	if err != nil {
 		return "", "", err
 	}

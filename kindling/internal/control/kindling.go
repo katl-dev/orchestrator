@@ -260,9 +260,15 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	return nil
 }
 
+// defaultRef returns the remote-tracking ref for the configured default branch.
+// Its prefix must change together with the fetch refspec configured by workspace.sync.
+func (s *Kindling) defaultRef() string {
+	return "origin/" + s.defaultBranch
+}
+
 // newerSources compares a build commit with the default branch in the mirror.
 func (s *Kindling) newerSources(ctx context.Context, built string, sources []string) (string, bool, error) {
-	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", "origin/"+s.defaultBranch)
+	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", s.defaultRef())
 	if err != nil {
 		return "", false, err
 	}

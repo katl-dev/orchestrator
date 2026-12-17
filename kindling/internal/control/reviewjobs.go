@@ -213,13 +213,13 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 		return err
 	}
 	rec := Attempt{Role: config.RoleRechecker, Profile: profile, Head: head, EnvID: env.ID, Started: started, PlanStarted: o.planScope()}
-	before, err := s.ws.git(ctx, work, nil, "diff", "origin/"+s.defaultBranch+"..."+reviewed)
+	before, err := s.ws.git(ctx, work, nil, "diff", s.defaultRef()+"..."+reviewed)
 	if err != nil {
 		// Without the reviewed change there is nothing to compare: review in full.
 		rec.Outcome, rec.Detail = outcomeFailed, "reviewed head unavailable: "+err.Error()
 		return s.appendAttempt(ctx, n, rec)
 	}
-	changes, err := s.ws.interdiff(ctx, work, "origin/"+s.defaultBranch, reviewed, head)
+	changes, err := s.ws.interdiff(ctx, work, s.defaultRef(), reviewed, head)
 	if err != nil {
 		return err
 	}
@@ -283,7 +283,7 @@ func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (wo
 	if work, err = s.ws.checkout(ctx, n, head); err != nil {
 		return
 	}
-	if diff, err = s.ws.diff(ctx, work, "origin/"+s.defaultBranch); err != nil {
+	if diff, err = s.ws.diff(ctx, work, s.defaultRef()); err != nil {
 		return
 	}
 	// A head whose shell does not load is judged in the base's: the diff shows why.
@@ -355,7 +355,7 @@ func (s *Kindling) scoutJob(ctx context.Context, o observed, act action) error {
 	if err != nil {
 		return err
 	}
-	added, err := s.ws.changeAdded(ctx, work, "origin/"+s.defaultBranch)
+	added, err := s.ws.changeAdded(ctx, work, s.defaultRef())
 	if err != nil {
 		return err
 	}
@@ -418,7 +418,7 @@ func (s *Kindling) archReviewJob(ctx context.Context, o observed, profile string
 	}
 	moreAllowed := !o.scoutRan(head, scoutMore)
 	files := map[string]string{"diff.patch": diff}
-	added, err := s.ws.changeAdded(ctx, work, "origin/"+s.defaultBranch)
+	added, err := s.ws.changeAdded(ctx, work, s.defaultRef())
 	if err != nil {
 		return err
 	}
