@@ -468,7 +468,7 @@ func (s *Kindling) finish(ctx context.Context) error {
 			return nil // Next startup owns cleanup when a job might still use a root.
 		}
 	}
-	s.log.Info("kindling stopped")
+	s.log.Info("kindling jobs finished")
 	if s.config().StateDir == "" {
 		return nil
 	}
