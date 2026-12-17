@@ -54,6 +54,7 @@ type Kindling struct {
 	jobs      sync.WaitGroup // jobs in flight, awaited before Run returns
 	drainOnce sync.Once
 	drained   chan struct{} // closed by Drain
+	stop      chan struct{} // closed by Stop
 
 	mu       sync.Mutex
 	draining bool               // set by Drain
@@ -81,6 +82,7 @@ type Kindling struct {
 	updateFailed  time.Time
 	updateError   string
 	next          string // the binary to run after the drain
+	nextCommit    string // the commit that produced next
 	stopped       bool   // the operator asked kindling to exit
 	buildUpdate   func(ctx context.Context, commit string) (string, error)
 
@@ -158,6 +160,7 @@ func New(cfg *config.Config, gh *github.Client, harnesses map[string]agent.Harne
 		harnesses:     harnesses,
 		log:           log,
 		drained:       make(chan struct{}),
+		stop:          make(chan struct{}),
 		running:       map[int]*job{},
 		status:        map[int]IssueState{},
 		waiting:       map[int]bool{},
@@ -246,11 +249,7 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 	if err != nil || built == "" {
 		return err
 	}
-	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", "origin/"+s.defaultBranch)
-	if err != nil {
-		return err
-	}
-	differs, err := s.ws.differs(ctx, built, head, cfg.Self.Sources)
+	head, differs, err := s.newerSources(ctx, built, cfg.Self.Sources)
 	if err != nil {
 		return err
 	}
@@ -258,6 +257,16 @@ func (s *Kindling) checkBuild(ctx context.Context) error {
 		s.considerUpdate(ctx, head)
 	}
 	return nil
+}
+
+// newerSources compares a build commit with the default branch in the mirror.
+func (s *Kindling) newerSources(ctx context.Context, built string, sources []string) (string, bool, error) {
+	head, err := s.ws.git(ctx, s.ws.mirror(), nil, "rev-parse", "origin/"+s.defaultBranch)
+	if err != nil {
+		return "", false, err
+	}
+	differs, err := s.ws.differs(ctx, built, head, sources)
+	return head, differs, err
 }
 
 // noteBuild publishes the comparison of the running build with the default
@@ -425,7 +434,11 @@ func (s *Kindling) Run(ctx context.Context) error {
 	for {
 		n, ok := s.queue.get(loop)
 		if !ok {
-			return s.finish(ctx)
+			err := s.finish(ctx)
+			if err == nil && ctx.Err() == nil {
+				s.rebuildAfterDrain(ctx)
+			}
+			return err
 		}
 		if err := s.reconcileListed(ctx, n); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile", "issue", n, "err", err)

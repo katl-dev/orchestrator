@@ -1,8 +1,11 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,19 +14,28 @@ import (
 )
 
 // updateFixture is a kindling one merge behind the default branch. Builds
-// report the commits asked for and answer with result.
-func updateFixture(t *testing.T, result error) (f *fixture, head string, built *[]string) {
+// report the commits asked for and run onBuild before returning the binary.
+func updateFixture(t *testing.T, onBuild func(context.Context, string) error) (f *fixture, head string, built *[]string) {
 	t.Helper()
 	f = priorityFixture(t, labelTask)
 	f.s.config().Self.Sources, f.s.config().Self.Update = []string{"kindling/"}, true
 	f.s.setBuildCommit(f.repo.run(f.repo.origin, "rev-parse", "main"))
 	head = f.repo.commit("main", map[string]string{"kindling/x.go": "package main\n"}, "update kindling")
 	built = new([]string)
-	f.s.buildUpdate = func(_ context.Context, commit string) (string, error) {
+	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
 		*built = append(*built, commit)
-		return "/nix/store/new/bin/kindling", result
+		if onBuild != nil {
+			if err := onBuild(ctx, commit); err != nil {
+				return "", err
+			}
+		}
+		return updateBinary(commit), nil
 	}
 	return f, head, built
+}
+
+func updateBinary(commit string) string {
+	return "/nix/store/" + shortSHA(commit) + "/bin/kindling"
 }
 
 func (f *fixture) checkBuild() {
@@ -58,33 +70,62 @@ func TestObserveRebuildSkipsDeletedBlocker(t *testing.T) {
 	}
 }
 
-// Reject draining for every merge while jobs run, and never switching unless
-// an issue asks for it.
+// Reject draining for every merge, treating a busy controller as still idle
+// after a build, and overlooking a deadline or an issue that starts waiting
+// during the build.
 func TestUpdateWaitsUntilItIsDue(t *testing.T) {
+	idle := func(s *Kindling) { delete(s.running, 8) }
+	waiting := func(s *Kindling) { s.awaitingBuild[9] = true }
+	admit := func(s *Kindling) { s.running[8] = &job{Kind: "implement"} }
+	admitWhileWaiting := func(s *Kindling) { admit(s); waiting(s) }
+	intervalPassed := func(s *Kindling) { s.started = time.Now().Add(-updateInterval) }
 	for _, tc := range []struct {
-		name string
-		due  func(*Kindling)
-		want bool
+		name      string
+		before    func(*Kindling)
+		during    func(*Kindling)
+		wantBuild bool
+		wantDrain bool
 	}{
-		{"jobs run and nothing waits", func(*Kindling) {}, false},
-		{"an issue waits for the build", func(s *Kindling) { s.awaitingBuild[9] = true }, true},
-		{"no job runs", func(s *Kindling) { delete(s.running, 8) }, true},
-		{"the interval has passed", func(s *Kindling) { s.started = time.Now().Add(-updateInterval) }, true},
-		{"updates are off", func(s *Kindling) { s.config().Self.Update = false; delete(s.running, 8) }, false},
+		{"jobs run and nothing waits", nil, nil, false, false},
+		{"an issue waits for the build", waiting, nil, true, true},
+		{"no job runs", idle, nil, true, true},
+		{"a job starts during the build", idle, admit, true, false},
+		{"a job starts while an issue waits", func(s *Kindling) { idle(s); waiting(s) }, admit, true, true},
+		{"a job starts and an issue begins waiting", idle, admitWhileWaiting, true, true},
+		{"the interval has passed", intervalPassed, nil, true, true},
+		{"a job starts and the interval passes", idle, func(s *Kindling) { admit(s); intervalPassed(s) }, true, true},
+		{"updates are off", func(s *Kindling) { s.config().Self.Update = false; idle(s) }, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, head, built := updateFixture(t, nil)
-			f.s.running[8] = &job{Kind: "implement"}
-			tc.due(f.s)
+			var f *fixture
+			f, head, built := updateFixture(t, func(context.Context, string) error {
+				if tc.during != nil {
+					f.s.mu.Lock()
+					tc.during(f.s)
+					f.s.mu.Unlock()
+				}
+				return nil
+			})
+			admit(f.s)
+			if tc.before != nil {
+				tc.before(f.s)
+			}
 
 			f.checkBuild()
 			f.s.jobs.Wait()
 
-			if got := f.s.Next() != ""; got != tc.want || f.s.snapshot().Draining != tc.want {
-				t.Fatalf("switching = %v, draining = %v, want %v", got, f.s.snapshot().Draining, tc.want)
+			if got := f.s.Next() != ""; got != tc.wantDrain || f.s.snapshot().Draining != tc.wantDrain {
+				t.Fatalf("switching = %v, draining = %v, want %v", got, f.s.snapshot().Draining, tc.wantDrain)
 			}
-			if tc.want && (len(*built) != 1 || (*built)[0] != head) {
-				t.Errorf("built %q, want only %s", *built, head)
+			var want []string
+			if tc.wantBuild {
+				want = []string{head}
+			}
+			if !slices.Equal(*built, want) {
+				t.Errorf("built %q, want %q", *built, want)
+			}
+			if !f.s.updateFailed.IsZero() || f.s.updateError != "" {
+				t.Errorf("update recorded a failure: %s", f.s.updateError)
 			}
 		})
 	}
@@ -93,7 +134,9 @@ func TestUpdateWaitsUntilItIsDue(t *testing.T) {
 // Reject a failed build that stops the running kindling, hides its failure or
 // is repeated on every poll.
 func TestFailedUpdateKeepsRunning(t *testing.T) {
-	f, _, built := updateFixture(t, errors.New("start-up check: unknown settings"))
+	f, _, built := updateFixture(t, func(context.Context, string) error {
+		return errors.New("start-up check: unknown settings")
+	})
 
 	for range 2 {
 		f.checkBuild()
@@ -113,6 +156,67 @@ func TestFailedUpdateKeepsRunning(t *testing.T) {
 	f.s.jobs.Wait()
 	if len(*built) != 2 {
 		t.Errorf("builds = %d, want a retry once the delay has passed", len(*built))
+	}
+}
+
+// Reject rebuilding for an unrelated merge, switching to a failed build,
+// and building repeatedly when another merge lands during the second build.
+func TestRebuildAfterDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		path     string
+		buildErr error
+		merge    bool
+	}{
+		{name: "no merge during the drain"},
+		{name: "unrelated merge during the drain", path: "docs/x.md"},
+		{name: "source merge during the drain", path: "kindling/y.go"},
+		{name: "second build fails", path: "kindling/y.go", buildErr: errors.New("build failed")},
+		{name: "second check fails", path: "kindling/y.go", buildErr: errors.New("start-up check failed")},
+		{name: "merge during the second build", path: "kindling/y.go", merge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *fixture
+			var head2 string
+			f, head, built := updateFixture(t, func(_ context.Context, commit string) error {
+				if commit != head2 {
+					return nil
+				}
+				if tc.merge {
+					f.repo.commit("main", map[string]string{"kindling/z.go": "package main\n"}, "merge during the second build")
+				}
+				return tc.buildErr
+			})
+			var logs bytes.Buffer
+			f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.checkBuild()
+			f.s.jobs.Wait()
+			if f.s.Next() != updateBinary(head) || !f.s.snapshot().Draining {
+				t.Fatal("the first build did not start the drain")
+			}
+			if tc.path != "" {
+				head2 = f.repo.commit("main", map[string]string{tc.path: "new content\n"}, "merge during the drain")
+			}
+
+			f.s.rebuildAfterDrain(context.Background())
+
+			wantBuilt, wantNext := []string{head}, updateBinary(head)
+			if tc.path == "kindling/y.go" {
+				wantBuilt = append(wantBuilt, head2)
+				if tc.buildErr == nil {
+					wantNext = updateBinary(head2)
+				}
+			}
+			if !slices.Equal(*built, wantBuilt) || f.s.Next() != wantNext {
+				t.Errorf("built %q and selected %q, want builds %q and binary %q", *built, f.s.Next(), wantBuilt, wantNext)
+			}
+			if strings.Count(logs.String(), "kindling draining;") != 1 {
+				t.Errorf("want one drain, got logs:\n%s", &logs)
+			}
+			if tc.buildErr != nil && !strings.Contains(logs.String(), tc.buildErr.Error()) {
+				t.Errorf("missing second build failure in logs:\n%s", &logs)
+			}
+		})
 	}
 }
 
@@ -146,5 +250,49 @@ func TestStopAbandonsUpdate(t *testing.T) {
 	}
 	if next := f.s.Next(); next != "" {
 		t.Errorf("a stop during the build switches to %s", next)
+	}
+}
+
+// Reject using the already closed drain signal to cancel the second build,
+// or leaving it running when the operator stops kindling.
+func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
+	f, _, _ := updateFixture(t, nil)
+	f.checkBuild()
+	f.s.jobs.Wait()
+	head2 := f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
+	building := make(chan context.Context, 1)
+	f.s.buildUpdate = func(ctx context.Context, commit string) (string, error) {
+		if commit != head2 {
+			t.Errorf("building %s, want %s", commit, head2)
+		}
+		building <- ctx
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.s.rebuildAfterDrain(ctx)
+	}()
+	select {
+	case buildCtx := <-building:
+		if err := buildCtx.Err(); err != nil {
+			t.Fatalf("the second build started with a cancelled context: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second build did not start")
+	}
+
+	f.s.Stop()
+	f.s.Stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stop waited for the second build")
+	}
+	if next := f.s.Next(); next != "" {
+		t.Errorf("a stop during the second build switches to %s", next)
 	}
 }
