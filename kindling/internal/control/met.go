@@ -29,7 +29,7 @@ func (s *Kindling) checkMet(ctx context.Context, work string, claim metClaim, re
 	case len(claim.Refs) == 0 || len(claim.Refs) > 10:
 		rec.Met.Unchecked = "the claim must give 1 to 10 references"
 	default:
-		base := "origin/" + s.defaultBranch
+		base := s.defaultRef()
 		for _, ref := range claim.Refs {
 			if err := ctx.Err(); err != nil {
 				return err

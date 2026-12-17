@@ -24,7 +24,7 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 		return err
 	}
 	patterns := s.config().Roles[config.RoleImplementer].Paths
-	allowed, err := s.ws.branchChanges(ctx, "origin/"+s.defaultBranch, from, globPathspecs(patterns))
+	allowed, err := s.ws.branchChanges(ctx, s.defaultRef(), from, globPathspecs(patterns))
 	if err != nil {
 		return err
 	}

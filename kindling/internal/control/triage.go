@@ -22,7 +22,7 @@ func (s *Kindling) triageJob(ctx context.Context, o observed, act action) error 
 	if err := s.ws.sync(ctx); err != nil {
 		return err
 	}
-	work, err := s.ws.checkout(ctx, n, "origin/"+s.defaultBranch)
+	work, err := s.ws.checkout(ctx, n, s.defaultRef())
 	if err != nil {
 		return err
 	}

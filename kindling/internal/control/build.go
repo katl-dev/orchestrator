@@ -55,7 +55,7 @@ func (s *Kindling) resolveBuild(ctx context.Context) (string, error) {
 	defer cancel()
 
 	if s.built == "" {
-		ref := "origin/" + s.defaultBranch
+		ref := s.defaultRef()
 		commit, err := s.ws.commitWithTree(ctx, ref, s.builtTree)
 		if err != nil {
 			return "", err
