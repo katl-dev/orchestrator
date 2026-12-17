@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
@@ -321,7 +322,7 @@ func (r reconciler) renderFailedGate(ctx, logCtx context.Context, gate failedGat
 				name := fmt.Sprintf("ci-%d-%s.log", len(files)+1, checkLogSlug(run.Name))
 				files[name] = log
 				paths = append(paths, sandboxlayout.OutDir+"/"+name)
-				failure.Message = lastJobLogLines(log)
+				failure.Message = strings.Join(logread.Tail(log), "\n")
 			case errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusGone):
 				missingLog = "Job log unavailable."
 			case errors.Is(err, context.DeadlineExceeded):
@@ -349,18 +350,9 @@ func (r reconciler) renderFailedGate(ctx, logCtx context.Context, gate failedGat
 	return report.Render(paths...), nil
 }
 
-var (
-	unsafeLogName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-	ansiSequence  = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-_])`)
-)
+var unsafeLogName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
 func checkLogSlug(name string) string {
 	name = unsafeLogName.ReplaceAllString(name, "-")
 	return name[:min(len(name), 80)]
-}
-
-func lastJobLogLines(log []byte) string {
-	clean := ansiSequence.ReplaceAllString(string(log), "")
-	tail := strings.Split(strings.TrimRight(clean, "\r\n"), "\n")
-	return strings.Join(tail[max(0, len(tail)-target.MaxCheckMessageLines):], "\n")
 }

@@ -88,10 +88,24 @@ type Runner struct {
 	CredentialMatches map[string]int64
 }
 
+// MergeHead holds one head's queue observations, including its merge if it merged.
+type MergeHead struct {
+	Number        int
+	Ready, Merged time.Time
+	Enqueues      int
+	Removals      []QueueRemoval
+}
+
+type QueueRemoval struct {
+	At              time.Time
+	Reason, Verdict string
+}
+
 // Records are the inputs of the exporter.
 type Records struct {
-	Attempts  []Attempt
-	Runners   []Runner
-	MergedPRs []MergedPR
-	Closed    map[int]bool // closed issues; an absent issue is open
+	Attempts   []Attempt
+	Runners    []Runner
+	MergedPRs  []MergedPR
+	MergeHeads []MergeHead
+	Closed     map[int]bool // closed issues; an absent issue is open
 }

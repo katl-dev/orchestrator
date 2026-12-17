@@ -81,6 +81,21 @@ func (c *Client) IssueParent(ctx context.Context, child int) (IssueRef, error) {
 	return IssueRef{}, nil
 }
 
+// AddBlockedBy links the blocker by its repository issue number. The caller
+// reads the dependency before writing and after an unconfirmed write.
+//
+// Deliberate duplication: AddBlockedBy in kindling/internal/github/github.go
+// writes the same dependency. Share the write with a common REST transport.
+func (c *Client) AddBlockedBy(ctx context.Context, issue, blocker int) error {
+	id, err := c.issueDatabaseID(ctx, blocker)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/issues/%d/dependencies/blocked_by", issue)
+	_, err = c.restJSON(ctx, http.MethodPost, c.repoURL(path), map[string]int64{"issue_id": id}, nil)
+	return err
+}
+
 // AddSubIssue links a child in the target repository without replacing any
 // existing parent. The caller reads the parent before writing and on retry.
 func (c *Client) AddSubIssue(ctx context.Context, parent IssueRef, child int) error {

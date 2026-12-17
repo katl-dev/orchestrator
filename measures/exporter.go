@@ -18,6 +18,10 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
+	mergedHeadsDesc          = desc("merged_heads", "Heads merged in the window.", "window")
+	readyToMergedDesc        = desc("merge_ready_to_merged_seconds", "Total seconds from readiness to merge for heads merged in the window.", "window")
+	mergeEnqueuesDesc        = desc("merge_enqueues", "Enqueues of heads merged in the window.", "window")
+	mergeRemovalsDesc        = desc("merge_queue_removals", "Queue removals observed in the window.", "window", "reason", "verdict")
 	prDollarsDesc            = desc("pr_dollars", "Dollars of a PR merged in 28 days, by role.", "pr", "issue", "role")
 	mergedPRsDesc            = desc("merged_prs", "PRs merged in the window.", "window")
 	mergedPRDollarsDesc      = desc("merged_pr_dollars", "Dollars of the PRs merged in the window.", "window", "role")
@@ -40,6 +44,7 @@ var (
 	runnerCredentialMatchesDesc = desc("runner_credential_matches", "Model sign-in matches reported by the runner, by boundary.", "runner", "where")
 
 	descs = []*prometheus.Desc{
+		mergedHeadsDesc, readyToMergedDesc, mergeEnqueuesDesc, mergeRemovalsDesc,
 		prDollarsDesc, mergedPRsDesc, mergedPRDollarsDesc, spendDollarsDesc, attemptsDesc,
 		chargedDollarsDesc, cacheReadDesc, cacheWriteDesc, compactionsDesc, compactionObservedDesc,
 		startupDollarsDesc, startupCohortDollarsDesc, reloadDollarsDesc, reloadCohortDollarsDesc, inexactDesc,
@@ -131,6 +136,14 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	}
 	for k, v := range f.PRDollars {
 		gauge(prDollarsDesc, v, strconv.Itoa(k.PR), strconv.Itoa(k.Issue), k.Role)
+	}
+	for window, figure := range f.MergeHeads {
+		gauge(mergedHeadsDesc, float64(figure.Heads), string(window))
+		gauge(readyToMergedDesc, figure.ReadySeconds, string(window))
+		gauge(mergeEnqueuesDesc, float64(figure.Enqueues), string(window))
+	}
+	for key, count := range f.QueueRemovals {
+		gauge(mergeRemovalsDesc, float64(count), string(key.Window), key.Reason, key.Verdict)
 	}
 	for k, v := range f.MergedPRs {
 		gauge(mergedPRsDesc, float64(v), string(k))

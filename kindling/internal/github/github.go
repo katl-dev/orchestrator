@@ -559,6 +559,9 @@ func (c *Client) Blocking(ctx context.Context, n int) ([]Issue, error) {
 
 // AddBlockedBy records that the issue with ID blocker blocks issue n. GitHub
 // refuses a repeat, so callers read BlockedBy first.
+//
+// Deliberate duplication: AddBlockedBy in controlplane/github/issues.go writes
+// the same dependency. Share the write with a common REST transport.
 func (c *Client) AddBlockedBy(ctx context.Context, n int, blocker int64) error {
 	_, err := c.api(ctx, "POST", fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by", c.Repo, n), map[string]any{"issue_id": blocker})
 	return err

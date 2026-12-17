@@ -14,21 +14,22 @@ import (
 // MeasuresLoop recomputes measures on attempt, runner, pull request and
 // issue changes, and at least every five minutes as the reporting windows move.
 type MeasuresLoop struct {
-	store    *Store
-	exporter *measures.Exporter
-	github   func(context.Context) ([]measures.MergedPR, map[int]bool, error)
-	interval time.Duration
-	now      func() time.Time
-	wake     chan struct{}
+	store      *Store
+	exporter   *measures.Exporter
+	github     func(context.Context) ([]measures.MergedPR, map[int]bool, error)
+	mergeHeads func(context.Context) ([]measures.MergeHead, error)
+	interval   time.Duration
+	now        func() time.Time
+	wake       chan struct{}
 }
 
-// NewMeasuresLoop uses github to read merged PRs and closed issues, if supplied.
-func NewMeasuresLoop(store *Store, exporter *measures.Exporter, github func(context.Context) ([]measures.MergedPR, map[int]bool, error)) (*MeasuresLoop, error) {
+// NewMeasuresLoop reads GitHub facts and local merge records when their sources are supplied.
+func NewMeasuresLoop(store *Store, exporter *measures.Exporter, github func(context.Context) ([]measures.MergedPR, map[int]bool, error), mergeHeads func(context.Context) ([]measures.MergeHead, error)) (*MeasuresLoop, error) {
 	if store == nil || exporter == nil {
 		return nil, errors.New("budget measures require a store and exporter")
 	}
 	return &MeasuresLoop{
-		store: store, exporter: exporter, github: github,
+		store: store, exporter: exporter, github: github, mergeHeads: mergeHeads,
 		interval: 5 * time.Minute, now: time.Now, wake: make(chan struct{}, 1),
 	}, nil
 }
@@ -44,7 +45,7 @@ func (m *MeasuresLoop) Changed() {
 // Run updates the exporter until ctx is canceled. Run one loop per exporter.
 func (m *MeasuresLoop) Run(ctx context.Context) {
 	unsubscribe := m.store.Subscribe(func(key Key) {
-		if key.Kind == Attempt || key.Kind == Runner {
+		if key.Kind == Attempt || key.Kind == Runner || key.Kind == Merge {
 			m.Changed()
 		}
 	})
@@ -95,6 +96,12 @@ func (m *MeasuresLoop) recompute(ctx context.Context) error {
 	}
 	if m.github != nil {
 		records.MergedPRs, records.Closed, err = m.github(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if m.mergeHeads != nil {
+		records.MergeHeads, err = m.mergeHeads(ctx)
 		if err != nil {
 			return err
 		}
