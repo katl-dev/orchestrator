@@ -77,8 +77,18 @@ as context. In a later round, also check the finding it carries against the
 earlier review. Read the head and the material in the brief. You have no web
 tools. Run nothing.
 
-Return one check for each finding, with the reason it holds or fails. For a
-finding that holds, correct origin, trigger and consequence wherever the
+Return one check for each finding, with the reason it holds or fails. Write
+`reason` on one line of at most 120 characters, with no control characters.
+Use one causal clause grounded in what you read and aim for about 80 characters.
+Omit paths, line numbers, citations, quoted code and effects the finding
+already states. For example, `The retry loop keeps the old backoff after success.`
+or `The caller resets the backoff after a successful retry.`
+
+If `checks[N].reason` is refused for length,
+rewrite that reason as a shorter causal clause well under the limit and leave
+every other field as it was.
+
+For a finding that holds, correct origin, trigger and consequence wherever the
 evidence differs. Confirm only the elsewhere sites the finder listed, using
 the exact path and line. Keep your result to checking the listed findings.
 
