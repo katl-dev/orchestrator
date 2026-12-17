@@ -167,8 +167,9 @@ when = {status = ["done"]}
 		files  map[string][]byte
 		reject string
 	}{
-		{"empty file is present", active, map[string][]byte{"report.md": nil}, ""},
-		{"conditional optional file is allowed", active, map[string][]byte{"report.md": nil, "extra.md": nil}, ""},
+		{"empty file", active, map[string][]byte{"report.md": nil}, "report.md"},
+		{"whitespace-only file", active, map[string][]byte{"report.md": []byte(" \n\t")}, "report.md"},
+		{"conditional optional file is allowed", active, map[string][]byte{"report.md": []byte("Report"), "extra.md": []byte("Extra")}, ""},
 		{"later item activates required file", active, nil, "report.md"},
 		{"no active item", inactive, nil, ""},
 		{"inactive with empty file", inactive, map[string][]byte{"report.md": nil}, "report.md"},

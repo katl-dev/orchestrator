@@ -530,7 +530,7 @@ A result field is data of a declared type, and a role's result is declared in it
 | Location | The path is relative, clean and present in the head's tree, and the line is in the file | An inline review comment where the line is in the diff, otherwise code text in the body |
 | Line | One line of at most 120 characters, with no control characters | Neutralised Markdown |
 | Prose | At most 4,000 characters, with no control characters but newline and tab | Neutralised Markdown, under a heading the orchestrator writes |
-| File | Its name is one the role template declares ([roles.md](roles.md#results-and-files)), and it is Prose of at most 30,000 characters | As Prose |
+| File | Its name is one the role template declares ([roles.md](roles.md#results-and-files)), and it is Prose of at most 30,000 characters that holds text other than whitespace | As Prose |
 | Commit message | A subject of at most 72 characters and a body of at most 4,000, holding none of what the paragraph below refuses | Plain text, wrapped by the runner, then the runner's own trailer paragraph |
 
 The sizes are starting values in the schemas. A list has a maximum length in its schema, starting at 30 findings and 5 follow-ups for one result. A review's follow-ups are findings, so they have no list of their own and share the 30. The File cap leaves room for the orchestrator's heading and marker inside GitHub's limit of 65,536 characters for a body.
