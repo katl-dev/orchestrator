@@ -17,13 +17,14 @@ type rounds struct {
 	role     string
 	reloads  int
 	reload   func(tools []string) (report string, err error)
-	handover func(session string) (Need, bool)
+	handover func(session string) (Need, bool, error)
 	max      int
 	attempt  func(*Attempt, agentTurn) (agentRun, error)
 	// validate, when set, judges a done result before the checks run. A non-empty
 	// report fails the round as a failed check would, and the checks do not run.
 	validate  func(implementerResult, json.RawMessage) (string, error)
 	check     func() (bool, string, error)
+	halt      func() error
 	canResume bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
 	// the attempt as checks_failed with it as the detail, so the agent is not
@@ -55,7 +56,12 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		switch a.Outcome {
 		case outcomeTimeout, outcomeNoProgress, outcomeChecksFailed:
 			if r.canResume && a.Session != "" {
-				if need, ok := r.handover(a.Session); ok {
+				need, ok, haltErr := r.handover(a.Session)
+				if haltErr != nil {
+					err = haltErr
+					return
+				}
+				if ok {
 					a.Need = &need
 					return
 				}
@@ -185,7 +191,15 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			r.max++
 		}
 		if report == "" {
+			if r.halt != nil {
+				if err := r.halt(); err != nil {
+					return res, err
+				}
+			}
 			if passed, report, err = r.check(); err != nil {
+				if errors.Is(err, errSwitching) && report != "" {
+					res.report = report
+				}
 				return res, err
 			}
 		}

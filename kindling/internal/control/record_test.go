@@ -612,12 +612,12 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 					return agentRun{session: session, result: json.RawMessage(mustJSON(implementerResult{Status: outcomeDone}))}, nil
 				},
 				check: func() (bool, string, error) { return false, "last failure", nil },
-				handover: func(got string) (Need, bool) {
+				handover: func(got string) (Need, bool, error) {
 					calls++
 					if session == "" || got != session {
 						t.Fatalf("handover resumed %q, want %q", got, session)
 					}
-					return n, true
+					return n, true, nil
 				},
 			}
 			res, err := r.run(Attempt{}, "brief", "")

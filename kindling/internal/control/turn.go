@@ -456,7 +456,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 	// recorded on rec and serves as the baseline for this turn.
 	repair, err := s.runAgent(ctx, n, rec, env, work, turn, run.sessionUsage, files, readOnlySchema...)
 	if err != nil {
-		if ctx.Err() != nil {
+		if stopping(ctx, err) {
 			return err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
@@ -473,7 +473,7 @@ func (s *Kindling) repairResult(ctx context.Context, n int, rec *Attempt, env sa
 // recordRepairError completes a failed repair launch. Other errors leave
 // settlement to the job, including when the operator stopped the attempt.
 func (s *Kindling) recordRepairError(ctx context.Context, n int, rec Attempt, err error) error {
-	if ctx.Err() == nil && rec.Outcome == outcomeFailed {
+	if !stopping(ctx, err) && rec.Outcome == outcomeFailed {
 		return errors.Join(err, s.appendAttempt(ctx, n, rec))
 	}
 	return err

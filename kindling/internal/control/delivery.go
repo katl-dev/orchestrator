@@ -169,6 +169,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			baseline = run.sessionUsage
 			return run, err
 		},
+		halt: s.switchHalt,
 		check: func() (bool, string, error) {
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
@@ -218,7 +219,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 				return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
 			})
 			// The embedded fixer has finished even if the designer is interrupted later.
-			if err == nil || ctx.Err() == nil {
+			if err == nil || !stopping(ctx, err) {
 				err = errors.Join(err, s.appendAttempt(ctx, n, rec))
 			}
 			if err == nil && rec.Outcome != outcomeDone {
@@ -271,7 +272,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			return decodeImplementer(template, raw, o.authorDrafts())
 		}
 		r.refusalRound = true
-		r.handover = func(session string) (Need, bool) {
+		r.handover = func(session string) (Need, bool, error) {
 			// runAgent checkpoints into this copy. Clone slices it can update
 			// before merging the handover's usage into the final attempt.
 			checkpoint := *active
@@ -280,15 +281,18 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			turn := agentTurn{text: handoverBrief, resume: session, timeout: s.config().Limits.HandoverTimeout.Duration}
 			run, err := s.runAgent(ctx, n, &checkpoint, env, d.work, turn, baseline, d.files, template.Schema())
 			handoverRun, ranHandover = run, run.resume != "" || run.session != ""
+			if errors.Is(err, errSwitching) {
+				return Need{}, false, err
+			}
 			if err != nil || run.outcome != "" {
-				return Need{}, false
+				return Need{}, false, nil
 			}
 			result, problems := decodeImplementer(template, run.result, nil)
 			if len(problems) > 0 {
-				return Need{}, false
+				return Need{}, false, nil
 			}
 			return result.Need, result.Status == outcomeStopped && result.Need.Kind == needHandover &&
-				len(validateNeed(r.role, result.Need)) == 0
+				len(validateNeed(r.role, result.Need)) == 0, nil
 		}
 	}
 	res, err = r.run(Attempt{
@@ -301,7 +305,10 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	// Once a model has run, every way out records the attempt, so its spend
 	// counts and the attempt limit holds even when kindling's own step fails.
 	record := func(err error) error {
-		if ctx.Err() != nil {
+		if stopping(ctx, err) {
+			if errors.Is(err, errSwitching) && res.report != "" {
+				s.writeLastReport(n, res.report)
+			}
 			return err
 		}
 		if err != nil {
@@ -586,7 +593,7 @@ func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) err
 		}
 	}
 	if err != nil {
-		if ctx.Err() != nil {
+		if stopping(ctx, err) {
 			return err
 		}
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()

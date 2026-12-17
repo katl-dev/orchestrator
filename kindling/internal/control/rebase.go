@@ -84,7 +84,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	var recs []Attempt
 	var rebased string
 	record := func(err error) error {
-		if ctx.Err() != nil {
+		if stopping(ctx, err) {
 			return err // shutting down; the next run starts from the store and GitHub
 		}
 		for _, r := range recs {
@@ -126,6 +126,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			}
 		}
 		if err != nil {
+			if stopping(ctx, err) {
+				return err
+			}
 			rec.Outcome, rec.Detail, rec.Head = outcomeFailed, err.Error(), ""
 		}
 		recs = append(recs, rec)
@@ -247,6 +250,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 			return s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
 		},
 		check: check,
+		halt:  s.switchHalt,
 	}
 	if nit {
 		r.reloads = 0
@@ -273,7 +277,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 		(nit && rec.Outcome == outcomeMet) {
 		rec.Outcome = outcomeNotMechanical
 	}
-	if err != nil {
+	if err != nil && !stopping(ctx, err) {
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
 	}
 	var drafts []draft

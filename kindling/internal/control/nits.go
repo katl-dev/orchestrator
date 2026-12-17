@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -66,6 +67,9 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	edit, _, err := s.mechanical(ctx, o, config.RoleImplementer, from, env, work, brief.String(), true, nil, func() (bool, string, error) {
 		return s.checkReloaded(ctx, n, &env, work, nil)
 	})
+	if errors.Is(err, errSwitching) {
+		return err
+	}
 	if err != nil || edit.Outcome != outcomeDone {
 		return s.dropNits(ctx, o, fmt.Sprintf("The nit attempt ended with %s. %s", edit.Outcome, edit.Detail), edit)
 	}

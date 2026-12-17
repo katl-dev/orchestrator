@@ -158,7 +158,7 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 		Role: role, Profile: profile, Started: time.Now(), EnvID: env.ID, ClosureFor: decision.Started,
 	}
 	run, err := s.runAgent(ctx, n, &attempt, env, work, agentTurn{text: b.String()}, nil, nil, closureSchema)
-	if err != nil && ctx.Err() != nil {
+	if err != nil && stopping(ctx, err) {
 		return err
 	}
 	attempt.Outcome, attempt.Detail = run.outcome, run.detail

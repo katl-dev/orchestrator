@@ -153,7 +153,7 @@ func (s *Kindling) diagnoseJob(ctx context.Context, o observed, st Statement) er
 
 	t, err := s.diagnose(ctx, o, st, &rec)
 	switch {
-	case ctx.Err() != nil:
+	case stopping(ctx, err):
 		return err
 	case err != nil:
 		rec.Outcome, rec.Detail = outcomeFailed, err.Error()
