@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/merge"
@@ -382,7 +383,11 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			if err != nil {
 				log.Error("start decisions service", "error", err)
 			} else {
-				workItems, err := workitem.NewController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, holds)
+				filer, err := filing.New(store, cfg.githubClient, issueAdmitter, holds, filing.Config{})
+				if err != nil {
+					log.Error("start filing service", "error", err)
+				}
+				workItems, err := workitem.NewController(store, active, pacing, cfg.githubClient, cache, issueAdmitter, holds, filer)
 				if err != nil {
 					log.Error("start WorkItem controller", "error", err)
 				} else {
@@ -397,7 +402,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 			}
 		}
 		// Merged PRs and issue states are available once the control plane reads GitHub (#27).
-		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil)
+		loop, err := controlplane.NewMeasuresLoop(store, exporter, nil, workitem.MergeMeasures(store))
 		if err != nil {
 			log.Error("start budget measures", "error", err)
 		} else {

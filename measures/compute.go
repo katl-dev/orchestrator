@@ -118,8 +118,20 @@ type (
 	}
 )
 
+type RemovalKey struct {
+	Window          Window
+	Reason, Verdict string
+}
+
+type MergeFigure struct {
+	Heads, Enqueues int
+	ReadySeconds    float64
+}
+
 // Figures holds sums only, so that a ratio is divided after any aggregation.
 type Figures struct {
+	MergeHeads    map[Window]MergeFigure
+	QueueRemovals map[RemovalKey]int
 	// PRDollars holds the PRs merged in the 28-day window. A PR that no attempt
 	// is charged to has a zero under an empty role, here and in
 	// MergedPRDollars.
@@ -161,6 +173,8 @@ func Compute(r Records, now time.Time) (Figures, error) {
 		return Figures{}, err
 	}
 	f := Figures{
+		MergeHeads:           map[Window]MergeFigure{},
+		QueueRemovals:        map[RemovalKey]int{},
 		PRDollars:            map[PRRole]float64{},
 		MergedPRs:            map[Window]int{},
 		MergedPRDollars:      map[WindowRole]float64{},
@@ -211,8 +225,28 @@ func Compute(r Records, now time.Time) (Figures, error) {
 	for _, w := range windows {
 		f.addMergedPRs(w.name, w.length, prs, attributed, now)
 		f.addEnded(w.name, w.length, attempts, now)
+		f.addMergeHeads(w.name, w.length, r.MergeHeads, now)
 	}
 	return f, nil
+}
+
+func (f *Figures) addMergeHeads(window Window, length time.Duration, heads []MergeHead, now time.Time) {
+	var totals MergeFigure
+	for _, head := range heads {
+		if within(head.Merged, now, length) {
+			totals.Heads++
+			totals.Enqueues += head.Enqueues
+			if !head.Ready.IsZero() && !head.Ready.After(head.Merged) {
+				totals.ReadySeconds += head.Merged.Sub(head.Ready).Seconds()
+			}
+		}
+		for _, removal := range head.Removals {
+			if within(removal.At, now, length) {
+				f.QueueRemovals[RemovalKey{window, removal.Reason, removal.Verdict}]++
+			}
+		}
+	}
+	f.MergeHeads[window] = totals
 }
 
 // addMergedPRs adds the figures grouped by when a PR merged.

@@ -20,28 +20,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/admission"
+	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/heads"
 	"github.com/katl-dev/orchestrator/controlplane/workitem"
 	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
 )
 
 type mergeAPI struct {
-	t           *testing.T
-	mu          sync.Mutex
-	url, head   string
-	method      string
-	title, body string
-	queued      bool
-	merged      bool
-	closed      bool
-	removal     queue.RemovalEvent
-	enqueues    int
-	labels      map[int]string
-	comments    map[int][]map[string]any
-	nextComment int
+	t                           *testing.T
+	mu                          sync.Mutex
+	url, head                   string
+	method                      string
+	title, body                 string
+	queued                      bool
+	merged                      bool
+	closed                      bool
+	removal                     queue.RemovalEvent
+	enqueues                    int
+	labels                      map[int]string
+	comments                    map[int][]map[string]any
+	nextComment                 int
+	causeTitle, causeBody       string
+	causeCreates, blockerWrites int
+	causeClosed                 bool
 
 	loseCommentOn int
 	hiddenComment int
@@ -93,13 +102,36 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.reply(w, map[string]int{"id": 42})
 	case "/graphql":
 		g.graph(w, raw)
+	case "/repos/o/r/issues":
+		var draft struct {
+			Title, Body string
+			Labels      []string
+		}
+		if r.Method != http.MethodPost || json.Unmarshal(raw, &draft) != nil ||
+			!slices.Contains(draft.Labels, "bug") || g.causeCreates != 0 {
+			g.t.Errorf("unexpected cause create %s %s", r.Method, raw)
+		}
+		g.causeCreates++
+		g.causeTitle, g.causeBody = draft.Title, draft.Body
+		g.reply(w, map[string]int{"number": 81})
+	case "/repos/o/r/issues/81":
+		if r.Method != http.MethodGet {
+			g.t.Errorf("unexpected cause request %s %s", r.Method, raw)
+		}
+		g.reply(w, map[string]int{"id": 81000})
+	case "/repos/o/r/issues/7/dependencies/blocked_by":
+		if r.Method != http.MethodPost || string(raw) != `{"issue_id":81000}` || g.blockerWrites != 0 {
+			g.t.Errorf("unexpected blocker write %s %s", r.Method, raw)
+		}
+		g.blockerWrites++
+		g.reply(w, nil)
 	case "/repos/o/r/issues/7":
 		if r.Method != http.MethodPatch || !strings.Contains(string(raw), `"state":"closed"`) {
 			g.t.Errorf("unexpected issue write %s %s", r.Method, raw)
 		}
 		g.closed = true
 		g.reply(w, nil)
-	case "/repos/o/r/issues/7/comments", "/repos/o/r/issues/24/comments":
+	case "/repos/o/r/issues/7/comments", "/repos/o/r/issues/24/comments", "/repos/o/r/issues/81/comments":
 		number := itemNumber(r)
 		var body struct{ Body string }
 		if r.Method != http.MethodPost || json.Unmarshal(raw, &body) != nil {
@@ -135,6 +167,12 @@ func (g *mergeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/repos/o/r/compare/main...group-commit":
 		g.reply(w, map[string]any{"behind_by": 1, "merge_base_commit": map[string]string{"sha": "group-base"}})
+	case "/repos/o/r/compare/group-base...group-commit":
+		g.reply(w, map[string]any{"commits": []any{}})
+	case "/repos/o/r/compare/group-base..." + headA:
+		g.reply(w, map[string]any{"files": []any{}})
+	case "/repos/o/r/commits/group-base/check-runs":
+		g.reply(w, map[string]any{"check_runs": []any{}})
 	case "/repos/o/r/commits/group-commit/check-runs":
 		if r.URL.Query().Get("filter") != "all" {
 			g.t.Error("check runs must include all conclusions")
@@ -176,6 +214,7 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		Variables struct {
 			ID, Head string
 			Number   int
+			States   []string
 		}
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -191,6 +230,7 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		"number": prNum, "id": "PR-node", "title": "Title", "body": "", "baseRefName": "main",
 		"headRefOid": g.head, "headRefName": workitem.Branch(issue), "merged": g.merged, "state": state,
 		"isInMergeQueue": g.queued,
+		"author":         map[string]any{"__typename": "Bot", "databaseId": 42},
 	}
 	repo := make(map[string]any)
 	switch {
@@ -234,26 +274,58 @@ func (g *mergeAPI) graph(w http.ResponseWriter, raw []byte) {
 		pr["labels"] = g.graphLabels(prNum)
 		repo["pullRequests"] = map[string]any{"nodes": []any{pr}}
 	case strings.HasPrefix(in.Query, "query IssueComments"):
-		if in.Variables.Number == issue {
-			repo["issue"] = map[string]any{"comments": map[string]any{"nodes": g.visibleComments(issue)}}
+		number := in.Variables.Number
+		if number == issue || number == 81 {
+			repo["issue"] = map[string]any{"comments": map[string]any{"nodes": g.visibleComments(number)}}
 		}
+	case strings.HasPrefix(in.Query, "query IssueParent"):
+		repo["issue"] = map[string]any{"parent": nil}
+	case strings.HasPrefix(in.Query, "query Issues("):
+		var nodes []map[string]any
+		if g.causeCreates != 0 && !g.causeClosed && slices.Contains(in.Variables.States, "OPEN") {
+			nodes = append(nodes, g.causeIssue())
+		}
+		repo["issues"] = map[string]any{"nodes": nodes}
 	case strings.HasPrefix(in.Query, "query PRComments"):
 		repo["pullRequest"] = map[string]any{"comments": map[string]any{"nodes": g.visibleComments(prNum)}}
 	case strings.HasPrefix(in.Query, "query Issue("):
+		if in.Variables.Number == 81 {
+			repo["issue"] = g.causeIssue()
+			break
+		}
 		issueState := "OPEN"
 		if g.closed {
 			issueState = "CLOSED"
 		}
-		repo["issue"] = map[string]any{
+		node := map[string]any{
 			"number": issue, "state": issueState, "labels": g.graphLabels(issue),
+			"author":           map[string]any{"__typename": "Bot", "databaseId": 42},
 			"issueFieldValues": map[string]any{"nodes": []any{}},
 		}
+		if g.blockerWrites != 0 {
+			node["blockedBy"] = map[string]any{"nodes": []map[string]any{
+				{"number": 81, "repository": map[string]string{"nameWithOwner": "o/r"}},
+			}}
+		}
+		repo["issue"] = node
 	default:
 		g.t.Errorf("unexpected GraphQL query %s", raw)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	g.reply(w, map[string]any{"data": map[string]any{"repository": repo}})
+}
+
+func (g *mergeAPI) causeIssue() map[string]any {
+	state := "OPEN"
+	if g.causeClosed {
+		state = "CLOSED"
+	}
+	return map[string]any{
+		"number": 81, "state": state, "title": g.causeTitle, "body": g.causeBody,
+		"author":           map[string]any{"__typename": "Bot", "databaseId": 42},
+		"issueFieldValues": map[string]any{"nodes": []any{}},
+	}
 }
 
 func (g *mergeAPI) graphLabels(number int) map[string]any {
@@ -323,6 +395,8 @@ spike = ["spike"]
 bug = ["bug"]
 priorities = ["p0"]
 area_prefix = "area/"
+[intake]
+required_section = "Done when"
 `
 	if err := store.RecordTarget([]byte(config), strings.Repeat("1", 40)); err != nil {
 		t.Fatal(err)
@@ -363,7 +437,7 @@ func TestControllersShareMergeState(t *testing.T) {
 				return fake.enqueues == 1
 			})
 			cache := github.NewCache(client, nil, nil)
-			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), nil, client, cache, nil, holds)
+			items, err := workitem.NewController(store, controlplane.NewLeases(store, controlplane.LeaseConfig{}), nil, client, cache, nil, holds, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -576,7 +650,7 @@ func (f *removalFixture) newDecisions(api decisions.GitHub) *decisions.Decisions
 
 func (f *removalFixture) startItems(holds *decisions.Decisions) func() {
 	f.t.Helper()
-	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, nil, holds)
+	items, err := workitem.NewController(f.store, controlplane.NewLeases(f.store, controlplane.LeaseConfig{}), nil, f.client, f.cache, nil, holds, nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -863,6 +937,130 @@ func TestJudgedRemovalStaysUnsettled(t *testing.T) {
 			f.enqueues(2)
 			assertNoAttempts(t, f.store)
 		})
+	}
+}
+
+// Rejects bypassing intake, retrying while a real GitHub dependency is open,
+// and enqueuing twice when the controllers restart after a settlement.
+func TestJudgedRemovalsFileAndReuseCauseBeforeReenqueue(t *testing.T) {
+	f := startRemovalFixture(t)
+	ctx := t.Context()
+	key := controlplane.IssueKey(issue)
+	profile := agent.Profile{Harness: "fixture", Model: "judge", Effort: "low"}
+	pacing, err := budget.New(f.store, &agent.Config{
+		Roles: map[string][]agent.Profile{"journey-judge": {profile}},
+	}, nil, budget.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.RecordBranchActivity(ctx, []controlplane.ActivityEntry{{
+		ID: 1, ActorID: 42, Ref: "refs/heads/" + workitem.Branch(issue), After: headA, Type: controlplane.ActivityPush,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	admitter := admission.New(f.cache, f.client, heads.New(f.store, f.client), nil)
+	start := func() (*controlplane.Leases, func()) {
+		holds := f.newDecisions(nil)
+		filer, err := filing.New(f.store, f.client, admitter, holds, filing.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases := controlplane.NewLeases(f.store, controlplane.LeaseConfig{})
+		controller, err := workitem.NewController(f.store, leases, pacing, f.client, f.cache, admitter, holds, filer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leases, runController(t, controller)
+	}
+	submit := func(id, reason, verdict string, generation int64) func() {
+		t.Helper()
+		f.remove(queue.RemovalEvent{ID: id, Reason: reason, Group: "group-commit"})
+		leases, stop := start()
+		report := controlplane.SyncReport{Labels: []string{"fixture"}, FreeSlots: map[string]int{"agent": 1}}
+		var grant controlplane.LeaseGrant
+		waitFor(t, "judge lease", func() bool {
+			answer, err := leases.Sync(ctx, "worker", report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(answer.Granted) == 0 {
+				return false
+			}
+			grant = answer.Granted[0]
+			return true
+		})
+		if grant.Role != "journey-judge" || grant.Generation != generation {
+			t.Fatalf("unexpected grant: %+v", grant)
+		}
+		body := fmt.Sprintf(`{"judgements":[{"surprise":"1","answer":%q,"reason":"Runner stopped accepting jobs.","calls":[]},{"surprise":"2","answer":%q,"reason":"Same runner outage.","calls":[]}],"cause":{"title":"Restore the CI runner","body":"The CI runner stopped accepting jobs.\n\n**Done when:** The CI runner accepts jobs again."}}`, verdict, verdict)
+		stop()
+		report.Attempts = []controlplane.AttemptReport{{
+			ID: grant.ID, Generation: grant.Generation,
+			Result: &controlplane.AttemptResult{Outcome: measures.OutcomeDone, Body: json.RawMessage(body)},
+		}}
+		if _, err := leases.Sync(ctx, "worker", report); err != nil {
+			t.Fatal(err)
+		}
+		_, stop = start()
+		return stop
+	}
+
+	stop := submit("first-check-failure", "failed_checks", "flake", 1)
+	waitFor(t, "first settlement", func() bool { return itemPhase(t, f.store, workitem.WaitChecks) })
+	stop()
+	if got := f.removal("first-check-failure", "retry"); got.Cause != 81 {
+		t.Fatalf("first cause = #%d", got.Cause)
+	}
+	f.run(workitem.WaitChecks)
+	f.run(workitem.Queued)
+	f.enqueues(2)
+
+	stop = submit("second-check-failure", "checks_timed_out", "environment", 2)
+	waitFor(t, "recorded cause link", func() bool {
+		record, _, err := workitem.LoadMerge(ctx, f.store, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record.Removals[1].CauseLinked
+	})
+	stop()
+	f.run(workitem.SettleRemoval)
+	f.enqueues(2)
+	if got := f.removal("second-check-failure", ""); got.Cause != 81 || !got.CauseLinked {
+		t.Fatalf("second cause = %+v", got)
+	}
+	f.api.mu.Lock()
+	f.api.causeClosed = true
+	creates, links := f.api.causeCreates, f.api.blockerWrites
+	f.api.mu.Unlock()
+	if creates != 1 || links != 1 {
+		t.Fatalf("issue creates = %d, blocker writes = %d", creates, links)
+	}
+	f.cache.InvalidateIssue(81)
+	f.run(workitem.WaitChecks)
+	f.removal("second-check-failure", "cause-closed")
+	f.run(workitem.Queued)
+	f.enqueues(3)
+	attempts, err := f.store.WorkItemAttempts(ctx, key.ID)
+	if err != nil || len(attempts) != 2 {
+		t.Fatalf("attempts = %+v, error = %v", attempts, err)
+	}
+	f.api.mu.Lock()
+	f.api.queued, f.api.merged = false, true
+	f.api.mu.Unlock()
+	f.mergePasses(f.newDecisions(nil))
+	heads, err := workitem.MergeMeasures(f.store)(ctx)
+	if err != nil || len(heads) != 1 {
+		t.Fatalf("merge figures input = %+v, error = %v", heads, err)
+	}
+	head := heads[0]
+	if head.Ready.IsZero() || !head.Merged.After(head.Ready) || head.Enqueues != 3 || len(head.Removals) != 2 {
+		t.Fatalf("recorded merge figures input = %+v", head)
+	}
+	for i, verdict := range []string{"flake", "environment"} {
+		if removal := head.Removals[i]; removal.At.IsZero() || removal.Verdict != verdict {
+			t.Fatalf("recorded removal = %+v, want %s with observation time", removal, verdict)
+		}
 	}
 }
 

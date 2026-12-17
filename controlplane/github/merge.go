@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 
 	"github.com/katl-dev/orchestrator/queue"
 )
@@ -132,12 +131,8 @@ func (c *Client) SquashMerge(ctx context.Context, number int, head, title, body 
 // Deliberate duplication: Behind in kindling/internal/github/github.go uses
 // the same comparison for its behind count. Share it with a common REST transport.
 func (c *Client) Compare(ctx context.Context, base, head string) (int, string, error) {
-	var result struct {
-		BehindBy  *int                 `json:"behind_by"`
-		MergeBase struct{ SHA string } `json:"merge_base_commit"`
-	}
-	path := "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1"
-	if err := c.getJSON(ctx, c.repoURL(path), &result); err != nil {
+	result, err := c.compareFirst(ctx, base, head)
+	if err != nil {
 		return 0, "", err
 	}
 	if result.BehindBy == nil || result.MergeBase.SHA == "" {

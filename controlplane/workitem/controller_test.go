@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
@@ -63,10 +64,19 @@ type fakeRepository struct {
 	createCommentErr                error
 	landCommentOnError              bool
 	afterCreateComment              func()
+	causeState                      string
+	blockedBy                       []github.IssueRef
+	blockWrites                     int
+	blockError                      error
+	skipBlockWrite                  bool
+	blockerIssues                   map[int]github.Issue
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
 	g.issueReads++
+	if n != issueNumber && g.causeState != "" {
+		return github.Issue{Number: n, State: g.causeState}, nil
+	}
 	if g.cachedState != "" {
 		return github.Issue{Number: n, State: g.cachedState}, nil
 	}
@@ -82,7 +92,10 @@ func (g *fakeRepository) KnownIssue(ctx context.Context, n int) (github.Issue, e
 
 func (g *fakeRepository) RefreshIssue(_ context.Context, n int) (github.Issue, error) {
 	g.freshReads++
-	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels}, nil
+	if issue, ok := g.blockerIssues[n]; ok {
+		return issue, nil
+	}
+	return github.Issue{Number: n, State: g.state, Labels: g.liveLabels, BlockedBy: g.blockedBy}, nil
 }
 
 func (g *fakeRepository) InvalidateIssue(int) { g.cachedState = "" }
@@ -105,6 +118,22 @@ func (g *fakeRepository) ChangedPaths(context.Context, string, string) (github.C
 func (g *fakeRepository) MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error) {
 	g.checkReads++
 	return g.checkRuns, g.checkErr
+}
+
+func (g *fakeRepository) ComparePatches(context.Context, string, string) ([]byte, error) {
+	return []byte("+change"), nil
+}
+
+func (g *fakeRepository) CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error) {
+	return []github.ComparedCommit{{SHA: "ahead", Title: "Queued change"}}, nil
+}
+
+func (g *fakeRepository) AddBlockedBy(_ context.Context, _, blocker int) error {
+	g.blockWrites++
+	if !g.skipBlockWrite {
+		g.blockedBy = append(g.blockedBy, github.IssueRef{Number: blocker, Repository: "o/r"})
+	}
+	return g.blockError
 }
 
 func (g *fakeRepository) FirstFailureAnnotation(_ context.Context, runID int64) (*github.CheckAnnotation, error) {
@@ -229,8 +258,10 @@ func fixtureAgents(primaryOff bool) *agent.Config {
 				{Harness: "fixture", Model: "plan", Effort: "high"},
 				{Harness: "alternate", Model: "plan", Effort: "low"},
 			},
-			implementer: {{Harness: "fixture", Model: "write", Effort: "medium"}},
-			debugger:    {{Harness: "fixture", Model: "debug", Effort: "high"}},
+			implementer:  {{Harness: "fixture", Model: "write", Effort: "medium"}},
+			debugger:     {{Harness: "fixture", Model: "debug", Effort: "high"}},
+			logread.Role: {{Harness: "fixture", Model: "plan", Effort: "low"}},
+			journeyJudge: {{Harness: "fixture", Model: "plan", Effort: "low"}},
 		},
 		Pools: map[string]agent.Pool{
 			"primary":  {Harness: "fixture", Limits: []agent.Limit{limit}, Off: primaryOff},

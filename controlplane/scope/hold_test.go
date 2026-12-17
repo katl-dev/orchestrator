@@ -71,7 +71,7 @@ func TestScopeHoldPausesAdmissionWhileWorkItemGetsPlannerLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := workitem.NewController(store, leases, pacing, client, cache, admitter, holds)
+	controller, err := workitem.NewController(store, leases, pacing, client, cache, admitter, holds, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

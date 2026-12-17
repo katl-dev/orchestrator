@@ -80,7 +80,7 @@ func TestMeasuresRecomputeOnChanges(t *testing.T) {
 			return []measures.MergedPR{*pr}, map[int]bool{7: true}, nil
 		}
 		return nil, nil, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	record := settleMeasuredAttempt(t, store)
 	exporter := measures.NewExporter()
-	loop, err := NewMeasuresLoop(store, exporter, nil)
+	loop, err := NewMeasuresLoop(store, exporter, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestMeasuresTickAgesAnAttemptOutOfTheShortWindow(t *testing.T) {
 func TestMeasuresRecomputeRunnerMetrics(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	exporter := measures.NewExporter()
-	loop, err := NewMeasuresLoop(store, exporter, nil)
+	loop, err := NewMeasuresLoop(store, exporter, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

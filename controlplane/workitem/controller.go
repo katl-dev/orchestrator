@@ -15,7 +15,10 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/budget"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/filing"
 	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/internal/apitransport"
 	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
@@ -38,6 +41,9 @@ type repository interface {
 	BranchActivity(context.Context, string) ([]github.Activity, error)
 	BranchPullRequests(context.Context, string) ([]github.PR, error)
 	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
+	ComparePatches(context.Context, string, string) ([]byte, error)
+	CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error)
+	AddBlockedBy(context.Context, int, int) error
 	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
@@ -47,7 +53,12 @@ type repository interface {
 	UpdateBranch(context.Context, string, string, string) error
 }
 
+type causeFiler interface {
+	File(context.Context, filing.Batch) (filing.Result, time.Duration, error)
+}
+
 type reconciler struct {
+	filer      causeFiler
 	store      *controlplane.Store
 	leases     *controlplane.Leases
 	budget     *budget.Budget
@@ -61,8 +72,11 @@ type reconciler struct {
 }
 
 // NewController creates the controller for admitted WorkItems.
-func NewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions) (*controlplane.Controller, error) {
+func NewController(store *controlplane.Store, leases *controlplane.Leases, pacing *budget.Budget, gh *github.Client, cache *github.Cache, admitter *admission.Admitter, holds *decisions.Decisions, filer *filing.Filer) (*controlplane.Controller, error) {
 	r := newReconciler(store, leases, pacing, gh, cache, admitter, holds)
+	if filer != nil {
+		r.filer = filer
+	}
 	return controlplane.NewController(store, controlplane.WorkItem, interval, r.reconcile)
 }
 
@@ -79,6 +93,10 @@ func newReconciler(store *controlplane.Store, leases *controlplane.Leases, pacin
 // its main step. Share the scheduling when another controller needs both.
 func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.Duration, error) {
 	holdAfter, holdErr := r.stepRemovalHolds(ctx, key)
+	filingAfter, filingErr := r.stepRemovalFilings(ctx, key)
+	if filingAfter > 0 && (holdAfter == 0 || filingAfter < holdAfter) {
+		holdAfter = filingAfter
+	}
 	after, err := r.step(ctx, key)
 	// Posting is independent of dispatch and uses any plan just recorded by step.
 	postAfter, postErr := r.postPlans(ctx, key)
@@ -87,7 +105,7 @@ func (r reconciler) reconcile(ctx context.Context, key controlplane.Key) (time.D
 			after = next
 		}
 	}
-	return after, errors.Join(holdErr, err, postErr)
+	return after, errors.Join(holdErr, filingErr, err, postErr)
 }
 
 func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Duration, err error) {
@@ -228,6 +246,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
 		})
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
+		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
+		f.Removal.Judged = f.Removal.Real
 	}
 
 	read := r.issues.Issue
@@ -352,14 +372,14 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	// notification schedules the next decision from the settled result.
 	for _, attempt := range f.Attempts {
 		if attempt.State == measures.StateEnded {
-			return r.settleAttempt(ctx, key, item.Issue, attempt)
+			return r.settleAttempt(ctx, key, item.Issue, f.PR, attempt)
 		}
 	}
 	if merged && !f.IssueClosed {
 		return r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
 	if phase == SettleRemoval {
-		return r.decideRemoval(ctx, key, f.PR.Number, f.PR.Head)
+		return r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
 	}
 	if role == "" {
 		return nil
@@ -382,7 +402,10 @@ func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row con
 	return err
 }
 
-func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, attempt controlplane.AttemptRecord) error {
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) error {
+	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
+		return r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
+	}
 	if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
 		plan, err := r.readPlan(ctx, attempt)
 		var invalid *roles.Invalid
@@ -454,7 +477,7 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 	failures := 0
 	for i := len(attempts) - 1; i >= 0; i-- {
 		a := attempts[i]
-		if a.EnvironmentError != "" || a.Role == controlplane.RebaseRole {
+		if a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
 			continue
 		}
 		failed := a.State == measures.StateExpired || a.State == measures.StateSettled &&
@@ -518,6 +541,21 @@ func (r reconciler) dispatch(ctx context.Context, key controlplane.Key, item ite
 	job := controlplane.Job{
 		Grant: grant, Slots: map[string]int{"agent": 1},
 		Brief: brief, Generation: generation,
+	}
+	if rule == 11 {
+		merge, _, err := LoadMerge(ctx, r.store, key)
+		if err != nil {
+			return err
+		}
+		if removal := latestRealRemoval(merge, f.PR.Number, f.PR.Head); removal != nil {
+			// Leave room in the sync reply for the lease's other fields.
+			limit := min(removalEvidenceLimit, apitransport.MaxMessageSize*3/4-len(job.Brief))
+			if limit > 100 {
+				reason := evidencePrefix(removal.VerdictReason, limit/4)
+				job.Brief += "\n## Merge queue removal\n\n" + reason + "\n"
+				job.Brief += removal.jobEvidence(nil, nil, limit-len(reason)-32)
+			}
+		}
 	}
 	if rule == 14 && (role == implementer || role == debugger) && f.ChecksFailed {
 		report, err := r.failedChecks(ctx, key.ID, item.Checks, runs)

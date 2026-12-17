@@ -27,22 +27,25 @@ func (removal MergeRemoval) needsJudgeOrRebase() bool {
 	}
 }
 
-func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr int, head string) error {
+func (r reconciler) decideRemoval(ctx context.Context, key controlplane.Key, pr *PRFact, issue int, attempts []controlplane.AttemptRecord) error {
 	record, row, err := LoadMerge(ctx, r.store, key)
 	if err != nil {
 		return err
 	}
 	for i := range record.Removals {
 		removal := &record.Removals[i]
-		if removal.PR != pr || removal.Head != head || removal.Settled != "" || removal.Hold != "" || removal.needsJudgeOrRebase() {
+		if removal.PR != pr.Number || removal.Head != pr.Head || removal.Settled != "" || removal.Hold != "" || removal.Reason == "merge_conflict" {
 			continue
+		}
+		if removal.needsJudgeOrRebase() {
+			return r.stepJudgedRemoval(ctx, key, row, record, i, issue, pr, attempts)
 		}
 		if removal.Reason == "manual" {
 			if err := r.decideManualRemoval(ctx, removal); err != nil {
 				return err
 			}
 		} else if slices.ContainsFunc(record.Removals[:i], func(earlier MergeRemoval) bool {
-			return earlier.PR == pr && earlier.Head == head && earlier.Reason != "manual" && !earlier.needsJudgeOrRebase()
+			return earlier.PR == pr.Number && earlier.Head == pr.Head && earlier.Reason != "manual" && !earlier.needsJudgeOrRebase()
 		}) {
 			removal.Hold = "GitHub removed the pull request again and gave no reason."
 			if removal.Reason != "" {

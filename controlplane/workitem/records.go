@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -109,10 +110,15 @@ const (
 	MergeEnqueueing = "enqueueing"
 	MergeQueued     = "queued"
 	MergeRemoved    = "removed"
+	MergeSquashing  = "squashing"
 	MergeMerged     = "merged"
 )
 
 type MergeRecord struct {
+	ReadySince   time.Time      `json:"ready_since,omitzero"`
+	PastMerges   []MergedHead   `json:"past_merges,omitempty"`
+	Merged       time.Time      `json:"merged,omitzero"`
+	Enqueues     int            `json:"enqueues,omitempty"`
 	PR           int            `json:"pr,omitempty"`
 	Head         string         `json:"head,omitempty"`
 	TargetBranch string         `json:"target_branch,omitempty"`
@@ -121,6 +127,13 @@ type MergeRecord struct {
 	Hold         string         `json:"hold,omitempty"`
 	HoldSequence int            `json:"hold_sequence,omitempty"`
 	HoldWatches  []int          `json:"hold_watches,omitempty"`
+}
+
+type MergedHead struct {
+	PR       int       `json:"pr"`
+	Ready    time.Time `json:"ready,omitzero"`
+	Merged   time.Time `json:"merged"`
+	Enqueues int       `json:"enqueues,omitempty"`
 }
 
 // HasUnsettledRemoval reports whether a removal holds this PR and head.
@@ -134,14 +147,35 @@ type MergeRemoval struct {
 	PR   int    `json:"pr"`
 	Head string `json:"head"`
 	queue.RemovalEvent
-	Base      string        `json:"base,omitempty"`
-	Checks    []FailedCheck `json:"checks,omitempty"`
-	Hold      string        `json:"hold,omitempty"`
-	Settled   string        `json:"settled,omitempty"`
-	WatchHold bool          `json:"watch_hold,omitempty"`
+	Observed        time.Time     `json:"observed,omitzero"`
+	Cuts            []LogCut      `json:"cuts,omitempty"`
+	JudgeGeneration int64         `json:"judge_generation,omitempty"`
+	Verdict         string        `json:"verdict,omitempty"`
+	VerdictReason   string        `json:"verdict_reason,omitempty"`
+	CauseTitle      string        `json:"cause_title,omitempty"`
+	CauseBody       string        `json:"cause_body,omitempty"`
+	Cause           int           `json:"cause,omitempty"`
+	CauseLinked     bool          `json:"cause_linked,omitempty"`
+	CauseFiling     bool          `json:"cause_filing,omitempty"`
+	Base            string        `json:"base,omitempty"`
+	Checks          []FailedCheck `json:"checks,omitempty"`
+	Hold            string        `json:"hold,omitempty"`
+	Settled         string        `json:"settled,omitempty"`
+	WatchHold       bool          `json:"watch_hold,omitempty"`
+}
+
+// LogCut is the excerpt for the check at the same position in Checks.
+type LogCut struct {
+	CheckID    int64    `json:"check_id,omitempty"`
+	Generation int64    `json:"generation,omitempty"`
+	LogDigest  string   `json:"log_digest,omitempty"`
+	Lines      []string `json:"lines,omitempty"`
+	Fallback   bool     `json:"fallback,omitempty"`
+	Done       bool     `json:"done,omitempty"`
 }
 
 type FailedCheck struct {
+	ID         int64  `json:"id,omitempty"`
 	Name       string `json:"name"`
 	URL        string `json:"url"`
 	Conclusion string `json:"conclusion"`

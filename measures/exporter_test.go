@@ -9,9 +9,60 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/measures"
 )
+
+// Rejects counting enqueues from unmerged heads and putting removals in the
+// window of the merge instead of the window in which they were observed.
+func TestMergeQueueMeasures(t *testing.T) {
+	exporter := measures.NewExporter()
+	merged := now.Add(-time.Hour)
+	recent := now.Add(-2 * time.Hour)
+	older := now.Add(-8 * 24 * time.Hour)
+	err := exporter.Update(measures.Records{MergeHeads: []measures.MergeHead{
+		{
+			Number: 1, Ready: merged.Add(-time.Minute), Merged: merged, Enqueues: 2,
+			Removals: []measures.QueueRemoval{
+				{At: recent, Reason: "failed_checks", Verdict: "flake"},
+				{At: older, Reason: "failed_checks", Verdict: "flake"},
+			},
+		},
+		{Number: 2, Ready: older.Add(-2 * time.Minute), Merged: older, Enqueues: 1},
+		{Number: 3, Ready: recent, Enqueues: 4, Removals: []measures.QueueRemoval{
+			{At: recent, Reason: "checks_timed_out"},
+			{At: recent, Reason: "failed_checks", Verdict: "real"},
+		}},
+	}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := scrape(t, exporter)
+	for _, tc := range []struct {
+		metric, window, reason, verdict string
+		want                            float64
+	}{
+		{"merged_heads", "7d", "", "", 1},
+		{"merged_heads", "28d", "", "", 2},
+		{"merge_ready_to_merged_seconds", "7d", "", "", 60},
+		{"merge_ready_to_merged_seconds", "28d", "", "", 180},
+		{"merge_enqueues", "7d", "", "", 2},
+		{"merge_enqueues", "28d", "", "", 3},
+		{"merge_queue_removals", "7d", "failed_checks", "flake", 1},
+		{"merge_queue_removals", "28d", "failed_checks", "flake", 2},
+		{"merge_queue_removals", "7d", "failed_checks", "real", 1},
+		{"merge_queue_removals", "7d", "checks_timed_out", "", 1},
+	} {
+		labels := map[string]string{"window": tc.window}
+		if tc.reason != "" {
+			labels["reason"], labels["verdict"] = tc.reason, tc.verdict
+		}
+		if got, count := sum(t, samples, tc.metric, labels); got != tc.want || count != 1 {
+			t.Errorf("%s %v = %g across %d samples, want %g across one", tc.metric, labels, got, count, tc.want)
+		}
+	}
+}
 
 type sample struct {
 	name   string

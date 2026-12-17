@@ -301,6 +301,45 @@ func TestDirectMerge(t *testing.T) {
 	assertNoAttempts(t, r.store)
 }
 
+// Rejects losing the first ready timestamp or the merge when the WorkItem
+// observes completion before the controller can checkpoint the squash.
+func TestDirectMergeMeasuresSurviveLostResponse(t *testing.T) {
+	r, gh := fixture(t, true)
+	ctx := t.Context()
+	key := controlplane.IssueKey(issue)
+	gh.settings = queue.Settings{TargetBranch: "main"}
+	gh.behind = 1
+	pass(t, r)
+	readySince := mergeRecord(t, r.store, "").ReadySince
+	events, err := r.store.Events(ctx, key)
+	if err != nil || len(events) == 0 || !readySince.Equal(events[0].RecordedAt) {
+		t.Fatalf("ready since = %v, WorkItem events = %+v, error = %v", readySince, events, err)
+	}
+	failing := &lostReadRepo{fakeRepo: gh}
+	r.repo = failing
+	gh.behind = 0
+	gh.onMerge = func() error { failing.fail = true; return errLostResponse }
+	if _, err := r.reconcile(ctx, key); !errors.Is(err, errLostResponse) {
+		t.Fatalf("lost squash response = %v", err)
+	}
+	row, err := r.store.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.Write(ctx, key, controlplane.Change{
+		ExpectedRevision: row.Revision, Phase: string(workitem.Done), Data: row.Data, Cause: "merged PR observed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := reconciler{store: r.store, repo: gh, ready: ready}
+	pass(t, restarted)
+	pass(t, restarted)
+	merged := mergeRecord(t, r.store, workitem.MergeMerged)
+	if !merged.ReadySince.Equal(readySince) || !merged.Merged.After(readySince) || len(gh.merges) != 1 {
+		t.Fatalf("record = %+v, squash writes = %d", merged, len(gh.merges))
+	}
+}
+
 // Replaying a publication should leave its WorkItem revision alone, and
 // identical text on a different PR does not validate this PR.
 func TestRecordedTextBelongsToItsPR(t *testing.T) {

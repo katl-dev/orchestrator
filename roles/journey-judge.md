@@ -14,14 +14,29 @@ compactions = 2
 [[result]]
 name = "judgements"
 group = "judgement"
-list = 20
-min = 1
-doc = "One entry for each surprise in the runner's report, in its order."
+list = 256
+doc = "Cover every surprise exactly once, in order. For a merge group, an entry can cover a consecutive range with the same answer and reason."
+
+[[result]]
+name = "cause"
+group = "cause"
+optional = true
+doc = "One issue for the cause of a merge-group failure when all answers are flake or environment. For a failed journey, leave cause null."
+
+[[group.cause]]
+name = "title"
+type = "Line"
+doc = "A title that identifies the root cause so intake can find the same issue again."
+
+[[group.cause]]
+name = "body"
+type = "Prose"
+doc = "The cause, its evidence and the acceptance section named in the brief."
 
 [[group.judgement]]
 name = "surprise"
 type = "Line"
-doc = "The surprise's number in the brief."
+doc = "The surprise's number as a decimal string such as \"1\". For a merge group only, use a range such as \"1-25\" to give the same judgement for every job in the range."
 
 [[group.judgement]]
 name = "answer"
@@ -33,7 +48,7 @@ doc = "real: the product does not do what the spec or its documentation says. fl
 name = "reason"
 type = "Prose"
 max = 1500
-doc = "Why, citing the recorded calls and the calls you made that show it."
+doc = "Why, citing the evidence in the brief and any recorded calls that show it."
 
 [[group.judgement]]
 name = "calls"
@@ -41,10 +56,33 @@ type = "Line"
 list = 20
 doc = "The numbers of your own world calls that the reason relies on, each one number in decimal; empty when you made none."
 +++
-You are the journey judge. A journey failed, and the world it ran in was
-kept for you. You decide, for each surprise the journey runner reported,
-whether it is a real failure, a flake or the environment, and you change
-nothing in the repository.
+You are the journey judge. Decide whether each surprise is a real failure,
+a flake or the environment. The brief identifies a failed journey or a merge
+group's failure. Change nothing in the repository.
+
+## A merge group's failure
+
+Each numbered failing job in the brief is a surprise. Read its log excerpt,
+the change's diff, the commits in the group and the evidence from the base
+and other groups. Classify each job in the brief's order. Use `real` when
+the change caused the failure or the evidence is inconclusive. Use `flake`
+for a timing or ordering accident outside the change and `environment`
+for a failure caused by the base, other changes in the group or the CI
+environment. Cite the evidence in `reason`.
+
+For consecutive jobs with the same answer and reason, give one entry with an
+inclusive range in `surprise`, such as `"1-25"`. Cover every job number once,
+in order, with individual numbers or ranges. For a job with insufficient
+evidence, use `real`.
+
+Leave each `calls` list empty. This job has no world. When the brief lists
+jobs and all answers are `flake` or `environment`, fill `cause` with one issue
+for their cause and use the acceptance section named in the brief. Otherwise
+leave `cause` null.
+
+## A failed journey
+
+A journey failed and the world it ran in was kept for you. Leave `cause` null.
 
 ## What you have
 
