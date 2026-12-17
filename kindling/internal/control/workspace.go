@@ -34,10 +34,27 @@ type workspace struct {
 	repo  string // owner/name
 	token func(context.Context) (string, error)
 	ident github.Account
-	mu    sync.Mutex
+
+	mirrorOnce sync.Once
+	mirrorBusy chan struct{}
 }
 
 func (w *workspace) mirror() string { return filepath.Join(w.root, "mirror.git") }
+
+func (w *workspace) lockMirror(ctx context.Context) (unlock func(), err error) {
+	w.mirrorOnce.Do(func() { w.mirrorBusy = make(chan struct{}, 1) })
+	select {
+	case w.mirrorBusy <- struct{}{}:
+		// Cancellation and availability can become ready together.
+		if err := ctx.Err(); err != nil {
+			<-w.mirrorBusy
+			return nil, err
+		}
+		return func() { <-w.mirrorBusy }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 func (w *workspace) issueDir(n int) string {
 	return filepath.Join(w.root, "work", fmt.Sprintf("issue-%d", n))
@@ -109,10 +126,14 @@ func (w *workspace) gitCommand(ctx context.Context, dir, index string, stdin []b
 }
 
 // sync creates the mirror if needed and fetches every branch into
-// refs/remotes/origin.
+// refs/remotes/origin. It returns the context's error if the context ends
+// while another fetch holds the mirror.
 func (w *workspace) sync(ctx context.Context) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	unlock, err := w.lockMirror(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := os.Stat(w.mirror()); os.IsNotExist(err) {
 		url := gitHubOrigin + "/" + w.repo + ".git"
 		if _, err := w.git(ctx, "", nil, "clone", "--bare", url, w.mirror()); err != nil {
@@ -122,7 +143,7 @@ func (w *workspace) sync(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err := w.git(ctx, w.mirror(), nil, "fetch", "--prune", "origin")
+	_, err = w.git(ctx, w.mirror(), nil, "fetch", "--prune", "origin")
 	return err
 }
 
@@ -141,8 +162,11 @@ func (w *workspace) checkoutBase(ctx context.Context, n int, rev string) (string
 }
 
 func (w *workspace) checkoutAt(ctx context.Context, dir, rev string) (string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	unlock, err := w.lockMirror(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if _, err := os.Stat(dir); err == nil {
 		_, _ = w.git(ctx, w.mirror(), nil, "worktree", "remove", "--force", dir)
 		if err := os.RemoveAll(dir); err != nil {
