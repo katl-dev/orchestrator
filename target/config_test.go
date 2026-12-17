@@ -78,7 +78,7 @@ func TestParseJourneysTimeout(t *testing.T) {
 func TestParseCacheVariable(t *testing.T) {
 	// The cache path may override a shell variable, but must preserve the
 	// runner's fixed paths and the command search path.
-	for _, name := range []string{"BUILD_CACHE", "HOME", "PATH", "XDG_RUNTIME_DIR"} {
+	for _, name := range []string{"BUILD_CACHE", "HOME", "PATH", "XDG_RUNTIME_DIR", "SETER_REQUEST_WAIT"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Parse([]byte(labelsTable(validLabels...) + "[environment]\ncache_variable = \"" + name + "\"\n"))
 			if name == "BUILD_CACHE" {

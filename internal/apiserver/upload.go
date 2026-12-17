@@ -39,7 +39,8 @@ func (s service) Upload(ctx context.Context, req *apiv1.UploadRequest) (*apiv1.U
 		for _, event := range body.Events.GetEvents() {
 			kind := agent.EventKind(event.GetKind())
 			switch kind {
-			case agent.EventSession, agent.EventUsage, agent.EventLoad, agent.EventCompaction, agent.EventResult, agent.EventEnd:
+			case agent.EventSession, agent.EventUsage, agent.EventLoad, agent.EventCompaction, agent.EventResult, agent.EventEnd,
+				apitransport.EventRequest, apitransport.EventTurn:
 			default:
 				return nil, status.Error(codes.InvalidArgument, "unknown attempt event kind")
 			}

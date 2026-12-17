@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,14 +64,23 @@ func (r *Runner) startServices(ctx context.Context, lease *apiv1.Lease, role *ro
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	// The sandbox dials through a short mount path. Bind through the open
+	// directory so a long runner root also fits Linux's sockaddr_un.
+	socketDir, err := os.Open(dir)
 	if err != nil {
+		return "", err
+	}
+	address := filepath.Join("/proc/self/fd", strconv.FormatUint(uint64(socketDir.Fd()), 10), filepath.Base(path))
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: address, Net: "unix"})
+	if err != nil {
+		_ = socketDir.Close()
 		return "", err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := sync.OnceFunc(func() {
 		cancel()
 		_ = listener.Close()
+		_ = socketDir.Close()
 	})
 	r.serviceStops[id] = stop
 	caller := Caller{Attempt: id, WorkItem: lease.GetWorkItem(), Role: lease.GetRole()}

@@ -502,12 +502,13 @@ func (r *Runner) targetCommandIn(ctx context.Context, lease *apiv1.Lease, profil
 }
 
 type commandOptions struct {
-	timeout time.Duration
-	output  string
-	devices []string
+	timeout    time.Duration
+	output     string
+	devices    []string
+	requestDir string
 }
 
-func (r *Runner) runSandboxCommand(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string, options commandOptions) (unitState, unitSpec, error) {
+func (r *Runner) runSandboxCommand(ctx context.Context, lease *apiv1.Lease, profile sandbox.Profile, op string, args []string, input []byte, env sandbox.Env, worktree string, options commandOptions) (state unitState, spec unitSpec, err error) {
 	if err := ctx.Err(); err != nil {
 		return unitState{}, unitSpec{}, err
 	}
@@ -518,16 +519,17 @@ func (r *Runner) runSandboxCommand(ctx context.Context, lease *apiv1.Lease, prof
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		return unitState{}, unitSpec{}, err
 	}
-	spec, err := r.commandUnit(lease, profile, op, args, input, env, worktree, options)
+	defer func() {
+		var stop *commandStopError
+		if !errors.As(err, &stop) {
+			r.layout.cleanup(scratch)
+		}
+	}()
+	spec, err = r.commandUnit(lease, profile, op, args, input, env, worktree, options)
 	if err != nil {
-		r.layout.cleanup(scratch)
 		return unitState{}, unitSpec{}, err
 	}
-	state, err := r.runRecordedCommand(ctx, lease.GetAttemptId(), op, spec)
-	var stop *commandStopError
-	if !errors.As(err, &stop) {
-		r.layout.cleanup(scratch)
-	}
+	state, err = r.runTargetUnit(ctx, lease, op, spec, options)
 	return state, spec, err
 }
 
@@ -582,12 +584,16 @@ func (r *Runner) commandUnit(lease *apiv1.Lease, profile sandbox.Profile, op str
 		Name: prefix + id, Slice: slice, Dir: box.Work, Argv: argv,
 		Limits: r.cfg.Limits, Runtime: options.timeout,
 	}
-	err = r.commandFiles(lease, op, input, &spec)
+	err = r.commandFiles(lease, op, input, &spec, options)
 	return spec, err
 }
 
 // commandFiles puts the operation's files beside its outputs in the work item's reports.
-func (r *Runner) commandFiles(lease *apiv1.Lease, op string, input []byte, spec *unitSpec) error {
+func (r *Runner) commandFiles(lease *apiv1.Lease, op string, input []byte, spec *unitSpec, options commandOptions) error {
+	if options.requestDir != "" {
+		spec.Stdin, spec.Stdout, spec.Stderr = requestFiles(options.requestDir)
+		return spec.writeInputAndLog(input)
+	}
 	return spec.writeStreams(r.layout.reportsDir(lease.GetWorkItem(), lease.GetAttemptId()), op, input)
 }
 
@@ -598,8 +604,13 @@ func (spec *unitSpec) writeStreams(dir, op string, input []byte) error {
 	spec.Stdin = filepath.Join(dir, op+".in")
 	spec.Stdout = filepath.Join(dir, op+".out")
 	spec.Stderr = filepath.Join(dir, op+".err")
-	// Repeating the operation replaces its input and log. The supervisor
-	// truncates stdout when starting the unit.
+	return spec.writeInputAndLog(input)
+}
+
+// writeInputAndLog writes the input and empties the log of a unit whose
+// standard streams are set. A repeated operation replaces both; the supervisor
+// truncates stdout when it starts the unit.
+func (spec *unitSpec) writeInputAndLog(input []byte) error {
 	if err := os.WriteFile(spec.Stdin, input, 0o600); err != nil {
 		return err
 	}

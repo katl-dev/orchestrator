@@ -110,7 +110,8 @@ func (h *Harness) Prepare(spec agent.Spec) (agent.Launch, error) {
 			argv = append(argv, "--sandbox", "read-only")
 		}
 	case agent.Write:
-		argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]")
+		argv = append(argv, "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.writable_roots=[]",
+			"-c", "sandbox_workspace_write.network_access=true")
 		for _, dir := range spec.Dirs {
 			if dir.Access == agent.Write {
 				argv = append(argv, "--add-dir", dir.Path)

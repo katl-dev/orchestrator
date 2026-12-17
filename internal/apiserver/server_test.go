@@ -300,9 +300,9 @@ func TestSyncMarksHostOperations(t *testing.T) {
 	const worldHold = 90 * time.Minute
 	base := "[commands]\ncheck = [\"check\"]\ntimeout = \"1m\"\n" +
 		"[gates.b]\ncommand = [\"gate-b\"]\ntimeout = \"2m\"\n" +
-		"[gates.a]\ncommand = [\"gate-a\"]\ntimeout = \"3m\"\nhost = true\n" +
+		"[gates.a]\ncommand = [\"gate-a\"]\ntimeout = \"3m\"\nhost = true\nrequires = [\"libvirt\"]\n" +
 		"request = { select = \"^TestA\", max = " + strconv.Itoa(math.MaxInt) + " }\n" +
-		"[journeys]\nbuild = [\"build\"]\nup = [\"up\"]\nclean = [\"clean\"]\ntimeout = \"4m\"\n"
+		"[journeys]\nbuild = [\"build\"]\nup = [\"up\"]\nclean = [\"clean\"]\ntimeout = \"4m\"\nrequires = [\"images\"]\n"
 	for _, tc := range []struct {
 		name, config string
 		buildHost    bool
@@ -329,6 +329,7 @@ func TestSyncMarksHostOperations(t *testing.T) {
 					Name: "a", Command: &apiv1.Command{Args: []string{"gate-a"}, Host: true},
 					TimeoutMillis: (3 * time.Minute).Milliseconds(),
 					Request:       &apiv1.GateRequest{Select: "^TestA", Max: math.MaxInt},
+					Requires:      []string{"libvirt"},
 				},
 				{Name: "b", Command: &apiv1.Command{Args: []string{"gate-b"}}, TimeoutMillis: (2 * time.Minute).Milliseconds()},
 			}
@@ -353,6 +354,9 @@ func TestSyncMarksHostOperations(t *testing.T) {
 				if !proto.Equal(got, want) {
 					t.Errorf("%s = %v, want %v", name, got, want)
 				}
+			}
+			if !slices.Equal(lease.GetJourneyRequires(), []string{"images"}) {
+				t.Errorf("journey requires = %q, want images", lease.GetJourneyRequires())
 			}
 			if lease.GetJourneyTimeoutMillis() != (4 * time.Minute).Milliseconds() {
 				t.Errorf("journey timeout = %d", lease.GetJourneyTimeoutMillis())

@@ -30,6 +30,7 @@ grep -q '^--- PASS: TestSandboxHidesHost' "$generated/sandbox-hides-host"
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/systemd/private" && -c /dev/kvm ]]; then
   go test -tags runnerhost -run '^TestWorldCommandOnRunner$' ./runner
 fi
+go test -count=1 -tags runnerhost -run '^TestRequestClientInSandbox$' ./runner
 
 go build -trimpath -buildvcs=false -o "$generated/seter" ./cmd/seter
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$generated/seter-runner" ./cmd/seter-runner

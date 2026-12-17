@@ -16,11 +16,12 @@ import (
 )
 
 type processUnits struct {
-	mu        sync.Mutex
-	processes map[string]*testProcess
-	starts    map[string]int
-	order     []string
-	specs     map[string]unitSpec
+	mu          sync.Mutex
+	processes   map[string]*testProcess
+	starts      map[string]int
+	order       []string
+	specs       map[string]unitSpec
+	realSandbox bool
 }
 
 type testProcess struct {
@@ -213,7 +214,7 @@ func (u *processUnits) start(_ context.Context, spec unitSpec) error {
 	// A sandboxed argv runs as bwrap would start it, with the environment its
 	// --setenv options give and nothing else, but in no namespace.
 	argv, env := spec.Argv, append([]string{}, spec.Env...)
-	if slices.Contains(argv, "--clearenv") {
+	if !u.realSandbox && slices.Contains(argv, "--clearenv") {
 		argv, env = unwrapSandbox(argv)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)

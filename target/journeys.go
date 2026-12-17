@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -21,6 +22,48 @@ const (
 	KindWorld = "world"
 	KindSetup = "setup"
 )
+
+// BuildInput identifies a build and the absolute directory for its artifacts.
+type BuildInput struct {
+	ID     string `json:"id"`
+	Output string `json:"output"`
+}
+
+// ParseBuildOutput returns the existing local artifacts produced by journeys.build.
+func ParseBuildOutput(data []byte, folder string) ([]string, error) {
+	var wire struct {
+		Artifacts []*string `json:"artifacts"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return nil, fmt.Errorf("journeys.build output: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("journeys.build output: unexpected data after the document")
+	}
+	if wire.Artifacts == nil {
+		return nil, fmt.Errorf("journeys.build output: artifacts must be an array")
+	}
+	artifacts, err := unwrapStrings("artifacts", wire.Artifacts)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	for _, path := range artifacts {
+		if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
+			return nil, fmt.Errorf("artifact %q must be a path inside the output folder", path)
+		}
+		if _, err := root.Stat(path); err != nil {
+			return nil, fmt.Errorf("validate artifact %q: %w", path, err)
+		}
+	}
+	return artifacts, nil
+}
 
 // UpInput is the document journeys.up reads: what to bring up and why.
 type UpInput struct {

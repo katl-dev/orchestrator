@@ -120,6 +120,9 @@ func openState(path string) (*sql.DB, error) {
 		_, err = db.Exec(worldsTable)
 	}
 	if err == nil {
+		_, err = db.Exec(runnerEventsTable)
+	}
+	if err == nil {
 		err = initEnvironmentUses(db)
 	}
 	if err != nil {
@@ -429,6 +432,7 @@ func (r *Runner) forgetAttempt(id string) error {
 		"DELETE FROM round_files WHERE attempt_id = ?",
 		"DELETE FROM delivery_turns WHERE attempt_id = ?",
 		"DELETE FROM attempt_signins WHERE attempt_id = ?",
+		"DELETE FROM runner_events WHERE attempt_id = ?",
 		"DELETE FROM command_results WHERE attempt_id = ?",
 		"DELETE FROM host_command_results WHERE attempt_id = ?",
 		"DELETE FROM command_result_cursors WHERE attempt_id = ?",

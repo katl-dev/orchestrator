@@ -67,8 +67,14 @@ func (r *Runner) gateChangedPaths(ctx context.Context, head string) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("resolve gate merge base: %w", err)
 	}
+	return gatePaths(ctx, []string{"--git-dir", gitDir}, base, head)
+}
+
+// gatePaths preserves Git's path bytes until it can check that they can be
+// represented unchanged in the gate's JSON input.
+func gatePaths(ctx context.Context, git []string, base, head string) ([]string, error) {
 	changed, err := gitdiff.Paths(func(args ...string) ([]byte, error) {
-		return runGitRawInput(ctx, nil, nil, append([]string{"--git-dir", gitDir}, args...)...)
+		return runGitRawInput(ctx, nil, nil, append(slices.Clone(git), args...)...)
 	}, base, head)
 	if err != nil {
 		return nil, fmt.Errorf("read gate changed paths: %w", err)
@@ -115,18 +121,9 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	if err != nil {
 		return gateError(ctx, env.ID, "", err)
 	}
-	gate := lease.GetRunGate()
-	timeout := time.Duration(gate.GetTimeoutNanos())
-	if timeout == 0 {
-		timeout = time.Duration(gate.GetTimeoutMillis()) * time.Millisecond
-	}
-	options := commandOptions{
-		timeout: timeout,
-		output:  evidence,
-		devices: operationDevices(lease.GetEnvironment().GetPaths(), gate.GetRequires(), gate.GetCommand().GetHost()),
-	}
+	op := leasedGateOperation(gateOperation, lease.GetRunGate())
 	var state unitState
-	state, spec, err = r.runOperation(ctx, lease, gateOperation, gate.GetCommand(), input, env, checkout, options)
+	state, spec, err = r.runOperation(ctx, lease, op, checkout, env, input, commandOptions{output: evidence})
 	if err == nil && state.TimedOut {
 		err = errors.New("command timed out")
 	}
@@ -157,47 +154,4 @@ func gateError(ctx context.Context, environment, log string, err error) prepareO
 		Status: "error", Environment: environment,
 		Error: target.RenderError(gateOperation, log+"\n"+err.Error()),
 	}}
-}
-
-func operationDevices(paths, requires []string, host bool) []string {
-	if host {
-		return nil
-	}
-	var devices []string
-	for _, path := range paths {
-		if slices.Contains(requires, filepath.Base(path)) {
-			devices = append(devices, path)
-		}
-	}
-	return devices
-}
-
-// runOperation runs a target operation against the caller's checkout and
-// records its command result in either execution mode.
-func (r *Runner) runOperation(ctx context.Context, lease *apiv1.Lease, op string, command *apiv1.Command, input []byte, env sandbox.Env, checkout string, options commandOptions) (unitState, unitSpec, error) {
-	if options.timeout <= 0 {
-		return unitState{}, unitSpec{}, fmt.Errorf("%s has no command timeout", op)
-	}
-	if !command.GetHost() {
-		return r.runSandboxCommand(ctx, lease, sandbox.Check, op, command.GetArgs(), input, env, checkout, options)
-	}
-	if err := ctx.Err(); err != nil {
-		return unitState{}, unitSpec{}, err
-	}
-	spec, err := r.hostUnit(lease, command.GetArgs(), env, false, "", options.timeout)
-	if err != nil {
-		return unitState{}, unitSpec{}, err
-	}
-	defer func() {
-		var stop *commandStopError
-		if !errors.As(err, &stop) {
-			r.layout.cleanup(r.layout.hostRuntime(spec.Name))
-		}
-	}()
-	spec.Dir = checkout
-	if err = r.commandFiles(lease, op, input, &spec); err != nil {
-		return unitState{}, spec, err
-	}
-	state, err := r.runRecordedCommand(ctx, lease.GetAttemptId(), op, spec)
-	return state, spec, err
 }

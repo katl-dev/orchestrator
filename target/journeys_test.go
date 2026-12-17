@@ -2,6 +2,7 @@ package target
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -104,5 +105,29 @@ func TestParseUpOutputKeepsEmptyArgumentsAndDocs(t *testing.T) {
 	}
 	if got := out.Positions[0].Exec; len(got) != 2 || got[1] != "" {
 		t.Errorf("exec = %q, want the empty argument kept", got)
+	}
+}
+
+func TestParseBuildOutputRequiresAnExistingArtifactUnderOutput(t *testing.T) {
+	outside := t.TempDir()
+	folder := t.TempDir()
+	for _, path := range []string{filepath.Join(folder, "image"), filepath.Join(outside, "secret")} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(folder, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ParseBuildOutput([]byte(`{"artifacts":["image"]}`), folder); err != nil || len(got) != 1 || got[0] != "image" {
+		t.Fatalf("valid artifact = %q, %v", got, err)
+	}
+	for _, data := range []string{
+		`{"artifacts":["escape"]}`, `{"artifacts":["../secret"]}`, `{"artifacts":["/etc/passwd"]}`,
+		`{"artifacts":["missing"]}`, `{"artifacts":[null]}`, `{}`, `{"artifacts":[]} false`,
+	} {
+		if _, err := ParseBuildOutput([]byte(data), folder); err == nil {
+			t.Errorf("invalid build output accepted: %s", data)
+		}
 	}
 }

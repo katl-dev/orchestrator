@@ -672,8 +672,14 @@ func assertStoredStream(t *testing.T, sys *leaseTestSystem, id string) {
 		t.Fatal(err)
 	}
 	events, err := sys.store.AttemptEvents(t.Context(), id)
-	if err != nil || !reflect.DeepEqual(events, want) {
+	if err != nil || len(events) != len(want)+1 || !reflect.DeepEqual(events[:len(want)], want) {
 		t.Fatalf("stored events = %+v, want %+v (error %v)", events, want, err)
+	}
+	last := events[len(want)]
+	var timing turnEvent
+	if last.Sequence != int64(len(events)) || last.Kind != apitransport.EventTurn ||
+		json.Unmarshal(last.Data, &timing) != nil || timing.RequestMillis != 0 || timing.LimitReached {
+		t.Fatalf("turn event = %+v, timing = %+v", last, timing)
 	}
 	log, err := sys.store.AttemptLog(t.Context(), id)
 	if err != nil || string(log) != fixtureLog {

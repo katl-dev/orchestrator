@@ -150,11 +150,19 @@ area_prefix = "area/"
 [gates.vm]
 command = ["vm"]
 host = true
+requires = ["libvirt"]
 timeout = "1h"
 request = { select = "^TestVM", max = 5 }
 
 [gates.ci]
 checks = [{ base = "*", name = "CI" }]
+timeout = "1h"
+
+[journeys]
+build = ["build"]
+up = ["up"]
+clean = ["clean"]
+requires = ["images"]
 timeout = "1h"
 `
 	if err := store.RecordTarget([]byte(config), "c1"); err != nil {
@@ -163,16 +171,19 @@ timeout = "1h"
 	leases := NewLeases(store, LeaseConfig{})
 	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author"}})
 	grant := oneGrant(t, syncRunner(t, leases, "a", SyncReport{}))
-	want := LeaseGate{Name: "vm", Command: []string{"vm"}, Host: true, Timeout: time.Hour}
+	want := LeaseGate{Name: "vm", Command: []string{"vm"}, Host: true, Timeout: time.Hour, Requires: []string{"libvirt"}}
 	if len(grant.Gates) != 1 {
 		t.Fatalf("grant gates = %+v, want only %+v", grant.Gates, want)
 	}
 	if gate := grant.Gates[0]; gate.Name != want.Name || !slices.Equal(gate.Command, want.Command) ||
-		gate.Host != want.Host || gate.Timeout != want.Timeout {
+		gate.Host != want.Host || gate.Timeout != want.Timeout || !slices.Equal(gate.Requires, want.Requires) {
 		t.Fatalf("grant gate = %+v, want %+v", gate, want)
 	}
 	if request := grant.Gates[0].Request; request == nil || request.Select != "^TestVM" || request.Max != 5 {
 		t.Fatalf("grant gate request = %+v, want select ^TestVM and max 5", request)
+	}
+	if !slices.Equal(grant.Journeys.Requires, []string{"images"}) {
+		t.Errorf("journeys requires = %q, want images", grant.Journeys.Requires)
 	}
 }
 

@@ -36,6 +36,20 @@ func TestSandboxFileInstructions(t *testing.T) {
 	}
 }
 
+func TestRequestInstructionsRequireRunnerSupport(t *testing.T) {
+	template := loadRole(t, "implementer")
+	if strings.Contains(template.Body, "request list") {
+		t.Fatal("shared implementer body advertises a runner service")
+	}
+	if !strings.Contains(template.SandboxInstructions(), "request wait <n>") {
+		t.Fatal("runner instructions do not explain how to wait for requests")
+	}
+	template.Limits.RequestRuntime = 0
+	if strings.Contains(template.SandboxInstructions(), "request list") {
+		t.Fatal("runner instructions advertise requests for a turn without request time")
+	}
+}
+
 func TestRareFailureRule(t *testing.T) {
 	// docs/design/delivery.md#review-convergence names these four roles.
 	judges := []string{"designer", "planner", "reviewer", "triager"}
