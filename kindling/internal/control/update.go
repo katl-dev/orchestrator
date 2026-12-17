@@ -22,6 +22,20 @@ const (
 
 var errSwitching = errors.New("kindling is switching to a newer build")
 
+// updateContext ends at the timeout, when the parent ends, or when done closes.
+// The caller chooses the lifecycle signal and defers the returned cancel function.
+func updateContext(ctx context.Context, done <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 // considerUpdate builds commit in the background and drains kindling for the
 // switch to it, when an issue waits for a newer build, when no job is running
 // or when updateInterval has passed. The caller has found the running build
@@ -43,17 +57,10 @@ func (s *Kindling) updateDueLocked() bool {
 }
 
 func (s *Kindling) update(ctx context.Context, commit string) {
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
 	// A stop must not wait for the build, and a requested resync's context
 	// outlives the drain.
-	go func() {
-		select {
-		case <-s.drained:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	ctx, cancel := updateContext(ctx, s.drained)
+	defer cancel()
 	binary, err := s.buildUpdate(ctx, commit)
 
 	s.mu.Lock()
@@ -114,15 +121,9 @@ func (s *Kindling) rebuildAfterDrain(ctx context.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	// Watch for a stop because the drain signal is already closed.
+	ctx, cancel := updateContext(ctx, s.stop)
 	defer cancel()
-	go func() {
-		select {
-		case <-s.stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	if err := s.ws.sync(ctx); err != nil {
 		s.log.Error("fetch the default branch after draining", "err", err)
 		return
