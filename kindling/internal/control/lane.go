@@ -9,8 +9,11 @@ import (
 // laneEntry is what the merge order needs to know of one open pull request,
 // as of its issue's last reconcile.
 type laneEntry struct {
-	pr     int
-	owned  bool // kindling would merge it itself
+	pr int
+	// owned means kindling would merge it itself. A pull request waiting on its
+	// issue's open blockers neither counts nor enters the lane because it cannot
+	// merge until they close.
+	owned  bool
 	inLane bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
 	behind bool
 }
@@ -47,7 +50,7 @@ func (o observed) laneEntry() (laneEntry, bool) {
 	if o.pr == nil || o.pr.State != "open" || o.pr.Merged {
 		return laneEntry{}, false
 	}
-	owned := o.owned()
+	owned := o.owned() && !o.waitsOnBlockers()
 	return laneEntry{
 		pr:     o.pr.Number,
 		owned:  owned,
@@ -76,6 +79,7 @@ func (s *Kindling) noteLane(o *observed) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.lane[n]
 	if !open {
 		delete(s.lane, n)
 	} else {
@@ -83,6 +87,9 @@ func (s *Kindling) noteLane(o *observed) {
 			s.lane = map[int]laneEntry{}
 		}
 		s.lane[n] = entry
+	}
+	if previous.owned && !entry.owned {
+		s.requeueCappedLocked()
 	}
 	// Until the first resync's issues have each reconciled, a better-ranked
 	// pull request may be missing from the entries. The resync that follows
@@ -133,10 +140,16 @@ func (s *Kindling) requeueAfterMerge(merged int) {
 	for n := range s.lane {
 		s.queue.add(n)
 	}
-	for n := range s.capped {
-		if s.capped[n] {
+	s.requeueCappedLocked()
+	s.grantLocked()
+}
+
+// requeueCappedLocked reconsiders issues when capacity opens up. Repeated
+// additions are safe because the queue deduplicates them. The caller holds mu.
+func (s *Kindling) requeueCappedLocked() {
+	for n, capped := range s.capped {
+		if capped {
 			s.queue.add(n)
 		}
 	}
-	s.grantLocked()
 }
