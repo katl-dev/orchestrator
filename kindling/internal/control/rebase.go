@@ -258,7 +258,7 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 	r := rounds{
 		max:       1,
 		role:      role,
-		canResume: s.canResume(profile),
+		canResume: s.canResume,
 		reloads:   s.config().Limits.Reloads,
 		reload: func(tools []string) (string, error) {
 			return s.reloadEnvironment(ctx, n, work, &env, tools)

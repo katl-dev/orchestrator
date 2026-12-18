@@ -169,11 +169,11 @@ func (s *Kindling) reviewJob(ctx context.Context, o observed, profile, checkerPr
 	if review.Verdict == outcomeApprove && slices.ContainsFunc(review.Findings, func(f Finding) bool { return f.Disposition == reviewpolicy.Nit }) {
 		review.Nits.Status = nitPending
 	}
-	review.Head, review.Profile, review.PlanStarted = head, profile, o.planScope()
+	review.Head, review.Profile, review.PlanStarted = head, rec.Profile, o.planScope()
 	review.Risky = rec.Role == config.RoleRiskyReviewer
-	review.Family, review.Author = s.familyRelation(o.ledger.writer(head), profile)
+	review.Family, review.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	if checked {
-		if family, author := s.familyRelation(o.ledger.writer(head), checkerProfile); family == "same" {
+		if family, author := s.familyRelation(o.ledger.writer(head), checker.Profile); family == "same" {
 			review.CheckerSameFamily, review.Author = true, author
 		}
 	}
@@ -247,11 +247,11 @@ func (s *Kindling) recheckJob(ctx context.Context, o observed, profile string) e
 	// carryReview copies the source review, so the family relation of this
 	// head's author goes on the copy, not on the original review.
 	src := *o.review
-	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", profile)
+	finding := fmt.Sprintf("`%s` found that kindling's rebase onto the base kept the change.", rec.Profile)
 	if changes == "" {
 		finding = "The interdiff was empty, so kindling's rebase onto the base kept the change."
 	} else {
-		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), profile)
+		src.Family, src.Author = s.familyRelation(o.ledger.writer(head), rec.Profile)
 	}
 	note := fmt.Sprintf("%s %s", finding, rec.Detail)
 	return s.carryReview(ctx, n, o.pr.Number, src, head, note)

@@ -290,13 +290,21 @@ func assertSwitchAllowances(t *testing.T, l, before Ledger, plan time.Time) {
 	}
 }
 
-// Reject re-running the reviewer or losing its findings before the checker starts.
+// Reject re-running the reviewer or losing its findings before the checker starts,
+// even when the resumed job chooses different profiles.
 func TestSwitchResumesReviewAtChecker(t *testing.T) {
+	const original, reordered = "two/c/low", "two/d/low"
 	result := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
 	h := &scriptedReviewer{results: []string{result, confirmReview(result)}, scripts: []string{holdChild}}
-	f, _ := reviewFixture(t, h, false, "")
+	f, head := reviewFixture(t, h, false, "")
+	f.s.config().Models["two/d"] = config.Model{ID: "d", Family: "y", Price: agent.Price{Input: 1e6}}
+	f.s.config().Roles = map[string]config.RoleSpec{
+		config.RoleReviewer: {Profiles: []string{original, reordered}},
+		config.RoleChecker:  {Profiles: []string{original, reordered}},
+	}
+	f.record(Attempt{Role: config.RoleImplementer, Profile: original, Head: head, Outcome: outcomeDone})
 	f.s.config().Slots = 1
-	start := func() {
+	start := func(profile string) {
 		t.Helper()
 		s := f.s
 		o, err := s.observe(t.Context(), 7)
@@ -304,14 +312,14 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context) error {
-			return s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+			return s.reviewJob(ctx, o, profile, profile)
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(f.s.jobs.Wait)
 	before := f.document().Ledger
-	start()
+	start(original)
 	work := f.s.ws.issueWorktree(7)
 	waitSwitchMarker(t, work, "ready")
 	f.s.drainForSwitch()
@@ -324,17 +332,25 @@ func TestSwitchResumesReviewAtChecker(t *testing.T) {
 
 	f.restartReplan()
 	t.Cleanup(f.s.jobs.Wait)
-	start()
+	for _, role := range []string{config.RoleReviewer, config.RoleChecker} {
+		f.s.config().Roles[role] = config.RoleSpec{Profiles: []string{reordered, original}}
+	}
+	start(reordered)
 	f.s.jobs.Wait()
-	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "a.go:3") {
+	if len(h.specs) != 2 || h.specs[1].Profile.String() != reordered || !strings.Contains(h.specs[1].Brief, "a.go:3") {
 		t.Fatalf("checker did not receive the saved finding: %+v", h.specs)
 	}
 	doc := f.document()
 	rows := doc.Ledger.Attempts
 	if doc.Suspended != nil || len(doc.Running) != 0 || len(rows) != len(before.Attempts)+2 ||
 		rows[len(rows)-2].Role != config.RoleReviewer || !rows[len(rows)-2].Started.Equal(entry.Attempt.Started) ||
-		rows[len(rows)-2].Cost != entry.Attempt.Cost || rows[len(rows)-1].Outcome != outcomeVerified {
+		rows[len(rows)-2].Profile != original || rows[len(rows)-2].Cost != entry.Attempt.Cost ||
+		rows[len(rows)-1].Profile != reordered || rows[len(rows)-1].Outcome != outcomeVerified {
 		t.Fatalf("review and checker did not settle once: %+v", doc)
+	}
+	review := doc.PullRequests[70].latestReview()
+	if review == nil || review.Profile != original || review.Family != "same" || review.Author != original || review.CheckerSameFamily {
+		t.Fatalf("review did not retain its actual profile and family: %+v", review)
 	}
 }
 
@@ -545,6 +561,67 @@ func TestSwitchResumesLaterAuthorRound(t *testing.T) {
 	if len(h.specs) != 2 || got == nil || got.Outcome != outcomeDone ||
 		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) {
 		t.Fatalf("resume made %d launches and settled %+v, want the original two rounds", len(h.specs), got)
+	}
+}
+
+// Reject discarding a finished author's checkpoint when profile order changes.
+func TestSwitchResumesAuthorWithReorderedProfiles(t *testing.T) {
+	const original, reordered = "two/c/low", "two/d/low"
+	f, h := switchAuthorFixture(t, []string{replanDelivery}, "printf finished > partial.txt\n"+holdChild)
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{original, reordered}}
+	f.s.config().Models["two/d"] = config.Model{ID: "d", Family: "y", Price: agent.Price{Input: 2e6}}
+	f.s.config().Commands.Check = []string{"bash", "-ec", `test "$(cat partial.txt)" = finished`}
+	before := f.document().Ledger
+	work := f.s.ws.issueWorktree(7)
+	f.must()
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	entry := assertSuspended(t, f, before)
+	if entry.Attempt.Profile != original || entry.Attempt.Cost != 3 {
+		t.Fatalf("unexpected suspended author: %+v", entry.Attempt)
+	}
+
+	f.restartReplan()
+	f.s.config().Roles[config.RoleImplementer] = config.RoleSpec{Profiles: []string{reordered, original}}
+	f.replanStep(actImplement)
+	doc := f.document()
+	got := doc.Ledger.last()
+	if len(h.specs) != 1 || doc.Suspended != nil || len(doc.Running) != 0 ||
+		len(doc.Ledger.Attempts) != len(before.Attempts)+1 || got == nil || got.Outcome != outcomeDone ||
+		got.Profile != original || !got.Started.Equal(entry.Attempt.Started) || got.Cost != entry.Attempt.Cost ||
+		slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool { return a.Detail == switchStopDetail }) {
+		t.Fatalf("resume made %d launches and settled %+v, want the original author", len(h.specs), doc.Ledger.Attempts)
+	}
+}
+
+// Reject deciding whether to resume a session using the newly chosen profile.
+func TestRoundsUseAdoptedProfileForResume(t *testing.T) {
+	const original, chosen = "two/c/low", "one/a/low"
+	var turns int
+	r := rounds{
+		max:       2,
+		canResume: func(profile string) bool { return profile == chosen },
+		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
+			turns++
+			if turns == 1 {
+				rec.Profile = original // adopt the suspended attempt
+			} else if rec.Profile != original || turn.resume != "" || !strings.HasPrefix(turn.text, "brief") || !strings.Contains(turn.text, "failed check") {
+				t.Fatalf("next turn did not use the adopted profile with a fresh brief: %+v, profile %s", turn, rec.Profile)
+			}
+			return agentRun{session: "s1", result: []byte(`{"status":"done"}`)}, nil
+		},
+		check: func() (bool, string, error) {
+			if turns == 1 {
+				return false, "failed check", nil
+			}
+			return true, "", nil
+		},
+	}
+	res, err := r.run(Attempt{Profile: chosen}, "brief", "")
+	if err != nil || turns != 2 || res.record.Outcome != outcomeDone {
+		t.Fatalf("rounds made %d turns and ended with %+v, err %v", turns, res.record, err)
 	}
 }
 

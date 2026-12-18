@@ -194,14 +194,15 @@ func (s *Kindling) noteRun(n int, started time.Time, run *storedRun) {
 	}
 }
 
-// adoptRun selects the matching checkpoint on the first call for that attempt.
+// adoptRun selects the first unadopted checkpoint for the role. Its stored
+// profile wins over the profile the current job chose.
 func (s *Kindling) adoptRun(n int, rec *Attempt) (*storedRun, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.running[n]; j != nil && j.resume != nil {
 		for _, entry := range j.resume.Attempts {
 			a := entry.Attempt
-			if j.adopted[a.Started] || a.Role != rec.Role || a.Profile != rec.Profile {
+			if j.adopted[a.Started] || a.Role != rec.Role {
 				continue
 			}
 			j.adopted[a.Started] = true
