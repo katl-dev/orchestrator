@@ -11,7 +11,7 @@ import (
 type laneEntry struct {
 	pr     int
 	owned  bool // kindling would merge it itself
-	inLane bool // owned, and next in line to merge once it is up to date
+	inLane bool // eligible for merge ordering, excluding PRs waiting on their issue's open prerequisites
 	behind bool
 }
 
@@ -41,7 +41,8 @@ func (o observed) approved() bool {
 
 // laneEntry is o's place in the merge order, false without an open pull request.
 // The lane holds the owned pull requests that are approved, do not conflict
-// and whose CI has not failed, pending included.
+// and whose CI has not failed, pending included. It leaves out pull requests
+// waiting on their issue's open prerequisites.
 func (o observed) laneEntry() (laneEntry, bool) {
 	if o.pr == nil || o.pr.State != "open" || o.pr.Merged {
 		return laneEntry{}, false
@@ -50,7 +51,7 @@ func (o observed) laneEntry() (laneEntry, bool) {
 	return laneEntry{
 		pr:     o.pr.Number,
 		owned:  owned,
-		inLane: owned && !o.conflict && o.ci != ciFailure && o.approved(),
+		inLane: owned && !o.conflict && o.ci != ciFailure && o.approved() && !o.waitsOnBlockers(),
 		behind: o.behind,
 	}, true
 }

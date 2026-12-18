@@ -256,6 +256,13 @@ type fixInput struct {
 	conflicted []string        // paths left after replaying a conflicting PR for its author
 }
 
+// waitsOnBlockers reports whether derive holds o's issue on its open blockers. laneEntry
+// uses it too, so a pull request that derive holds is never ahead of another in the lane.
+func (o observed) waitsOnBlockers() bool {
+	grant := o.ledger.lastGrant()
+	return grant != nil && (grant.Outcome == outcomeDeferred || grant.Outcome == outcomeLinked) && len(o.blockedBy) > 0
+}
+
 // derive decides the next step for an issue from the observation. It is the
 // only place kindling's phases are defined, and it reads no state of its own,
 // so a restart or a repeated reconcile reaches the same decision.
@@ -304,7 +311,6 @@ func derive(o observed, limits config.Limits) action {
 	}
 
 	last := o.ledger.last()
-	grant := o.ledger.lastGrant()
 	switch {
 	case last != nil && last.Outcome == outcomeRefused:
 		prior := Ledger{Attempts: o.ledger.Attempts[:o.ledger.lastIndex()]}.last()
@@ -324,7 +330,7 @@ func derive(o observed, limits config.Limits) action {
 		return action{kind: actTriage, reason: reason, final: !triageable(o, limits)}
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
-	case grant != nil && (grant.Outcome == outcomeDeferred || grant.Outcome == outcomeLinked) && len(o.blockedBy) > 0:
+	case o.waitsOnBlockers():
 		return action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 	case o.prerequisiteToLink(limits) != nil:
 		return action{kind: actUnblock, reason: "link named prerequisites"}
