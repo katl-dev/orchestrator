@@ -104,6 +104,31 @@ func report(t *testing.T, b *Budget, name string, at time.Time, rows ...agent.Li
 	}
 }
 
+// Reject pricing the profile's model for the first time after its grant.
+func TestUsageRateExcludesProfileModel(t *testing.T) {
+	cfg := agentConfig(t)
+	cfg.Prices = map[string]agent.Price{sonnet: {Input: 2}}
+	b := testBudget(t, testStore(t), cfg, nil, Config{})
+	profile, err := agent.ParseProfile("claude/fable/medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := controlplane.Grant{Profile: profile.String(), Rates: b.Rates(profile)}
+	if len(grant.Rates) != 0 {
+		t.Fatalf("unpriced profile got grant rates: %v", grant.Rates)
+	}
+	cfg.Prices[fable] = agent.Price{Input: 1}
+	if price, ok := b.UsageRate(grant, fable); ok {
+		t.Fatalf("unpriced profile got a late rate: %v", price)
+	}
+	if price, ok := b.UsageRate(grant, sonnet); !ok || price != cfg.Prices[sonnet] {
+		t.Fatalf("additional model rate = (%v, %v), want (%v, true)", price, ok, cfg.Prices[sonnet])
+	}
+	if price, ok := b.UsageRate(grant, "unknown"); ok {
+		t.Fatalf("unknown model got a rate: %v", price)
+	}
+}
+
 func TestReadingPricesUsageSinceMark(t *testing.T) {
 	// Reject marks that omit running usage or include other pools/models,
 	// repeated or late readings that move the mark, and stale reset data.

@@ -401,6 +401,32 @@ func (s *Store) ExpireAttempt(ctx context.Context, id string) (bool, error) {
 // An ended attempt resumes from the stored result. A settled attempt needs
 // only acknowledgement.
 func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult) (AttemptRecord, bool, error) {
+	return s.endAttempt(ctx, id, result, nil)
+}
+
+// recordUsageRates fixes the rates of newly observed models alongside the
+// accepted usage. Cumulative usage retains a key even for an unpriced model.
+func recordUsageRates(record *AttemptRecord, usage map[string]agent.Tokens, rate func(Grant, string) (agent.Price, bool)) {
+	if rate == nil {
+		return
+	}
+	for model := range usage {
+		if _, seen := record.Usage[model]; seen {
+			continue
+		}
+		if _, priced := record.Rates[model]; priced {
+			continue
+		}
+		if price, ok := rate(record.Grant, model); ok {
+			if record.Rates == nil {
+				record.Rates = make(map[string]agent.Price)
+			}
+			record.Rates[model] = price
+		}
+	}
+}
+
+func (s *Store) endAttempt(ctx context.Context, id string, result AttemptResult, rate func(Grant, string) (agent.Price, bool)) (AttemptRecord, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AttemptRecord{}, false, err
@@ -429,6 +455,7 @@ func (s *Store) EndAttempt(ctx context.Context, id string, result AttemptResult)
 	record.Outcome = result.Outcome
 	record.Need = result.Need
 	record.Verdict = result.Verdict
+	recordUsageRates(&record, result.Usage, rate)
 	record.Usage = result.Usage
 	record.UsageSequence = result.UsageSequence
 	record.UsageFinal = result.UsageFinal
