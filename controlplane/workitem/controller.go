@@ -1,7 +1,6 @@
 package workitem
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -239,20 +238,9 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 
-	prs, err := r.repo.BranchPullRequests(ctx, Branch(item.Issue))
+	prs, err := r.branchPullRequests(ctx, item)
 	if err != nil {
 		return Facts{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
-	}
-	if text := item.PublishedText; text != nil && !slices.ContainsFunc(prs, func(pr github.PR) bool {
-		return pr.Number >= text.PR
-	}) {
-		// A delivery has published this PR. A lagging branch list must not
-		// make the item start another delivery from the default branch.
-		pr, err := r.issues.RefreshPR(ctx, text.PR)
-		if err != nil {
-			return Facts{}, fmt.Errorf("read published pull request #%d: %w", text.PR, err)
-		}
-		prs = append(prs, pr)
 	}
 	merge, row, err := LoadMerge(ctx, r.store, key)
 	if err != nil {
@@ -262,7 +250,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	// until release is recorded, even if the Decision or the PR is absent.
 	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
 	if len(prs) != 0 {
-		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
+		pr := latestPullRequest(prs)
 		f.PR = &PRFact{
 			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
@@ -272,7 +260,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			f.PR.Merged = f.PR.Merged || row.Phase == MergeMerged
 		}
 		f.Hold = f.Hold || merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
-			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
+			return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
 		})
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil

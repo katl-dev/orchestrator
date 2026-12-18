@@ -73,6 +73,7 @@ type fakeRepository struct {
 	blockerIssues                   map[int]github.Issue
 	prCreates, prEdits              int
 	hideBranchPRs                   bool
+	hideBranchPRNumber              int
 	skipPullRequestEdit             bool
 	createPullRequestErr            error
 	editPullRequestErr              error
@@ -117,7 +118,9 @@ func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.P
 	if g.hideBranchPRs {
 		return nil, nil
 	}
-	return slices.Clone(g.prs), nil
+	return slices.DeleteFunc(slices.Clone(g.prs), func(pr github.PR) bool {
+		return pr.Number == g.hideBranchPRNumber
+	}), nil
 }
 
 func (g *fakeRepository) RefreshPR(_ context.Context, number int) (github.PR, error) {

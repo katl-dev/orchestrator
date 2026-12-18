@@ -164,20 +164,24 @@ func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
 	}
 }
 
-// A duplicate create refusal can identify an earlier delivery's open PR.
-// Waiting only for the new attempt's marker would leave its result ended.
+// A duplicate create refusal can identify an earlier delivery's open PR
+// that the store had no published copy of.
 func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 	f := setup(t)
-	first := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
-	f.pass()
-	original := f.publishedPR()
+	const first = "earlier-attempt"
+	original := queue.Text{PR: 42, Title: deliveryTitle, Body: deliverySummary + "\n\nRisks:\n\n- " + deliveryRisk +
+		"\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first)}
+	f.repo.prs = []github.PR{{
+		Number: original.PR, Title: original.Title, Body: original.Body, State: "OPEN",
+		Author: github.Actor{ID: botAccount}, BaseRef: "trunk", HeadRef: Branch(issueNumber),
+	}}
 
 	const summary = "Handle the empty input too."
 	second := f.endDelivery(implementer, implementerResult(summary, deliveryRisk), controlplane.PushMoved)
 	f.repo.hideBranchPRs = true
 	f.pass()
 	_, item := f.phase(AtWork)
-	if !item.Opens[second].Landed || f.repo.prCreates != 2 || len(f.repo.prs) != 1 {
+	if !item.Opens[second].Landed || f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
 		t.Fatalf("expected duplicate refusal, got %+v with %d creates and %d PRs", item.Opens[second], f.repo.prCreates, len(f.repo.prs))
 	}
 	f.deliveryState(second, measures.StateEnded, measures.OutcomeDone)
@@ -194,8 +198,44 @@ func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
 		t.Fatalf("recovered PR = %+v, published = %+v, want %+v with original marker", pr, f.publishedPR(), want)
 	}
 	f.pass()
-	if f.repo.prCreates != 2 || f.repo.prEdits != 1 {
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 {
 		t.Fatalf("recovery made %d create calls and %d edit calls", f.repo.prCreates, f.repo.prEdits)
+	}
+}
+
+// A published PR that is absent from the branch list is still an update
+// target. Replaying the same text must not attempt even a refused create.
+func TestWorkItemPublishesToKnownPullRequestWhileListingLags(t *testing.T) {
+	f := setup(t)
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	original := f.publishedPR()
+	f.repo.hideBranchPRs = true
+	restartController(f)
+
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 1 || f.repo.prEdits != 0 || f.publishedPR() != original {
+		t.Fatalf("identical delivery made %d creates and %d edits, published %+v", f.repo.prCreates, f.repo.prEdits, f.publishedPR())
+	}
+	const summary = "Handle the empty input too."
+	id = f.endDelivery(implementer, implementerResult(summary, deliveryRisk), controlplane.PushMoved)
+	// Interrupt after recording the update but before acknowledging the result.
+	attempt, err := f.store.Attempt(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := f.publishDelivery(t.Context(), f.key, issueNumber, attempt); err != nil || !ready {
+		t.Fatalf("publish = %t, %v", ready, err)
+	}
+	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+	restartController(f)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 || f.publishedPR() != want {
+		t.Fatalf("changed delivery made %d creates and %d edits, published %+v", f.repo.prCreates, f.repo.prEdits, f.publishedPR())
 	}
 }
 
@@ -216,6 +256,7 @@ func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
 		t.Fatal("recorded title and body before recovering the edit")
 	}
 	restartController(f)
+	f.repo.hideBranchPRs = true
 	f.pass()
 	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
 	want := queue.Text{
@@ -356,6 +397,75 @@ func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
 			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
 		})
 	}
+}
+
+// Neither a POST response nor a lookup by marker proves the title and body.
+func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
+	for _, lostResponse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost response %t", lostResponse), func(t *testing.T) {
+			f := setup(t)
+			restartController(f)
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			f.repo.afterCreatePullRequest = func() {
+				f.repo.prs[0].Title = "Changed title"
+			}
+			f.repo.skipPullRequestEdit = true
+			if lostResponse {
+				f.repo.createPullRequestErr = context.DeadlineExceeded
+			}
+			f.pass()
+			if lostResponse {
+				restartController(f)
+				f.now = f.now.Add(time.Minute)
+				f.pass()
+			}
+			_, item := f.phase(AtWork)
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			if item.Opens[id].ObjectID != int64(f.repo.prs[0].Number) || f.publishedPR() != (queue.Text{}) ||
+				f.repo.prCreates != 1 || f.repo.prEdits != 1 {
+				t.Fatalf("unconfirmed create: checkpoint %+v, published %+v, %d creates, %d edits",
+					item.Opens[id], f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
+			}
+			f.repo.skipPullRequestEdit = false
+			restartController(f)
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			pr := f.repo.prs[0]
+			if f.publishedPR() != (queue.Text{PR: pr.Number, Title: pr.Title, Body: pr.Body}) || pr.Title != deliveryTitle ||
+				f.repo.prCreates != 1 || f.repo.prEdits != 2 {
+				t.Fatalf("confirmed create: published %+v, PR %+v, %d creates, %d edits", f.publishedPR(), pr, f.repo.prCreates, f.repo.prEdits)
+			}
+		})
+	}
+}
+
+// The phase and publication must agree when GitHub reopens an older PR.
+func TestWorkItemKeepsReopenedEarlierPullRequest(t *testing.T) {
+	f := setup(t)
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	first := f.publishedPR()
+	f.repo.prs[0].State = "CLOSED"
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.repo.prs[1].State = "CLOSED"
+	f.repo.prs[0].State = "OPEN"
+	id := f.endDelivery(implementer, implementerResult("Handle empty input.", deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.publishedPR().PR != first.PR || f.repo.prCreates != 2 || f.repo.prEdits != 1 {
+		t.Fatalf("publication did not select reopened PR: %+v", f.publishedPR())
+	}
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
+
+	// The newer, closed PR is still listed while the reopened one is missing.
+	f.repo.hideBranchPRNumber = first.PR
+	restartController(f)
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
 }
 
 func TestWorkItemOpensNewPullRequestAfterEarlierClose(t *testing.T) {

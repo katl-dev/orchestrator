@@ -1,10 +1,11 @@
 package workitem
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
@@ -44,7 +45,6 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 	if err := json.Unmarshal(row.Data, &item); err != nil {
 		return false, fmt.Errorf("read WorkItem %s for pull request publication: %w", key.ID, err)
 	}
-	branch := Branch(issue)
 	markerKey := attemptKey(issue, attempt.ID)
 	open := item.Opens[attempt.ID]
 	var pr github.PR
@@ -56,7 +56,7 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		if open.Landed {
 			pendingKey = markerKey
 		}
-		pr, err = r.openAppPullRequest(ctx, branch, pendingKey)
+		pr, err = r.openAppPullRequest(ctx, item, pendingKey)
 		if err != nil {
 			return false, err
 		}
@@ -74,7 +74,14 @@ func (r reconciler) publishDelivery(ctx context.Context, key controlplane.Key, i
 		if err != nil || number == 0 {
 			return false, err
 		}
-	} else if pr.Title != title || pr.Body != body {
+		// The checkpoint identifies the object, but says nothing about its
+		// current title or body. Confirm them even after a recovered create.
+		pr, err = r.issues.RefreshPR(ctx, number)
+		if err != nil {
+			return false, err
+		}
+	}
+	if pr.Title != title || pr.Body != body {
 		// A fresh branch read detects an edit whose response was lost.
 		if err := r.repo.EditPullRequest(ctx, number, title, body); err != nil {
 			return false, fmt.Errorf("edit pull request #%d: %w", number, err)
@@ -99,51 +106,59 @@ func deliveryMessage(attempt controlplane.AttemptRecord) (field.CommitMessage, e
 	if err != nil {
 		return field.CommitMessage{}, err
 	}
-	if err := template.Validate(attempt.Result, roles.Context{}); err != nil {
-		return field.CommitMessage{}, err
-	}
-	var result struct {
-		Status string `json:"status"`
-		Commit struct {
-			Subject string `json:"subject"`
-			Body    string `json:"body"`
-		} `json:"commit"`
-		Summary string   `json:"summary"`
-		Risks   []string `json:"risks"`
-	}
-	if err := json.Unmarshal(attempt.Result, &result); err != nil {
-		return field.CommitMessage{}, err
-	}
-	if result.Status != "done" {
-		return field.CommitMessage{}, &roles.Invalid{Problems: []roles.Problem{{Path: "status", Message: "expected done"}}}
-	}
-	if strings.TrimSpace(result.Commit.Subject) == "" {
-		return field.CommitMessage{}, &roles.Invalid{Problems: []roles.Problem{{Path: "commit.subject", Message: "pull request title must not be blank"}}}
-	}
-	if attempt.Role == debugger {
-		return field.NewCommitMessage(result.Commit.Subject, result.Commit.Body)
-	}
-	body := result.Summary
-	if len(result.Risks) > 0 {
-		body += "\n\nRisks:\n\n- " + strings.Join(result.Risks, "\n- ")
-	}
-	message, err := field.NewCommitMessage(result.Commit.Subject, body)
-	if err != nil {
-		return field.CommitMessage{}, &roles.Invalid{Problems: []roles.Problem{{Path: "summary/risks", Message: err.Error()}}}
-	}
-	return message, nil
+	return template.PullRequestMessage(attempt.Result)
 }
 
-func (r reconciler) openAppPullRequest(ctx context.Context, branch, pendingKey string) (github.PR, error) {
+// branchPullRequests supplies the same live native facts for phase selection
+// and publication, including a previously published PR that the list omits.
+func (r reconciler) branchPullRequests(ctx context.Context, item itemRecord) ([]github.PR, error) {
+	prs, err := r.repo.BranchPullRequests(ctx, Branch(item.Issue))
+	if err != nil {
+		return nil, err
+	}
+	if text := item.PublishedText; text != nil && !slices.ContainsFunc(prs, func(pr github.PR) bool {
+		return pr.Number == text.PR
+	}) {
+		pr, err := r.issues.RefreshPR(ctx, text.PR)
+		if err != nil {
+			return nil, fmt.Errorf("read published pull request #%d: %w", text.PR, err)
+		}
+		prs = append(prs, pr)
+	}
+	return prs, nil
+}
+
+func isOpenPullRequest(pr github.PR) bool {
+	return pr.State == "OPEN" && !pr.Merged
+}
+
+// latestPullRequest prefers an open PR on the branch, including a reopened PR,
+// then the highest number within that class.
+func latestPullRequest(prs []github.PR) github.PR {
+	if len(prs) == 0 {
+		return github.PR{}
+	}
+	return slices.MaxFunc(prs, func(a, b github.PR) int {
+		if isOpenPullRequest(a) != isOpenPullRequest(b) {
+			if isOpenPullRequest(a) {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Number, b.Number)
+	})
+}
+
+func (r reconciler) openAppPullRequest(ctx context.Context, item itemRecord, pendingKey string) (github.PR, error) {
 	app, err := r.repo.AppAccountID(ctx)
 	if err != nil {
 		return github.PR{}, err
 	}
-	prs, err := r.repo.BranchPullRequests(ctx, branch)
+	prs, err := r.branchPullRequests(ctx, item)
 	if err != nil {
 		return github.PR{}, err
 	}
-	var latest github.PR
+	var openPRs []github.PR
 	for _, pr := range prs {
 		if app <= 0 || pr.Author.ID != app {
 			continue
@@ -154,11 +169,11 @@ func (r reconciler) openAppPullRequest(ctx context.Context, branch, pendingKey s
 				return github.PR{}, nil
 			}
 		}
-		if pr.State == "OPEN" && !pr.Merged && pr.Number > latest.Number {
-			latest = pr
+		if isOpenPullRequest(pr) {
+			openPRs = append(openPRs, pr)
 		}
 	}
-	return latest, nil
+	return latestPullRequest(openPRs), nil
 }
 
 func existingPullRequestKey(item itemRecord, pr github.PR, fallback string) string {
