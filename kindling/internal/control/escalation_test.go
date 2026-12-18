@@ -767,6 +767,11 @@ func fakePriorityValue(option string) []github.IssueFieldValue {
 	}}
 }
 
+func prioritised(i github.Issue, option string) github.Issue {
+	i.FieldValues = fakePriorityValue(option)
+	return i
+}
+
 // issueNode renders an issue and its open blockers as GraphQL answers
 // issueFields and blockerFields.
 func issueNode(i github.Issue, parent int, parentRepo string, blockers []github.Issue) map[string]any {

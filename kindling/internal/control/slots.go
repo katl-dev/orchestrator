@@ -215,4 +215,4 @@ func (s *Kindling) grantLocked() {
 	}
 }
 
-var errSlotInterrupted = errors.New("slot needed by " + labelP0)
+var errSlotInterrupted = errors.New("slot needed by a p0 issue")

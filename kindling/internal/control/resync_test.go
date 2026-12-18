@@ -315,7 +315,8 @@ func TestClosedBlockerAwaitsBuild(t *testing.T) {
 }
 
 // Reject reading priority only over REST, letting a label override the field,
-// and treating p3 as unprioritised when ordering, inheriting or selecting.
+// taking priority from a label on an issue with no field value, and treating
+// p3 as unprioritised when ordering, inheriting or selecting.
 func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	f := priorityFixture(t)
 	for _, tc := range []struct {
@@ -324,12 +325,12 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 		labels []string
 	}{
 		{8, "", []string{labelTask}},
-		{9, "unknown", []string{labelTask, labelP0}},
+		{9, "unknown", []string{labelTask, "priority/p0"}},
 		{10, "p3", []string{"kind/design"}},
 		{11, "", []string{labelTask}},
 		{12, "p2", []string{labelTask}},
-		{13, "p1", []string{labelTask, labelP0}},
-		{14, "", []string{labelTask, labelP1}},
+		{13, "p1", []string{labelTask, "priority/p0"}},
+		{14, "", []string{labelTask, "priority/p1"}},
 		{15, "p0", []string{labelTask}},
 		{16, "p3", []string{labelTask}},
 	} {
@@ -344,7 +345,7 @@ func TestResyncRanksByIssuePriorityField(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	f.s.resync(ctx)
-	want := []int{15, 13, 14, 12, 11, 10, 8, 9}
+	want := []int{15, 13, 12, 11, 10, 8, 9, 14}
 	var got []int
 	for f.s.queue.len() > 0 {
 		n := nextPriorityIssue(t, ctx, f.s)

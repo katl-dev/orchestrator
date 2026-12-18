@@ -109,9 +109,9 @@ func TestSlotGoesByRank(t *testing.T) {
 			want:     []int{9, 5, 7},
 		},
 		{
-			// The labelled issues are the newest, and 9 holds the higher label.
-			name:     "priority label before none, in label order",
-			selected: []github.Issue{labelled(3), labelled(8, labelP2), labelled(9, labelP1), labelled(4)},
+			// The prioritised issues are the newest, and 9 has higher priority.
+			name:     "priority before none, highest first",
+			selected: []github.Issue{labelled(3), prioritised(labelled(8), "p2"), prioritised(labelled(9), "p1"), labelled(4)},
 			ready:    []int{3, 8, 9, 4},
 			want:     []int{9, 8, 3, 4},
 		},
@@ -126,7 +126,7 @@ func TestSlotGoesByRank(t *testing.T) {
 		},
 		{
 			name:      "started outranks priority, which outranks dependants",
-			selected:  []github.Issue{labelled(1), labelled(2, labelP1), labelled(3), labelled(4)},
+			selected:  []github.Issue{labelled(1), prioritised(labelled(2), "p1"), labelled(3), labelled(4)},
 			started:   map[int]bool{3: true},
 			blockedBy: map[int][]int{4: {1}},
 			ready:     []int{1, 2, 3},
@@ -152,6 +152,24 @@ func TestSlotGoesByRank(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Reject reading priority labels when an issue has no priority field value.
+func TestPriorityLabelsDoNotAffectRank(t *testing.T) {
+	older := labelled(1)
+	for _, issue := range []github.Issue{
+		labelled(2, "priority/p0"),
+		labelled(3, "priority/p0", "priority/p1", "priority/p2"),
+	} {
+		if got := explicitPriority(issue); got != unprioritised {
+			t.Errorf("issue #%d has priority %v, want unprioritised", issue.Number, got)
+		}
+		keys := rankKeys([]github.Issue{issue, older}, nil, nil, nil)
+		rank := keys[issue.Number]
+		if rank.priority != unprioritised || !keys[older.Number].before(rank) {
+			t.Errorf("issue #%d ranks as %+v, want unprioritised after #%d", issue.Number, rank, older.Number)
+		}
 	}
 }
 

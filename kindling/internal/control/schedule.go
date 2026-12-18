@@ -6,13 +6,7 @@ import (
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
 
-const (
-	labelP0 = "priority/p0"
-	labelP1 = "priority/p1"
-	labelP2 = "priority/p2"
-
-	priorityField = "Priority"
-)
+const priorityField = "Priority"
 
 type priority int
 
@@ -27,22 +21,10 @@ const (
 var priorityOptions = [...]string{p0: "p0", p1: "p1", p2: "p2", p3: "p3"}
 
 func explicitPriority(i github.Issue) priority {
-	if option := i.FieldOption(priorityField); option != "" {
-		if n := slices.Index(priorityOptions[:], option); n >= 0 {
-			return priority(n)
-		}
-		return unprioritised
+	if n := slices.Index(priorityOptions[:], i.FieldOption(priorityField)); n > 0 {
+		return priority(n)
 	}
-	switch {
-	case i.HasLabel(labelP0):
-		return p0
-	case i.HasLabel(labelP1):
-		return p1
-	case i.HasLabel(labelP2):
-		return p2
-	default:
-		return unprioritised
-	}
+	return unprioritised
 }
 
 // Deliberate duplication: controlplane/order.go (WorkOrder) ranks the same way

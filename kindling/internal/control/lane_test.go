@@ -95,8 +95,8 @@ func TestAP0PullRequestGoesAheadOfOlderOnes(t *testing.T) {
 	}
 }
 
-// Reject classifying an issue by its label when REST omits the field name,
-// or failing the observation instead of using the label if lookup fails.
+// Reject classifying an issue by its label when REST omits the field name
+// or failing the observation when the lookup fails.
 func TestLaneResolvesRESTPriority(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -104,10 +104,10 @@ func TestLaneResolvesRESTPriority(t *testing.T) {
 		wantP0     bool
 	}{
 		{name: "field wins"},
-		{name: "lookup fails", failLookup: true, wantP0: true},
+		{name: "lookup fails", failLookup: true, wantP0: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, labelP0)
+			f := newFixture(t, "priority/p0")
 			f.addOpenPR()
 			f.edit(func(st *ghState) {
 				st.Issue.FieldValues = fakePriorityValue("p1")
@@ -289,7 +289,7 @@ func TestOpenPullRequestCap(t *testing.T) {
 		}
 	})
 	t.Run("a p0 is exempt", func(t *testing.T) {
-		urgent := observed{issue: openIssue(labelP0), plan: inForce}
+		urgent := observed{issue: prioritised(openIssue(), "p0"), plan: inForce}
 		if act := decide(withOpen(two...), urgent); act.kind != actImplement {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
