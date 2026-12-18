@@ -130,9 +130,6 @@ func (r *Runner) runHeadGate(ctx context.Context, lease *apiv1.Lease, env sandbo
 	op := leasedGateOperation(gateOperation, lease.GetRunGate())
 	var state unitState
 	state, spec, err = r.runOperation(ctx, lease, op, checkout, env, input, commandOptions{output: evidence})
-	if err == nil && state.TimedOut {
-		err = errors.New("command timed out")
-	}
 	if err != nil {
 		return gateError(ctx, env.ID, commandLogTail(spec.Stderr), err)
 	}
