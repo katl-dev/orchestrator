@@ -31,7 +31,7 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		slog.Warn("could not load the result template", "attempt", id)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
-	resultContext, err := decodeResultContext(a.lease.GetResultContext())
+	resultContext, err := r.attemptResultContext(a)
 	if err != nil {
 		slog.Warn("invalid lease result context", "attempt", id, "error", err)
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
@@ -63,6 +63,17 @@ func (r *Runner) readTurnEnded(a *attempt, result *apiv1.AttemptResult) error {
 		result = deliveryResult(result, measures.OutcomeStopped, worker.Need.Kind)
 	}
 	return r.saveEndedAttempt(a, result)
+}
+
+func (r *Runner) attemptResultContext(a *attempt) (roles.Context, error) {
+	resultContext, err := decodeResultContext(a.lease.GetResultContext())
+	if err == nil && a.lease.GetRole() == "journey-runner" {
+		resultContext.CallKinds, err = worldCallKinds(r.layout.worldReportsDir(a.lease.GetWorkItem(), a.lease.GetAttemptId()))
+		if err != nil {
+			return roles.Context{}, fmt.Errorf("read world call kinds: %w", err)
+		}
+	}
+	return resultContext, err
 }
 
 func decodeResultContext(message *apiv1.ResultContext) (roles.Context, error) {

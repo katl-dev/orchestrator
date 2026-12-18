@@ -271,6 +271,41 @@ func claimWorldCall(dir string, call *worldCall) (string, error) {
 	return "", errors.New("world call numbers exhausted")
 }
 
+// worldCallKinds supplies the result validator with the recorded position
+// kinds, independent of anything the agent claims in its result.
+func worldCallKinds(dir string) (map[int]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	kinds := make(map[int]string)
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
+		}
+		number, err := strconv.Atoi(name)
+		if err != nil || number <= 0 {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var call worldCall
+		if err := json.Unmarshal(data, &call); err != nil {
+			return nil, err
+		}
+		if call.Number != uint64(number) {
+			return nil, fmt.Errorf("world call %d has number %d", number, call.Number)
+		}
+		if call.Kind != "" {
+			kinds[number] = call.Kind
+		}
+	}
+	return kinds, nil
+}
+
 func (r *Runner) serveWorld(ctx context.Context, caller Caller, conn net.Conn) {
 	r.serveWorldWithin(ctx, caller, conn, serviceHeaderTimeout)
 }
