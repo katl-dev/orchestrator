@@ -61,7 +61,7 @@ const blockersQuery = `query Blockers($owner: String!, $repo: String!, $number: 
 }`
 
 const prFields = `
-	number baseRefName headRefName headRefOid state merged mergedAt updatedAt title body
+	number baseRefName baseRefOid headRefName headRefOid state merged mergedAt updatedAt title body
 	author ` + actorFields + `
 	labels(first: 100) { nodes { name } }
 `
@@ -269,7 +269,7 @@ func decodeIssueFields(raw json.RawMessage) ([]issues.SingleSelectField, error) 
 
 type graphPR struct {
 	Number                         int
-	BaseRefName                    string
+	BaseRefName, BaseRefOID        string
 	HeadRefName, HeadRefOID, State string
 	Title, Body                    string
 	Author                         graphActor
@@ -280,7 +280,7 @@ type graphPR struct {
 
 func (p graphPR) snapshot() PR {
 	result := PR{
-		Number: p.Number, BaseRef: p.BaseRefName, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
+		Number: p.Number, BaseRef: p.BaseRefName, BaseOID: p.BaseRefOID, HeadRef: p.HeadRefName, HeadOID: p.HeadRefOID,
 		State: p.State, Merged: p.Merged, MergedAt: p.MergedAt, UpdatedAt: p.UpdatedAt,
 		Title: p.Title, Body: p.Body, Author: p.Author.actor(),
 	}

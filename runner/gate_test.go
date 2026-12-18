@@ -121,7 +121,8 @@ exit 1`, true, false},
 		t.Run(tc.status, func(t *testing.T) {
 			sys := startLeaseSystem(t)
 			repo := testRepo(t)
-			base := repo.commit(t, "main", map[string]string{"content": "base\n"})
+			release := repo.commit(t, "release/1", map[string]string{"release-only": "different base\n"})
+			base := repo.commit(t, "main", map[string]string{"content": "base\n", "new-boot-test": "covered on release\n"})
 			head := repo.commit(t, "topic", map[string]string{"content": "head\n", " Whitespace ": "preserve the filename\n"})
 			_ = repo.commit(t, "main", map[string]string{"content": "default\n", "main-only": "not in the head\n"})
 			requires := `[]`
@@ -133,7 +134,12 @@ exit 1`, true, false},
 				t.Fatal(err)
 			}
 			config, _, _ := sys.store.Target()
-			wantGate(t, sys, head)
+			if err := sys.leases.Want(controlplane.Job{
+				Grant: controlplane.Grant{WorkItem: "1", StartHead: head}, Gate: gateTestName,
+				GateBase: release, GateConfigCommit: base,
+			}); err != nil {
+				t.Fatal(err)
+			}
 
 			runnerCfg := gateRunnerConfig(t, sys)
 			if tc.host || tc.device {
@@ -156,7 +162,7 @@ exit 1`, true, false},
 			syncOnce(t, r)
 			id := onlyReport(t, r).GetAttemptId()
 			lease := r.attempts[id].lease
-			if lease.GetStartHead() != head || lease.GetRole() != "" || lease.GetProfile() != "" ||
+			if lease.GetStartHead() != head || lease.GetGateBase() != release || lease.GetRole() != "" || lease.GetProfile() != "" ||
 				lease.GetBrief() != "" || lease.GetCheck() != nil || len(lease.GetGates()) != 0 ||
 				lease.GetSlots()["build"] != 1 || len(lease.GetSlots()) != 1 || lease.GetRunGate().GetName() != gateTestName {
 				t.Fatalf("gate lease = %v", lease)
@@ -197,7 +203,7 @@ exit 1`, true, false},
 			if err := json.Unmarshal(written, &input); err != nil {
 				t.Fatal(err)
 			}
-			if input.Evidence != evidence || !slices.Equal(input.Changed, []string{" Whitespace ", "content"}) {
+			if input.Evidence != evidence || !slices.Equal(input.Changed, []string{" Whitespace ", "content", "new-boot-test"}) {
 				t.Fatalf("gate input = %+v", input)
 			}
 
@@ -381,7 +387,7 @@ func TestGateChangedPathsReturnsEmptyList(t *testing.T) {
 	if err := r.layout.ensureMirror(t.Context(), repo.remote); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := r.gateChangedPaths(t.Context(), repo.main)
+	changed, err := r.gateChangedPaths(t.Context(), "", repo.main)
 	if err != nil || changed == nil || len(changed) != 0 {
 		t.Fatalf("gateChangedPaths = %#v, %v, want a non-nil empty list", changed, err)
 	}

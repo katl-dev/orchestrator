@@ -39,7 +39,11 @@ type Job struct {
 	// grant it was prepared for. Zero permits any generation.
 	Generation int64
 
-	Gate   string
+	Gate string
+	// GateConfigCommit binds a path decision to the configuration it used.
+	// GateBase is the PR base commit used for the path comparison and gate input.
+	GateConfigCommit, GateBase string
+
 	Brief  string
 	Labels []string
 	Slots  map[string]int
@@ -70,14 +74,15 @@ type ResultContext struct {
 
 // SyncReport holds the runner's available capacity and outstanding attempts.
 type SyncReport struct {
-	Build       string
-	Labels      []string
-	FreeSlots   map[string]int
-	BuildQueued bool
-	Attempts    []AttemptReport
-	WorkItems   []string // Work items the runner holds a directory for.
-	Pushes      []PushReport
-	Readings    []PlanUsageReading
+	Build            string
+	Labels           []string
+	FreeSlots        map[string]int
+	BuildQueued      bool
+	SupportsGateBase bool
+	Attempts         []AttemptReport
+	WorkItems        []string // Work items the runner holds a directory for.
+	Pushes           []PushReport
+	Readings         []PlanUsageReading
 	// EnvironmentError is set while the runner's default-branch shell does not realise.
 	EnvironmentError  string
 	RemovalFailures   []RemovalFailure
@@ -165,6 +170,7 @@ type LeaseGrant struct {
 	ConfigCommit string
 	Rounds       int
 	RunGate      *LeaseGate
+	GateBase     string
 	Gates        []LeaseGate
 	Journeys     target.Journeys
 	WorldHold    time.Duration
@@ -223,6 +229,9 @@ func (l *Leases) Want(job Job) error {
 		}
 		job.Role, job.WritesBranch = RebaseRole, true
 	}
+	if job.Gate == "" && (job.GateConfigCommit != "" || job.GateBase != "") {
+		return errors.New("only a gate job can bind a gate configuration or base")
+	}
 	grant := job.Grant
 	if job.Gate != "" {
 		if job.StartHead == "" || job.Role != "" || job.Profile != "" || job.Brief != "" ||
@@ -230,6 +239,10 @@ func (l *Leases) Want(job Job) error {
 			return errors.New("gate job requires a head and cannot carry model or branch write inputs")
 		}
 		cfg, commit, _ := l.store.Target()
+		if job.GateConfigCommit != "" && job.GateConfigCommit != commit {
+			l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
+			return nil
+		}
 		resolved, err := resolveGate(cfg, commit, job.Gate)
 		if err != nil {
 			return err
@@ -562,6 +575,14 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 
 	for _, job := range jobs {
 		if job.Gate != "" {
+			if job.GateConfigCommit != "" && job.GateConfigCommit != commit {
+				delete(l.demand, job.WorkItem)
+				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
+				continue
+			}
+			if job.GateBase != "" && !report.SupportsGateBase {
+				continue
+			}
 			resolved, err := resolveGate(cfg, commit, job.Gate)
 			if err != nil {
 				slog.Warn("drop gate job", "work_item", job.WorkItem, "error", err)
@@ -569,6 +590,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 				continue
 			}
 			job.GateRun = resolved
+			job.GateRun.Base = job.GateBase
 			job.Labels = resolved.Definition.Requires
 		}
 		if job.GateRun != nil || job.Role == RebaseRole {
@@ -607,7 +629,7 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		if job.GateRun != nil {
 			gate := leaseGate(job.GateRun.Name, job.GateRun.Definition)
-			lease.RunGate = &gate
+			lease.RunGate, lease.GateBase = &gate, job.GateBase
 		} else if job.Role == RebaseRole {
 			lease.Role, lease.Onto = job.Role, job.Onto
 			lease.Check, lease.Flakes = cfg.Commands.Check, cfg.Check.Flakes
@@ -632,6 +654,12 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		var stale bool
 		record, err := l.store.grantAttempt(ctx, job.Grant, now, func(candidate AttemptRecord) bool {
 			stale = job.Generation != 0 && job.Generation != candidate.Generation
+			if job.GateConfigCommit != "" {
+				// Resync can change the target while Sync prepares this grant.
+				l.store.mu.Lock()
+				stale = stale || l.store.targetCommit != job.GateConfigCommit
+				l.store.mu.Unlock()
+			}
 			if stale {
 				return false
 			}
@@ -643,6 +671,9 @@ func (l *Leases) grant(ctx context.Context, runner string, report SyncReport, no
 		}
 		if stale {
 			delete(l.demand, job.WorkItem)
+			if job.GateConfigCommit != "" {
+				l.store.Requeue(Key{Kind: WorkItem, ID: job.WorkItem})
+			}
 			continue
 		}
 		if record.ID == "" {

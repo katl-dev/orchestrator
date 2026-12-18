@@ -48,14 +48,16 @@ type gateAPI struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	base, state, head string
-	diffs             map[string][]string
-	labels            []string
-	checkRuns         []map[string]any
-	activity          []map[string]any
-	compared, writes  []string
-	fail              string
-	onLabel           func()
+	base, baseOID, state, head string
+	pr, issue                  int
+	diffs                      map[string][]string
+	labels                     []string
+	checkRuns                  []map[string]any
+	activity                   []map[string]any
+	compared, writes           []string
+	fail                       string
+	onLabel                    func()
+	extra                      func(http.ResponseWriter, *http.Request) bool
 }
 
 func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -82,12 +84,16 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.reply(w, g.activity)
 	default:
-		if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/"+g.head+"/check-runs" && g.checkRuns != nil {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/"+g.head+"/check-runs" && g.checkRuns != nil && r.URL.Query().Get("check_name") == "" {
 			g.reply(w, map[string]any{"check_runs": g.checkRuns})
 			return
 		}
+		base := g.base
+		if g.baseOID != "" {
+			base = g.baseOID
+		}
 		for commit, paths := range g.diffs {
-			if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/compare/"+g.base+"..."+commit {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/compare/"+base+"..."+commit {
 				g.compared = append(g.compared, commit)
 				if g.fail == "compare" {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -101,8 +107,10 @@ func (g *gateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		g.t.Errorf("unexpected request %s %s", r.Method, r.URL)
-		http.NotFound(w, r)
+		if g.extra == nil || !g.extra(w, r) {
+			g.t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
 	}
 }
 
@@ -123,7 +131,7 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case strings.Contains(request.Query, "query BranchPRs"):
-		if request.Variables.Branch != Branch(issueNumber) {
+		if request.Variables.Branch != Branch(g.issue) {
 			g.t.Errorf("PR lookup for branch %q", request.Variables.Branch)
 		}
 		if g.fail == "pull requests" {
@@ -133,7 +141,7 @@ func (g *gateAPI) graph(w http.ResponseWriter, r *http.Request) {
 		g.reply(w, map[string]any{"data": map[string]any{"repository": map[string]any{
 			"pullRequests": map[string]any{"nodes": []map[string]any{
 				{
-					"number": 41, "state": g.state, "headRefOid": g.head, "baseRefName": g.base,
+					"number": g.pr, "state": g.state, "headRefOid": g.head, "baseRefName": g.base, "baseRefOid": g.baseOID,
 					"author": map[string]any{"__typename": "Bot", "databaseId": botAccount},
 				},
 			}},
@@ -230,7 +238,7 @@ func newGateFixture(t *testing.T, api *gateAPI) gateFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.t, api.head = t, initialGateHead
+	api.t, api.head, api.pr, api.issue = t, initialGateHead, 41, issueNumber
 	return gateFixture{
 		t: t, store: store, leases: controlplane.NewLeases(store, controlplane.LeaseConfig{}),
 		client: newGateClient(t, api), api: api, attempt: attempt.ID, key: work,

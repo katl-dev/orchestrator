@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -80,8 +81,8 @@ func (c *Client) CompareCommits(ctx context.Context, base, head string) ([]Compa
 	return commits, err
 }
 
-// ChangedPaths is the list of paths GitHub reported for a comparison.
-// Truncated means the list may omit paths because it hit GitHub's file limit.
+// ChangedPaths is the set of paths affected by a diff.
+// Truncated means the list may omit paths because it hit a GitHub limit.
 type ChangedPaths struct {
 	Paths     []string
 	Truncated bool
@@ -109,4 +110,55 @@ func (c *Client) ChangedPaths(ctx context.Context, base, commit string) (Changed
 		}
 	}
 	return result, nil
+}
+
+type treeEntry struct {
+	Path, Mode, Type, SHA string
+}
+
+func (c *Client) commitTree(ctx context.Context, commit string) (map[string]treeEntry, bool, error) {
+	path := "/git/trees/" + url.PathEscape(commit) + "?recursive=1"
+	var result struct {
+		Tree      []treeEntry
+		Truncated bool
+	}
+	if err := c.getJSON(ctx, c.repoURL(path), &result); err != nil {
+		return nil, false, fmt.Errorf("read tree for %s: %w", commit, err)
+	}
+	if result.Tree == nil {
+		return nil, false, fmt.Errorf("response for tree %s lacks an entry list", commit)
+	}
+	entries := make(map[string]treeEntry, len(result.Tree))
+	for _, entry := range result.Tree {
+		if entry.Type != "tree" {
+			entries[entry.Path] = entry
+		}
+	}
+	return entries, result.Truncated, nil
+}
+
+// TreeDiff compares the entries of two commit trees directly. A rename affects
+// both paths, and a mode change counts even when the object ID stays the same.
+func (c *Client) TreeDiff(ctx context.Context, from, to string) (ChangedPaths, error) {
+	before, beforeTruncated, err := c.commitTree(ctx, from)
+	if err != nil {
+		return ChangedPaths{}, err
+	}
+	after, afterTruncated, err := c.commitTree(ctx, to)
+	if err != nil {
+		return ChangedPaths{}, err
+	}
+	diff := ChangedPaths{Truncated: beforeTruncated || afterTruncated}
+	for path, entry := range before {
+		if next, ok := after[path]; !ok || entry != next {
+			diff.Paths = append(diff.Paths, path)
+		}
+	}
+	for path := range after {
+		if _, present := before[path]; !present {
+			diff.Paths = append(diff.Paths, path)
+		}
+	}
+	slices.Sort(diff.Paths)
+	return diff, nil
 }

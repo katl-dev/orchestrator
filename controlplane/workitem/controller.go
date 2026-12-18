@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/review"
 	"github.com/katl-dev/orchestrator/roles"
+	"github.com/katl-dev/orchestrator/target"
 )
 
 const interval = time.Minute
@@ -47,6 +48,8 @@ type repository interface {
 	MergeCheckRuns(context.Context, string) ([]github.MergeCheckRun, error)
 	FirstFailureAnnotation(context.Context, int64) (*github.CheckAnnotation, error)
 	JobLog(context.Context, int64, int) ([]byte, error)
+	TreeDiff(ctx context.Context, from, to string) (github.ChangedPaths, error)
+	KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error)
 	EnsureLabel(ctx context.Context, number int, label string) error
 	CloseIssue(context.Context, int) error
 	BranchHead(context.Context, string) (string, error)
@@ -132,7 +135,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 	if branchWait > 0 {
 		wait = min(wait, branchWait)
 	}
-	cfg, _, configured := r.store.Target()
+	cfg, configCommit, configured := r.store.Target()
 	if !configured {
 		r.leases.Withdraw(key.ID)
 		delete(r.ciReports, key.ID)
@@ -147,7 +150,7 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 		return 0, err
 	}
 	newHead := item.observeCheckHead(facts.PR, r.now())
-	runs, err := r.observeChecks(ctx, cfg, Branch(item.Issue), item.Checks, &facts)
+	checks, err := r.observeChecks(ctx, key, cfg, Branch(item.Issue), item.Checks, &facts)
 	if err != nil {
 		if newHead {
 			// Clear the previous head's evidence even if GitHub could not
@@ -156,7 +159,18 @@ func (r reconciler) step(ctx context.Context, key controlplane.Key) (_ time.Dura
 		}
 		return 0, err
 	}
-	return wait, r.advance(ctx, key, row, item, facts, cfg.Work.ReadyLabel, runs)
+	gateWait, err := r.maintainGateChecks(ctx, key, facts.PR)
+	if err != nil {
+		return 0, err
+	}
+	if gateWait > 0 {
+		wait = min(wait, gateWait)
+	}
+	advanceWait, err := r.advance(ctx, key, row, item, facts, cfg, configCommit, checks)
+	if advanceWait > 0 {
+		wait = min(wait, advanceWait)
+	}
+	return wait, err
 }
 
 // MergeReadiness computes readiness from current facts before a merge write.
@@ -184,7 +198,7 @@ func (r reconciler) mergeReady(ctx context.Context, key controlplane.Key) (int, 
 	}
 	if facts.verdict() == review.Approve {
 		item.observeCheckHead(facts.PR, r.now())
-		if _, err := r.observeChecks(ctx, cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
+		if _, err := r.observeChecks(ctx, key, cfg, Branch(item.Issue), item.Checks, &facts); err != nil {
 			return 0, "", err
 		}
 	}
@@ -235,7 +249,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	if len(prs) != 0 {
 		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
 		f.PR = &PRFact{
-			Number: pr.Number, Head: pr.HeadOID, Base: pr.BaseRef, AuthorID: pr.Author.ID,
+			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
 		}
 		if merge.PR == pr.Number {
@@ -323,10 +337,11 @@ func (r reconciler) readSteering(ctx context.Context, issue int, f *Facts) error
 	return nil
 }
 
-func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, readyLabel string, runs []github.MergeCheckRun) error {
+func (r reconciler) advance(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, f Facts, cfg target.Config, configCommit string, checks *checkObservation) (time.Duration, error) {
 	phase, rule := Compute(f)
 	role := ""
-	if !slices.ContainsFunc(f.Attempts, busy) {
+	attemptBusy := slices.ContainsFunc(f.Attempts, busy)
+	if !attemptBusy {
 		role = nextRole(phase, f.Attempts)
 	}
 	if role == "" {
@@ -340,7 +355,7 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		// Keep the close checkpoint durable before marking observation
 		// complete, so a restart can still distinguish a reopen.
 		if err := r.recordIssueClosed(ctx, key, f.PR.Number); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// A still-open PR can merge while the issue is closed. Keep observing it
@@ -358,14 +373,14 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 	if errors.Is(err, controlplane.ErrConflict) {
 		r.leases.Withdraw(key.ID)
 		r.store.Requeue(key)
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if phase == Done || f.PR == nil || f.PR.Closed || f.PR.Merged {
 		if err := r.store.ClearHeadWait(ctx, key); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// The attempt's state fences repeated settlement. The store's
@@ -376,19 +391,22 @@ func (r reconciler) advance(ctx context.Context, key controlplane.Key, row contr
 		}
 	}
 	if merged && !f.IssueClosed {
-		return r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
+		return 0, r.closeAfterMerge(ctx, key, item.Issue, f.PR.Number)
 	}
 	if phase == SettleRemoval {
-		return r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
+		return 0, r.decideRemoval(ctx, key, f.PR, item.Issue, f.Attempts)
 	}
-	if role == "" {
-		return nil
+	if role != "" {
+		var runs []github.MergeCheckRun
+		if checks != nil {
+			runs = checks.runs
+		}
+		return 0, r.dispatch(ctx, key, item, f, rule, role, nextGeneration(f.Attempts), cfg.Work.ReadyLabel, runs)
 	}
-	var generation int64
-	for _, attempt := range f.Attempts {
-		generation = max(generation, attempt.Generation)
+	if !attemptBusy && (rule == 15 || rule == 16) && checks != nil && len(checks.runnerGates) != 0 {
+		return r.runnerGates(ctx, key, item.Issue, *f.PR, f.Attempts, cfg.Gates, configCommit, checks)
 	}
-	return r.dispatch(ctx, key, item, f, rule, role, generation+1, readyLabel, runs)
+	return 0, nil
 }
 
 func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row controlplane.Resource, item itemRecord, phase, cause string) error {
@@ -402,11 +420,28 @@ func (r reconciler) writeItem(ctx context.Context, key controlplane.Key, row con
 	return err
 }
 
-func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) error {
-	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
-		return r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
+func nextGeneration(attempts []controlplane.AttemptRecord) int64 {
+	var generation int64
+	for _, attempt := range attempts {
+		generation = max(generation, attempt.Generation)
 	}
-	if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
+	return generation + 1
+}
+
+func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, issue int, pr *PRFact, attempt controlplane.AttemptRecord) (time.Duration, error) {
+	if attempt.Role == logread.Role || attempt.Role == journeyJudge {
+		return 0, r.settleRemovalAttempt(ctx, key, issue, pr, attempt)
+	}
+	var after time.Duration
+	if attempt.GateRun != nil {
+		if attempt.GateResult != nil {
+			progress, err := r.keepFinishedGate(ctx, key, pr, attempt)
+			if err != nil || !progress.Done {
+				return progress.After, err
+			}
+			after = progress.After
+		}
+	} else if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
 		plan, err := r.readPlan(ctx, attempt)
 		var invalid *roles.Invalid
 		switch {
@@ -415,20 +450,20 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 				slog.Warn("rejected planner result", "attempt", attempt.ID, "path", problem.LogPath())
 			}
 			_, err := r.store.SettleFailed(ctx, attempt.ID)
-			return err
+			return 0, err
 		case err != nil:
-			return err
+			return 0, err
 		}
 		if err := RecordPlan(ctx, r.store, issue, plan); err != nil {
 			if errors.Is(err, controlplane.ErrConflict) {
 				r.store.Requeue(key)
-				return nil
+				return 0, nil
 			}
-			return err
+			return 0, err
 		}
 	}
 	_, err := r.store.SettleApplied(ctx, attempt.ID)
-	return err
+	return after, err
 }
 
 func (r reconciler) readPlan(ctx context.Context, attempt controlplane.AttemptRecord) (Plan, error) {
@@ -477,7 +512,7 @@ func nextRole(phase Phase, attempts []controlplane.AttemptRecord) string {
 	failures := 0
 	for i := len(attempts) - 1; i >= 0; i-- {
 		a := attempts[i]
-		if a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
+		if a.GateRun != nil || a.EnvironmentError != "" || a.Role == controlplane.RebaseRole || a.Role == logread.Role || a.Role == journeyJudge {
 			continue
 		}
 		failed := a.State == measures.StateExpired || a.State == measures.StateSettled &&

@@ -38,11 +38,10 @@ const (
 )
 
 type PRFact struct {
-	Number         int
-	Head           string
-	Base           string
-	AuthorID       int64
-	Merged, Closed bool
+	Number              int
+	Base, BaseOID, Head string
+	AuthorID            int64
+	Merged, Closed      bool
 }
 
 type Replan struct {

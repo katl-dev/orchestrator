@@ -391,7 +391,9 @@ func (r *Runner) request() (*apiv1.SyncRequest, error) {
 			free[slot] = total - r.heldSlot(slot)
 		}
 	}
-	req := &apiv1.SyncRequest{Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError()}
+	req := &apiv1.SyncRequest{
+		Build: r.cfg.Build, Labels: r.labels(), EnvironmentError: r.environmentError(), SupportsGateBase: true,
+	}
 	req.RemovalFailures, req.DiskBytes = r.layout.removalStatus()
 	maps.Copy(req.DiskBytes, r.diskBytes)
 	req.DiskOrphans = maps.Clone(r.diskOrphans)

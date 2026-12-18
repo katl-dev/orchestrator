@@ -30,8 +30,7 @@ func gateLabels(cfg target.Config, base string, changed github.ChangedPaths) []s
 }
 
 func diffMatches(globs []string, changed github.ChangedPaths) bool {
-	// An omitted path can require a gate. Treat an incomplete diff as a
-	// match so CI can run the extra suites and the push can proceed.
+	// An omitted path can require a gate or invalidate a carried pass.
 	return changed.Truncated || slices.ContainsFunc(changed.Paths, func(name string) bool {
 		return target.MatchPath(globs, name)
 	})

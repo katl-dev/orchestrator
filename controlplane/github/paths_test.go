@@ -63,3 +63,58 @@ func TestChangedPaths(t *testing.T) {
 		})
 	}
 }
+
+// Reject comparing from the merge base, ignoring mode changes, mentioning
+// directory entries, or using a partial or missing tree as complete evidence.
+func TestTreeDiff(t *testing.T) {
+	before := []treeEntry{
+		{Path: "bin/tool", Mode: "100644", Type: "blob", SHA: "tool"},
+		{Path: "bin", Mode: "040000", Type: "tree", SHA: "old-directory"},
+		{Path: "old", Mode: "100644", Type: "blob", SHA: "same-file"},
+		{Path: "module", Mode: "160000", Type: "commit", SHA: "module"},
+	}
+	after := []treeEntry{
+		{Path: "bin/tool", Mode: "100755", Type: "blob", SHA: "tool"},
+		{Path: "bin", Mode: "040000", Type: "tree", SHA: "new-directory"},
+		{Path: "new", Mode: "100644", Type: "blob", SHA: "same-file"},
+		{Path: "module", Mode: "160000", Type: "commit", SHA: "module"},
+	}
+	for _, test := range []struct {
+		name, truncated, missing string
+	}{
+		{name: "mode and rename"},
+		{name: "truncated from", truncated: "from"},
+		{name: "truncated to", truncated: "to"},
+		{name: "missing from", missing: "from"},
+		{name: "missing to", missing: "to"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api := fakeGitHub(t, false, nil)
+			api.rest = func(w http.ResponseWriter, r *http.Request) {
+				const path = "/repos/o/r/git/trees/"
+				trees := map[string][]treeEntry{path + "from": before, path + "to": after}
+				tree, ok := trees[r.URL.Path]
+				if r.Method != http.MethodGet || !ok || r.URL.Query().Get("recursive") != "1" {
+					t.Errorf("unexpected tree request %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				data := map[string]any{"truncated": r.URL.Path == path+test.truncated}
+				if r.URL.Path != path+test.missing {
+					data["tree"] = tree
+				}
+				reply(t, w, data)
+			}
+			got, err := api.TreeDiff(t.Context(), "from", "to")
+			if test.missing != "" {
+				if err == nil {
+					t.Fatalf("TreeDiff accepted a missing tree: %+v", got)
+				}
+				return
+			}
+			if err != nil || got.Truncated != (test.truncated != "") || !slices.Equal(got.Paths, []string{"bin/tool", "new", "old"}) {
+				t.Fatalf("TreeDiff = (%+v, %v)", got, err)
+			}
+		})
+	}
+}

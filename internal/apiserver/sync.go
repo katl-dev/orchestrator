@@ -34,7 +34,8 @@ func (s service) Sync(ctx context.Context, req *apiv1.SyncRequest) (*apiv1.SyncR
 
 	report := controlplane.SyncReport{
 		Build: req.GetBuild(), Labels: req.GetLabels(), BuildQueued: req.GetBuildQueued(),
-		FreeSlots: make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
+		SupportsGateBase: req.GetSupportsGateBase(),
+		FreeSlots:        make(map[string]int, len(req.GetFreeSlots())), EnvironmentError: req.GetEnvironmentError(),
 		DiskBytes: req.GetDiskBytes(), CredentialMatches: req.GetCredentialMatches(), DiskOrphans: req.GetDiskOrphans(),
 		WorkItems: req.GetWorkItems(),
 	}
@@ -206,6 +207,7 @@ func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 		ConfigCommit: lease.ConfigCommit, RoundLimit: int32(lease.Rounds),
 		Gates:                gates,
 		RunGate:              runGate,
+		GateBase:             lease.GateBase,
 		JourneyBuild:         encodeCommand(journeys.Build, journeys.BuildHost),
 		JourneyUp:            encodeCommand(journeys.Up, true),
 		JourneyClean:         encodeCommand(journeys.Clean, true),

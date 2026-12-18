@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/orchestrator/measures"
 	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
+	"github.com/katl-dev/orchestrator/target"
 	_ "modernc.org/sqlite"
 )
 
@@ -153,6 +154,14 @@ func (g *fakeRepository) JobLog(ctx context.Context, jobID int64, keep int) ([]b
 		return nil, &github.StatusError{Status: 404}
 	}
 	return log[max(0, len(log)-keep):], nil
+}
+
+func (*fakeRepository) TreeDiff(context.Context, string, string) (github.ChangedPaths, error) {
+	return github.ChangedPaths{}, errors.New("unexpected tree diff")
+}
+
+func (*fakeRepository) KeepCheck(context.Context, time.Time, *github.KeyedCreate, github.Check, func(context.Context) error) (github.Progress, error) {
+	return github.Progress{}, errors.New("unexpected check write")
 }
 
 func (*fakeRepository) EnsureLabel(context.Context, int, string) error {
@@ -493,7 +502,9 @@ func TestWorkItemLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	facts.ChecksPassed, facts.NitsSettled = true, true
-	if err := f.advance(ctx, f.key, row, item, facts, "", nil); err != nil {
+	// Required-check collection belongs to the gate controller. Seed the
+	// latest head's results after observing the store and GitHub.
+	if _, err := f.advance(ctx, f.key, row, item, facts, target.Config{}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.phase(ReadyToMerge)
