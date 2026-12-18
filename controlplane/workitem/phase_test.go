@@ -20,6 +20,12 @@ func TestCompute(t *testing.T) {
 	changes := []Review{{Head: "a", Generation: 3, Verdict: review.Changes}}
 	design := []Review{{Head: "a", Generation: 3, Verdict: review.Design}}
 	plan := []Plan{{Generation: 1}}
+	stop := []controlplane.AttemptRecord{{
+		Grant: controlplane.Grant{Role: implementer}, ID: "stop", Generation: 2,
+		State: measures.StateSettled, Settlement: measures.SettlementApplied,
+		Outcome: measures.OutcomeStopped, Need: "design",
+		Result: reportStop(t, controlplane.LeaseGrant{Role: implementer}, "design", "").Result.Body,
+	}}
 	for _, tt := range []struct {
 		name  string
 		facts Facts
@@ -37,31 +43,39 @@ func TestCompute(t *testing.T) {
 		{"answer before replan", Facts{Unanswered: true, ReplanPending: true}, WaitAnswer, 6},
 		{"replan before blockers", Facts{ReplanPending: true, SplitBlocked: true}, ApplyReplan, 7},
 		{"blockers before queue", Facts{PR: pr, SplitBlocked: true, Queued: true}, WaitBlockers, 8},
-		{"replacement plan before queue", Facts{PR: pr, Queued: true, Replan: Replan{Active: true}}, ToPlan, 9},
-		{"first delivery of plan", Facts{PR: pr, Replan: Replan{Active: true, PlanRecorded: true}}, ToImplement, 9},
-		{"queue before removal", Facts{PR: pr, Queued: true, Removal: Removal{Unsettled: true}}, Queued, 10},
-		{"unsettled removal", Facts{PR: pr, Removal: Removal{Unsettled: true}}, SettleRemoval, 11},
-		{"judged real after settlement", Facts{PR: pr, Removal: Removal{Judged: true, Real: true}}, ToFix, 11},
-		{"plan by default", Facts{}, ToPlan, 12},
-		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 12},
-		{"design before failed checks", Facts{PR: pr, Reviews: design, ChecksFailed: true}, ToTriage, 13},
-		{"review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToTriage, 13},
-		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 14},
-		{"failed checks before merge", Facts{PR: pr, Reviews: approve, ChecksFailed: true}, ToFix, 14},
-		{"nit head never to fix", Facts{PR: pr, ChecksFailed: true, NitHead: true}, WaitChecks, 16},
-		{"judged flake", Facts{PR: pr, ChecksFailed: true, JudgedFlake: true}, WaitChecks, 16},
-		{"approved with checks", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
-		{"approval covers own paths", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true, OwnPaths: true, MaintainerApproved: true}, ReadyToMerge, 15},
-		{"pending nits", Facts{PR: pr, Reviews: approve, ChecksPassed: true}, MakeNits, 15},
-		{"own paths without approval", Facts{PR: pr, Reviews: approve, ChecksPassed: true, OwnPaths: true}, WaitChecks, 16},
-		{"waiting for review", Facts{PR: pr, ChecksPassed: true}, WaitChecks, 16},
-		{"foreign head", Facts{PR: pr, Reviews: []Review{{Head: "old", Generation: 5, Verdict: review.Approve}}, ChecksPassed: true}, WaitChecks, 16},
-		{"carried review", Facts{PR: pr, CarriedReview: &Review{Head: "old", Generation: 2, Verdict: review.Approve}, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
-		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 14},
-		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 15},
-		{"current plan", Facts{Plans: plan}, ToImplement, 17},
-		{"designer drafted", Facts{DesignerDrafted: true}, Ready, 17},
-		{"risk outranks designer draft", Facts{DesignerDrafted: true, Risky: true}, ToPlan, 17},
+		{"stop before ready on reopen", Facts{PR: merged, ReopenedAfterMerge: true, Attempts: stop}, ToTriage, 9},
+		{"stop before ready on PR close", Facts{PR: closed, Attempts: stop}, ToTriage, 9},
+		{"closed issue before stop", Facts{IssueClosed: true, Attempts: stop}, Done, 1},
+		{"ready after close when stop is released", Facts{PR: closed, Attempts: stop, releasedStops: []string{"stop"}}, Ready, 4},
+		{"merge before stop", Facts{PR: merged, Attempts: stop}, Done, 3},
+		{"blockers before stop", Facts{PR: pr, SplitBlocked: true, Attempts: stop}, WaitBlockers, 8},
+		{"stop before queue", Facts{PR: pr, Queued: true, Attempts: stop}, ToTriage, 9},
+		{"released stop lets queue hold", Facts{PR: pr, Queued: true, Attempts: stop, releasedStops: []string{"stop"}}, Queued, 11},
+		{"replacement plan before queue", Facts{PR: pr, Queued: true, Replan: Replan{Active: true}}, ToPlan, 10},
+		{"first delivery of plan", Facts{PR: pr, Replan: Replan{Active: true, PlanRecorded: true}}, ToImplement, 10},
+		{"queue before removal", Facts{PR: pr, Queued: true, Removal: Removal{Unsettled: true}}, Queued, 11},
+		{"unsettled removal", Facts{PR: pr, Removal: Removal{Unsettled: true}}, SettleRemoval, 12},
+		{"judged real after settlement", Facts{PR: pr, Removal: Removal{Judged: true, Real: true}}, ToFix, 12},
+		{"plan by default", Facts{}, ToPlan, 13},
+		{"only latest plan can be current", Facts{Plans: []Plan{{Head: "old", Generation: 2}, {Generation: 1}}}, ToPlan, 13},
+		{"design before failed checks", Facts{PR: pr, Reviews: design, ChecksFailed: true}, ToTriage, 14},
+		{"review limit", Facts{PR: pr, Reviews: changes, ReviewRounds: 1}, ToTriage, 14},
+		{"changes", Facts{PR: pr, Reviews: changes}, ToFix, 15},
+		{"failed checks before merge", Facts{PR: pr, Reviews: approve, ChecksFailed: true}, ToFix, 15},
+		{"nit head never to fix", Facts{PR: pr, ChecksFailed: true, NitHead: true}, WaitChecks, 17},
+		{"judged flake", Facts{PR: pr, ChecksFailed: true, JudgedFlake: true}, WaitChecks, 17},
+		{"approved with checks", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"approval covers own paths", Facts{PR: pr, Reviews: approve, ChecksPassed: true, NitsSettled: true, OwnPaths: true, MaintainerApproved: true}, ReadyToMerge, 16},
+		{"pending nits", Facts{PR: pr, Reviews: approve, ChecksPassed: true}, MakeNits, 16},
+		{"own paths without approval", Facts{PR: pr, Reviews: approve, ChecksPassed: true, OwnPaths: true}, WaitChecks, 17},
+		{"waiting for review", Facts{PR: pr, ChecksPassed: true}, WaitChecks, 17},
+		{"foreign head", Facts{PR: pr, Reviews: []Review{{Head: "old", Generation: 5, Verdict: review.Approve}}, ChecksPassed: true}, WaitChecks, 17},
+		{"carried review", Facts{PR: pr, CarriedReview: &Review{Head: "old", Generation: 2, Verdict: review.Approve}, ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"current review before carried", Facts{PR: pr, Reviews: changes, CarriedReview: &approve[0], ChecksPassed: true}, ToFix, 15},
+		{"highest review generation", Facts{PR: pr, Reviews: append(approve, Review{Head: "a", Generation: 2, Verdict: review.Design}), ChecksPassed: true, NitsSettled: true}, ReadyToMerge, 16},
+		{"current plan", Facts{Plans: plan}, ToImplement, 18},
+		{"designer drafted", Facts{DesignerDrafted: true}, Ready, 18},
+		{"risk outranks designer draft", Facts{DesignerDrafted: true, Risky: true}, ToPlan, 18},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.facts.ReviewRounds == 0 {
@@ -88,15 +102,15 @@ func TestComputeCountsReviewRoundsByAuthorGeneration(t *testing.T) {
 		},
 		Attempts: []controlplane.AttemptRecord{{Generation: 4, Grant: controlplane.Grant{Role: "reviewer"}}},
 	}
-	if _, rule := Compute(facts); rule != 14 {
-		t.Fatalf("rule = %d before an author attempt, want 14", rule)
+	if _, rule := Compute(facts); rule != 15 {
+		t.Fatalf("rule = %d before an author attempt, want 15", rule)
 	}
 	facts.Attempts = append(facts.Attempts, controlplane.AttemptRecord{Generation: 5, Grant: controlplane.Grant{Role: debugger}})
-	if _, rule := Compute(facts); rule != 13 {
-		t.Fatalf("rule = %d after an author attempt, want 13", rule)
+	if _, rule := Compute(facts); rule != 14 {
+		t.Fatalf("rule = %d after an author attempt, want 14", rule)
 	}
 	facts.Plans = append(facts.Plans, Plan{Generation: 5, Head: "head"})
-	if _, rule := Compute(facts); rule != 14 {
-		t.Fatalf("rule = %d in a new plan cycle, want 14", rule)
+	if _, rule := Compute(facts); rule != 15 {
+		t.Fatalf("rule = %d in a new plan cycle, want 15", rule)
 	}
 }

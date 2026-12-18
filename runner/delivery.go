@@ -249,9 +249,9 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 
 	switch {
 	case job.round > 1 && outcome.failure == job.lastFailure:
-		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, "no_progress"))
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, measures.NeedNoProgress))
 	case job.round >= int64(a.lease.GetRoundLimit()):
-		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, "round_limit"))
+		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeStopped, measures.NeedRoundLimit))
 	}
 	job.lastFailure = outcome.failure
 	job.reports = append(job.reports, outcome.report)

@@ -35,13 +35,20 @@ type Review struct {
 	Verdict    review.Verdict `json:"verdict"`
 }
 
+type triageDecision struct {
+	Generation  int64           `json:"generation"`
+	Result      json.RawMessage `json:"result"`
+	Replacement string          `json:"replacement,omitempty"`
+}
+
 type itemRecord struct {
-	Issue          int         `json:"issue"`
-	Plans          []Plan      `json:"plans,omitempty"`
-	NextRole       string      `json:"next_role,omitempty"`
-	ClosedObserved bool        `json:"closed_observed,omitempty"`
-	PublishedText  *queue.Text `json:"published_text,omitempty"`
-	Checks         *headChecks `json:"checks,omitempty"`
+	Issue           int              `json:"issue"`
+	Plans           []Plan           `json:"plans,omitempty"`
+	TriageDecisions []triageDecision `json:"triage_decisions,omitempty"`
+	NextRole        string           `json:"next_role,omitempty"`
+	ClosedObserved  bool             `json:"closed_observed,omitempty"`
+	PublishedText   *queue.Text      `json:"published_text,omitempty"`
+	Checks          *headChecks      `json:"checks,omitempty"`
 }
 
 type reviewRecord struct {
@@ -214,6 +221,18 @@ func writeMerge(ctx context.Context, store *controlplane.Store, item controlplan
 
 // RecordPlan records one plan per Planner generation.
 func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan Plan) error {
+	return recordItemResult(ctx, store, issue, fmt.Sprintf("plan:%d", plan.Generation), func(item *itemRecord) {
+		item.Plans = append(item.Plans, plan)
+	})
+}
+
+func recordTriageDecision(ctx context.Context, store *controlplane.Store, issue int, decision triageDecision) error {
+	return recordItemResult(ctx, store, issue, fmt.Sprintf("triage:%d", decision.Generation), func(item *itemRecord) {
+		item.TriageDecisions = append(item.TriageDecisions, decision)
+	})
+}
+
+func recordItemResult(ctx context.Context, store *controlplane.Store, issue int, step string, appendResult func(*itemRecord)) error {
 	key := controlplane.IssueKey(issue)
 	row, err := store.Get(ctx, key)
 	if err != nil {
@@ -221,17 +240,17 @@ func RecordPlan(ctx context.Context, store *controlplane.Store, issue int, plan 
 	}
 	var item itemRecord
 	if err := json.Unmarshal(row.Data, &item); err != nil {
-		return fmt.Errorf("read WorkItem #%d for plan: %w", issue, err)
+		return fmt.Errorf("read WorkItem #%d for %s: %w", issue, step, err)
 	}
-	item.Plans = append(item.Plans, plan)
+	appendResult(&item)
 	data, err := json.Marshal(item)
 	if err != nil {
 		return err
 	}
-	// The generation's step fences replay even when a newer plan exists.
+	// The generation's step fences replay even when a newer result exists.
 	_, err = store.Write(ctx, key, controlplane.Change{
 		ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-		Step: fmt.Sprintf("plan:%d", plan.Generation),
+		Step: step,
 	})
 	return err
 }

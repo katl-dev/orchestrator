@@ -172,6 +172,13 @@ func encodeAnswer(answer controlplane.SyncAnswer) *apiv1.SyncResponse {
 	return response
 }
 
+// LeaseFits reports whether one lease fits in a sync response with room for
+// the push token, the rest of the answer and fields added from the target.
+func LeaseFits(lease controlplane.LeaseGrant) bool {
+	reply := &apiv1.SyncResponse{Granted: []*apiv1.Lease{encodeLease(lease)}}
+	return proto.Size(reply) <= apitransport.MaxMessageSize-pushTokenReserve-syncAnswerReserve
+}
+
 func encodeLease(lease controlplane.LeaseGrant) *apiv1.Lease {
 	slots := make(map[string]int32, len(lease.Slots))
 	for name, count := range lease.Slots {
@@ -398,6 +405,8 @@ const (
 	// pushTokenReserve is room in the reply for a token, which is added after
 	// the grants are sized.
 	pushTokenReserve = 4 << 10
+	// syncAnswerReserve covers the rest of the answer and target-supplied lease fields.
+	syncAnswerReserve = 64 << 10
 )
 
 // mintPushToken runs outside the lease lock. A failure leaves the runner with

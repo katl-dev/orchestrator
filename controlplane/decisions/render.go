@@ -123,6 +123,9 @@ func (d *Decisions) renderHold(r HoldRequest, pr int) string {
 			steps = "Check whether the draft was filed. If two issues with the draft's title appear, close the later one as a duplicate."
 			release = "to permit one more lookup and, if it finds nothing, one more create"
 		}
+	case HoldStop:
+		heading, reason, steps = r.Heading, r.Why, r.Steps
+		release = "to resume work after addressing the stop"
 	case HoldQueueRemoval:
 		heading = "pull request was removed from the merge queue"
 		reason = "The removal gives no cause the orchestrator can act on."
