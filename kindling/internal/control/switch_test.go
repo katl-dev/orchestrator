@@ -75,6 +75,7 @@ func TestSwitchLetsRunningCheckFinish(t *testing.T) {
 
 // A job admitted before the switch must stop before its first check. A plain
 // operator stop must allow that same job to run the check and a repair turn.
+// Resuming must preserve tracked edits, including those made after suspension.
 func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 	for _, operator := range []bool{false, true} {
 		name := "switch"
@@ -83,7 +84,7 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery},
-				"printf unfinished > partial.txt\n"+holdChild,
+				"printf unfinished > partial.txt\nprintf edited > a.txt\n"+holdChild,
 				`test "$(cat partial.txt)" = unfinished`)
 			// The result has already arrived when the switch reaps the child.
 			h.reported = []int{0}
@@ -129,6 +130,9 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(work, "after-snapshot.txt"), []byte("retained"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("retained-tracked"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 
 			f.restartReplan()
 			t.Cleanup(f.s.jobs.Wait)
@@ -140,12 +144,19 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			requireNext(t, f, actImplement)
 			f.s.config().Commands.Check = []string{
 				"bash", "-ec",
-				`test "$(cat partial.txt)" = unfinished && test "$(cat after-snapshot.txt)" = retained && touch checked`,
+				`test "$(cat partial.txt)" = unfinished && test "$(cat after-snapshot.txt)" = retained &&
+				test "$(cat a.txt)" = edited && test "$(cat b.txt)" = retained-tracked && touch checked`,
 			}
 			if err := f.s.reconcile(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
 			f.s.jobs.Wait()
+			for path, want := range map[string]string{"a.txt": "edited", "b.txt": "retained-tracked"} {
+				content, err := os.ReadFile(filepath.Join(work, path))
+				if err != nil || string(content) != want {
+					t.Fatalf("resumed %s = %q, want %q, err = %v", path, content, want, err)
+				}
+			}
 			if len(h.specs) != 1 {
 				t.Fatalf("resume launched the author again: %+v", h.specs)
 			}
