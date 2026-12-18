@@ -295,6 +295,31 @@ func TestStopAbandonsUpdate(t *testing.T) {
 	}
 }
 
+// Reject an initial update that watches s.stop in place of s.drained.
+func TestDrainAbandonsInitialUpdate(t *testing.T) {
+	f, _, _ := updateFixture(t, nil)
+	building := make(chan struct{})
+	f.s.buildUpdate = func(ctx context.Context, _ string) (string, error) {
+		close(building)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	f.checkBuild()
+	<-building
+	f.s.Drain()
+	done := make(chan struct{})
+	go func() { f.s.jobs.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		f.s.Stop()
+		t.Fatal("the drain did not cancel the initial build")
+	}
+	if next := f.s.Next(); next != "" {
+		t.Errorf("a drain during the initial build switches to %s", next)
+	}
+}
+
 // Reject using the already closed drain signal to cancel the second build,
 // or leaving it running when the operator stops kindling.
 func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
