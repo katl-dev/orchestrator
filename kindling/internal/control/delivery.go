@@ -20,6 +20,12 @@ import (
 // the PR head.
 func (s *Kindling) implementJob(ctx context.Context, o observed, act action) error {
 	profile, resume := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
+	_, resuming := s.resumedWork(o.issue.Number)
+	if o.suspended != nil && !resuming {
+		// The observation predates settlement of the suspended attempt.
+		// Its earlier successful session is no longer safe to resume.
+		resume = ""
+	}
 	base, expected := s.defaultRef(), o.branchHead
 	if act.fix != nil {
 		base, expected = act.fix.head, act.fix.head
@@ -29,14 +35,14 @@ func (s *Kindling) implementJob(ctx context.Context, o observed, act action) err
 			base, expected = o.pr.Head.SHA, o.pr.Head.SHA
 		}
 	}
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, o.issue.Number, base)
+	work, err := s.jobCheckout(ctx, o.issue.Number, base)
 	if err != nil {
 		return err
 	}
 	d := delivery{work: work, expected: expected, profile: profile, resume: resume}
+	if resuming {
+		return s.deliver(ctx, o, d)
+	}
 	if o.spike() {
 		d.brief, d.dependants, err = s.investigateBrief(ctx, o, act.fix, profile)
 	} else {
@@ -67,24 +73,33 @@ type delivery struct {
 func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	n := o.issue.Number
 	started := time.Now()
+	sj, resuming := s.resumedWork(n)
 	first := d.brief
-	applied, patch, err := s.ws.restore(ctx, d.work, n)
-	if err != nil {
-		s.log.Warn("restore kept work", "issue", n, "err", err)
-	}
+	var applied bool
 	var startingTree string
-	if applied {
-		first += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
-	} else if patch != "" {
-		d.files = maps.Clone(d.files)
-		if d.files == nil {
-			d.files = make(map[string]string)
-		}
-		d.files["kept.patch"] = patch
-		first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
-		startingTree, err = s.ws.worktreeTree(ctx, d.work)
+	if resuming {
+		first, d.conflicted, d.files, d.dependants = sj.Brief, sj.Conflicted, sj.Files, sj.Dependants
+		d.expected, startingTree = sj.Expected, sj.StartingTree
+	} else {
+		var patch string
+		var err error
+		applied, patch, err = s.ws.restore(ctx, d.work, n)
 		if err != nil {
-			s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+			s.log.Warn("restore kept work", "issue", n, "err", err)
+		}
+		if applied {
+			first += "\n\nThe previous attempt's work is applied to /work, uncommitted; keep or revert any of it, guided by the handovers above."
+		} else if patch != "" {
+			d.files = maps.Clone(d.files)
+			if d.files == nil {
+				d.files = make(map[string]string)
+			}
+			d.files["kept.patch"] = patch
+			first += "\n\nThe previous attempt's work did not apply to this starting point; it is in /launch/kept.patch."
+			startingTree, err = s.ws.worktreeTree(ctx, d.work)
+			if err != nil {
+				s.log.Warn("record starting tree for kept work", "issue", n, "err", err)
+			}
 		}
 	}
 
@@ -117,11 +132,11 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Warn("keep work", "issue", n, "err", err)
 		}
 	}()
-	env, unloadable, err := s.loadEnv(ctx, n, d.work, applied || len(d.conflicted) != 0)
+	env, unloadable, err := s.loadEnv(ctx, n, d.work, resuming || applied || len(d.conflicted) != 0)
 	if err != nil {
 		return err
 	}
-	if unloadable != "" {
+	if !resuming && unloadable != "" {
 		// Conflict markers can keep a tree's declarations from loading; the
 		// implementer is there to remove them.
 		if len(d.conflicted) == 0 {
@@ -130,7 +145,7 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			s.log.Info("conflicted tree does not load; starting in the base's environment", "issue", n)
 		}
 	}
-	if len(s.config().Commands.Prepare) > 0 && unloadable == "" {
+	if !resuming && len(s.config().Commands.Prepare) > 0 && unloadable == "" {
 		ok, report, err := s.runCommand(ctx, n, "prepare", s.config().Commands.Prepare, env, d.work, true)
 		if err != nil {
 			return err
@@ -148,6 +163,14 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		}
 	}
 
+	s.mu.Lock()
+	if j := s.running[n]; j != nil {
+		j.snapshot.Work, j.snapshot.Expected, j.snapshot.Brief = d.work, d.expected, first
+		j.snapshot.Conflicted, j.snapshot.Files, j.snapshot.Dependants = d.conflicted, d.files, d.dependants
+		j.snapshot.StartingTree = startingTree
+	}
+	s.mu.Unlock()
+
 	var fixerFailure, reportPath string
 	var investigation investigatorResult
 	var priorInvestigation *Attempt
@@ -156,6 +179,36 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 	}
 	baseline := o.ledger.sessionBaseline(d.resume)
 	var active *Attempt
+	designFix := sj.DesignFix
+	noteDesignFix := func(phase *suspendedDesignFix) {
+		designFix = phase
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if j := s.running[n]; j != nil {
+			j.snapshot.DesignFix = phase
+		}
+	}
+	runDesignFix := func() (bool, string, error) {
+		phase := designFix
+		rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, phase.Brief, false, nil, func() (bool, string, error) {
+			if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
+				return false, report, err
+			}
+			return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
+		})
+		// The embedded fixer has finished even if the designer is interrupted later.
+		if err == nil || !stopping(ctx, err) {
+			err = errors.Join(err, s.appendAttempt(ctx, n, rec))
+		}
+		if err == nil && rec.Outcome != outcomeDone {
+			fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
+		}
+		if !errors.Is(err, errSwitching) {
+			noteDesignFix(nil)
+		}
+		return rec.Outcome == outcomeDone, phase.Report, err
+	}
+
 	r := rounds{
 		max:     s.config().Limits.Rounds,
 		role:    o.authorRole(),
@@ -171,6 +224,9 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 		},
 		halt: s.switchHalt,
 		check: func() (bool, string, error) {
+			if designFix != nil {
+				return runDesignFix()
+			}
 			// The turn may have declared a tool or a dependency: the checks,
 			// and the next turn, get the environment the worktree now declares.
 			report, err := s.refresh(ctx, n, &env, d.work, true)
@@ -212,20 +268,8 @@ func (s *Kindling) deliver(ctx context.Context, o observed, d delivery) error {
 			if err != nil {
 				return false, "", err
 			}
-			rec, _, err := s.mechanical(ctx, o, config.RoleFixer, "", env, d.work, brief, false, nil, func() (bool, string, error) {
-				if report, err := s.outsidePaths(ctx, d.work, o.authorRole()); err != nil || report != "" {
-					return false, report, err
-				}
-				return s.checkReloaded(ctx, n, &env, d.work, d.conflicted)
-			})
-			// The embedded fixer has finished even if the designer is interrupted later.
-			if err == nil || !stopping(ctx, err) {
-				err = errors.Join(err, s.appendAttempt(ctx, n, rec))
-			}
-			if err == nil && rec.Outcome != outcomeDone {
-				fixerFailure = fmt.Sprintf("the fixer could not make the checks pass: %s", lastLines(rec.Detail, 3))
-			}
-			return rec.Outcome == outcomeDone, report, err
+			noteDesignFix(&suspendedDesignFix{Brief: brief, Report: report})
+			return runDesignFix()
 		},
 		giveUp:    func() string { return fixerFailure },
 		canResume: s.canResume(d.profile),
@@ -551,14 +595,11 @@ func (s *Kindling) outsidePaths(ctx context.Context, work, role string) (string,
 // attempt, which only costs the attempt limit one spare.
 func (s *Kindling) fixChecksJob(ctx context.Context, o observed, act action) error {
 	n, head := o.issue.Number, act.fix.head
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, n, head)
+	work, err := s.jobCheckout(ctx, n, head)
 	if err != nil {
 		return err
 	}
-	env, unloadable, err := s.prepare(ctx, n, work)
+	env, unloadable, err := s.prepareJobWork(ctx, n, work)
 	if err != nil {
 		return err
 	}

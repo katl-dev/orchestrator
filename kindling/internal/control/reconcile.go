@@ -53,6 +53,11 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
+	if v.Issue.State != "open" && doc.Suspended != nil {
+		if _, err := s.store.takeSuspended(n, false); err != nil {
+			return err
+		}
+	}
 	if v.Issue.State == "open" && doc.Ledger.raised() {
 		return s.finishHold(ctx, v.Issue, v.PR)
 	}
@@ -86,7 +91,7 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			return err
 		}
 	}
-	if o.pr != nil || len(o.ledger.Attempts) > 0 {
+	if o.suspended != nil || o.pr != nil || len(o.ledger.Attempts) > 0 {
 		s.markStarted(n)
 	}
 	pendingTriage := o.ledger.last()
@@ -105,6 +110,26 @@ func (s *Kindling) reconcile(ctx context.Context, n int) error {
 			act = action{kind: actWait, reason: "blocked by " + issueRefs(o.blockedBy)}
 		}
 	}
+	if o.suspended != nil {
+		switch act.kind {
+		case actFileDrafts, actGroom:
+			// Filing may still need the diagnosis that suspended during filing.
+			if o.suspended.Kind == "diagnosis" {
+				break
+			}
+			fallthrough
+		case actMerge, actQueue, actCloseMet, actCloseParent, actApplyClosure:
+			if _, err := s.store.takeSuspended(n, false); err != nil {
+				return err
+			}
+			doc, err := s.store.load(n)
+			if err != nil {
+				return err
+			}
+			o.ledger, o.suspended = doc.Ledger, nil
+		}
+	}
+
 	capWait, atLimit := atCap(o, s.config().Limits)
 	s.mu.Lock()
 	if atLimit && o.pr == nil && act == capWait {
@@ -331,7 +356,11 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 		delete(s.waiting, n)
 		s.holdLocked(n)
 	}
-	j := &job{Kind: kind, Started: time.Now()}
+	head := o.branchHead
+	if o.pr != nil {
+		head = o.pr.Head.SHA
+	}
+	j := &job{Kind: kind, Started: time.Now(), snapshot: suspendedJob{Kind: kind, Expected: head}}
 	s.running[n] = j
 	// A job changes what the issue's next step depends on. It requeues the
 	// issue when it succeeds; when it fails, the next resync must retry it.
@@ -342,20 +371,36 @@ func (s *Kindling) launch(ctx context.Context, o observed, act action, kind stri
 	s.jobs.Add(1)
 	go func() {
 		defer s.jobs.Done()
-		err := run(ctx)
+		err := s.restoreSuspended(ctx, n, j, o.suspended)
+		if err == nil {
+			err = run(ctx)
+		}
 		// Reconcile skips this issue until all local attempt writes finish.
 		// A job can settle only the checkpoints it wrote. If a previous job
 		// could not write its settlement, startup will recover its record.
-		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil) {
+		if len(j.attempts) > 0 && (err != nil || ctx.Err() != nil || j.resume != nil) {
+			settle := true
 			outcome, detail := outcomeStopped, "operator stopped kindling"
 			if errors.Is(err, errSwitching) {
-				detail = "kindling stopped to switch to a newer build"
-			} else if !stopping(ctx, err) {
+				detail = switchStopDetail
+				if suspendErr := s.suspendJob(ctx, n, j); suspendErr == nil {
+					settle = false
+				} else {
+					s.log.Warn("save suspended job", "issue", n, "job", kind, "err", suspendErr)
+				}
+			} else if err != nil && !stopping(ctx, err) {
 				outcome, detail = outcomeFailed, err.Error()
 			}
-			if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
-				s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
-				err = errors.Join(err, settleErr)
+			if err == nil && ctx.Err() == nil {
+				// A resumed job can take a different path after rechecking. Any
+				// checkpoints it did not finish are uncharged stops with spend.
+				detail = switchStopDetail
+			}
+			if settle {
+				if _, settleErr := s.store.settleRunning(n, j.attempts, outcome, detail); settleErr != nil {
+					s.log.Error("settle running attempts", "issue", n, "job", kind, "err", settleErr)
+					err = errors.Join(err, settleErr)
+				}
 			}
 		}
 		if err != nil && !stopping(ctx, err) {

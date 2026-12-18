@@ -176,6 +176,18 @@ func (s *Kindling) resync(ctx context.Context) {
 		}
 		recovery = append(recovery, n)
 	}
+	// The open graph excludes issues closed while Kindling was switching,
+	// including those that never had a pull request.
+	suspended, err := s.store.suspendedIssues(ctx)
+	if err != nil {
+		s.log.Error("list suspended issues", "err", err)
+	}
+	for _, n := range suspended {
+		if _, open := localByNumber[n]; !open && !slices.Contains(recovery, n) {
+			recovery = append(recovery, n)
+		}
+	}
+
 	s.mu.Lock()
 	running := make(map[int]bool, len(s.running))
 	for n := range s.running {
@@ -186,36 +198,40 @@ func (s *Kindling) resync(ctx context.Context) {
 
 	ready := map[int]bool{}
 	subIssuesOf := map[int][]github.Issue{} // read once per resync
+	started := maps.Clone(withPR)
 	for _, i := range chosen {
 		n := i.Number
-		if idleUntilUnblocked(i, withPR[n], inherited[n]) {
-			doc, err := s.store.load(n)
-			if err != nil {
-				s.log.Error("read issue state", "issue", n, "err", err)
-			} else if doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
-				// A dependency write may have landed before the stop was settled.
-				// Reconcile it to finish any remaining links and record the wait.
-				o := observed{issue: i, ledger: doc.Ledger.withoutSpentDiagnosis(), blockedBy: blockedBy[n]}
-				if stop := o.releasedPrerequisite(); stop != nil {
-					for _, b := range stop.Need.namedIssues(n) {
-						if _, open := localByNumber[b]; open {
-							o.namedOpen = append(o.namedOpen, b)
-						}
+		doc, err := s.store.load(n)
+		if err != nil {
+			s.log.Error("read issue state", "issue", n, "err", err)
+		}
+		if doc.Suspended != nil {
+			started[n] = true
+		}
+		if err == nil && idleUntilUnblocked(i, withPR[n], inherited[n]) &&
+			doc.Push == nil && !doc.Ledger.raised() && !doc.Ledger.escalated() {
+			// A dependency write may have landed before the stop was settled.
+			// Reconcile it to finish any remaining links and record the wait.
+			o := observed{issue: i, ledger: doc.Ledger.withoutSpentDiagnosis(), blockedBy: blockedBy[n]}
+			if stop := o.releasedPrerequisite(); stop != nil {
+				for _, b := range stop.Need.namedIssues(n) {
+					if _, open := localByNumber[b]; open {
+						o.namedOpen = append(o.namedOpen, b)
 					}
 				}
-				if o.prerequisiteToLink(s.config().Limits) != nil {
-					ready[n] = true
-					continue
-				}
-				blockers := blockersOf[n]
-				s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
+			}
+			if o.prerequisiteToLink(s.config().Limits) != nil {
+				ready[n] = true
 				continue
 			}
+			blockers := blockersOf[n]
+			s.setBlocked(i, blockers, s.unworkedSubIssues(ctx, blockers, subIssuesOf, selected), report.reasons)
+			continue
 		}
 		ready[n] = true
 	}
 	// Ranked before anything is queued, so the queue never orders by stale keys.
-	keys := rankKeys(issues, selected, withPR, withSubIssueEdges(blockedBy, issues, func(n int) bool {
+	keys := rankKeys(issues, selected, started, withSubIssueEdges(blockedBy, issues, func(n int) bool {
 		p, ok := lineages[n]
 		return ok && p.issue.State == "open" && isParent(p.issue)
 	}))

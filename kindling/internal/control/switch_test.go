@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/orchestrator/kindling/internal/agent"
 	"github.com/katl-dev/orchestrator/kindling/internal/config"
 )
 
@@ -64,7 +65,7 @@ func TestSwitchLetsRunningCheckFinish(t *testing.T) {
 			if err != nil || !strings.Contains(string(report), "check finished") {
 				t.Fatalf("check report = %q, err = %v", report, err)
 			}
-			got := assertSwitchStop(t, f, before)
+			got := assertSuspended(t, f, before).Attempt
 			if got.Cost != live[0].Cost || !slices.Equal(got.Usage, live[0].Usage) {
 				t.Errorf("settled usage = %+v at %v, checkpoint = %+v at %v", got.Usage, got.Cost, live[0].Usage, live[0].Cost)
 			}
@@ -119,26 +120,44 @@ func TestSwitchStopsBeforeCheckAndKeepsEdits(t *testing.T) {
 			if len(h.specs) != 1 {
 				t.Fatalf("switch let %d turns run, want 1", len(h.specs))
 			}
-			got := assertSwitchStop(t, f, before)
-			if got.Cost != 3 || len(got.Usage) != 1 || got.Usage[0].Tokens.Input != 3 {
-				t.Fatalf("switch lost spend from the in-flight turn: %+v", got)
+			suspended := assertSuspended(t, f, before).Attempt
+			if suspended.Cost != 3 || len(suspended.Usage) != 1 || suspended.Usage[0].Tokens.Input != 3 {
+				t.Fatalf("switch lost spend from the in-flight turn: %+v", suspended)
+			}
+			if err := os.WriteFile(filepath.Join(work, "after-snapshot.txt"), []byte("retained"), 0o600); err != nil {
+				t.Fatal(err)
 			}
 
 			f.restartReplan()
 			t.Cleanup(f.s.jobs.Wait)
+			reopened := assertSuspended(t, f, before).Attempt
+			if !reopened.Started.Equal(suspended.Started) || reopened.Cost != suspended.Cost ||
+				!slices.Equal(reopened.Usage, suspended.Usage) {
+				t.Fatalf("startup changed the suspended attempt: %+v", reopened)
+			}
 			requireNext(t, f, actImplement)
-			f.s.config().Commands.Check = []string{"bash", "-ec", ":"}
+			f.s.config().Commands.Check = []string{
+				"bash", "-ec",
+				`test "$(cat partial.txt)" = unfinished && test "$(cat after-snapshot.txt)" = retained && touch checked`,
+			}
 			if err := f.s.reconcile(t.Context(), 7); err != nil {
 				t.Fatal(err)
 			}
 			f.s.jobs.Wait()
-			if len(h.specs) != 2 || h.specs[1].Resume != "" ||
-				!strings.Contains(h.specs[1].Brief, "work is applied to /work, uncommitted") {
-				t.Fatalf("restart did not start a fresh attempt with the kept edits: %+v", h.specs)
+			if len(h.specs) != 1 {
+				t.Fatalf("resume launched the author again: %+v", h.specs)
 			}
-			got = *f.document().Ledger.last()
-			if got.Outcome != outcomeDone || got.Rounds != 1 {
-				t.Fatalf("restarted attempt did not deliver in its first round: %+v", got)
+			for _, path := range []string{"checked", "partial.txt", "after-snapshot.txt"} {
+				if _, err := os.Stat(filepath.Join(work, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			doc := f.document()
+			got := doc.Ledger.last()
+			if doc.Suspended != nil || len(doc.Running) != 0 || got == nil ||
+				got.Outcome != outcomeDone || got.Rounds != 1 || !got.Started.Equal(suspended.Started) ||
+				got.Cost != suspended.Cost || !slices.Equal(got.Usage, suspended.Usage) || len(got.Turns) != 1 {
+				t.Fatalf("resumed attempt did not deliver with its recorded round and spend: %+v", got)
 			}
 		})
 	}
@@ -228,25 +247,516 @@ func releaseSwitchChild(t *testing.T, work string) {
 	}
 }
 
+func assertSuspended(t *testing.T, f *fixture, before Ledger) suspendedAttempt {
+	t.Helper()
+	doc := f.document()
+	if len(doc.Running) != 0 || len(doc.Ledger.Attempts) != len(before.Attempts) ||
+		doc.Suspended == nil || len(doc.Suspended.Attempts) != 1 {
+		t.Fatalf("expected one suspended attempt and the original ledger, got %+v", doc)
+	}
+	entry := doc.Suspended.Attempts[0]
+	if entry.Run == nil || len(entry.Run.Result) == 0 || entry.Attempt.Outcome != "" {
+		t.Fatalf("suspended attempt did not retain its result: %+v", entry)
+	}
+	assertSwitchAllowances(t, doc.Ledger, before, entry.Attempt.PlanStarted)
+	return entry
+}
+
 func assertSwitchStop(t *testing.T, f *fixture, before Ledger) Attempt {
 	t.Helper()
 	d := f.document()
 	l := d.Ledger
-	if len(d.Running) != 0 || len(l.Attempts) != len(before.Attempts)+1 {
+	if len(l.Attempts) != len(before.Attempts)+1 {
 		t.Fatalf("switch did not settle exactly one attempt: running %+v, attempts %+v", d.Running, l.Attempts)
 	}
 	a := l.Attempts[len(l.Attempts)-1]
 	if a.Outcome != outcomeStopped || a.Need != nil || !a.operatorStopped() {
 		t.Fatalf("settlement = %+v, want an uncharged stop", a)
 	}
+	assertSwitchAllowances(t, l, before, a.PlanStarted)
+	return a
+}
+
+func assertSwitchAllowances(t *testing.T, l, before Ledger, plan time.Time) {
+	t.Helper()
 	const role = config.RoleImplementer
-	rounds, _ := l.rejections(a.PlanStarted, role)
-	previousRounds, _ := before.rejections(a.PlanStarted, role)
+	rounds, _ := l.rejections(plan, role)
+	previousRounds, _ := before.rejections(plan, role)
 	failures, _ := l.trailingHarnessFailures()
 	if l.spentAttempts(role) != before.spentAttempts(role) || l.triages() != before.triages() ||
 		rounds != previousRounds || failures != 0 {
 		t.Errorf("switch changed an allowance or failure count: attempts %d, triages %d, review rounds %d, failures %d",
 			l.spentAttempts(role), l.triages(), rounds, failures)
 	}
-	return a
+}
+
+// Reject re-running the reviewer or losing its findings before the checker starts.
+func TestSwitchResumesReviewAtChecker(t *testing.T) {
+	result := reviewResultJSON(outcomeChanges, blockingAt("a.go", 3, groundRegression, 0))
+	h := &scriptedReviewer{results: []string{result, confirmReview(result)}, scripts: []string{holdChild}}
+	f, _ := reviewFixture(t, h, false, "")
+	f.s.config().Slots = 1
+	start := func() {
+		t.Helper()
+		s := f.s
+		o, err := s.observe(t.Context(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.start(t.Context(), o, action{kind: actReview}, "review", func(ctx context.Context) error {
+			return s.reviewJob(ctx, o, "two/c/low", "two/c/low")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(f.s.jobs.Wait)
+	before := f.document().Ledger
+	start()
+	work := f.s.ws.issueWorktree(7)
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	entry := assertSuspended(t, f, before)
+	if len(h.specs) != 1 || entry.Attempt.Role != config.RoleReviewer {
+		t.Fatalf("expected only the reviewer to have run, got %+v", h.specs)
+	}
+
+	f.restartReplan()
+	t.Cleanup(f.s.jobs.Wait)
+	start()
+	f.s.jobs.Wait()
+	if len(h.specs) != 2 || !strings.Contains(h.specs[1].Brief, "a.go:3") {
+		t.Fatalf("checker did not receive the saved finding: %+v", h.specs)
+	}
+	doc := f.document()
+	rows := doc.Ledger.Attempts
+	if doc.Suspended != nil || len(doc.Running) != 0 || len(rows) != len(before.Attempts)+2 ||
+		rows[len(rows)-2].Role != config.RoleReviewer || !rows[len(rows)-2].Started.Equal(entry.Attempt.Started) ||
+		rows[len(rows)-2].Cost != entry.Attempt.Cost || rows[len(rows)-1].Outcome != outcomeVerified {
+		t.Fatalf("review and checker did not settle once: %+v", doc)
+	}
+}
+
+// Reject adoption when either the retained checkout or the push lease is stale.
+func TestSwitchRestartsInvalidSuspendedWork(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		name := "missing worktree"
+		if moved {
+			name = "moved PR head"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery},
+				"printf unfinished > partial.txt\n"+holdChild,
+				strings.NewReplacer("ready", "replacement-ready", "release", "replacement-release").Replace(holdChild))
+			head := f.approvedPR(write(t, "pr.txt"))
+			f.seed(func(d *issueDocument) {
+				d.Ledger.Attempts = append(d.Ledger.Attempts, Attempt{
+					Role: config.RoleImplementer, Profile: "two/c/low", Outcome: outcomeDone, Head: head,
+					Session: "s1", SessionUsage: []agent.Usage{{Model: "c", Input: 1}}, Cost: 1,
+					Started: time.Now().Add(-time.Minute),
+				})
+			})
+			start := func() {
+				t.Helper()
+				s := f.s
+				o, err := s.observe(t.Context(), 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				act := action{kind: actImplement}
+				if o.pr != nil {
+					act.fix = &fixInput{head: o.pr.Head.SHA}
+				}
+				if err := s.start(t.Context(), o, act, "implement", func(ctx context.Context) error {
+					return s.implementJob(ctx, o, act)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := f.document().Ledger
+			work := f.s.ws.issueWorktree(7)
+			start()
+			waitSwitchMarker(t, work, "ready")
+			f.s.drainForSwitch()
+			releaseSwitchChild(t, work)
+			f.s.jobs.Wait()
+			entry := assertSuspended(t, f, before)
+			if h.specs[0].Resume != "s1" || entry.Attempt.Cost != 2 {
+				t.Fatalf("expected the suspended fix to reuse the previous session, got %+v", entry.Attempt)
+			}
+			if moved {
+				head := f.repo.commit(branchName(7), map[string]string{"new.txt": "moved"}, "move PR head")
+				f.edit(func(st *ghState) { st.PR.Head.SHA = head })
+			} else if err := os.RemoveAll(work); err != nil {
+				t.Fatal(err)
+			}
+
+			f.restartReplan()
+			t.Cleanup(f.s.jobs.Wait)
+			// Wait for the replacement child so its attempt is live while
+			// checking that the fallback itself consumed no allowance.
+			start()
+			waitSwitchMarker(t, work, "replacement-ready")
+			doc := f.document()
+			if doc.Suspended != nil || len(doc.Running) != 1 ||
+				doc.Running[0].Started.Equal(entry.Attempt.Started) {
+				t.Fatalf("fallback did not launch a fresh attempt: %+v", doc)
+			}
+			got := assertSwitchStop(t, f, before)
+			if got.Cost != entry.Attempt.Cost || !got.Started.Equal(entry.Attempt.Started) {
+				t.Fatalf("fallback did not settle the suspended spend: %+v", got)
+			}
+			h.mu.Lock()
+			specs := slices.Clone(h.specs)
+			h.mu.Unlock()
+			if len(specs) != 2 || specs[1].Resume != "" {
+				t.Fatalf("fallback made %d launches, want a fresh second launch", len(specs))
+			}
+			brief := specs[1].Brief
+			if moved {
+				if !strings.Contains(brief, "/launch/kept.patch") {
+					t.Fatalf("moved head did not get the kept patch: %q", brief)
+				}
+			} else if !strings.Contains(brief, "work is applied to /work, uncommitted") {
+				t.Fatalf("missing worktree did not get the kept edits: %q", brief)
+			}
+			if err := os.WriteFile(filepath.Join(work, "replacement-release"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.s.jobs.Wait()
+		})
+	}
+}
+
+// Reject ranking a suspended first attempt as fresh when it has no PR or ledger.
+func TestSwitchRanksSuspendedJobAheadOfFreshWork(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.add(labelled(8, labelTask))
+	if err := f.s.store.edit(8, func(d *issueDocument) {
+		d.Suspended = &suspendedJob{Kind: "implement"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f.s.resync(ctx)
+	if got := nextPriorityIssue(t, ctx, f.s); got != 8 {
+		t.Fatalf("first queued issue = %d, want suspended issue 8", got)
+	}
+}
+
+// Reject rebasing a second time, recommitting a recorded resolution, or
+// losing the fixer's result and attribution when it finished before the switch.
+func TestSwitchResumesRebaseFixer(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		name := "clean"
+		if conflict {
+			name = "after resolution"
+		}
+		t.Run(name, func(t *testing.T) {
+			const done = `{"status":"done","drafts":[]}`
+			results := []string{done}
+			scripts := []string{"printf fixed > repair.txt\n" + holdChild}
+			if conflict {
+				results = append([]string{done}, results...)
+				scripts = append([]string{"printf resolved > a.txt"}, scripts...)
+			}
+			f, h := replanFixture(t, results, scripts...)
+			f.s.config().Roles[config.RoleResolver] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+			f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/d/low"}}
+			f.s.config().Commands.Check = []string{"bash", "-ec", "test -e repair.txt && touch checked"}
+			head := f.approvedPR(write(t, "a.txt"))
+			base := "base.txt"
+			if conflict {
+				base = "a.txt"
+			}
+			f.repo.commit("main", map[string]string{base: "main"}, "advance base")
+
+			start := func() {
+				t.Helper()
+				s := f.s
+				o, err := s.observe(t.Context(), 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				act := action{kind: actRebase}
+				if err := s.startFree(t.Context(), o, act, "rebase", func(ctx context.Context) error {
+					return s.rebaseJob(ctx, o, act)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(f.s.jobs.Wait)
+			start()
+			work := f.s.ws.issueWorktree(7)
+			waitSwitchMarker(t, work, "ready")
+			f.s.drainForSwitch()
+			releaseSwitchChild(t, work)
+			f.s.jobs.Wait()
+			if _, err := os.Stat(filepath.Join(work, "checked")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("fixer's check started during the switch: %v", err)
+			}
+
+			f.restartReplan()
+			t.Cleanup(f.s.jobs.Wait)
+			start()
+			f.s.jobs.Wait()
+			if len(h.specs) != len(results) {
+				t.Fatalf("rebase launched %d turns, want %d", len(h.specs), len(results))
+			}
+			doc := f.document()
+			got := doc.Ledger.last()
+			pushed := f.repo.run(f.repo.origin, "rev-parse", branchName(7))
+			if pushed == head || got == nil || got.Role != config.RoleFixer || got.Head != pushed ||
+				got.Outcome != outcomeDone || doc.Suspended != nil || len(doc.Running) != 0 {
+				t.Fatalf("rebase did not deliver with its original fixer: head %s, ledger %s", pushed, f.outcomes())
+			}
+			if content := f.repo.run(f.repo.origin, "show", pushed+":repair.txt"); content != "fixed" {
+				t.Fatalf("pushed fixer edit = %q, want fixed", content)
+			}
+		})
+	}
+}
+
+// Reject resetting round counts or billing a completed repair again on resume.
+func TestSwitchResumesLaterAuthorRound(t *testing.T) {
+	f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery},
+		"printf first > partial.txt", "printf repaired > partial.txt\n"+holdChild)
+	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat partial.txt)\" = repaired"}
+	before := f.document().Ledger
+	work := f.s.ws.issueWorktree(7)
+	if err := f.s.reconcile(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	entry := assertSuspended(t, f, before)
+	if entry.Attempt.Rounds != 2 || entry.Attempt.Cost != 5 {
+		t.Fatalf("suspended round or spend is wrong: %+v", entry.Attempt)
+	}
+
+	f.restartReplan()
+	t.Cleanup(f.s.jobs.Wait)
+	f.replanStep(actImplement)
+	got := f.document().Ledger.last()
+	if len(h.specs) != 2 || got == nil || got.Outcome != outcomeDone ||
+		got.Rounds != 2 || got.Cost != 5 || !got.Started.Equal(entry.Attempt.Started) {
+		t.Fatalf("resume made %d launches and settled %+v, want the original two rounds", len(h.specs), got)
+	}
+}
+
+// The repaired plan must be keyed to the original attempt after replay.
+func TestSwitchResumedPlannerPublishesOriginalIdentity(t *testing.T) {
+	f, h := replanFixture(t, []string{`{"status":"stopped","need":{}}`, planResult(t)}, holdChild)
+	f.s.config().Limits.Attempts = 1
+	work := f.s.ws.issueWorktree(7)
+	requireNext(t, f, actPlan)
+	t.Cleanup(f.s.jobs.Wait)
+	f.must()
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+	entry := assertSuspended(t, f, Ledger{})
+
+	f.restartReplan()
+	f.replanStep(actPlan)
+	doc := f.document()
+	plan := doc.latestPlan(entry.Attempt.Started)
+	if plan == nil || plan.Text != newPlanText || len(h.specs) != 2 || h.specs[1].Resume != "s1" {
+		t.Fatalf("repaired plan is missing its original identity: plan %+v, launches %d", plan, len(h.specs))
+	}
+	requireNext(t, f, actImplement)
+}
+
+// Replaying the second turn must compare its check to the first failure.
+func TestSwitchResumedRoundDetectsRepeatedFailure(t *testing.T) {
+	stopped := mustTemplated(implementerResult{Status: outcomeStopped, Need: Need{
+		Kind: needHandover, Summary: "The check keeps failing", What: "Tried the repair",
+		Why: "The same failure persists", State: "The check reports the same problem", Suggest: "retry",
+	}})
+	f, h := switchAuthorFixture(t, []string{replanDelivery, replanDelivery, stopped},
+		"printf first > partial.txt", "printf repaired > partial.txt\n"+holdChild)
+	f.s.config().Limits.Rounds = 3
+	f.s.config().Commands.Check = []string{"bash", "-ec", "echo repeated-failure; exit 1"}
+	work := f.s.ws.issueWorktree(7)
+	f.must()
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+
+	f.restartReplan()
+	f.replanStep(actImplement)
+	got := f.document().Ledger.last()
+	if got == nil || got.Outcome != outcomeNoProgress || got.Rounds != 2 ||
+		len(h.specs) != 3 || h.specs[2].Brief != handoverBrief {
+		t.Fatalf("repeated failure did not stop round two: %+v, launches %d", got, len(h.specs))
+	}
+}
+
+// Reloads already spent by this attempt cannot be spent again after a switch.
+func TestSwitchResumedRoundKeepsReloadAllowance(t *testing.T) {
+	environment := mustTemplated(implementerResult{Status: outcomeStopped, Need: environmentNeed()})
+	f, h := switchAuthorFixture(t, []string{environment, replanDelivery, environment}, "", holdChild)
+	f.s.config().Limits.Reloads = 1
+	f.s.config().Limits.Rounds = 2
+	f.s.config().Commands.Check = []string{"bash", "-ec", "echo fix-needed; exit 1"}
+	work := f.s.ws.issueWorktree(7)
+	f.must()
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+
+	f.restartReplan()
+	f.replanStep(actImplement)
+	got := f.document().Ledger.last()
+	if got == nil || got.Need == nil || got.Need.Kind != needPrerequisite ||
+		len(h.specs) != 3 || got.Rounds != 2 {
+		t.Fatalf("exhausted reload allowance was not preserved: %+v, launches %d", got, len(h.specs))
+	}
+}
+
+// An unchanged resumed delivery must keep its earlier unapplied patch.
+func TestSwitchResumedDeliveryPreservesUnappliedPatch(t *testing.T) {
+	gate := t.TempDir()
+	f, h := switchAuthorFixture(t, []string{replanDelivery}, "cd '"+gate+"'\n"+holdChild)
+	ctx := t.Context()
+	f.repo.fetch()
+	work, err := f.s.ws.checkout(ctx, 7, f.s.defaultRef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, "partial.txt")(work)
+	if err := f.s.ws.keep(ctx, work, 7); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.commit("main", map[string]string{"base.txt": "new base"}, "move base")
+	f.must()
+	waitSwitchMarker(t, gate, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, gate)
+	f.s.jobs.Wait()
+	if !strings.Contains(h.specs[0].Brief, "/launch/kept.patch") {
+		t.Fatal("expected older work to be provided as a patch")
+	}
+
+	f.restartReplan()
+	f.replanStep(actImplement)
+	_, patch, err := f.s.ws.restore(ctx, work, 7)
+	if err != nil || !strings.Contains(patch, "partial.txt") {
+		t.Fatalf("resume lost the earlier kept patch, error %v, patch %q", err, patch)
+	}
+}
+
+// The repaired design must still pass the fixer's pending check and settle
+// that attempt as done, even though re-running the designer's check would pass.
+func TestSwitchResumesEmbeddedDesignFixer(t *testing.T) {
+	f := newFiling(t, "kind/design")
+	f.s.config().Models, f.s.config().Roles = independenceConfig()
+	f.s.config().Roles[config.RoleDesigner] = config.RoleSpec{Profiles: []string{"two/c/low"}, Paths: []string{"docs/**"}}
+	h := &scriptedReviewer{
+		results: []string{designResult(t), `{"status":"done","drafts":[]}`},
+		scripts: []string{
+			"mkdir -p docs; printf BROKEN > docs/design.md",
+			"printf fixed > docs/design.md; mkdir -p docs/gate; cd docs/gate\n" + holdChild,
+		},
+	}
+	f.fakeDelivery(h)
+	f.s.config().Slots = 1
+	f.s.config().Roles[config.RoleFixer] = config.RoleSpec{Profiles: []string{"two/c/low"}}
+	f.s.config().Commands.Check = []string{"bash", "-ec", "test \"$(cat docs/design.md)\" = fixed"}
+	gate := filepath.Join(f.s.ws.issueWorktree(7), "docs", "gate")
+	t.Cleanup(f.s.jobs.Wait)
+	f.must()
+	waitSwitchMarker(t, gate, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, gate)
+	f.s.jobs.Wait()
+	suspended := f.document().Suspended
+	if suspended == nil || len(suspended.Attempts) != 2 {
+		t.Fatalf("expected designer and fixer to suspend together: %+v", suspended)
+	}
+
+	f.restartReplan()
+	f.replanStep(actImplement)
+	fixer := f.lastAttempt(config.RoleFixer)
+	if len(h.specs) != 2 || fixer.Outcome != outcomeDone || !fixer.Started.Equal(suspended.Attempts[1].Attempt.Started) {
+		t.Fatalf("original fixer did not complete: %+v, launches %d", fixer, len(h.specs))
+	}
+}
+
+// A green head can merge inline without launching its suspended CI fixer.
+func TestSwitchSettlesSuspendedSpendBeforeInlineMerge(t *testing.T) {
+	f, _ := designFixture(t, true)
+	f.replanStep(actImplement)
+	requireNext(t, f, actMerge)
+	head := f.state().PR.Head.SHA
+	f.seed(func(d *issueDocument) {
+		d.Suspended = &suspendedJob{Kind: "fix", Expected: head, Attempts: []suspendedAttempt{{
+			Attempt: Attempt{Role: config.RoleFixer, Started: time.Now(), Cost: 5},
+		}}}
+	})
+	f.restartReplan()
+	f.must()
+	doc := f.document()
+	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool {
+		return a.operatorStopped() && a.Cost == 5
+	})
+	if doc.Suspended != nil || !stopped ||
+		f.state().MergedSHA != head {
+		t.Fatalf("merge did not settle the suspended spend: %+v", doc)
+	}
+}
+
+// A closed issue with no PR disappears from the open graph during a switch.
+func TestSwitchSettlesClosedIssueOutsideOpenGraph(t *testing.T) {
+	f := priorityFixture(t, labelTask)
+	f.seed(func(d *issueDocument) {
+		d.Suspended = &suspendedJob{Kind: "implement", Attempts: []suspendedAttempt{{
+			Attempt: Attempt{Role: config.RoleImplementer, Started: time.Now(), Cost: 3},
+		}}}
+	})
+	f.edit(func(st *ghState) { st.Issue.State = "closed" })
+	f.restartReplan()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f.s.resync(ctx)
+	if got := nextPriorityIssue(t, ctx, f.s); got != 7 {
+		t.Fatalf("recovery queued #%d, want the closed issue #7", got)
+	}
+	f.must()
+	doc := f.document()
+	stopped := slices.ContainsFunc(doc.Ledger.Attempts, func(a Attempt) bool {
+		return a.operatorStopped() && a.Cost == 3
+	})
+	if doc.Suspended != nil || !stopped {
+		t.Fatalf("closed issue lost suspended spend: %+v", doc)
+	}
+}
+
+// A refusal before the switch has already earned its extra repair round.
+func TestSwitchResumedRoundKeepsRefusalRound(t *testing.T) {
+	const refused = `{"status":"invalid"}`
+	f, h := switchAuthorFixture(t, []string{refused, replanDelivery, replanDelivery},
+		"", holdChild, "printf fixed > partial.txt")
+	f.s.config().Limits.Rounds = 2
+	f.s.config().Commands.Check = []string{"bash", "-ec", "test -e partial.txt"}
+	work := f.s.ws.issueWorktree(7)
+	f.must()
+	waitSwitchMarker(t, work, "ready")
+	f.s.drainForSwitch()
+	releaseSwitchChild(t, work)
+	f.s.jobs.Wait()
+
+	f.restartReplan()
+	f.replanStep(actImplement)
+	got := f.document().Ledger.last()
+	if got == nil || got.Outcome != outcomeDone || got.Rounds != 3 || len(h.specs) != 3 {
+		t.Fatalf("resumed attempt lost its extra round: %+v, launches %d", got, len(h.specs))
+	}
 }

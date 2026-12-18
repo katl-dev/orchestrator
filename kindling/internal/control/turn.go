@@ -26,10 +26,11 @@ type agentRun struct {
 	session      string // reported by the harness
 	resume       string // session requested for this run, if any
 	result       json.RawMessage
-	sessionUsage []agent.Usage // cumulative for the session
-	usage        []modelUsage  // priced deltas for this run
-	cost         float64       // of this run alone
-	other        []string      // models used besides the profile's
+	sessionUsage []agent.Usage  // cumulative for the session
+	usage        []modelUsage   // priced deltas for this run
+	cost         float64        // of this run alone
+	other        []string       // models used besides the profile's
+	progress     *roundProgress // set on replay, before consuming the saved result
 	turns        []executionEvidence
 }
 
@@ -63,6 +64,7 @@ func (a *Attempt) addRun(run agentRun) {
 type agentTurn struct {
 	text, resume, freshBrief string
 	timeout                  time.Duration
+	progress                 *roundProgress
 }
 
 // runAgent retries a launch interrupted for a slot in the same logical round.
@@ -71,20 +73,43 @@ type agentTurn struct {
 func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
+	saved, interrupted := s.adoptRun(n, rec)
+	if saved != nil {
+		rec.EnvID = env.ID
+		err := s.store.saveRunning(n, *rec)
+		return agentRun{
+			outcome: saved.Outcome, detail: saved.Detail, session: saved.Session,
+			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage, progress: saved.Progress,
+		}, err
+	}
 	fresh := turn.freshBrief
 	if fresh == "" {
 		fresh = turn.text
 	}
 	for {
+		if interrupted {
+			turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
+			turn.resume, baseline = "", nil
+		}
 		if err := s.beginTurn(ctx, n, nil); err != nil {
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
 		if !errors.Is(err, errSlotInterrupted) {
+			if err == nil {
+				result := run.result
+				if run.outcome != "" {
+					result = nil
+				}
+				s.noteRun(n, rec.Started, &storedRun{
+					Outcome: run.outcome, Detail: run.detail, Session: run.session,
+					Resume: run.resume, Result: result, SessionUsage: run.sessionUsage, Progress: turn.progress,
+				})
+			}
 			return run, err
 		}
-		turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
-		turn.resume, baseline = "", nil
+		s.noteRun(n, rec.Started, nil)
+		interrupted = true
 	}
 }
 

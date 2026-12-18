@@ -277,10 +277,7 @@ func (s *Kindling) runRechecker(ctx context.Context, n int, rec *Attempt, env sa
 // readOnlyCheckout prepares a worktree at head for an agent that only reads
 // it, with the change against the default branch.
 func (s *Kindling) readOnlyCheckout(ctx context.Context, n int, head string) (work string, env sandbox.Env, diff string, err error) {
-	if err = s.ws.sync(ctx); err != nil {
-		return
-	}
-	if work, err = s.ws.checkout(ctx, n, head); err != nil {
+	if work, err = s.jobCheckout(ctx, n, head); err != nil {
 		return
 	}
 	if diff, err = s.ws.diff(ctx, work, s.defaultRef()); err != nil {

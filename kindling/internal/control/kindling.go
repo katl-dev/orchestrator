@@ -133,6 +133,10 @@ type job struct {
 	Role     string `json:"role,omitempty"`
 	Profile  string `json:"profile,omitempty"`
 	attempts []time.Time
+	snapshot suspendedJob
+	runs     map[time.Time]*storedRun
+	resume   *suspendedJob
+	adopted  map[time.Time]bool
 }
 
 // noteAttempt records the current role for status and remembers the job's

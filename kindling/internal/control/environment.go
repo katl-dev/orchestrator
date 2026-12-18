@@ -114,3 +114,12 @@ func (s *Kindling) realizeTree(ctx context.Context, work, tree, profile string) 
 	}
 	return sandbox.LoadEnv(ctx, source, tree, profile)
 }
+
+// The pending check refreshes the environment itself. Preparing a resumed
+// worktree again could change the edits the check is meant to judge.
+func (s *Kindling) prepareJobWork(ctx context.Context, n int, work string) (sandbox.Env, string, error) {
+	if _, resuming := s.resumedWork(n); resuming {
+		return s.loadEnv(ctx, n, work, false)
+	}
+	return s.prepare(ctx, n, work)
+}

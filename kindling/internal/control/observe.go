@@ -44,7 +44,7 @@ func (s *Kindling) observeIssue(ctx context.Context, v github.Observation, doc i
 		o.author = config.RoleDesigner
 	}
 	var err error
-	o.ledger = doc.Ledger
+	o.ledger, o.suspended = doc.Ledger, doc.Suspended
 	o.architectureStats = architectureStats(doc)
 	var planned *Attempt
 	o.replan, planned = o.ledger.replan()

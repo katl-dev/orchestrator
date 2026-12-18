@@ -21,8 +21,11 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	}) {
 		return s.dropNits(ctx, o, "The nit attempt was interrupted before the edit could be checked and delivered.")
 	}
-	if err := s.ws.sync(ctx); err != nil {
-		return err
+	sj, resuming := s.resumedWork(n)
+	if !resuming {
+		if err := s.ws.sync(ctx); err != nil {
+			return err
+		}
 	}
 	patterns := s.config().Roles[config.RoleImplementer].Paths
 	allowed, err := s.ws.branchChanges(ctx, s.defaultRef(), from, globPathspecs(patterns))
@@ -47,15 +50,19 @@ func (s *Kindling) nitJob(ctx context.Context, o observed) error {
 	if len(editable) == 0 {
 		return s.dropNits(ctx, o, fmt.Sprintf("The nit files %q are outside %s.", uneditable, bound))
 	}
-	work, err := s.ws.checkout(ctx, n, from)
+	work := sj.Work
+	if !resuming {
+		work, err = s.ws.checkout(ctx, n, from)
+		if err != nil {
+			return err
+		}
+		s.noteWork(n, work)
+	}
+	env, report, err := s.prepareJobWork(ctx, n, work)
 	if err != nil {
 		return err
 	}
-	env, report, err := s.prepare(ctx, n, work)
-	if err != nil {
-		return err
-	}
-	if report != "" {
+	if !resuming && report != "" {
 		return s.dropNits(ctx, o, "The development shell did not load: "+oneLine(report, 400))
 	}
 	var brief strings.Builder

@@ -76,7 +76,9 @@ An attempt is recorded when it starts. A second signal cancels the jobs while ki
 
 ## Restart and loss
 
-A restart reads the store and loses only the attempts in flight, which are recorded as stopped or abandoned and started again from what the store and GitHub show. Published comment addresses come from the store.
+During a switch drain, a job that reaches a turn or check boundary moves its running attempts into a suspended round in the issue document. The round keeps the attempt identities, sessions, reported spend and finished results, along with the worktree and the head it expects to replace. Startup leaves the round suspended. It ranks ahead of fresh work of the same priority and resumes in place, using any finished result to continue to the next check or turn.
+
+If the worktree is gone, its commit or the observed branch head has changed, or the next job is different, kindling records the attempts as uncharged stops with their reported spend and starts again from the current state. Delivery can apply its kept edits on this path. Published comment addresses come from the store.
 
 Restore a lost store from a backup of `kindling.db` and its WAL file if one was present. A restored store lacks what happened since the backup, and kindling settles that as it settles any stop: records that wait on a side effect are completed from GitHub, attempts that ran since the backup are not counted, their spend is missing from the totals, and the drafts of a head merged since then follow the rule for a head no recorded attempt wrote. That loss is accepted, and nothing guards against it.
 

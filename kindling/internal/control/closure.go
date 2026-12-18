@@ -127,10 +127,7 @@ func (s *Kindling) assessClosure(ctx context.Context, o observed) error {
 		t.PRDisposition != "" || t.ReplacementBody != "" {
 		return refuse("Closing an issue requires a reason and evidence without a replacement body or PR disposition.")
 	}
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, n, s.defaultRef())
+	work, err := s.jobCheckout(ctx, n, s.defaultRef())
 	if err != nil {
 		return err
 	}

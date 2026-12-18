@@ -68,9 +68,9 @@ func (s *Kindling) planJob(ctx context.Context, o observed) error {
 	if rec.Outcome != outcomeDone {
 		return nil
 	}
-	plan := Plan{Started: started, Profile: profile, Text: result.Plan}
+	plan := Plan{Started: rec.Started, Profile: rec.Profile, Text: result.Plan}
 	return s.recordDisplay(ctx, n, func(d *issueDocument) {
-		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(started)), renderPlan(plan))
+		addRecord(&d.Plans, plan, n, keyMarker(kindPlan, timeKey(plan.Started)), renderPlan(plan))
 	})
 }
 

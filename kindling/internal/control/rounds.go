@@ -39,6 +39,18 @@ type rounds struct {
 	decode func(json.RawMessage) (implementerResult, []string)
 }
 
+type roundProgress struct {
+	PreviousReport     string  `json:"previous_report,omitempty"`
+	LastReload         string  `json:"last_reload,omitempty"`
+	UsedReloads        int     `json:"used_reloads,omitempty"`
+	RepairedLegacyNeed bool    `json:"repaired_legacy_need,omitempty"`
+	PreviousRefused    bool    `json:"previous_refused,omitempty"`
+	Max                int     `json:"max"`
+	RefusalRound       bool    `json:"refusal_round,omitempty"`
+	ReloadLimit        int     `json:"reload_limit,omitempty"`
+	ReloadedResult     *string `json:"reloaded_result,omitempty"`
+}
+
 type roundsResult struct {
 	record Attempt
 	result implementerResult
@@ -79,18 +91,22 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 	}()
 
-	var prevReport, lastReload string
-	var usedReloads int
-	var repairedLegacyNeed bool
-	// refused says whether the report of the current round came from refusing the
-	// result rather than from the checks.
-	var refused, prevRefused bool
+	progress := roundProgress{Max: r.max, RefusalRound: r.refusalRound, ReloadLimit: r.reloads}
 	turn := agentTurn{text: brief, resume: resume}
-	res.record.Rounds = 1
+	if res.record.Rounds == 0 {
+		res.record.Rounds = 1
+	}
 	for {
+		checkpoint := new(progress)
+		turn.progress = checkpoint
 		run, err := r.attempt(&res.record, turn)
 		if err != nil {
 			return res, err
+		}
+		if run.progress != nil {
+			checkpoint = run.progress
+			progress = *checkpoint
+			progress.ReloadedResult = nil
 		}
 		if run.outcome != "" {
 			res.record.Outcome, res.record.Detail = run.outcome, run.detail
@@ -101,8 +117,8 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		var refusal []string
 		// A template result gets one repair, whatever rounds remain. A second
 		// refusal in a row ends the attempt, whichever stage refuses it.
-		repairing := prevRefused
-		prevRefused = false
+		repairing := progress.PreviousRefused
+		progress.PreviousRefused = false
 		if r.decode != nil {
 			res.result, refusal = r.decode(run.result)
 		} else if err := json.Unmarshal(run.result, &res.result); err != nil {
@@ -125,12 +141,12 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			if len(refusal) > 0 && r.decode == nil {
 				// For roles using the legacy result shape, need repair only resumes
 				// an existing session and does not spend a round.
-				if repairedLegacyNeed || !r.canResume || session == "" {
+				if progress.RepairedLegacyNeed || !r.canResume || session == "" {
 					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
 					res.record.Refused = true
 					return res, nil
 				}
-				repairedLegacyNeed = true
+				progress.RepairedLegacyNeed = true
 				turn = nextTurn(repairBrief(refusal, "result"), "Result to repair")
 				continue
 			}
@@ -141,22 +157,27 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 				res.record.stop(need)
 				return res, nil
 			}
-			if usedReloads >= r.reloads || r.reload == nil {
+			if progress.UsedReloads >= progress.ReloadLimit || r.reload == nil {
 				tools := strings.Join(need.Tools, ", ")
 				res.record.stop(Need{
 					Kind:    needPrerequisite,
 					Summary: oneLine("tools still missing from the development shell: "+tools, 120),
-					What:    tools + "\n\n" + lastReload,
+					What:    tools + "\n\n" + progress.LastReload,
 					Why:     "This attempt has no development shell reloads left.",
 				})
 				return res, nil
 			}
-			usedReloads++
-			lastReload, err = r.reload(need.Tools)
-			if err != nil {
-				return res, err
+			progress.UsedReloads++
+			if checkpoint.ReloadedResult != nil {
+				progress.LastReload = *checkpoint.ReloadedResult
+			} else {
+				progress.LastReload, err = r.reload(need.Tools)
+				if err != nil {
+					return res, err
+				}
+				checkpoint.ReloadedResult = new(progress.LastReload)
 			}
-			turn = nextTurn(lastReload, "Development shell reload")
+			turn = nextTurn(progress.LastReload, "Development shell reload")
 			continue
 		}
 		switch {
@@ -176,7 +197,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 
 		var passed bool
 		var report string
-		refused = len(refusal) > 0
+		refused := len(refusal) > 0
 		if refused {
 			report = repairBrief(refusal, "result")
 		} else if r.validate != nil {
@@ -185,10 +206,10 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			}
 			refused = report != ""
 		}
-		prevRefused = refused
-		if refused && r.refusalRound {
-			r.refusalRound = false
-			r.max++
+		progress.PreviousRefused = refused
+		if refused && progress.RefusalRound {
+			progress.RefusalRound = false
+			progress.Max++
 		}
 		if report == "" {
 			if r.halt != nil {
@@ -211,21 +232,21 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		case r.giveUp != nil && r.giveUp() != "":
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, r.giveUp()
 			return res, nil
-		case report == prevReport:
+		case report == progress.PreviousReport:
 			what := "check"
 			if refused {
 				what = "result validation"
 			}
 			res.record.Outcome, res.record.Detail = outcomeNoProgress, "the same "+what+" failure twice in a row"
 			return res, nil
-		case res.record.Rounds >= r.max || (r.decode != nil && refused && repairing):
+		case res.record.Rounds >= progress.Max || (r.decode != nil && refused && repairing):
 			res.record.Outcome, res.record.Detail = outcomeChecksFailed, fmt.Sprintf("checks still failing after %d rounds", res.record.Rounds)
 			if refused {
 				res.record.Detail = fmt.Sprintf("result validation refused the result after %d rounds: %s", res.record.Rounds, oneLine(report, 300))
 			}
 			return res, nil
 		}
-		prevReport = report
+		progress.PreviousReport = report
 		fix := "The checks failed after your last turn.\n\n" + report + "\n\nFix the cause, then end your turn with the result again."
 		if refused {
 			fix = report

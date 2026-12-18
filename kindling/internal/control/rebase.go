@@ -24,61 +24,71 @@ import (
 // review.
 func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error {
 	n, from, base := o.issue.Number, o.pr.Head.SHA, s.defaultRef()
-	if err := s.ws.sync(ctx); err != nil {
-		return err
-	}
-	work, err := s.ws.checkout(ctx, n, from)
+	work, err := s.jobCheckout(ctx, n, from)
 	if err != nil {
 		return err
 	}
-	clean, err := s.ws.rebase(ctx, work, base)
-	if err != nil {
-		return err
-	}
+	sj, resuming := s.resumedWork(n)
+	phase := suspendedRebase{Escalated: act.escalated}
 	var conflicted []string
 	var brief string
 	var files map[string]string
 	var env sandbox.Env
-	if !clean {
-		patch, err := s.ws.diff(ctx, work, base)
+	if resuming {
+		phase = *sj.Rebase
+		conflicted, brief, files = sj.Conflicted, phase.Brief, phase.Files
+	} else {
+		phase.Clean, err = s.ws.rebase(ctx, work, base)
 		if err != nil {
 			return err
 		}
-		if work, err = s.ws.checkout(ctx, n, base); err != nil {
-			return err
-		}
-		// The resolver gets the base's environment: conflict markers can keep
-		// the replayed tree's own declarations from loading.
-		if env, _, err = s.loadEnv(ctx, n, work, false); err != nil {
-			return err
-		}
-		if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
-			return err
-		}
-		if brief, err = s.conflictBrief(ctx, o, conflicted, act.escalated); err != nil {
-			return err
-		}
-		files = map[string]string{"pr.patch": patch}
-		if act.escalated {
-			profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
-			d := delivery{work: work, expected: from, profile: profile, brief: brief, conflicted: conflicted, files: files}
-			if o.spike() {
-				d.brief, d.dependants, err = s.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: conflicted}, profile)
-				if err != nil {
-					return err
-				}
+		if !phase.Clean {
+			patch, err := s.ws.diff(ctx, work, base)
+			if err != nil {
+				return err
 			}
-			return s.withSlot(ctx, n, func() error { return s.deliver(ctx, o, d) })
+			if work, err = s.ws.checkout(ctx, n, base); err != nil {
+				return err
+			}
+			if conflicted, err = s.ws.replay(ctx, work, from); err != nil {
+				return err
+			}
+			if brief, err = s.conflictBrief(ctx, o, conflicted, phase.Escalated); err != nil {
+				return err
+			}
+			files = map[string]string{"pr.patch": patch}
 		}
+	}
+	clean := phase.Clean
+	phase.Brief, phase.Files = brief, files
+	s.mu.Lock()
+	if j := s.running[n]; j != nil {
+		j.snapshot.Work, j.snapshot.Rebase, j.snapshot.Conflicted = work, &phase, conflicted
+	}
+	s.mu.Unlock()
+	if !clean && phase.Escalated {
+		profile, _ := chooseAuthor(o.ledger, o.authorRole(), s.config().Roles[o.authorRole()].Profiles, s.canResume)
+		d := delivery{work: work, expected: from, profile: profile, brief: brief, conflicted: conflicted, files: files}
+		if o.spike() && !resuming {
+			d.brief, d.dependants, err = s.investigateBrief(ctx, o, &fixInput{head: from, conflict: true, conflicted: conflicted}, profile)
+			if err != nil {
+				return err
+			}
+		}
+		return s.withSlot(ctx, n, func() error { return s.deliver(ctx, o, d) })
 	}
 
 	// A conflicted tree is prepared only once it is resolved, because the
 	// prepare command cannot parse a file that holds conflict markers.
 	var unloadable string
-	if clean {
-		if env, unloadable, err = s.prepare(ctx, n, work); err != nil {
-			return err
-		}
+	if clean || phase.Resolved != nil {
+		env, unloadable, err = s.prepareJobWork(ctx, n, work)
+	} else {
+		// Conflict markers may prevent the changed shell from loading.
+		env, _, err = s.loadEnv(ctx, n, work, false)
+	}
+	if err != nil {
+		return err
 	}
 	// Once a model has run, every way out records it, so its spend counts.
 	var recs []Attempt
@@ -96,7 +106,10 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 		return err
 	}
 
-	if !clean {
+	if phase.Resolved != nil {
+		recs = append(recs, *phase.Resolved)
+		rebased = phase.Resolved.Head
+	} else if !clean {
 		message, err := s.ws.git(ctx, work, nil, "log", "-1", "--format=%B", from)
 		if err != nil {
 			return err
@@ -137,8 +150,9 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 			return record(err)
 		}
 		rebased = rec.Head
+		phase.Resolved = &rec
 	} else {
-		rebased, err = s.ws.git(ctx, work, nil, "rev-parse", "HEAD")
+		rebased, err = s.ws.head(ctx, work)
 		if err != nil {
 			return record(err)
 		}
@@ -147,7 +161,7 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	// A shell that does not load fails the checks the way a failing check does:
 	// the fixer repairs it in the base's shell.
 	passed, report := false, unloadable
-	if unloadable == "" {
+	if phase.FixerTree == "" && unloadable == "" {
 		passed, report, err = s.checkWork(ctx, n, &env, work, nil)
 		if err != nil {
 			return record(err)
@@ -156,25 +170,28 @@ func (s *Kindling) rebaseJob(ctx context.Context, o observed, act action) error 
 	fixerWrote := false
 	var followUps []draft
 	if !passed {
-		fixBrief, err := s.rebaseFixBrief(ctx, o, clean, report)
-		if err != nil {
-			return record(err)
+		if phase.FixerTree == "" {
+			phase.FixerBrief, err = s.rebaseFixBrief(ctx, o, clean, report)
+			if err != nil {
+				return record(err)
+			}
+			phase.FixerTree, err = s.ws.worktreeTree(ctx, work)
+			if err != nil {
+				return record(err)
+			}
 		}
-		before, err := s.ws.worktreeTree(ctx, work)
-		if err != nil {
-			return record(err)
-		}
+
 		var rec Attempt
 		var fixerChanged bool
 		err = s.withSlot(ctx, n, func() (err error) {
-			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, fixBrief, false, nil, func() (bool, string, error) {
+			rec, followUps, err = s.mechanical(ctx, o, config.RoleFixer, rebased, env, work, phase.FixerBrief, false, nil, func() (bool, string, error) {
 				// Only changes between the model's start and end count as
 				// its work. Either check can also change the worktree.
 				after, err := s.ws.worktreeTree(ctx, work)
 				if err != nil {
 					return false, "", err
 				}
-				fixerChanged = before != after
+				fixerChanged = phase.FixerTree != after
 				return s.checkReloaded(ctx, n, &env, work, nil)
 			})
 			return err
@@ -247,7 +264,19 @@ func (s *Kindling) mechanical(ctx context.Context, o observed, role, from string
 			return s.reloadEnvironment(ctx, n, work, &env, tools)
 		},
 		attempt: func(rec *Attempt, turn agentTurn) (agentRun, error) {
-			return s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
+			run, err := s.runAgent(ctx, n, rec, env, work, turn, rec.SessionUsage, files)
+			if err == nil && run.progress != nil && run.progress.ReloadedResult != nil {
+				// The replay returns the saved report. Restore the shell the
+				// next turn will use, since this process started from HEAD.
+				next, report, loadErr := s.loadEnv(ctx, n, work, true)
+				if loadErr != nil {
+					return run, loadErr
+				}
+				if report == "" {
+					env = next
+				}
+			}
+			return run, err
 		},
 		check: check,
 		halt:  s.switchHalt,
