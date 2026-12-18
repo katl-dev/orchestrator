@@ -60,7 +60,7 @@ func TestFinalTriageRaisesOneStatement(t *testing.T) {
 			if tc.spawned {
 				reason, other = other, reason
 			}
-			briefHas(t, h.specs[0].Brief, []string{reason, "Only `maintainer` may be returned"}, []string{other, "retry", "close_issue"})
+			briefHas(t, h.specs[0].Brief, []string{reason, "Return `existing`", "return `maintainer`"}, []string{other, "retry", "close_issue"})
 			st := l.last().Statement
 			if st == nil || st.Cause != tc.cause {
 				t.Fatalf("statement = %+v, want cause %q", st, tc.cause)
@@ -139,12 +139,12 @@ func TestTriageBriefKeepsOriginalNeed(t *testing.T) {
 			if tc.refusal != "" {
 				present = append(present, tc.refusal)
 			}
-			const finalOnly = "Only `maintainer` may be returned"
+			const finalAllowance = "This issue has spent its ordinary triage allowance."
 			var absent []string
 			if tc.limit == 1 {
-				present = append(present, finalOnly)
+				present = append(present, finalAllowance, "Return `existing`", "return `maintainer`")
 			} else {
-				absent = append(absent, finalOnly)
+				absent = append(absent, finalAllowance)
 			}
 			briefHas(t, brief, present, absent)
 			if strings.Count(brief, needHeading) > 1 {

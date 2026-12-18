@@ -889,10 +889,12 @@ source's generation plus one, and other roles' drafts get zero. Markers
 written before the field existed count as generation 1 when triage filed
 them. An issue of generation 2 or more, such as the prerequisite of a
 triage-filed prerequisite, gets no ordinary triage. When that allowance is
-spent, or the generation bound is reached, one final triage can write the
-maintainer's statement.
-If final triage fails or returns another action, kindling raises Action
-needed with the stop reason and evidence.
+spent, or the generation bound is reached, final triage can choose `existing`
+to link open prerequisites or `maintainer` to write the maintainer's statement.
+Kindling allows up to four final `existing` decisions between releases,
+including refusals. After that the brief offers only `maintainer`.
+If final triage fails, returns an unavailable action, or its link is refused,
+kindling raises Action needed with the stop reason and evidence.
 
 When triage files an issue for a defect in merged code, its body states the
 root cause or what is needed to find it. Kindling labels it `bug` and sets

@@ -299,7 +299,7 @@ func TestPlannerSplitRespectsTriageBounds(t *testing.T) {
 				t.Fatalf("next = %+v, want final triage", next)
 			}
 			f.replanStep(actTriage)
-			briefHas(t, h.specs[1].Brief, []string{tc.reason, "Only `maintainer` may be returned"}, nil)
+			briefHas(t, h.specs[1].Brief, []string{tc.reason, "Return `existing`", "return `maintainer`"}, nil)
 			f.replanStep(actEscalate)
 			d := f.document()
 			if !f.state().Issue.HasLabel(labelActionNeeded) || len(f.created()) != 0 ||

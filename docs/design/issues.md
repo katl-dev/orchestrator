@@ -292,7 +292,7 @@ This need goes straight to Action needed and no model may overrule it. The two p
 
 The triager is one bounded attempt that decides what unblocks a stopped issue. It reads the repository read-only and changes nothing. It is a kind of Decision ([roles.md](roles.md)).
 
-Linking named prerequisites spends no triage or diagnosis allowance and works at the generation bound. It grants no attempts and preserves the history used to count attempts and review rounds. The control loop records a refusal so it can proceed without retrying those links. When a refusal reaches triage, the brief includes the reason. Kindling uses final triage when ordinary triage is unavailable. If a released hold at the generation bound cannot be linked, the issue resumes its work without another final triage.
+Linking named prerequisites spends no triage or diagnosis allowance and works at the generation bound. It grants no attempts and preserves the history used to count attempts and review rounds. The control loop records a refusal so it can proceed without retrying those links. When a refusal reaches triage, the brief includes the reason. Kindling uses final triage when ordinary triage is unavailable. Final triage may choose `existing` or `maintainer`. After four final `existing` decisions between releases, including refused decisions, only `maintainer` is available. If a released hold at the generation bound cannot be linked, the issue resumes its work without another final triage.
 
 **Brief.** The triager gets the issue and its admitted comments, the typed need, every handover since the issue was last released, the last check report, the latest review and its findings, the plan in force if there is one, the number and head of any open pull request, one line per attempt in the issue's history, and the admitted open issues that the scorer ranks nearest to the need, each with its number, title and first paragraph.
 
@@ -336,7 +336,7 @@ After the transfers and pull request disposal are visible, the control loop reco
 
 Triage does not file a spike. A stopped issue that needs a fact found out gets a `design` issue, or goes to the maintainer; a question worth a spike is one the maintainer, a spike's own report or a design issue's proposers or designer raises ([Design issues](#design-issues)).
 
-A decision the control loop cannot carry out is invalid. A blocker link that would close a cycle or a draft that intake refuses leaves the issue stopped. A refused replan becomes Action needed with the reason. Other invalid decisions go back to triage with the refusal in the brief and count against its budget.
+A decision the control loop cannot carry out is invalid. A blocker link that would close a cycle or a draft that intake refuses leaves the issue stopped. A refused replan or final triage decision becomes Action needed with the reason for the refusal. Other invalid decisions go back to triage with the refusal in the brief and count against its budget.
 
 **Budget.** Allowances are additive: a `retry` does not grant a whole new allowance and a deferral does not multiply the attempt limit, which with four attempts and two triages would allow twelve implementer attempts.
 
@@ -346,7 +346,7 @@ A decision the control loop cannot carry out is invalid. A blocker link that wou
 - Every triage attempt since the maintainer last released the issue uses one of its `work.triages`, two by default, whatever it decided and whether or not it finished. The one exception is a split whose part has landed ([Splits that landed](#splits-that-landed)).
 - A chain of issues that triage files for one another is two filings long at most ([Chains of filed work](#chains-of-filed-work)).
 
-When the triage budget is spent or the issue ends a chain, the control loop makes the issue Action needed with the reason it stopped.
+When the triage budget is spent or the issue ends a chain, the control loop makes the issue Action needed with the reason it stopped unless final triage links an existing issue.
 
 Repeated harness failures never reach the triager, which would meet the same failure. They become Action needed with a fixed statement in the installation category.
 
@@ -378,7 +378,7 @@ None of it is a model's claim. The first two show that the source was rewritten 
 
 ### Chains of filed work
 
-An issue the control loop filed is triaged like any other, since a part or a prerequisite can stop for the same mechanical reasons as its source. What is bounded is the chain. Each filed issue has a generation, kept with its filing in the store and in its origin marker: an issue filed by triage, or by the closure of an obsolete issue, has its source's generation plus one, and any other issue has zero. An issue of generation two is not triaged.
+An issue the control loop filed is triaged like any other, since a part or a prerequisite can stop for the same mechanical reasons as its source. What is bounded is the chain. Each filed issue has a generation, kept with its filing in the store and in its origin marker: an issue filed by triage, or by the closure of an obsolete issue, has its source's generation plus one, and any other issue has zero. An issue of generation two gets only a final triage, which may link existing issues.
 
 A credit changes no generation. It lets one issue file more parts beside each other, never a longer chain, and a part's own splits are credited to the part and not to its source. With the default budget, an issue of generation zero leads to at most six issues that triage filed for it and six for each of those, forty-two in all, unless the maintainer releases one of them. Reaching that needs four landed parts on every issue that files six. What the closure of an obsolete issue moves into new issues is not in that count: it happens once for an issue and ends it.
 

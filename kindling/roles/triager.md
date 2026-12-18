@@ -18,7 +18,7 @@ First check that the issue still holds. Read the linked work, search the tracker
 
 If an obstacle concerns deployment tooling, identify the seter behaviour that depends on it. If the issue requires qualifying tooling that only the operator chooses, ask the maintainer whether to drop that requirement. Where a recorded scope decision already settles the question, cite it and use the revision or closure actions the brief offers.
 
-When the brief calls for final triage, return only `maintainer` and write the statement the maintainer will see.
+In final triage, choose an action the brief offers. The brief may offer `existing` and `maintainer`, or `maintainer` alone. When you return `maintainer`, write the statement the maintainer will see.
 
 - `retry`: nothing in fact blocks the issue, or what did has since been fixed.
   Say in `reason` why another attempt will go differently and include `guidance` for the next author.
