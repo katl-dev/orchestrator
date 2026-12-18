@@ -284,6 +284,21 @@ func setup(t *testing.T, extra ...string) *fixture {
 	return setupWithAgents(t, fixtureAgents(false), extra...)
 }
 
+func fixtureStore(t *testing.T) *controlplane.Store {
+	t.Helper()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "seter.db")
+	if _, err := controlplane.Init(ctx, path, "o/r", false); err != nil {
+		t.Fatal(err)
+	}
+	store, err := controlplane.Open(ctx, path, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
 func setupWithAgents(t *testing.T, agents *agent.Config, extra ...string) *fixture {
 	t.Helper()
 	ctx := t.Context()
@@ -298,15 +313,7 @@ bug = ["bug"]
 priorities = ["p0"]
 area_prefix = "area/"
 `
-	path := filepath.Join(t.TempDir(), "seter.db")
-	if _, err := controlplane.Init(ctx, path, "o/r", false); err != nil {
-		t.Fatal(err)
-	}
-	store, err := controlplane.Open(ctx, path, "o/r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := fixtureStore(t)
 	if err := store.RecordTarget([]byte(target+strings.Join(extra, "\n")), defaultHead); err != nil {
 		t.Fatal(err)
 	}

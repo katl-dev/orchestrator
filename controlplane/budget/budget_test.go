@@ -3,6 +3,7 @@ package budget
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/katl-dev/orchestrator/agent"
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/decisions"
+	"github.com/katl-dev/orchestrator/controlplane/internal/holdtest"
 	"github.com/katl-dev/orchestrator/issues"
 )
 
@@ -184,41 +186,6 @@ func TestSpentPoolDefersOnlyItsOwnGrants(t *testing.T) {
 	assertGrant(t, leases, "1")
 }
 
-type fakeGitHub struct {
-	comments  map[int][]decisions.Comment
-	labels    map[int][]string
-	labelAdds int
-	lastID    int64
-}
-
-func (g *fakeGitHub) Comments(_ context.Context, number int) ([]decisions.Comment, error) {
-	return g.comments[number], nil
-}
-
-func (g *fakeGitHub) CreateComment(_ context.Context, number int, body string) (int64, error) {
-	g.lastID++
-	g.comments[number] = append(g.comments[number], decisions.Comment{ID: g.lastID, Body: body})
-	return g.lastID, nil
-}
-
-func (g *fakeGitHub) DeleteComment(_ context.Context, number int, id int64) error {
-	g.comments[number] = slices.DeleteFunc(g.comments[number], func(c decisions.Comment) bool { return c.ID == id })
-	return nil
-}
-
-func (g *fakeGitHub) Labels(_ context.Context, number int) ([]string, error) {
-	return g.labels[number], nil
-}
-
-func (g *fakeGitHub) EnsureLabel(_ context.Context, number int, label string) error {
-	if slices.ContainsFunc(g.labels[number], func(current string) bool { return issues.SameLabel(current, label) }) {
-		return nil
-	}
-	g.labelAdds++
-	g.labels[number] = append(g.labels[number], label)
-	return nil
-}
-
 type unusedAsker struct{}
 
 func (unusedAsker) Send(context.Context, decisions.Batch) error { panic("hold must not ask a model") }
@@ -232,18 +199,18 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 	// #1 hits its cap. Restarts and requeues must keep the same hold.
 	store, agents := testStore(t), agentConfig(t)
 	now := weekStart.Add(time.Hour)
-	gh := &fakeGitHub{comments: make(map[int][]decisions.Comment), labels: make(map[int][]string)}
+	gh := holdtest.NewGitHub()
 	gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter", Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{
 		Now: func() time.Time { return now },
-		Cap: func(issue int) (float64, bool) {
+		Cap: func(_ context.Context, issue int) (float64, bool, error) {
 			if issue == 1 {
-				return 5, true
+				return 5, true, nil
 			}
-			return 7, issue == 2
+			return 7, issue == 2, nil
 		},
 	}
 	b := testBudget(t, store, agents, gates, cfg)
@@ -267,10 +234,10 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 		pass(t, b)
 	}
 	const label = "seter/action-needed"
-	if gh.lastID != 1 || gh.labelAdds != 1 || !slices.Equal(gh.labels[1], []string{label}) {
-		t.Fatalf("writes after ten requeues: comments=%v, labels=%v (adds %d)", gh.comments, gh.labels, gh.labelAdds)
+	if gh.LastID != 1 || gh.LabelAdds != 1 || !slices.Equal(gh.IssueLabels[1], []string{label}) {
+		t.Fatalf("writes after ten requeues: comments=%v, labels=%v (adds %d)", gh.Posted, gh.IssueLabels, gh.LabelAdds)
 	}
-	assertStatement(t, gh.comments[1][0].Body, "hold/1/spend/0", "$6.00 against its cap of $5.00")
+	assertStatement(t, gh.Posted[1][0].Body, "hold/1/spend/0", "$6.00 against its cap of $5.00")
 	if approvals, err := store.List(t.Context(), controlplane.Approval); err != nil || len(approvals) != 0 {
 		t.Fatalf("approvals = %v, error = %v, want none", approvals, err)
 	}
@@ -278,12 +245,12 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 		t.Fatalf("decisions = %v, error = %v, want none", listed, err)
 	}
 
-	delete(gh.labels, 1)
+	delete(gh.IssueLabels, 1)
 	pass(t, b)
 	fresh := assertGrant(t, leases, "1")
 	upload(t, leases, fresh.ID, fresh.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 4_000_000}})
 	pass(t, b)
-	if !b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || gh.lastID != 1 {
+	if !b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || gh.LastID != 1 {
 		t.Fatal("spend below the new cap re-held the work item")
 	}
 
@@ -291,10 +258,53 @@ func TestSpendCapStopsAndReleasesDemand(t *testing.T) {
 	for range 4 {
 		pass(t, b)
 	}
-	if b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || len(gh.comments[1]) != 2 || gh.labelAdds != 2 {
-		t.Fatalf("second cap did not open a new hold: comments=%v labels=%v", gh.comments, gh.labels)
+	if b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || len(gh.Posted[1]) != 2 || gh.LabelAdds != 2 {
+		t.Fatalf("second cap did not open a new hold: comments=%v labels=%v", gh.Posted, gh.IssueLabels)
 	}
-	assertStatement(t, gh.comments[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+	assertStatement(t, gh.Posted[1][1].Body, "hold/1/spend/1", "$5.00 against its cap of $5.00")
+}
+
+func TestSpendCapReadFailure(t *testing.T) {
+	// Reject a pass that abandons other items or clears an existing hold
+	// when a cap read fails.
+	store := testStore(t)
+	gh := holdtest.NewGitHub()
+	gates, err := decisions.New(store, gh, unusedAsker{}, decisions.Config{Prefix: "seter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readErr := errors.New("cap unavailable")
+	failingIssue := 1
+	b := testBudget(t, store, agentConfig(t), gates, Config{
+		Now: func() time.Time { return weekStart.Add(time.Hour) },
+		Cap: func(_ context.Context, issue int) (float64, bool, error) {
+			if issue == failingIssue {
+				return 5, true, readErr
+			}
+			return 5, true, nil
+		},
+	})
+	batch := grantAttempt(t, store, testGrant("99", "claude/sonnet/medium", 1, 2))
+	leases := controlplane.NewLeases(store, controlplane.LeaseConfig{})
+	upload(t, leases, batch.ID, batch.Generation, 1, map[string]agent.Tokens{sonnet: {Input: 12_000_000}})
+	for range 10 {
+		if _, err := b.Pass(t.Context()); !errors.Is(err, readErr) {
+			t.Fatalf("Pass error = %v, want %v", err, readErr)
+		}
+	}
+	if !b.Admits(testGrant("1", "claude/sonnet/medium", 1)) || b.Admits(testGrant("2", "claude/sonnet/medium", 2)) {
+		t.Fatal("cap error did not leave admission independent for the two items")
+	}
+	if gh.LastID != 1 || gh.LabelAdds != 1 || len(gh.Posted[2]) != 1 || len(gh.IssueLabels[2]) != 1 {
+		t.Fatalf("expected one hold for issue 2: comments=%v labels=%v", gh.Posted, gh.IssueLabels)
+	}
+	failingIssue = 2
+	if _, err := b.Pass(t.Context()); !errors.Is(err, readErr) {
+		t.Fatalf("Pass error = %v, want %v", err, readErr)
+	}
+	if b.Admits(testGrant("2", "claude/sonnet/medium", 2)) {
+		t.Fatal("cap error unblocked an existing hold")
+	}
 }
 
 func assertStatement(t *testing.T, body, key, amount string) {
@@ -311,5 +321,3 @@ func assertStatement(t *testing.T, body, key, amount string) {
 		}
 	}
 }
-
-func (g *fakeGitHub) OpenPullRequest(context.Context, int) (int, error) { return 0, nil }
