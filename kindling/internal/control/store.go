@@ -19,8 +19,11 @@ import (
 )
 
 const (
-	storeVersion        = 1
-	legacyArchiveSuffix = ".imported"
+	// Bump the format whenever an older binary would drop a field on write.
+	// Version 2 protects suspended rounds (the suspended document field).
+	storeVersion          = 2
+	legacyManifestVersion = 1
+	legacyArchiveSuffix   = ".imported"
 )
 
 type storeManifest struct {
@@ -246,7 +249,7 @@ func checkIntegrity(db *sql.DB) error {
 	return nil
 }
 
-// create initialises and imports the store in one transaction under kindling.lock.
+// create initialises, imports or upgrades the store in one transaction under kindling.lock.
 func (s *issueStore) create(repo string) (created bool, imported int, err error) {
 	if err := s.connect(); err != nil {
 		return false, 0, err
@@ -255,7 +258,8 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return false, 0, fmt.Errorf("%s: read format: %w", s.path, err)
 	}
-	if version == 0 {
+	switch version {
+	case 0:
 		err := s.transact(func(tx *sql.Tx) error {
 			if _, err := tx.Exec(`
 				CREATE TABLE store (id INTEGER PRIMARY KEY CHECK (id = 1), repository TEXT NOT NULL);
@@ -279,6 +283,15 @@ func (s *issueStore) create(repo string) (created bool, imported int, err error)
 			return false, 0, err
 		}
 		created = true
+	case 1:
+		// The document schema needs no rewrite. A repeat sees version 2 and
+		// skips the upgrade.
+		if err := s.transact(func(tx *sql.Tx) error {
+			_, err := tx.Exec("PRAGMA user_version = 2")
+			return err
+		}); err != nil {
+			return false, 0, err
+		}
 	}
 
 	// A set user_version records the committed import. If the legacy directory
@@ -316,8 +329,8 @@ func (s *issueStore) importLegacy(tx *sql.Tx, repo string) (int, error) {
 		if !os.IsNotExist(err) {
 			return 0, err
 		}
-	} else if manifest.Repository != repo || manifest.Version != storeVersion {
-		return 0, fmt.Errorf("%s: repository %q and format %d, expected %q and %d", path, manifest.Repository, manifest.Version, repo, storeVersion)
+	} else if manifest.Repository != repo || manifest.Version != legacyManifestVersion {
+		return 0, fmt.Errorf("%s: repository %q and format %d, expected %q and %d", path, manifest.Repository, manifest.Version, repo, legacyManifestVersion)
 	}
 
 	var numbers []int
