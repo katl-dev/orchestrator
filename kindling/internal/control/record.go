@@ -680,6 +680,17 @@ func (l Ledger) lastGrant() *Attempt {
 	return nil
 }
 
+// heldBlockers returns the last grant's recorded blockers that have not been released.
+func (l Ledger) heldBlockers() []int {
+	grant := l.lastGrant()
+	if grant == nil {
+		return nil
+	}
+	return slices.DeleteFunc(grant.recordedBlockers(), func(n int) bool {
+		return slices.Contains(grant.ReleasedBlockers, n)
+	})
+}
+
 // deferral returns the last deferral still waiting for an author and the
 // triager's or diagnoser's decision that led to it, when the ledger holds it.
 // A replan or a closure as met supersedes earlier guidance for the planner.

@@ -822,7 +822,8 @@ func (s *Kindling) removeLink(ctx context.Context, l link) error {
 }
 
 // reaches walks the open waits of from, including inherited blockers, epic
-// sub-issues and earlier batch links.
+// sub-issues, earlier batch links and recorded waits that GitHub's dependency
+// read may omit while it catches up.
 func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior map[int64][]github.Issue) (bool, error) {
 	byID := map[int64]github.Issue{from.ID: from}
 	memo := map[int]ancestor{}
@@ -854,6 +855,25 @@ func (s *Kindling) reaches(ctx context.Context, from, target github.Issue, prior
 				return nil, err
 			}
 			blockers = append(blockers, slices.DeleteFunc(children, func(child github.Issue) bool { return child.State != "open" })...)
+		}
+		// GitHub's read can omit a wait kindling recorded, so the recorded
+		// waits still held count too. A recorded blocker that is not open is
+		// dropped, as GitHub's read would have dropped it.
+		doc, err := s.store.load(i.Number)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range doc.Ledger.heldBlockers() {
+			if slices.ContainsFunc(blockers, func(b github.Issue) bool { return b.Number == n }) {
+				continue
+			}
+			b, err := s.recordedIssue(ctx, n)
+			if err != nil {
+				return nil, fmt.Errorf("read recorded blocker #%d of #%d: %w", n, i.Number, err)
+			}
+			if b.State == "open" {
+				blockers = append(blockers, b)
+			}
 		}
 		var ids []int64
 		seen := map[int64]bool{}
