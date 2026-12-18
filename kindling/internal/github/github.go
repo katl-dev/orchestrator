@@ -779,6 +779,10 @@ func (c *Client) ClosePR(ctx context.Context, n int) error {
 	return err
 }
 
+// EditPR sets the title and body of a pull request.
+//
+// Deliberate duplication: EditPullRequest in controlplane/github/pulls.go also sets both fields.
+// Share the operation when both clients use the same REST transport or a third client needs it.
 func (c *Client) EditPR(ctx context.Context, n int, title, body string) error {
 	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/pulls/%d", c.Repo, n), map[string]any{"title": title, "body": body})
 	return err

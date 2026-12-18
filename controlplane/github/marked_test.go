@@ -85,3 +85,30 @@ func TestKeyedAppComments(t *testing.T) {
 		})
 	}
 }
+
+type markedPullRequestSource struct {
+	prs []PR
+}
+
+func (markedPullRequestSource) AppAccountID(context.Context) (int64, error) { return 42, nil }
+
+func (s markedPullRequestSource) BranchPullRequests(context.Context, string) ([]PR, error) {
+	return s.prs, nil
+}
+
+func TestMarkedPullRequestsIncludesClosedAndMerged(t *testing.T) {
+	const kind = "pull-request"
+	marker := issues.Marker(issues.ToolPrefix, kind, "7/attempt")
+	app := Actor{ID: 42}
+	src := markedPullRequestSource{prs: []PR{
+		{Number: 5, Author: app, State: "MERGED", Body: marker},
+		{Number: 4, Author: Actor{ID: 7}, State: "OPEN", Body: marker},
+		{Number: 3, Author: app, State: "OPEN", Body: marker + "\n\nMore text"},
+		{Number: 2, Author: app, State: "CLOSED", Body: marker},
+	}}
+	got, err := MarkedPullRequests(t.Context(), src, "seter/issue-7", issues.ToolPrefix, kind)
+	want := []Keyed{{ID: 2, Kind: kind, Key: "7/attempt"}, {ID: 5, Kind: kind, Key: "7/attempt"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("MarkedPullRequests = %v, %v, want %v", got, err, want)
+	}
+}

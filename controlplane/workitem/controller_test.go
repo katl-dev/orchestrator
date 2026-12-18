@@ -71,6 +71,12 @@ type fakeRepository struct {
 	blockError                      error
 	skipBlockWrite                  bool
 	blockerIssues                   map[int]github.Issue
+	prCreates, prEdits              int
+	hideBranchPRs                   bool
+	skipPullRequestEdit             bool
+	createPullRequestErr            error
+	editPullRequestErr              error
+	afterCreatePullRequest          func()
 }
 
 func (g *fakeRepository) Issue(_ context.Context, n int) (github.Issue, error) {
@@ -108,7 +114,60 @@ func (g *fakeRepository) BranchActivity(context.Context, string) ([]github.Activ
 
 func (g *fakeRepository) BranchPullRequests(context.Context, string) ([]github.PR, error) {
 	g.prReads++
+	if g.hideBranchPRs {
+		return nil, nil
+	}
 	return slices.Clone(g.prs), nil
+}
+
+func (g *fakeRepository) RefreshPR(_ context.Context, number int) (github.PR, error) {
+	for _, pr := range g.prs {
+		if pr.Number == number {
+			return pr, nil
+		}
+	}
+	return github.PR{}, github.ErrNotFound
+}
+
+func (*fakeRepository) DefaultBranch(context.Context) (string, error) {
+	return "trunk", nil
+}
+
+func (g *fakeRepository) CreatePullRequest(_ context.Context, base, head, title, body string) (int64, error) {
+	g.prCreates++
+	if base != "trunk" || head != Branch(issueNumber) || g.branch == "" {
+		return 0, errors.New("unexpected pull request base or head")
+	}
+	for _, pr := range g.prs {
+		if pr.State == "OPEN" && pr.BaseRef == base && pr.HeadRef == head {
+			return 0, &github.StatusError{Status: 422, Message: "A pull request already exists"}
+		}
+	}
+	number := 100 + g.prCreates
+	g.prs = append(g.prs, github.PR{
+		Number: number, State: "OPEN", BaseRef: base, HeadRef: head, HeadOID: g.branch,
+		Title: title, Body: body, Author: github.Actor{ID: botAccount},
+	})
+	if g.afterCreatePullRequest != nil {
+		g.afterCreatePullRequest()
+	}
+	if g.createPullRequestErr != nil {
+		return 0, g.createPullRequestErr
+	}
+	return int64(number), nil
+}
+
+func (g *fakeRepository) EditPullRequest(_ context.Context, number int, title, body string) error {
+	g.prEdits++
+	for i := range g.prs {
+		if g.prs[i].Number == number {
+			if !g.skipPullRequestEdit {
+				g.prs[i].Title, g.prs[i].Body = title, body
+			}
+			return g.editPullRequestErr
+		}
+	}
+	return errors.New("edited unknown pull request")
 }
 
 func (g *fakeRepository) ChangedPaths(context.Context, string, string) (github.ChangedPaths, error) {
