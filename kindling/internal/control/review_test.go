@@ -32,6 +32,7 @@ type scriptedReviewer struct {
 	usage      [][]agent.Usage
 	scripts    []string // optional commands run in the attempt checkout
 	unfinished []int    // runs that report usage before their script blocks
+	reported   []int    // completed streams whose child has not exited yet
 
 	mu    sync.Mutex
 	specs []agent.Spec
@@ -51,7 +52,7 @@ func (h *scriptedReviewer) Prepare(spec agent.Spec) (agent.Launch, error) {
 	report := fmt.Sprintf("printf '%%d\\n' %d", i)
 	if i < len(h.scripts) && h.scripts[i] != "" {
 		script := h.scripts[i] + "\n" + report
-		if slices.Contains(h.unfinished, i) {
+		if slices.Contains(h.unfinished, i) || slices.Contains(h.reported, i) {
 			script = report + "\n" + h.scripts[i]
 		}
 		return agent.Launch{Argv: []string{"bash", "-ec", script}}, nil

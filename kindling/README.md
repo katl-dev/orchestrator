@@ -485,7 +485,8 @@ Checks and GitHub operations already in progress run to completion. A p0
 holder keeps its slot. The interrupted job retains its worktree and resumes
 the same round in a fresh session when a slot is available. Reported usage
 counts toward the eventual ledger entry, and the interruption uses no attempt
-or round allowance. Continuation lasts for the life of the kindling process.
+or round allowance. A switch suspends the round so its continuation carries
+over to the next kindling process.
 After an abrupt exit, recover unpublished edits from the issue worktree before
 kindling replaces it. Published work is recovered from GitHub.
 
@@ -697,12 +698,15 @@ other condition makes the update due, kindling defers the switch.
    It keeps working meanwhile and never reads or changes your checkout.
 2. It runs the new binary's `kindling check`, which loads your configuration and
    probes the Nix sandbox and every harness as a start does.
-3. It drains, letting running harness children, checks and GitHub writes
-   finish and recording their results. A job that reaches another turn or check
-   suspends there, keeping the attempt's reported spend and consuming no
-   allowance. The next process resumes in the retained worktree, continuing
-   with the pending check or using the finished result. If the worktree or
-   branch head no longer matches, it starts again from the current state and
+3. It drains, interrupting running writing harness children immediately unless
+   their attempt was already interrupted by an earlier switch. Read-only
+   children, checks and GitHub writes finish and their results are recorded.
+   A job that reaches another turn or check suspends there, keeping the
+   attempt's reported spend and consuming no allowance. The next process
+   resumes in the retained worktree. An interrupted round continues in a
+   fresh session, while a completed turn continues with its pending check or
+   finished result. If the worktree or branch head no longer matches, it
+   starts again from the current state and
    restores any kept author work.
    Once the jobs have ended, kindling fetches the default branch.
    If there are changes under `self.sources` since the checked build, it builds
