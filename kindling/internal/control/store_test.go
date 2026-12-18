@@ -252,6 +252,99 @@ func TestRunCreatesMissingStore(t *testing.T) {
 	}
 }
 
+// Rejects a format bump that strands version-1 stores or rewrites their documents.
+func TestStoreUpgradesVersionOne(t *testing.T) {
+	s := newIssueStore(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	if _, _, err := s.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	const document = `{"ledger": {"attempts": [{"cost": 7}]}}`
+	if _, err := s.db.Exec("INSERT INTO issues (number, document) VALUES (7, ?)", document); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
+		t.Fatalf("upgrade = %t, %d documents, %v", created, imported, err)
+	}
+	if _, err := s.open("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("format after upgrade = %d, error = %v", version, err)
+	}
+	var got string
+	if err := s.db.QueryRow("SELECT document FROM issues WHERE number = 7").Scan(&got); err != nil || got != document {
+		t.Fatalf("document after upgrade = %s, error = %v", got, err)
+	}
+	d, err := s.load(7)
+	if err != nil || len(d.Ledger.Attempts) != 1 || d.Ledger.Attempts[0].Cost != 7 {
+		t.Fatalf("loaded document after upgrade = %+v, error = %v", d, err)
+	}
+}
+
+// A store left at version 1 lets a pre-suspension binary accept it and drop
+// the suspended result and spend on its next write.
+func TestStoreWithSuspendedRoundRequiresNewFormat(t *testing.T) {
+	s := newIssueStore(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	if _, _, err := s.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.open("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	if err := s.saveRunning(7, Attempt{Role: config.RoleImplementer, Started: start, Cost: 3}); err != nil {
+		t.Fatal(err)
+	}
+	runs := map[time.Time]*storedRun{start: {Result: json.RawMessage(replanDelivery)}}
+	if err := s.suspend(7, []time.Time{start}, suspendedJob{Kind: "implement"}, runs); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.load(7)
+	if err != nil || d.Suspended == nil || len(d.Suspended.Attempts) != 1 || d.Suspended.Attempts[0].Attempt.Cost != 3 {
+		t.Fatalf("suspended document = %+v, error = %v", d, err)
+	}
+	var version int
+	// Pre-suspension binaries accept only version 1.
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("suspended store format = %d, want 2 (refused by version-1 binaries), error = %v", version, err)
+	}
+}
+
+// Rejects upgrading a store whose format belongs to a newer binary.
+func TestStoreRefusesNewerFormat(t *testing.T) {
+	s := newIssueStore(t.TempDir())
+	t.Cleanup(func() { _ = s.close() })
+	if _, _, err := s.create("o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA user_version = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.close(); err != nil {
+		t.Fatal(err)
+	}
+	if created, imported, err := s.create("o/r"); err != nil || created || imported != 0 {
+		t.Fatalf("create newer store = %t, %d documents, %v", created, imported, err)
+	}
+	if _, err := s.open("o/r"); err == nil || !strings.Contains(err.Error(), s.path) || !strings.Contains(err.Error(), "format 3") {
+		t.Fatalf("open newer store = %v, want error naming path and format 3", err)
+	}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("format after refusal = %d, error = %v", version, err)
+	}
+}
+
 // A per-issue commit would leave issue 7 settled when decoding issue 8 fails.
 func TestStartupSettlementIsAllOrNothing(t *testing.T) {
 	f := newFixture(t)
