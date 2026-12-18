@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/katl-dev/orchestrator/controlplane"
@@ -278,8 +277,8 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	}
 	for label := range snapshot.Labels {
 		f.Hold = f.Hold || isActionNeeded(label)
-		f.Risky = f.Risky || riskLabel != "" && strings.EqualFold(riskLabel, label)
 	}
+	f.Risky = hasRiskLabel(snapshot, riskLabel)
 	if f.IssueClosed {
 		return f, nil
 	}

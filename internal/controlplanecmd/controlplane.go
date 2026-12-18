@@ -343,7 +343,18 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		if store == nil {
 			return
 		}
-		pacing, err := budget.New(store, cfg.agents, nil, budget.Config{})
+		var holds *decisions.Decisions
+		var budgetConfig budget.Config
+		if cache != nil {
+			service, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
+			if err != nil {
+				log.Error("start decisions service", "error", err)
+			} else {
+				holds = service
+				budgetConfig.Cap = workitem.SpendCap(store, cache)
+			}
+		}
+		pacing, err := budget.New(store, cfg.agents, holds, budgetConfig)
 		if err != nil {
 			ready.set(nil, err)
 			controllerDone <- err
@@ -379,10 +390,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 				}()
 				defer func() { <-scopeDone }()
 			}
-			holds, err := decisions.New(store, decisions.NewAppGitHub(cfg.githubClient, workitem.Branch), nil, decisions.Config{Prefix: issues.ToolPrefix})
-			if err != nil {
-				log.Error("start decisions service", "error", err)
-			} else {
+			if holds != nil {
 				filer, err := filing.New(store, cfg.githubClient, issueAdmitter, holds, filing.Config{})
 				if err != nil {
 					log.Error("start filing service", "error", err)

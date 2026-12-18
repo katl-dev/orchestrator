@@ -28,7 +28,7 @@ const (
 
 type Config struct {
 	Margin float64 // percentage points, defaults to five
-	Cap    func(issue int) (float64, bool)
+	Cap    func(ctx context.Context, issue int) (float64, bool, error)
 	Now    func() time.Time
 }
 
@@ -168,6 +168,7 @@ type itemSpend struct {
 	total  float64
 	cap    float64
 	atCap  bool
+	capErr error
 }
 
 // Pass publishes pacing and admission before advancing the durable holds.
@@ -222,6 +223,12 @@ func (b *Budget) Pass(ctx context.Context) (time.Duration, error) {
 	var failures []error
 	for _, issue := range slices.Sorted(maps.Keys(items)) {
 		item := items[issue]
+		if item.capErr != nil {
+			// Preserve a recorded hold's admission block while its cap is
+			// unknown, and retry before publishing any statement.
+			failures = append(failures, fmt.Errorf("spend cap for #%d: %w", issue, item.capErr))
+			continue
+		}
 		if !item.record.Holding && !item.atCap {
 			continue
 		}
@@ -271,8 +278,9 @@ func (b *Budget) itemSpends(ctx context.Context, attempts []controlplane.Attempt
 		}
 		item.row = row
 		if b.cfg.Cap != nil {
-			cap, ok := b.cfg.Cap(issue)
-			item.cap, item.atCap = cap, ok && total-item.record.Baseline >= cap
+			cap, ok, err := b.cfg.Cap(ctx, issue)
+			item.capErr = err
+			item.cap, item.atCap = cap, err == nil && ok && total-item.record.Baseline >= cap
 		}
 		items[issue] = item
 	}
