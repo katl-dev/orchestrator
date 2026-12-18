@@ -20,6 +20,7 @@ func (d *Decisions) post(ctx context.Context, key controlplane.Key, row *control
 	post := (*posts)[kind]
 	progress, err := post.Step(ctx, now, kind, markerKey, github.Scope{
 		Lookup: func(ctx context.Context) ([]github.Keyed, error) {
+			// Deliberate duplication: workitem.publishEvidence also looks up App-authored comment markers. Share the lookup across conversation types in #745.
 			comments, err := d.gh.Comments(ctx, number)
 			if err != nil {
 				return nil, err
