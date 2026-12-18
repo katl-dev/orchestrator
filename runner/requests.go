@@ -499,40 +499,19 @@ func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *re
 		return "", err
 	}
 	event.ExitStatus = &state.ExitStatus
+	visible := filepath.Join(sandboxlayout.RequestsDir, strconv.Itoa(run.number))
+	if run.build {
+		if _, err := readBuildOutput(state, stdout, artifacts, artifactDir); err != nil {
+			return "", err
+		}
+		event.Outcome = "pass"
+		return fmt.Sprintf("Build passed. Artifacts: %s\n", filepath.Join(visible, "artifacts")), nil
+	}
 	if state.TimedOut {
 		return "", fmt.Errorf("%s timed out", op.name)
 	}
 	if state.Failed && state.ExitStatus == 0 {
 		return "", fmt.Errorf("%s did not exit normally", op.name)
-	}
-	visible := filepath.Join(sandboxlayout.RequestsDir, strconv.Itoa(run.number))
-	if run.build {
-		if state.ExitStatus != 0 {
-			return "", fmt.Errorf("%s exited with status %d", op.name, state.ExitStatus)
-		}
-		file, err := openRegularFile(stdout)
-		if err != nil {
-			return "", err
-		}
-		defer func() { _ = file.Close() }()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return "", err
-		}
-		// A host operation can rename the directory that the Check profile
-		// holds in place with a bind mount.
-		dir, err := os.Lstat(artifacts)
-		if err != nil {
-			return "", err
-		}
-		if !os.SameFile(dir, artifactDir) {
-			return "", errors.New("journeys.build replaced its artifacts directory")
-		}
-		if _, err := target.ParseBuildOutput(data, artifacts); err != nil {
-			return "", err
-		}
-		event.Outcome = "pass"
-		return fmt.Sprintf("Build passed. Artifacts: %s\n", filepath.Join(visible, "artifacts")), nil
 	}
 	report, err := r.readCheckReport(ctx, lease, state, stdout, tree, 0)
 	if err != nil {
@@ -543,6 +522,38 @@ func (r *Runner) executeRequest(ctx context.Context, lease *apiv1.Lease, run *re
 		event.Outcome = "pass"
 	}
 	return report.Render(filepath.Join(visible, "log")), nil
+}
+
+// readBuildOutput validates a build's exit and artifacts before they are used.
+func readBuildOutput(state unitState, stdout, artifacts string, artifactDir os.FileInfo) ([]string, error) {
+	if state.TimedOut {
+		return nil, fmt.Errorf("%s timed out", buildOperation)
+	}
+	if state.Failed && state.ExitStatus == 0 {
+		return nil, fmt.Errorf("%s did not exit normally", buildOperation)
+	}
+	if state.ExitStatus != 0 {
+		return nil, fmt.Errorf("%s exited with status %d", buildOperation, state.ExitStatus)
+	}
+	file, err := openRegularFile(stdout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+	// A host operation can rename the directory that the Check profile
+	// holds in place with a bind mount.
+	dir, err := os.Lstat(artifacts)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(dir, artifactDir) {
+		return nil, errors.New("journeys.build replaced its artifacts directory")
+	}
+	return target.ParseBuildOutput(data, artifacts)
 }
 
 func (r *Runner) requestChanged(ctx context.Context, git []string, tree string) ([]string, error) {

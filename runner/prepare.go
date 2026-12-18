@@ -238,13 +238,11 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {
 		return prepareOutcome{err: err}
 	}
-	if usesWorld(p.role) {
-		p.worktree, err = r.prepareWorldDocs(setup, lease)
-	} else {
+	if !usesWorld(p.role) {
 		p.worktree, err = r.layout.ensureWorktree(setup, lease.GetWorkItem(), commit)
-	}
-	if err != nil {
-		return prepareOutcome{err: err}
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
 	}
 	if p.role.Access == agent.Write {
 		if p.worktreeGit, err = r.worktreeGitArgs(setup, p.worktree); err != nil {
@@ -263,6 +261,19 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 		return outcome
 	}
 	p.env = env
+	if p.role.Role == "journey-runner" {
+		if err := r.prepareJourneyWorld(ctx, lease, env); err != nil {
+			return prepareOutcome{err: err}
+		}
+	}
+	if usesWorld(p.role) {
+		docs, cancel := context.WithTimeout(ctx, timeout)
+		p.worktree, err = r.prepareWorldDocs(docs, lease)
+		cancel()
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+	}
 	if p.role.Access == agent.Write {
 		if err := r.prepareDelivery(ctx, lease, p); err != nil {
 			return prepareOutcome{err: err}
