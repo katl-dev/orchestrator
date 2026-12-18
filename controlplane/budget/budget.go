@@ -122,10 +122,24 @@ func (b *Budget) Choose(role string, from int, author *string) (agent.Profile, b
 // Rates returns the configured price of the profile's model to fix at grant.
 func (b *Budget) Rates(profile agent.Profile) map[string]agent.Price {
 	model := b.agents.Models[profile.ModelAlias()]
-	if price, ok := b.agents.Prices[model]; ok {
+	if price, ok := b.price(model); ok {
 		return map[string]agent.Price{model: price}
 	}
 	return nil
+}
+
+// UsageRate returns the current price of an additional model. The profile's
+// model was already observed at grant, even if it had no price then.
+func (b *Budget) UsageRate(grant controlplane.Grant, model string) (agent.Price, bool) {
+	if profile, err := agent.ParseProfile(grant.Profile); err == nil && model == b.agents.Models[profile.ModelAlias()] {
+		return agent.Price{}, false
+	}
+	return b.price(model)
+}
+
+func (b *Budget) price(model string) (agent.Price, bool) {
+	price, ok := b.agents.Prices[model]
+	return price, ok
 }
 
 // Admits reports whether the last pass allows a new grant for this item and

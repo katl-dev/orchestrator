@@ -3,6 +3,7 @@ package controlplane
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -163,6 +164,96 @@ func TestRecordUsageKeepsHighestOpenSnapshotAndPreservesResult(t *testing.T) {
 	events, err := leases.store.AttemptEvents(ctx, lease.ID)
 	if err != nil || len(events) != 1 || !slices.Equal(events[0].Data, uploadEvents(1)[0].Data) {
 		t.Fatalf("ended attempt events = %+v (error %v)", events, err)
+	}
+}
+
+// Reject repricing previously seen models, late pricing of an unpriced model,
+// and recording rates from a duplicate or out-of-order snapshot.
+func TestRecordUsageFixesRatesAtFirstObservation(t *testing.T) {
+	leases, _ := testLeases(t)
+	prices := map[string]agent.Price{"a": {Input: 1}, "b": {Input: 2}, "d": {Input: 4}}
+	leases.cfg.Rate = func(_ Grant, model string) (agent.Price, bool) {
+		price, ok := prices[model]
+		return price, ok
+	}
+	wantJob(t, leases, Job{Grant: Grant{WorkItem: "1", Role: "author", Rates: map[string]agent.Price{"a": prices["a"]}}, Slots: map[string]int{"agent": 1}})
+	lease := oneGrant(t, syncRunner(t, leases, "a", SyncReport{FreeSlots: map[string]int{"agent": 1}}))
+	ctx := t.Context()
+	wantRates := map[string]agent.Price{"a": {Input: 1}, "b": {Input: 2}}
+	checkRates := func() {
+		t.Helper()
+		record := checkAttempt(t, leases, lease.ID, measures.StateOpen)
+		if !maps.Equal(record.Rates, wantRates) {
+			t.Fatalf("rates = %v, want %v", record.Rates, wantRates)
+		}
+	}
+	prices["a"] = agent.Price{Input: 10}
+	first := UsageSnapshot{Sequence: 2, Usage: map[string]agent.Tokens{
+		"a": {Input: 1_000_000}, "b": {Input: 1_000_000}, "c": {Input: 1_000_000},
+	}}
+	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, first); err != nil || held != 2 {
+		t.Fatalf("first snapshot = (%d, %v), want (2, nil)", held, err)
+	}
+	checkRates()
+	prices["b"] = agent.Price{Input: 20}
+	prices["c"] = agent.Price{Input: 30}
+	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, first); err != nil || held != 2 {
+		t.Fatalf("repeated snapshot = (%d, %v), want (2, nil)", held, err)
+	}
+	for _, seq := range []int64{1, 2} {
+		ignored := UsageSnapshot{Sequence: seq, Usage: map[string]agent.Tokens{"d": {Input: 1_000_000}}}
+		if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, ignored); err != nil || held != 2 {
+			t.Fatalf("ignored snapshot = (%d, %v), want (2, nil)", held, err)
+		}
+	}
+	checkRates()
+	second := UsageSnapshot{Sequence: 3, Usage: map[string]agent.Tokens{
+		"a": {Input: 1_000_000}, "b": {Input: 2_000_000}, "c": {Input: 2_000_000},
+	}}
+	if held, err := leases.RecordUsage(ctx, "a", lease.ID, lease.Generation, second); err != nil || held != 3 {
+		t.Fatalf("next snapshot = (%d, %v), want (3, nil)", held, err)
+	}
+	checkRates()
+	result := AttemptResult{Outcome: measures.OutcomeDone, UsageSequence: 4, UsageFinal: true, Usage: second.Usage}
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, result); err != nil {
+		t.Fatal(err)
+	}
+	record := checkAttempt(t, leases, lease.ID, measures.StateEnded)
+	if !maps.Equal(record.Rates, wantRates) {
+		t.Fatalf("final rates = %v, want %v", record.Rates, wantRates)
+	}
+	if spend, reasons := measures.Spend(record.Measure(), nil); spend != 5 || !slices.Equal(reasons, []measures.Reason{measures.ReasonUnpriced}) {
+		t.Fatalf("spend = %v, reasons = %v, want 5 and unpriced", spend, reasons)
+	}
+}
+
+// Reject recording rates only on snapshots, and repricing a repeated final result.
+func TestRecordResultFixesRatesWithoutSnapshot(t *testing.T) {
+	leases, lease := uploadLease(t)
+	prices := map[string]agent.Price{"b": {Input: 2}}
+	leases.cfg.Rate = func(_ Grant, model string) (agent.Price, bool) {
+		price, ok := prices[model]
+		return price, ok
+	}
+	ctx := t.Context()
+	result := AttemptResult{Outcome: measures.OutcomeDone, UsageSequence: 1, UsageFinal: true, Usage: map[string]agent.Tokens{
+		"b": {Input: 1_000_000}, "c": {Input: 1_000_000},
+	}}
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, result); err != nil {
+		t.Fatal(err)
+	}
+	wantRates := map[string]agent.Price{"b": {Input: 2}}
+	record := checkAttempt(t, leases, lease.ID, measures.StateEnded)
+	if !maps.Equal(record.Rates, wantRates) {
+		t.Fatalf("final rates = %v, want %v", record.Rates, wantRates)
+	}
+	prices["b"] = agent.Price{Input: 20}
+	prices["c"] = agent.Price{Input: 30}
+	if err := leases.RecordResult(ctx, "a", lease.ID, lease.Generation, result); err != nil {
+		t.Fatal(err)
+	}
+	if again := checkAttempt(t, leases, lease.ID, measures.StateEnded); !reflect.DeepEqual(again, record) {
+		t.Fatalf("repeated result changed attempt: %+v, want %+v", again, record)
 	}
 }
 

@@ -352,6 +352,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger, listen func(network,
 		active := controlplane.NewLeases(store, controlplane.LeaseConfig{
 			WorldHold: cfg.worldHold,
 			Admit:     pacing.Admits, ReadingsDue: pacing.ReadingsDue, RecordReading: pacing.RecordReading,
+			Rate: pacing.UsageRate,
 		})
 		controller, err := controlplane.NewRunnerController(store, active)
 		if err != nil {

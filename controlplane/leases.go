@@ -26,7 +26,9 @@ type LeaseConfig struct {
 	WorldHold time.Duration
 	Now       func() time.Time
 	// Admit can defer a grant without consuming its queued demand.
-	Admit         func(Grant) bool
+	Admit func(Grant) bool
+	// Rate supplies a price for an additional model first seen in accepted usage.
+	Rate          func(Grant, string) (agent.Price, bool)
 	ReadingsDue   func(runner string, labels []string) []string
 	RecordReading func(context.Context, string, time.Time, agent.PlanUsage) error
 }
@@ -504,7 +506,7 @@ func (l *Leases) endAttempt(ctx context.Context, record AttemptRecord, result At
 	if moving {
 		return AttemptRecord{}, ErrResultPushPending
 	}
-	ended, _, err := l.store.EndAttempt(ctx, record.ID, result)
+	ended, _, err := l.store.endAttempt(ctx, record.ID, result, l.cfg.Rate)
 	if err != nil {
 		return AttemptRecord{}, err
 	}

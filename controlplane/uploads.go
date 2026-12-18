@@ -118,6 +118,7 @@ func (l *Leases) RecordUsage(ctx context.Context, runner, id string, generation 
 			return record.UsageSequence, nil
 		}
 		record.UsageSequence = s.Sequence
+		recordUsageRates(&record, s.Usage, l.cfg.Rate)
 		record.Usage = s.Usage
 		record.Compactions, record.CompactionsObserved = s.Compactions, s.CompactionsObserved
 		record.Loads, record.LoadsObserved = s.Loads, s.LoadsObserved
