@@ -30,7 +30,7 @@ type agentRun struct {
 	usage        []modelUsage   // priced deltas for this run
 	cost         float64        // of this run alone
 	other        []string       // models used besides the profile's
-	progress     *roundProgress // set on replay, before consuming the saved result
+	progress     *roundProgress // restored when resuming a suspended round
 	turns        []executionEvidence
 }
 
@@ -69,18 +69,25 @@ type agentTurn struct {
 
 // runAgent retries a launch interrupted for a slot in the same logical round.
 // The retry keeps the recorded spend and starts a fresh session. A killed
-// stream may report usage, but its session is unsafe to resume.
+// stream may report usage, but its session is unsafe to resume. An interrupted
+// launch keeps its round progress across a suspension.
 func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
 	saved, interrupted := s.adoptRun(n, rec)
-	if saved != nil {
+	if saved != nil && !saved.Interrupted {
 		rec.EnvID = env.ID
 		err := s.store.saveRunning(n, *rec)
 		return agentRun{
 			outcome: saved.Outcome, detail: saved.Detail, session: saved.Session,
 			resume: saved.Resume, result: saved.Result, sessionUsage: saved.SessionUsage, progress: saved.Progress,
 		}, err
+	}
+	var restored *roundProgress
+	if saved != nil {
+		interrupted = true
+		restored = saved.Progress
+		turn.progress = restored
 	}
 	fresh := turn.freshBrief
 	if fresh == "" {
@@ -97,6 +104,9 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
 		if !errors.Is(err, errSlotInterrupted) {
 			if err == nil {
+				if restored != nil {
+					run.progress = restored
+				}
 				result := run.result
 				if run.outcome != "" {
 					result = nil
@@ -108,7 +118,7 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			}
 			return run, err
 		}
-		s.noteRun(n, rec.Started, nil)
+		s.noteRun(n, rec.Started, &storedRun{Interrupted: true, Progress: turn.progress})
 		interrupted = true
 	}
 }
