@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,9 +10,48 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/orchestrator/kindling/internal/github"
 )
+
+// Reject a lock that ignores cancellation or leaves the zero value unusable.
+func TestLockMirrorHonoursContext(t *testing.T) {
+	var w workspace
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	unlock, err := w.lockMirror(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelled, cancelWait := context.WithCancel(context.Background())
+	cancelWait()
+	result := make(chan error, 1)
+	go func() {
+		release, err := w.lockMirror(cancelled)
+		if err == nil {
+			release()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		unlock()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("lock while held returned %v, want context.Canceled", err)
+		}
+	case <-ctx.Done():
+		unlock()
+		t.Fatal("a cancelled caller waited for the mirror")
+	}
+
+	unlock, err = w.lockMirror(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
 
 // gitRepo is a local stand-in for GitHub: an origin repository, and a kindling
 // workspace whose mirror was cloned from it.

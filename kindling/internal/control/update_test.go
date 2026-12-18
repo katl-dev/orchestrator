@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -336,5 +337,62 @@ func TestStopAbandonsRebuildAfterDrain(t *testing.T) {
 	}
 	if next := f.s.Next(); next != "" {
 		t.Errorf("a stop during the second build switches to %s", next)
+	}
+}
+
+// Reject an uncancellable mirror wait, including a context check followed by a
+// blocking lock acquisition.
+func TestStopAbandonsRebuildAfterDrainWaitingForMirror(t *testing.T) {
+	f, head, built := updateFixture(t, nil)
+	f.checkBuild()
+	f.s.jobs.Wait()
+	f.repo.commit("main", map[string]string{"kindling/y.go": "package main\n"}, "merge during the drain")
+	unlock, err := f.s.ws.lockMirror(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.s.rebuildAfterDrain(context.Background())
+	}()
+
+	// Wait until the refresh has reached the lock with a live context. Stopping
+	// earlier could let it skip the refresh or pass with a pre-lock check alone.
+	stack := make([]byte, 64<<10)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n := runtime.Stack(stack, true)
+		waiting := false
+		for goroutine := range bytes.SplitSeq(stack[:n], []byte("\n\n")) {
+			state, _, _ := bytes.Cut(goroutine, []byte("\n"))
+			if (bytes.Contains(state, []byte("[select]")) || bytes.Contains(state, []byte("[sync.Mutex.Lock]"))) &&
+				bytes.Contains(goroutine, []byte("(*workspace).sync(")) {
+				waiting = true
+				break
+			}
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh did not wait for the mirror")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	f.s.Stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stop waited for the mirror")
+	}
+	if !slices.Equal(*built, []string{head}) {
+		t.Errorf("built %q, want only the first build %s", *built, head)
+	}
+	if next := f.s.Next(); next != "" {
+		t.Errorf("a stop during the refresh switches to %s", next)
 	}
 }
