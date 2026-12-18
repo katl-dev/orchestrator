@@ -41,6 +41,9 @@ type workspace struct {
 
 func (w *workspace) mirror() string { return filepath.Join(w.root, "mirror.git") }
 
+// Deliberate duplication: runner/layout.go's diskLayout.lock also supports
+// cancellable mirror waits. Share a lock when both workspaces can use the same
+// locking representation and lifecycle.
 func (w *workspace) lockMirror(ctx context.Context) (unlock func(), err error) {
 	w.mirrorOnce.Do(func() { w.mirrorBusy = make(chan struct{}, 1) })
 	select {
