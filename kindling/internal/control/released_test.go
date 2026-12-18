@@ -88,6 +88,87 @@ func TestDeriveReleasedPrerequisite(t *testing.T) {
 	}
 }
 
+// Reject treating the release as the end of the link, or waiting after
+// the prerequisite has closed.
+func TestDeriveReleasedLinkedPrerequisite(t *testing.T) {
+	need := prerequisiteNeed(30)
+	linked := []Attempt{
+		{Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need},
+		{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{30}},
+	}
+	hold := []Attempt{
+		{Role: roleKindling, Outcome: outcomeEscalated},
+		{Role: roleKindling, Outcome: outcomeReleased},
+	}
+	operatorStop := Attempt{Role: config.RoleImplementer, Outcome: outcomeStopped}
+	pr := openPR("h1", false)
+	for _, tc := range []struct {
+		name     string
+		pr       *github.PR
+		after    []Attempt
+		blockers []int
+		want     actionKind
+	}{
+		{"open blocker after release", pr, hold, []int{30}, actWait},
+		{"open blocker after two releases and an operator stop", pr, slices.Concat(hold, []Attempt{operatorStop}, hold), []int{30}, actWait},
+		{"closed blocker after release", pr, hold, nil, actMerge},
+		{"closed blocker without a hold", pr, nil, nil, actMerge},
+		{"open blocker without a pull request", nil, hold, []int{30}, actWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := observed{
+				issue:     openIssue(),
+				pr:        tc.pr,
+				ci:        ciSuccess,
+				review:    &Review{Head: "h1", Verdict: outcomeApprove},
+				ledger:    Ledger{Attempts: slices.Concat(linked, tc.after)},
+				blockedBy: tc.blockers,
+			}
+			got := derive(o, withTriage)
+			if got.kind != tc.want {
+				t.Fatalf("next = %v (%s), want %v", got.kind, got.reason, tc.want)
+			}
+			if tc.want == actWait && !strings.Contains(got.reason, "blocked by #30") {
+				t.Errorf("wait reason = %q, want blocker #30", got.reason)
+			}
+		})
+	}
+}
+
+// Reject a release that lets reconciliation work on or merge a linked PR
+// while the prerequisite is open.
+func TestReleasedLinkedPullRequestWaits(t *testing.T) {
+	f, h := replanFixture(t, nil)
+	need := prerequisiteNeed(30)
+	head := f.seedReplan(outcomeApprove, Attempt{
+		Role: config.RoleImplementer, Outcome: outcomeStopped, Need: &need,
+	})
+	f.add(github.Issue{Number: 30})
+	f.replanStep(actUnblock)
+	f.edit(func(st *ghState) {
+		st.PR.Labels = append(st.PR.Labels, github.Label{Name: labelActionNeeded})
+	})
+	f.replanStep(actRecordHold)
+	f.edit(func(st *ghState) {
+		st.PR.Labels = slices.DeleteFunc(st.PR.Labels, func(l github.Label) bool {
+			return l.Name == labelActionNeeded
+		})
+	})
+	f.replanStep(actRelease)
+	f.must()
+	f.s.jobs.Wait()
+	if didMerge := merged(f.state()); didMerge || len(h.specs) != 0 {
+		t.Fatalf("while #30 was open, merged = %t and agent runs = %d", didMerge, len(h.specs))
+	}
+	requireNext(t, f, actWait)
+
+	f.edit(func(st *ghState) { st.update(30, func(i *github.Issue) { i.State = "closed" }) })
+	f.replanStep(actMerge)
+	if f.mergedHead() != head || len(h.specs) != 0 {
+		t.Fatalf("merged %q, want %q, with %d agent runs, want zero", f.mergedHead(), head, len(h.specs))
+	}
+}
+
 func TestReleasedPrerequisiteApplies(t *testing.T) {
 	open := &github.PR{State: "open"}
 	for _, tc := range []struct {
