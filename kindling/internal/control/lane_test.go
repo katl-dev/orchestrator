@@ -38,6 +38,11 @@ func rejectedReview(o *observed) {
 }
 func unreviewed(o *observed) { o.review = nil }
 
+func waitsOnPrerequisite(o *observed) {
+	o.ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{5}}}
+	o.blockedBy = []int{5}
+}
+
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
 func decideInLane(s *Kindling, limits config.Limits, subject int, all ...observed) action {
@@ -66,6 +71,33 @@ func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
 		case subject == 5 && (act.kind != actWait || !strings.Contains(act.reason, "PR #73")):
 			t.Errorf("the other PR: %v (%s), want a wait naming PR #73", act.kind, act.reason)
 		}
+	}
+}
+
+// Reject keeping a blocked pull request at the head of the lane or dropping
+// it from the open pull request count when it leaves the lane.
+func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
+	s := &Kindling{}
+	waiting, prerequisite := lanePR(3, waitsOnPrerequisite), lanePR(5)
+	if act := decideInLane(s, testLimits, 5, waiting, prerequisite); act.kind != actRebase {
+		t.Errorf("prerequisite PR: %v (%s), want rebase", act.kind, act.reason)
+	}
+	if act := decideInLane(s, testLimits, 3, waiting, prerequisite); act.kind != actWait || !strings.Contains(act.reason, "blocked by #5") {
+		t.Errorf("blocked PR: %v (%s), want a wait naming issue #5", act.kind, act.reason)
+	}
+	s.noteLane(&prerequisite)
+	if prerequisite.openPRs != 1 {
+		t.Errorf("openPRs = %d, want 1 for the blocked PR", prerequisite.openPRs)
+	}
+}
+
+// Reject excluding a pull request just because it linked a prerequisite that
+// has since closed.
+func TestPullRequestWithClosedPrerequisiteKeepsItsLanePlace(t *testing.T) {
+	first := lanePR(3, waitsOnPrerequisite)
+	first.blockedBy = nil
+	if act := decideInLane(&Kindling{}, testLimits, 5, first, lanePR(5)); act.kind != actWait || !strings.Contains(act.reason, "PR #73") {
+		t.Errorf("newer PR: %v (%s), want a wait behind PR #73", act.kind, act.reason)
 	}
 }
 
