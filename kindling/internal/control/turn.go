@@ -67,9 +67,10 @@ type agentTurn struct {
 	progress                 *roundProgress
 }
 
-// runAgent retries a launch interrupted for a slot in the same logical round.
-// The retry keeps the recorded spend and starts a fresh session. A killed
-// stream may report usage, but its session is unsafe to resume.
+// runAgent continues a launch interrupted for a slot or a switch in the same
+// logical round, keeping recorded spend and starting a fresh session. During
+// a switch, beginTurn suspends the round until the next process adopts it.
+// A killed stream may report usage, but its session is unsafe to resume.
 func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbox.Env, work string,
 	turn agentTurn, baseline []agent.Usage, files map[string]string, readOnlySchema ...json.RawMessage,
 ) (agentRun, error) {
@@ -91,11 +92,11 @@ func (s *Kindling) runAgent(ctx context.Context, n int, rec *Attempt, env sandbo
 			turn.text = fresh + "\n\nThe previous launch was interrupted. Inspect the retained worktree and continue the same task from the work already there."
 			turn.resume, baseline = "", nil
 		}
-		if err := s.beginTurn(ctx, n, nil); err != nil {
+		if err := s.beginTurn(ctx, n, nil, false); err != nil {
 			return agentRun{}, err
 		}
 		run, err := s.runAgentTurn(ctx, n, rec, env, work, turn, baseline, files, readOnlySchema...)
-		if !errors.Is(err, errSlotInterrupted) {
+		if !errors.Is(err, errSlotInterrupted) && !errors.Is(err, errSwitchInterrupted) {
 			if err == nil {
 				result := run.result
 				if run.outcome != "" {
@@ -260,7 +261,7 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	// have finished before the slot can be taken from this launch.
 	child, interrupt := context.WithCancelCause(ctx)
 	defer interrupt(nil)
-	if err := s.beginTurn(ctx, n, interrupt); err != nil {
+	if err := s.beginTurn(ctx, n, interrupt, writable && !rec.SwitchInterrupted); err != nil {
 		return agentRun{}, err
 	}
 	timeout := turn.timeout
@@ -272,8 +273,8 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	cmd, args, err := box.Command(runCtx, l.Argv)
 	if err != nil {
 		s.endTurn(n)
-		if errors.Is(context.Cause(child), errSlotInterrupted) {
-			return agentRun{}, errSlotInterrupted
+		if cause := context.Cause(child); errors.Is(cause, errSlotInterrupted) || errors.Is(cause, errSwitchInterrupted) {
+			return agentRun{}, cause
 		}
 		return agentRun{}, err
 	}
@@ -349,17 +350,20 @@ func (s *Kindling) runAgentTurn(ctx context.Context, n int, rec *Attempt, env sa
 	}
 
 	rec.addRun(run)
+	completed := ended && !failed && json.Valid(run.result)
+	if errors.Is(cause, errSwitchInterrupted) && !completed {
+		rec.SwitchInterrupted = true
+	}
 	if err := s.store.saveRunning(n, *rec); err != nil {
 		s.log.Error("checkpoint attempt", "issue", n, "role", role, "err", err)
 		return run, err
 	}
-	completed := ended && !failed && json.Valid(run.result)
 	switch {
 	case ctx.Err() != nil:
 		return run, ctx.Err()
-	case errors.Is(cause, errSlotInterrupted):
+	case errors.Is(cause, errSlotInterrupted), errors.Is(cause, errSwitchInterrupted):
 		if !completed {
-			return run, errSlotInterrupted
+			return run, cause
 		}
 	case errors.Is(cause, context.DeadlineExceeded):
 		run.outcome, run.detail = outcomeTimeout, "runtime limit "+timeout.String()

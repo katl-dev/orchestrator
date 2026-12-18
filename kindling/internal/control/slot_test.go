@@ -308,7 +308,7 @@ func TestOneP0RequestInterruptsOnlyOneHolder(t *testing.T) {
 			if err := s.beginTurn(ctx, n, func(cause error) {
 				cancelled <- n
 				stop(cause)
-			}); err != nil {
+			}, false); err != nil {
 				return err
 			}
 			started <- n

@@ -234,6 +234,8 @@ const (
 
 // Attempt is one ledger line.
 type Attempt struct {
+	SwitchInterrupted bool `json:"switch_interrupted,omitempty"` // at most one switch interruption per attempt
+
 	Answer     string              `json:"answer,omitempty"`
 	Followups  []Followup          `json:"followups,omitempty"`
 	Dependants []int               `json:"dependants,omitempty"`

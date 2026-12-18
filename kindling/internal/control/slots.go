@@ -8,9 +8,10 @@ import (
 
 // A holder has no child to cancel during setup, checks and GitHub writes.
 type slotHolder struct {
-	held     bool
-	cancel   context.CancelCauseFunc
-	yielding bool
+	held       bool
+	cancel     context.CancelCauseFunc
+	yielding   bool
+	switchable bool
 }
 
 type claim struct {
@@ -81,7 +82,7 @@ func (s *Kindling) freeSlotLocked(h *slotHolder) {
 	if !h.held {
 		return
 	}
-	h.held, h.yielding, h.cancel = false, false, nil
+	h.held, h.yielding, h.cancel, h.switchable = false, false, nil, false
 	s.held--
 	if !s.draining {
 		for w := range s.waiting {
@@ -94,11 +95,11 @@ func (s *Kindling) freeSlotLocked(h *slotHolder) {
 // beginTurn yields or reclaims a slot before the next child. Release and
 // claim are ordered under mu so a continuation competes for the slot even
 // when its release immediately triggers arbitration.
-func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCauseFunc) error {
+func (s *Kindling) beginTurn(ctx context.Context, n int, cancel context.CancelCauseFunc, switchable bool) error {
 	s.mu.Lock()
 	for h := s.holders[n]; !s.switching && h != nil; h = s.holders[n] {
 		if h.held && !h.yielding {
-			h.cancel = cancel
+			h.cancel, h.switchable = cancel, switchable
 			break
 		}
 		c := &claim{n: n, ctx: ctx, granted: make(chan struct{})}
@@ -126,7 +127,7 @@ func (s *Kindling) endTurn(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h := s.holders[n]; h != nil {
-		h.cancel = nil
+		h.cancel, h.switchable = nil, false
 		if h.yielding {
 			s.freeSlotLocked(h)
 		}
@@ -215,4 +216,16 @@ func (s *Kindling) grantLocked() {
 	}
 }
 
-var errSlotInterrupted = errors.New("slot needed by a p0 issue")
+// A switch leaves the slot with its job until the suspended checkpoint is saved.
+func (s *Kindling) interruptForSwitchLocked() {
+	for _, h := range s.holders {
+		if h.cancel != nil && h.switchable {
+			h.cancel(errSwitchInterrupted)
+		}
+	}
+}
+
+var (
+	errSlotInterrupted   = errors.New("slot needed by a p0 issue")
+	errSwitchInterrupted = errors.New("kindling is switching to a newer build mid-turn")
+)
