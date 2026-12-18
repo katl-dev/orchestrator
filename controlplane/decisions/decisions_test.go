@@ -901,6 +901,32 @@ func TestHoldReleasesWhenNeitherCarriesLabel(t *testing.T) {
 	}
 }
 
+// Reject stamping the raise time or moving the release time on later passes.
+func TestHoldRecordsReleaseTime(t *testing.T) {
+	f := setup(t)
+	r := holdRequest()
+	check := func(want time.Time) {
+		t.Helper()
+		holds, err := decisions.ListHolds(t.Context(), f.store)
+		if err != nil || len(holds) != 1 || !holds[0].Released.Equal(want) {
+			t.Fatalf("holds = %+v, want one with release time %v (error %v)", holds, want, err)
+		}
+	}
+	if state := f.raiseHold(r); state != decisions.Held {
+		t.Fatalf("hold with label = %s", state)
+	}
+	check(time.Time{})
+	delete(f.gh.labels, r.Number)
+	released := f.now
+	if state := f.holdPass(r); state != decisions.Released {
+		t.Fatalf("hold after label removal = %s", state)
+	}
+	check(released)
+	f.now = f.now.Add(time.Second)
+	f.holdPass(r)
+	check(released)
+}
+
 // An exact-case label check would release the hold while the label still exists.
 func TestHoldRecognizesActionLabelInDifferentCase(t *testing.T) {
 	f := setup(t)

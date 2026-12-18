@@ -39,6 +39,12 @@ const (
 	OutcomeFailed  Outcome = "failed"
 )
 
+// Mechanical delivery stops have these needs in place of an agent's typed need.
+const (
+	NeedNoProgress = "no_progress"
+	NeedRoundLimit = "round_limit"
+)
+
 // Valid reports whether the outcome classifies a completed attempt.
 func (o Outcome) Valid() bool {
 	switch o {
