@@ -1,0 +1,497 @@
+package workitem
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/orchestrator/controlplane"
+	"github.com/katl-dev/orchestrator/controlplane/github"
+	"github.com/katl-dev/orchestrator/issues"
+	"github.com/katl-dev/orchestrator/measures"
+	"github.com/katl-dev/orchestrator/queue"
+)
+
+const (
+	deliveryTitle   = "Fix the parser"
+	deliverySummary = "Reuse the registry parser."
+	deliveryRisk    = "Registry inputs may differ."
+	deliveryHead    = "2222222222222222222222222222222222222222"
+)
+
+func implementerResult(summary, risk string) string {
+	return fmt.Sprintf(`{"status":"done","commit":{"subject":%q,"body":"Explain the parser fix."},"summary":%q,"risks":[%q],"follow_ups":[],"need":null,"met":null}`,
+		deliveryTitle, summary, risk)
+}
+
+func (f *fixture) endDelivery(role, result string, outcome controlplane.PushOutcome) string {
+	f.t.Helper()
+	ctx := f.t.Context()
+	attempt, err := f.store.GrantAttempt(ctx, controlplane.Grant{
+		Runner: "worker", Grace: time.Hour, WorkItem: f.key.ID, Role: role,
+		WritesBranch: true, Branch: Branch(issueNumber),
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	push := controlplane.Push{AttemptID: attempt.ID, Number: 1, Kind: controlplane.PushPassing, Commit: deliveryHead}
+	if got, move, err := f.store.RecordPush(ctx, push); got != controlplane.PushPending || !move || err != nil {
+		f.t.Fatalf("record push = %s, %t, %v", got, move, err)
+	}
+	if outcome != controlplane.PushPending {
+		if err := f.store.RecordPushOutcome(ctx, attempt.ID, 1, outcome); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if outcome == controlplane.PushMoved {
+		f.repo.branch = push.Commit
+	}
+	// Use the store directly so the controller can see a pending push even
+	// though the lease API normally defers accepting its result.
+	if _, apply, err := f.store.EndAttempt(ctx, attempt.ID, *harnessResult(f.t, result)); !apply || err != nil {
+		f.t.Fatalf("end attempt = %t, %v", apply, err)
+	}
+	return attempt.ID
+}
+
+func (f *fixture) deliveryState(id string, state measures.State, outcome measures.Outcome) {
+	f.t.Helper()
+	attempt, err := f.store.Attempt(f.t.Context(), id)
+	if err != nil || attempt.State != state || attempt.Outcome != outcome {
+		f.t.Fatalf("attempt state = %s/%s, want %s/%s (error %v)", attempt.State, attempt.Outcome, state, outcome, err)
+	}
+}
+
+func (f *fixture) publishedPR() queue.Text {
+	f.t.Helper()
+	row, err := f.store.Get(f.t.Context(), f.key)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	published, err := PullRequestText(row)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return published
+}
+
+// Settling with a pending push would acknowledge the result and free its slot
+// before the WorkItem has a pull request.
+func TestWorkItemPublishesOnlyAfterCheckedPushMoves(t *testing.T) {
+	f := setup(t)
+	f.moveBranch = func(context.Context, controlplane.Key) (time.Duration, error) { return 0, nil }
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushPending)
+	f.pass()
+	f.phase(AtWork)
+	f.noGrant()
+	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+	if f.repo.prCreates != 0 || f.publishedPR() != (queue.Text{}) {
+		t.Fatalf("published before push moved: %+v", f.repo.prs)
+	}
+	f.repo.branch = deliveryHead
+	if err := f.store.RecordPushOutcome(t.Context(), id, 1, controlplane.PushMoved); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
+		t.Fatalf("got %d creates and %d pull requests after push moved", f.repo.prCreates, len(f.repo.prs))
+	}
+	pr := f.repo.prs[0]
+	wantBody := fmt.Sprintf("%s\n\nRisks:\n\n- %s\n\nRefs #7\n\n%s", deliverySummary, deliveryRisk,
+		issues.Marker(issues.ToolPrefix, "pull-request", "7/"+id))
+	want := queue.Text{PR: pr.Number, Title: deliveryTitle, Body: wantBody}
+	if pr.HeadOID != deliveryHead || pr.Title != want.Title || pr.Body != want.Body || f.publishedPR() != want {
+		t.Fatalf("published PR = %+v, recorded = %+v, want %+v", pr, f.publishedPR(), want)
+	}
+
+	restartController(f)
+	f.pass()
+	before, err := f.store.Get(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	after, err := f.store.Get(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.noGrant()
+	if f.repo.prCreates != 1 || f.repo.prEdits != 0 || before.Revision != after.Revision || f.publishedPR() != want {
+		t.Fatalf("replay made a write: %d creates, %d edits, revisions %d then %d",
+			f.repo.prCreates, f.repo.prEdits, before.Revision, after.Revision)
+	}
+}
+
+func TestWorkItemSettlesDeliveryWithHeldPush(t *testing.T) {
+	f := setup(t)
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushHeld)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 0 || f.repo.prEdits != 0 || f.publishedPR() != (queue.Text{}) {
+		t.Fatal("published a delivery whose push was held")
+	}
+}
+
+// A lagging branch list after settlement must not lease another implementer
+// from the default branch, even when the original plan is still in force.
+func TestWorkItemDoesNotRedispatchWhilePullRequestListingLags(t *testing.T) {
+	f := setup(t)
+	if err := RecordPlan(t.Context(), f.store, issueNumber, Plan{Generation: 1, Text: planText}); err != nil {
+		t.Fatal(err)
+	}
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+
+	f.repo.hideBranchPRs = true
+	restartController(f)
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
+
+	// A confirmed closure, even while the list lags, permits a new delivery.
+	f.repo.prs[0].State = "CLOSED"
+	f.pass()
+	grant := f.grant(implementer, 2)
+	if grant.StartHead != defaultHead {
+		t.Fatalf("checkout head after closure = %q, want %q", grant.StartHead, defaultHead)
+	}
+}
+
+// A duplicate create refusal can identify an earlier delivery's open PR
+// that the store had no published copy of.
+func TestWorkItemRecoversDuplicateCreateOfEarlierPullRequest(t *testing.T) {
+	f := setup(t)
+	const first = "earlier-attempt"
+	original := queue.Text{PR: 42, Title: deliveryTitle, Body: deliverySummary + "\n\nRisks:\n\n- " + deliveryRisk +
+		"\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first)}
+	f.repo.prs = []github.PR{{
+		Number: original.PR, Title: original.Title, Body: original.Body, State: "OPEN",
+		Author: github.Actor{ID: botAccount}, BaseRef: "trunk", HeadRef: Branch(issueNumber),
+	}}
+
+	const summary = "Handle the empty input too."
+	second := f.endDelivery(implementer, implementerResult(summary, deliveryRisk), controlplane.PushMoved)
+	f.repo.hideBranchPRs = true
+	f.pass()
+	_, item := f.phase(AtWork)
+	if !item.Opens[second].Landed || f.repo.prCreates != 1 || len(f.repo.prs) != 1 {
+		t.Fatalf("expected duplicate refusal, got %+v with %d creates and %d PRs", item.Opens[second], f.repo.prCreates, len(f.repo.prs))
+	}
+	f.deliveryState(second, measures.StateEnded, measures.OutcomeDone)
+
+	f.repo.hideBranchPRs = false
+	restartController(f)
+	f.pass()
+	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
+	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
+	pr := f.repo.prs[0]
+	marker, ok := issues.MarkerKey(pr.Body, issues.ToolPrefix, "pull-request")
+	if !ok || marker != "7/"+first || f.publishedPR() != want ||
+		pr.Number != want.PR || pr.Title != want.Title || pr.Body != want.Body {
+		t.Fatalf("recovered PR = %+v, published = %+v, want %+v with original marker", pr, f.publishedPR(), want)
+	}
+	f.pass()
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 {
+		t.Fatalf("recovery made %d create calls and %d edit calls", f.repo.prCreates, f.repo.prEdits)
+	}
+}
+
+// A published PR that is absent from the branch list is still an update
+// target. Replaying the same text must not attempt even a refused create.
+func TestWorkItemPublishesToKnownPullRequestWhileListingLags(t *testing.T) {
+	f := setup(t)
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	original := f.publishedPR()
+	f.repo.hideBranchPRs = true
+	restartController(f)
+
+	id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 1 || f.repo.prEdits != 0 || f.publishedPR() != original {
+		t.Fatalf("identical delivery made %d creates and %d edits, published %+v", f.repo.prCreates, f.repo.prEdits, f.publishedPR())
+	}
+	const summary = "Handle the empty input too."
+	id = f.endDelivery(implementer, implementerResult(summary, deliveryRisk), controlplane.PushMoved)
+	// Interrupt after recording the update but before acknowledging the result.
+	attempt, err := f.store.Attempt(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := f.publishDelivery(t.Context(), f.key, issueNumber, attempt); err != nil || !ready {
+		t.Fatalf("publish = %t, %v", ready, err)
+	}
+	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+	restartController(f)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 || f.publishedPR() != want {
+		t.Fatalf("changed delivery made %d creates and %d edits, published %+v", f.repo.prCreates, f.repo.prEdits, f.publishedPR())
+	}
+}
+
+func TestWorkItemEditsDeliveryInPlace(t *testing.T) {
+	f := setup(t)
+	first := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	original := f.publishedPR()
+
+	const result = `{"status":"done","commit":{"subject":"Handle empty input","body":"Skip empty input in the parser."},"cause":"The parser read an empty input.","ruled_out":"The registry was available.","need":null}`
+	second := f.endDelivery(debugger, result, controlplane.PushMoved)
+	f.repo.editPullRequestErr = context.DeadlineExceeded
+	if _, err := f.reconcile(t.Context(), f.key); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("edit error = %v, want deadline", err)
+	}
+	f.deliveryState(second, measures.StateEnded, measures.OutcomeDone)
+	if f.publishedPR() != original {
+		t.Fatal("recorded title and body before recovering the edit")
+	}
+	restartController(f)
+	f.repo.hideBranchPRs = true
+	f.pass()
+	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
+	want := queue.Text{
+		PR: original.PR, Title: "Handle empty input",
+		Body: "Skip empty input in the parser.\n\nRefs #7\n\n" + issues.Marker(issues.ToolPrefix, "pull-request", "7/"+first),
+	}
+	if got := f.publishedPR(); got != want {
+		t.Fatalf("published = %+v, want %+v", got, want)
+	}
+
+	// A separate delivery with the same result should compare equal even
+	// though its attempt ID differs from the PR's original marker.
+	third := f.endDelivery(debugger, result, controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(third, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 1 || f.repo.prEdits != 1 || f.publishedPR() != want {
+		t.Fatalf("got %d creates and %d edits, published %+v", f.repo.prCreates, f.repo.prEdits, f.publishedPR())
+	}
+}
+
+// An acknowledged PATCH whose read-back differs must leave the delivery
+// pending and retain the earlier recorded text.
+func TestWorkItemConfirmsPullRequestEditBeforeSettlement(t *testing.T) {
+	f := setup(t)
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	original := f.publishedPR()
+	const summary = "Handle the empty input too."
+	result := implementerResult(summary, deliveryRisk)
+	id := f.endDelivery(implementer, result, controlplane.PushMoved)
+	f.repo.skipPullRequestEdit = true
+	f.pass()
+	f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+	if f.repo.prEdits != 1 || f.publishedPR() != original {
+		t.Fatalf("unconfirmed edit recorded text: %+v", f.publishedPR())
+	}
+
+	restartController(f)
+	f.repo.skipPullRequestEdit = false
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	want := queue.Text{PR: original.PR, Title: original.Title, Body: strings.Replace(original.Body, deliverySummary, summary, 1)}
+	if f.publishedPR() != want || f.repo.prs[0].Body != want.Body || f.repo.prEdits != 2 {
+		t.Fatalf("published = %+v, want %+v after two edit calls (got %d)", f.publishedPR(), want, f.repo.prEdits)
+	}
+	f.pass()
+	if f.repo.prCreates != 1 || f.repo.prEdits != 2 {
+		t.Fatal("replayed confirmed edit")
+	}
+}
+
+func TestWorkItemRejectsBlankPullRequestTitle(t *testing.T) {
+	for _, title := range []string{"", "   "} {
+		t.Run(fmt.Sprintf("%q", title), func(t *testing.T) {
+			f := setup(t)
+			if title != "" {
+				f.repo.prs = []github.PR{{Number: 42, State: "OPEN", Author: github.Actor{ID: botAccount}}}
+			}
+			result := strings.Replace(implementerResult(deliverySummary, deliveryRisk), fmt.Sprintf("%q", deliveryTitle), fmt.Sprintf("%q", title), 1)
+			id := f.endDelivery(implementer, result, controlplane.PushMoved)
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeFailed)
+			if f.repo.prCreates != 0 || f.repo.prEdits != 0 || f.publishedPR() != (queue.Text{}) {
+				t.Fatal("published a blank title")
+			}
+		})
+	}
+}
+
+func TestWorkItemRejectsUnsafeDeliveryText(t *testing.T) {
+	for _, tc := range []struct {
+		name, summary, risk string
+	}{
+		{"mention in summary", "Ask @user for an example.", deliveryRisk},
+		{"comment opener in risk", deliverySummary, "An input contains <!--."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			id := f.endDelivery(implementer, implementerResult(tc.summary, tc.risk), controlplane.PushMoved)
+			if tc.name == "comment opener in risk" {
+				f.repo.prs = []github.PR{{Number: 42, State: "OPEN", Author: github.Actor{ID: botAccount}}}
+			}
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeFailed)
+			if f.repo.prCreates != 0 || f.repo.prEdits != 0 || f.publishedPR() != (queue.Text{}) {
+				t.Fatal("published rejected result text")
+			}
+		})
+	}
+}
+
+func TestWorkItemRecoversPullRequestCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		loseCheckpoint bool
+	}{
+		{"lost response", false},
+		{"restart with intent only", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			restartController(f)
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			if tc.loseCheckpoint {
+				f.repo.afterCreatePullRequest = func() {
+					row, err := f.store.Get(t.Context(), f.key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := f.store.Write(t.Context(), f.key, controlplane.Change{
+						ExpectedRevision: row.Revision, Phase: row.Phase, Data: row.Data, Step: "concurrent change",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				f.repo.createPullRequestErr = context.DeadlineExceeded
+			}
+			f.pass()
+			_, item := f.phase(AtWork)
+			open := item.Opens[id]
+			if open.IntentAt.IsZero() || open.ObjectID != 0 || open.Unknown == tc.loseCheckpoint || f.publishedPR() != (queue.Text{}) {
+				t.Fatalf("open = %+v, published = %+v", open, f.publishedPR())
+			}
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			if tc.loseCheckpoint {
+				restartController(f)
+				f.pass()
+			}
+			f.now = f.now.Add(time.Minute)
+			f.pass()
+			_, item = f.phase(AtWork)
+			if f.repo.prCreates != 1 || f.repo.prEdits != 0 ||
+				item.Opens[id].ObjectID != int64(f.repo.prs[0].Number) || f.publishedPR().PR != f.repo.prs[0].Number {
+				t.Fatalf("did not recover existing PR: open %+v, published %+v, %d creates, %d edits",
+					item.Opens[id], f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
+			}
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+		})
+	}
+}
+
+// Neither a POST response nor a lookup by marker proves the title and body.
+func TestWorkItemConfirmsCreatedPullRequestText(t *testing.T) {
+	for _, lostResponse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost response %t", lostResponse), func(t *testing.T) {
+			f := setup(t)
+			restartController(f)
+			id := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+			f.repo.afterCreatePullRequest = func() {
+				f.repo.prs[0].Title = "Changed title"
+			}
+			f.repo.skipPullRequestEdit = true
+			if lostResponse {
+				f.repo.createPullRequestErr = context.DeadlineExceeded
+			}
+			f.pass()
+			if lostResponse {
+				restartController(f)
+				f.now = f.now.Add(time.Minute)
+				f.pass()
+			}
+			_, item := f.phase(AtWork)
+			f.deliveryState(id, measures.StateEnded, measures.OutcomeDone)
+			if item.Opens[id].ObjectID != int64(f.repo.prs[0].Number) || f.publishedPR() != (queue.Text{}) ||
+				f.repo.prCreates != 1 || f.repo.prEdits != 1 {
+				t.Fatalf("unconfirmed create: checkpoint %+v, published %+v, %d creates, %d edits",
+					item.Opens[id], f.publishedPR(), f.repo.prCreates, f.repo.prEdits)
+			}
+			f.repo.skipPullRequestEdit = false
+			restartController(f)
+			f.pass()
+			f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+			pr := f.repo.prs[0]
+			if f.publishedPR() != (queue.Text{PR: pr.Number, Title: pr.Title, Body: pr.Body}) || pr.Title != deliveryTitle ||
+				f.repo.prCreates != 1 || f.repo.prEdits != 2 {
+				t.Fatalf("confirmed create: published %+v, PR %+v, %d creates, %d edits", f.publishedPR(), pr, f.repo.prCreates, f.repo.prEdits)
+			}
+		})
+	}
+}
+
+// The phase and publication must agree when GitHub reopens an older PR.
+func TestWorkItemKeepsReopenedEarlierPullRequest(t *testing.T) {
+	f := setup(t)
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	first := f.publishedPR()
+	f.repo.prs[0].State = "CLOSED"
+	f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.repo.prs[1].State = "CLOSED"
+	f.repo.prs[0].State = "OPEN"
+	id := f.endDelivery(implementer, implementerResult("Handle empty input.", deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(id, measures.StateSettled, measures.OutcomeDone)
+	if f.publishedPR().PR != first.PR || f.repo.prCreates != 2 || f.repo.prEdits != 1 {
+		t.Fatalf("publication did not select reopened PR: %+v", f.publishedPR())
+	}
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
+
+	// The newer, closed PR is still listed while the reopened one is missing.
+	f.repo.hideBranchPRNumber = first.PR
+	restartController(f)
+	f.pass()
+	f.phase(WaitChecks)
+	f.noGrant()
+}
+
+func TestWorkItemOpensNewPullRequestAfterEarlierClose(t *testing.T) {
+	f := setup(t)
+	first := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.repo.prs[0].State = "CLOSED"
+	closed := f.repo.prs[0]
+	second := f.endDelivery(implementer, implementerResult(deliverySummary, deliveryRisk), controlplane.PushMoved)
+	f.pass()
+	f.deliveryState(second, measures.StateSettled, measures.OutcomeDone)
+	if f.repo.prCreates != 2 || f.repo.prEdits != 0 || !reflect.DeepEqual(f.repo.prs[0], closed) {
+		t.Fatalf("earlier PR changed, or new one was missing: %+v", f.repo.prs)
+	}
+	row, err := f.store.Get(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item itemRecord
+	if err := json.Unmarshal(row.Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	newPR := f.repo.prs[1]
+	key, ok := issues.MarkerKey(newPR.Body, issues.ToolPrefix, "pull-request")
+	if !ok || key != "7/"+second || item.Opens[second].ObjectID != int64(newPR.Number) ||
+		item.Opens[first].ObjectID != int64(closed.Number) || f.publishedPR().PR != newPR.Number {
+		t.Fatalf("new PR key = %q, checkpoints = %+v, published = %+v", key, item.Opens, f.publishedPR())
+	}
+}

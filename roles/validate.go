@@ -73,6 +73,15 @@ func (e *Invalid) Error() string {
 	return strings.Join(lines, "\n")
 }
 
+// RepairBrief asks for the whole result with the validation failures corrected.
+//
+// Deliberate duplication: kindling/internal/control/brief.go renders the same
+// repair request. Share it once kindling and the agent layer use the same result validator.
+func (e *Invalid) RepairBrief() string {
+	return fmt.Sprintf("Your result was refused for these reasons:\n\n- %s\n\nReturn the whole result again with those problems corrected.",
+		strings.ReplaceAll(e.Error(), "\n", "\n- "))
+}
+
 type document = map[string]any
 
 var roleRules = map[string]func(document, Context) []Problem{
@@ -86,9 +95,14 @@ var roleRules = map[string]func(document, Context) []Problem{
 
 // Validate checks the document's shape, conditional fields, and role rules.
 func (t *Template) Validate(result []byte, c Context) error {
+	_, err := t.validate(result, c)
+	return err
+}
+
+func (t *Template) validate(result []byte, c Context) (field.CommitMessage, error) {
 	doc, err := decodeDocument(result)
 	if err != nil {
-		return err
+		return field.CommitMessage{}, err
 	}
 	var invalid Invalid
 	t.validateObject(t.Result, doc, "", &invalid)
@@ -96,9 +110,14 @@ func (t *Template) Validate(result []byte, c Context) error {
 		invalid.Problems = append(invalid.Problems, rules(doc, c)...)
 	}
 	if len(invalid.Problems) != 0 {
-		return &invalid
+		return field.CommitMessage{}, &invalid
 	}
-	return nil
+	// Author results also have to be publishable as squash commit text.
+	// Validate the rendering only after the component fields pass their types.
+	if doc["status"] == "done" && (t.Role == "implementer" || t.Role == "debugger") {
+		return pullRequestMessage(t.Role, doc)
+	}
+	return field.CommitMessage{}, nil
 }
 
 func decodeDocument(result []byte) (document, error) {

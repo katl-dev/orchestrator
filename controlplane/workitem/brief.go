@@ -38,8 +38,11 @@ func (r reconciler) brief(ctx context.Context, item itemRecord, pr *PRFact, role
 		}
 	}
 	if pr != nil {
-		// PR text has no recorded copy until WorkItem owns the description.
-		material, err := r.material.PRMaterial(ctx, pr.Number, "", "")
+		var title, body string
+		if text := item.PublishedText; text != nil && text.PR == pr.Number {
+			title, body = text.Title, text.Body
+		}
+		material, err := r.material.PRMaterial(ctx, pr.Number, title, body)
 		if err != nil {
 			return "", false, err
 		}

@@ -1,7 +1,6 @@
 package workitem
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,15 +31,19 @@ type issueSource interface {
 	Issue(context.Context, int) (github.Issue, error)
 	KnownIssue(context.Context, int) (github.Issue, error)
 	RefreshIssue(context.Context, int) (github.Issue, error)
+	RefreshPR(context.Context, int) (github.PR, error)
 	InvalidateIssue(int)
 }
 
 type repository interface {
 	github.AppCommentSource
+	github.AppPullRequestSource
 	CreateComment(context.Context, int, string) (int64, error)
 	DeleteComment(context.Context, int64) error
 	BranchActivity(context.Context, string) ([]github.Activity, error)
-	BranchPullRequests(context.Context, string) ([]github.PR, error)
+	CreatePullRequest(ctx context.Context, base, head, title, body string) (int64, error)
+	EditPullRequest(ctx context.Context, n int, title, body string) error
+	DefaultBranch(context.Context) (string, error)
 	ChangedPaths(ctx context.Context, base, commit string) (github.ChangedPaths, error)
 	ComparePatches(context.Context, string, string) ([]byte, error)
 	CompareCommits(context.Context, string, string) ([]github.ComparedCommit, error)
@@ -235,7 +238,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 		}
 	}
 
-	prs, err := r.repo.BranchPullRequests(ctx, Branch(item.Issue))
+	prs, err := r.branchPullRequests(ctx, item)
 	if err != nil {
 		return Facts{}, fmt.Errorf("list pull requests for WorkItem %s: %w", key.ID, err)
 	}
@@ -247,7 +250,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 	// until release is recorded, even if the Decision or the PR is absent.
 	f.Hold = slices.ContainsFunc(merge.Removals, MergeRemoval.holdPending)
 	if len(prs) != 0 {
-		pr := slices.MaxFunc(prs, func(a, b github.PR) int { return cmp.Compare(a.Number, b.Number) })
+		pr := latestPullRequest(prs)
 		f.PR = &PRFact{
 			Number: pr.Number, Base: pr.BaseRef, BaseOID: pr.BaseOID, Head: pr.HeadOID, AuthorID: pr.Author.ID,
 			Merged: pr.Merged || pr.State == "MERGED", Closed: pr.State == "CLOSED",
@@ -257,7 +260,7 @@ func (r reconciler) observe(ctx context.Context, key controlplane.Key, item item
 			f.PR.Merged = f.PR.Merged || row.Phase == MergeMerged
 		}
 		f.Hold = f.Hold || merge.Hold != "" || slices.ContainsFunc(prs, func(pr github.PR) bool {
-			return pr.State == "OPEN" && !pr.Merged && slices.ContainsFunc(pr.Labels, isActionNeeded)
+			return isOpenPullRequest(pr) && slices.ContainsFunc(pr.Labels, isActionNeeded)
 		})
 		f.Removal.Unsettled = merge.HasUnsettledRemoval(pr.Number, pr.HeadOID)
 		f.Removal.Real = latestRealRemoval(merge, pr.Number, pr.HeadOID) != nil
@@ -441,25 +444,34 @@ func (r reconciler) settleAttempt(ctx context.Context, key controlplane.Key, iss
 			}
 			after = progress.After
 		}
-	} else if attempt.Role == planner && attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
-		plan, err := r.readPlan(ctx, attempt)
+	} else if attempt.Outcome == measures.OutcomeDone && attempt.EnvironmentError == "" {
+		var err error
+		ready := true
+		switch attempt.Role {
+		case planner:
+			var plan Plan
+			plan, err = r.readPlan(ctx, attempt)
+			if err == nil {
+				err = RecordPlan(ctx, r.store, issue, plan)
+			}
+		case implementer, debugger:
+			ready, err = r.publishDelivery(ctx, key, issue, attempt)
+		}
 		var invalid *roles.Invalid
 		switch {
 		case errors.As(err, &invalid):
 			for _, problem := range invalid.Problems {
-				slog.Warn("rejected planner result", "attempt", attempt.ID, "path", problem.LogPath())
+				slog.Warn("rejected attempt result", "attempt", attempt.ID, "role", attempt.Role, "path", problem.LogPath())
 			}
 			_, err := r.store.SettleFailed(ctx, attempt.ID)
 			return 0, err
+		case errors.Is(err, controlplane.ErrConflict):
+			r.store.Requeue(key)
+			return 0, nil
 		case err != nil:
 			return 0, err
-		}
-		if err := RecordPlan(ctx, r.store, issue, plan); err != nil {
-			if errors.Is(err, controlplane.ErrConflict) {
-				r.store.Requeue(key)
-				return 0, nil
-			}
-			return 0, err
+		case !ready:
+			return 0, nil
 		}
 	}
 	_, err := r.store.SettleApplied(ctx, attempt.ID)

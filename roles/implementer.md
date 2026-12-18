@@ -25,20 +25,30 @@ name = "summary"
 type = "Prose"
 max = 2000
 when = { status = ["done"] }
-doc = "The pull request's description: what the whole change does and why, in a few sentences. After a fix round it still describes the whole change, not the fix."
+doc = '''
+The pull request's description: what the whole change does and why, in a few sentences. After a fix round it still describes the whole change, not the fix.
+The orchestrator uses this text and the risks verbatim as the pull request's description and squash commit body. In both fields omit mentions, cross-repository shorthand such as `owner/repo#12`, HTML comment openers (`<!--`), and closing keywords followed by references (including `Fixes #12`, `Resolves GH-12`, and `Closes` followed by a GitHub issue or pull request URL).
+Omit `Co-authored-by`, `skip-checks`, `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, and `[actions skip]` anywhere in either field, regardless of case.
+When there are risks, the orchestrator appends a Risks heading and a blank line followed by one bullet per risk. When there are no risks, omit any line in the summary's last paragraph that starts with a single word made of letters, digits, or hyphens followed by a colon, even with spaces or tabs before the colon (for example `Summary: ...`, or any line matching `^[A-Za-z0-9-]+[ \t]*:`).
+'''
 
 [[result]]
 name = "commit"
 type = "Commit message"
 when = { status = ["done"] }
-doc = "The message the change merges with. The subject is imperative, with no issue number and no prefix. The body is prose paragraphs explaining why, without hard line breaks, trailers, mentions or closing keywords; the orchestrator wraps it and adds the issue reference."
+doc = '''
+The message for the checked commit. The subject is also the pull request title. It must contain non-whitespace text, be imperative, and have no issue number or prefix. The body is prose paragraphs explaining why, without hard line breaks; the runner wraps it and adds its trailers.
+In both fields omit mentions, cross-repository shorthand such as `owner/repo#12`, HTML comment openers (`<!--`), and closing keywords followed by references, including `Fixes #12`, `Resolves GH-12`, and `Closes` followed by a GitHub issue or pull request URL.
+Omit `Co-authored-by`, `skip-checks`, `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, and `[actions skip]` anywhere in either field, regardless of case.
+In the body's last paragraph omit any line matching `^[A-Za-z0-9-]+[ \t]*:`.
+'''
 
 [[result]]
 name = "risks"
 type = "Line"
 list = 5
 when = { status = ["done"] }
-doc = "What a reviewer should know could still go wrong with the change, one line each; empty when none."
+doc = "What a reviewer should know could still go wrong with the change, one line each; empty when none. Each line must obey the same text restrictions as the summary because it becomes a bullet in the pull request description."
 
 [[result]]
 name = "follow_ups"

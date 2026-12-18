@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane/admission"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/heads"
+	"github.com/katl-dev/orchestrator/queue"
 	"github.com/katl-dev/orchestrator/review"
 )
 
@@ -69,6 +70,38 @@ func TestWorkItemBriefUsesOnlyAdmittedMaterial(t *testing.T) {
 	}
 	if withheldEvents != 2 {
 		t.Fatalf("withholding events = %d, want one each for issue and PR: %+v", withheldEvents, events)
+	}
+}
+
+func TestWorkItemBriefUsesRecordedPullRequestText(t *testing.T) {
+	const title = "raw title"
+	const liveBody = "raw body"
+	for _, tc := range []struct {
+		name     string
+		recorded queue.Text
+		admitted bool
+	}{
+		{"published text", queue.Text{PR: 42, Title: title, Body: liveBody}, true},
+		{"edited on GitHub", queue.Text{PR: 42, Title: title, Body: "published body"}, false},
+		{"text belongs to an earlier PR", queue.Text{PR: 41, Title: title, Body: liveBody}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			client := materialClient(t)
+			f.material = admission.New(github.NewCache(client, nil, nil), client, heads.New(f.store, client), []int64{7})
+			if err := RecordPullRequestText(t.Context(), f.store, issueNumber, tc.recorded.PR, tc.recorded.Title, tc.recorded.Body); err != nil {
+				t.Fatal(err)
+			}
+			_, item := f.phase("admitted")
+			brief, ok, err := f.brief(t.Context(), item, &PRFact{Number: 42}, implementer, 1, "")
+			if err != nil || !ok {
+				t.Fatalf("brief admitted = %t, error = %v", ok, err)
+			}
+			if strings.Contains(brief, title) != tc.admitted || strings.Contains(brief, liveBody) != tc.admitted ||
+				!strings.Contains(brief, "trusted PR note") || strings.Contains(brief, "published body") {
+				t.Fatalf("brief has unexpected pull request material: %q", brief)
+			}
+		})
 	}
 }
 

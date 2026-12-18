@@ -49,7 +49,7 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 	plans := make(map[string]*Plan)
 	for i := range item.Plans {
 		if plan := &item.Plans[i]; plan.Attempt != "" {
-			plans[planCommentKey(item.Issue, plan.Attempt)] = plan
+			plans[attemptKey(item.Issue, plan.Attempt)] = plan
 		}
 	}
 
@@ -61,7 +61,7 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		if plan.Attempt == "" || (plan.Post.ObjectID != 0 && !plan.Post.Watching(now)) {
 			continue
 		}
-		markerKey := planCommentKey(item.Issue, plan.Attempt)
+		markerKey := attemptKey(item.Issue, plan.Attempt)
 		post := plan.Post
 		progress, err := post.Step(ctx, now, planCommentKind, markerKey, github.Scope{
 			Lookup: func(ctx context.Context) ([]github.Keyed, error) {
@@ -90,17 +90,7 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 					post.NextAt = now.Add(interval)
 				}
 				plan.Post = post
-				data, err := json.Marshal(item)
-				if err == nil {
-					// The revision fences replay against changes since this snapshot.
-					var written bool
-					written, err = r.store.Write(ctx, key, controlplane.Change{
-						ExpectedRevision: row.Revision, Phase: row.Phase, Data: data,
-					})
-					if written {
-						row.Revision++
-					}
-				}
+				err := r.saveItemProgress(ctx, key, &row, item)
 				if err != nil {
 					plan.Post = previous
 				}
@@ -119,10 +109,6 @@ func (r reconciler) postPlans(ctx context.Context, key controlplane.Key) (time.D
 		}
 	}
 	return after, postErr
-}
-
-func planCommentKey(issue int, attempt string) string {
-	return fmt.Sprintf("%d/%s", issue, attempt)
 }
 
 func renderPlanComment(plan Plan, key string) string {

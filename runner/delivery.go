@@ -47,6 +47,7 @@ type deliveryJob struct {
 	result      *apiv1.AttemptResult
 	commit      field.CommitMessage
 	usageFinal  bool
+	repaired    bool
 	cancelCheck context.CancelFunc
 }
 
@@ -119,6 +120,21 @@ func (r *Runner) deliveryTurnEnded(a *attempt, result *apiv1.AttemptResult, sess
 	}
 	template := a.prepared.role
 	if err := template.Validate(result.Body, roles.Context{}); err != nil {
+		var invalid *roles.Invalid
+		if errors.As(err, &invalid) && !job.repaired && session != nil && a.prepared.harness.Capabilities().Resume {
+			// Repair the result before any mechanical check or passing push.
+			// The repair is another turn of the same delivery round.
+			if err := r.prepareLaunch(a.prepared, invalid.RepairBrief(), session); err == nil {
+				job.repaired = true
+				job.step = nextTurn
+				a.usageLatest = encodeUsage(usage, result.GetUsageSequence())
+				if err := r.saveAttempt(a); err != nil {
+					return err
+				}
+				r.enqueue(a)
+				return nil
+			}
+		}
 		slog.Warn("invalid delivery result", "attempt", a.lease.GetAttemptId())
 		return r.endAttempt(a, deliveryResult(result, measures.OutcomeFailed, ""))
 	}
@@ -272,6 +288,7 @@ func (r *Runner) finishCheck(ctx context.Context, a *attempt, outcome checkOutco
 		return r.endAttempt(a, deliveryResult(job.result, measures.OutcomeFailed, ""))
 	}
 	job.round++
+	job.repaired = false
 	job.step = nextTurn
 	r.enqueue(a)
 	return nil
