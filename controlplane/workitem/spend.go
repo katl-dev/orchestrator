@@ -11,7 +11,7 @@ import (
 	"github.com/katl-dev/orchestrator/issues"
 )
 
-// SpendCap resolves the configured cap for an item's risk class.
+// SpendCap resolves the configured cap for an open item's risk class.
 func SpendCap(store *controlplane.Store, source issueSource) func(context.Context, int) (float64, bool, error) {
 	return func(ctx context.Context, issue int) (float64, bool, error) {
 		cfg, _, configured := store.Target()
@@ -26,9 +26,9 @@ func SpendCap(store *controlplane.Store, source issueSource) func(context.Contex
 		if err := json.Unmarshal(row.Data, &item); err != nil {
 			return 0, false, fmt.Errorf("decode WorkItem %d: %w", issue, err)
 		}
-		snapshot, err := source.Issue(ctx, issue)
-		if errors.Is(err, github.ErrNotFound) {
-			return cfg.Work.SpendCap.Ordinary, true, nil
+		snapshot, err := item.cachedIssue(ctx, source)
+		if errors.Is(err, github.ErrNotFound) || err == nil && snapshot.State == "CLOSED" {
+			return 0, false, nil
 		}
 		if err != nil {
 			return 0, false, err
