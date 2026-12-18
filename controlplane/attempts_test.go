@@ -395,6 +395,18 @@ func TestAttemptStoredWithLaneLoads(t *testing.T) {
 	}
 }
 
+func TestMechanicalGrantRejectsReviewedHead(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
+	for _, grant := range []Grant{
+		{WorkItem: "1", Role: RebaseRole, StartHead: "head", Onto: "onto", Branch: "wi-1", WritesBranch: true, ReviewedHead: "reviewed"},
+		{WorkItem: "1", StartHead: "head", GateRun: &GateRun{}, ReviewedHead: "reviewed"},
+	} {
+		if _, err := store.GrantAttempt(t.Context(), grant); err == nil {
+			t.Errorf("accepted mechanical grant with a reviewed head: %+v", grant)
+		}
+	}
+}
+
 func TestBranchWriterGrantNamesItsBranch(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "orchestrator.db"))
 	if _, err := store.GrantAttempt(t.Context(), Grant{WorkItem: "A", Role: "implementer", WritesBranch: true}); err == nil {

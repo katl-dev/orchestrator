@@ -38,6 +38,7 @@ type prepared struct {
 	env            sandbox.Env
 	harnessClosure []string
 	brief          string
+	inputs         map[string][]byte
 	resume         *agent.Session
 }
 
@@ -237,6 +238,20 @@ func (r *Runner) prepareAttempt(ctx context.Context, lease *apiv1.Lease, rebased
 	}
 	if err := r.layout.ensureMirror(setup, r.cfg.Remote); err != nil {
 		return prepareOutcome{err: err}
+	}
+	if reviewed := lease.GetReviewedHead(); reviewed != "" {
+		if !commitPattern.MatchString(reviewed) || p.role.Access != agent.ReadOnly {
+			return prepareOutcome{err: errors.New("reviewed head requires a commit hash and a read-only role")}
+		}
+		p.inputs, err = r.recheckInputs(setup, reviewed, commit)
+		if err != nil {
+			return prepareOutcome{err: err}
+		}
+		for name := range p.inputs {
+			if _, exists := lease.GetFiles()[name]; exists {
+				return prepareOutcome{err: fmt.Errorf("lease file %q is reserved for the rebase comparison", name)}
+			}
+		}
 	}
 	if usesWorld(p.role) {
 		p.worktree, err = r.prepareWorldDocs(setup, lease)

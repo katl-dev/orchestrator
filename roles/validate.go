@@ -79,6 +79,7 @@ var roleRules = map[string]func(document, Context) []Problem{
 	"planner":        plannerProblems,
 	"reviewer":       reviewerProblems,
 	"checker":        checkerProblems,
+	"rechecker":      recheckerProblems,
 	"journey-runner": journeyRunnerProblems,
 	"triager":        triagerProblems,
 	"washup":         washupProblems,
@@ -310,6 +311,13 @@ func plannerProblems(doc document, _ Context) []Problem {
 		}
 	}
 	return problems
+}
+
+func recheckerProblems(doc document, _ Context) []Problem {
+	if reason, ok := doc["reason"].(string); ok && strings.TrimSpace(reason) == "" {
+		return []Problem{{"reason", "must give a reason"}}
+	}
+	return nil
 }
 
 func triagerProblems(doc document, _ Context) []Problem {
