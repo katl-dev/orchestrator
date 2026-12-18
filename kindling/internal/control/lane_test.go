@@ -38,10 +38,14 @@ func rejectedReview(o *observed) {
 }
 func unreviewed(o *observed) { o.review = nil }
 
-func waitsOnPrerequisite(o *observed) {
-	o.ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcomeLinked, Blockers: []int{5}}}
-	o.blockedBy = []int{5}
+func prerequisiteOutcome(blocker int, outcome string) func(*observed) {
+	return func(o *observed) {
+		o.blockedBy = []int{blocker}
+		o.ledger.Attempts = []Attempt{{Role: roleKindling, Outcome: outcome, Blockers: []int{blocker}}}
+	}
 }
+
+var waitsOnPrerequisite = prerequisiteOutcome(5, outcomeLinked)
 
 // decideInLane has every pull request reconcile once, as a resync does, then decides
 // the one asked about.
@@ -74,8 +78,8 @@ func TestOnlyTheHeadOfTheLaneRebases(t *testing.T) {
 	}
 }
 
-// Reject keeping a blocked pull request at the head of the lane or dropping
-// it from the open pull request count when it leaves the lane.
+// Reject keeping a blocked pull request at the head of the lane or counting it
+// against the open pull request cap, which would stop its prerequisite starting.
 func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
 	s := &Kindling{}
 	waiting, prerequisite := lanePR(3, waitsOnPrerequisite), lanePR(5)
@@ -86,8 +90,8 @@ func TestBlockedPullRequestLetsItsPrerequisiteRebase(t *testing.T) {
 		t.Errorf("blocked PR: %v (%s), want a wait naming issue #5", act.kind, act.reason)
 	}
 	s.noteLane(&prerequisite)
-	if prerequisite.openPRs != 1 {
-		t.Errorf("openPRs = %d, want 1 for the blocked PR", prerequisite.openPRs)
+	if prerequisite.openPRs != 0 {
+		t.Errorf("openPRs = %d, want 0: a PR waiting on a prerequisite does not use the cap", prerequisite.openPRs)
 	}
 }
 
@@ -245,10 +249,11 @@ func TestAPullRequestOutsideTheLaneNeverBlocks(t *testing.T) {
 		"held by pull request label": func(o *observed) {
 			o.pr.Labels = []github.Label{{Name: labelActionNeeded}}
 		},
-		"conflicting":       conflicting,
-		"CI failed":         ciFailing,
-		"changes requested": rejectedReview,
-		"not reviewed":      unreviewed,
+		"waiting on a prerequisite": prerequisiteOutcome(5, outcomeLinked),
+		"conflicting":               conflicting,
+		"CI failed":                 ciFailing,
+		"changes requested":         rejectedReview,
+		"not reviewed":              unreviewed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := lanePR(3, upToDate, edit)
@@ -313,6 +318,35 @@ func TestOpenPullRequestCap(t *testing.T) {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
 	})
+	// Reject capping a prerequisite because its dependants are waiting on it,
+	// or exempting a pull request based on blockers alone.
+	for _, tc := range []struct {
+		name    string
+		cap     int
+		outcome string
+		want    actionKind
+	}{
+		{"one linked prerequisite wait", 1, outcomeLinked, actImplement},
+		{"two linked prerequisite waits", 2, outcomeLinked, actImplement},
+		{"a deferred prerequisite wait", 1, outcomeDeferred, actImplement},
+		{"a blocker without a waiting outcome", 1, outcomeDone, actWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := limits
+			limits.OpenPRs = tc.cap
+			var prs []observed
+			for i := range tc.cap {
+				prs = append(prs, lanePR(11+i, prerequisiteOutcome(fresh.issue.Number, tc.outcome)))
+			}
+			s := withOpen(prs...)
+			o := fresh
+			s.noteLane(&o)
+			act := derive(o, limits)
+			if act.kind != tc.want || tc.want == actWait && !strings.Contains(act.reason, "limits.open_prs is 1") {
+				t.Errorf("%v (%s), want %v", act.kind, act.reason, tc.want)
+			}
+		})
+	}
 	t.Run("an issue with a pull request is worked at the cap", func(t *testing.T) {
 		failing := lanePR(7, ciFailing)
 		failing.plan = inForce
@@ -339,6 +373,31 @@ func TestOpenPullRequestCap(t *testing.T) {
 			t.Errorf("%v (%s), want implement", act.kind, act.reason)
 		}
 	})
+}
+
+// Reject leaving work held by the cap until the next resync when a counted
+// pull request starts waiting on its prerequisite or closes.
+func TestFreeingOpenPullRequestCapacityRequeuesCappedIssues(t *testing.T) {
+	for name, edit := range map[string]func(*observed){
+		"waits on a prerequisite": prerequisiteOutcome(7, outcomeLinked),
+		"closes":                  func(o *observed) { o.pr.State = "closed" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Kindling{capped: map[int]bool{7: true, 8: false}}
+			s.queue = newQueue(s.before)
+			o := lanePR(11)
+			s.noteLane(&o)
+			edit(&o)
+			s.noteLane(&o)
+			s.noteLane(&o)
+			if got := s.queue.len(); got != 1 {
+				t.Fatalf("queued %d issues, want 1", got)
+			}
+			if n, _ := s.queue.get(context.Background()); n != 7 {
+				t.Errorf("queued issue #%d, want #7", n)
+			}
+		})
+	}
 }
 
 // Reject leaving the other pull requests to the next resync after a merge: each
