@@ -34,6 +34,7 @@ type Grant struct {
 	InitialBranchHead *string                `json:"initial_branch_head,omitempty"`
 	Charged           []int                  `json:"charged"`
 	StartHead         string                 `json:"start_head"`
+	ReviewedHead      string                 `json:"reviewed_head,omitempty"`
 	Rates             map[string]agent.Price `json:"rates"`
 	GateRun           *GateRun               `json:"gate_run,omitempty"`
 	Onto              string                 `json:"onto,omitempty"`
@@ -324,6 +325,9 @@ func (s *Store) GrantAttempt(ctx context.Context, grant Grant) (AttemptRecord, e
 func validateGrant(grant Grant) error {
 	if (grant.Onto != "") != (grant.Role == RebaseRole) {
 		return errors.New("attempt grant requires an onto commit exactly for a rebase")
+	}
+	if grant.ReviewedHead != "" && (grant.Role == RebaseRole || grant.GateRun != nil) {
+		return errors.New("a mechanical grant cannot carry a reviewed head")
 	}
 	if grant.WorkItem == "" || (grant.Role == "" && grant.GateRun == nil) {
 		return errors.New("attempt grant requires a WorkItem and a role or gate")

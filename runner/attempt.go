@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -80,7 +81,10 @@ func (r *Runner) startAttempt(ctx context.Context, a *attempt) error {
 		}
 	}
 	if a.delivery == nil || a.delivery.round == 1 {
-		for name, data := range lease.GetFiles() {
+		inputs := make(map[string][]byte, len(lease.GetFiles())+len(p.inputs))
+		maps.Copy(inputs, lease.GetFiles())
+		maps.Copy(inputs, p.inputs)
+		for name, data := range inputs {
 			err := publishOutputFile(out, name, func(w io.Writer) error {
 				_, err := w.Write(data)
 				return err

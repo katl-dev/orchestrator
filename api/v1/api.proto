@@ -214,6 +214,8 @@ message Lease {
   map<string, int32> slots = 7;
   int64 time_left_millis = 8;
   string start_head = 9;
+  // The approved head that a Re-checker compares with start_head.
+  string reviewed_head = 34;
   Command prepare = 10;
   Command refresh = 11;
   repeated Command fix = 12;
