@@ -401,7 +401,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("fix rounds resume the session with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "fail B", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "existing")
+		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "existing")
 		if err != nil || res.record.Outcome != outcomeDone || res.record.Rounds != 3 || res.record.Cost != 6 {
 			t.Fatalf("res = %+v, err = %v", res, err)
 		}
@@ -419,7 +419,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("the same failure twice stops early", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail A", "")
-		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "")
+		res, _ := rounds{max: 5, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "")
 		if res.record.Outcome != outcomeNoProgress || res.record.Rounds != 2 {
 			t.Errorf("res = %+v", res)
 		}
@@ -427,7 +427,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("round limit", func(t *testing.T) {
 		_, attempt, check := script("fail A", "fail B", "fail C")
-		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: true}.run(Attempt{}, "brief", "")
+		res, _ := rounds{max: 2, attempt: attempt, check: check, canResume: func(string) bool { return true }}.run(Attempt{}, "brief", "")
 		if res.record.Outcome != outcomeChecksFailed || res.record.Rounds != 2 || res.report != "fail B" {
 			t.Errorf("res = %+v", res)
 		}
@@ -435,7 +435,7 @@ func TestRounds(t *testing.T) {
 
 	t.Run("without resume the brief is repeated with the report", func(t *testing.T) {
 		calls, attempt, check := script("fail A", "")
-		res, err := rounds{max: 3, attempt: attempt, check: check, canResume: false}.run(Attempt{}, "brief", "")
+		res, err := rounds{max: 3, attempt: attempt, check: check}.run(Attempt{}, "brief", "")
 		if c := (*calls)[1]; c.resume != "" || !strings.HasPrefix(c.brief, "brief") || !strings.Contains(c.brief, "fail A") {
 			t.Errorf("second call = %+v", c)
 		}
@@ -518,7 +518,7 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 			var turns, reloads, checks, validations int
 			need := environmentNeed()
 			r := rounds{
-				max: 1, role: config.RoleImplementer, reloads: 2, canResume: true,
+				max: 1, role: config.RoleImplementer, reloads: 2, canResume: func(string) bool { return true },
 				attempt: func(_ *Attempt, turn agentTurn) (agentRun, error) {
 					turns++
 					if turns > 1 && (turn.resume != "s1" || !strings.Contains(turn.text, report)) {
@@ -577,7 +577,7 @@ func TestEnvironmentStopReloadsBeforeChecking(t *testing.T) {
 func TestInvalidNeedGetsOneRepair(t *testing.T) {
 	turns := 0
 	r := rounds{
-		max: 1, role: config.RoleImplementer, canResume: true,
+		max: 1, role: config.RoleImplementer, canResume: func(string) bool { return true },
 		attempt: func(_ *Attempt, turn agentTurn) (agentRun, error) {
 			turns++
 			if turns > 2 {
@@ -606,7 +606,7 @@ func TestChecksFailedCarriesHandover(t *testing.T) {
 			n := Need{Kind: needHandover, Summary: "checks failed", What: "Tried a fix", Why: "The failure remained", State: "check fails", Suggest: "retry"}
 			calls := 0
 			r := rounds{
-				max: 1, canResume: true,
+				max: 1, canResume: func(string) bool { return true },
 				attempt: func(rec *Attempt, _ agentTurn) (agentRun, error) {
 					rec.Session = session
 					return agentRun{session: session, result: json.RawMessage(mustJSON(implementerResult{Status: outcomeDone}))}, nil

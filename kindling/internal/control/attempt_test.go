@@ -108,7 +108,7 @@ func (f *fixture) startHarnessJob(ctx context.Context, n int, failFirstCheck boo
 		var baseline []agent.Usage
 		r := rounds{
 			max:       2,
-			canResume: true,
+			canResume: func(string) bool { return true },
 			attempt: func(a *Attempt, turn agentTurn) (agentRun, error) {
 				run, err := s.runAgent(ctx, n, a, env, work, turn, baseline, nil)
 				baseline = run.sessionUsage

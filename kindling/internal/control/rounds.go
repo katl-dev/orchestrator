@@ -25,7 +25,7 @@ type rounds struct {
 	validate  func(implementerResult, json.RawMessage) (string, error)
 	check     func() (bool, string, error)
 	halt      func() error
-	canResume bool
+	canResume func(profile string) bool
 	// giveUp, when set, is asked after a failed check; a non-empty answer ends
 	// the attempt as checks_failed with it as the detail, so the agent is not
 	// given the failure to fix.
@@ -60,6 +60,7 @@ type roundsResult struct {
 
 func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err error) {
 	res = roundsResult{record: rec}
+	canResume := func() bool { return r.canResume != nil && r.canResume(res.record.Profile) }
 	defer func() {
 		if err != nil || r.handover == nil {
 			return
@@ -67,7 +68,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		a := &res.record
 		switch a.Outcome {
 		case outcomeTimeout, outcomeNoProgress, outcomeChecksFailed:
-			if r.canResume && a.Session != "" {
+			if canResume() && a.Session != "" {
 				need, ok, haltErr := r.handover(a.Session)
 				if haltErr != nil {
 					err = haltErr
@@ -131,7 +132,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 		}
 		nextTurn := func(text, heading string) agentTurn {
 			fresh := brief + "\n\n## " + heading + "\n\n" + text
-			if r.canResume && session != "" {
+			if canResume() && session != "" {
 				return agentTurn{text: text, resume: session, freshBrief: fresh + "\n\n## Previous result\n\n" + string(run.result)}
 			}
 			return agentTurn{text: fresh}
@@ -141,7 +142,7 @@ func (r rounds) run(rec Attempt, brief, resume string) (res roundsResult, err er
 			if len(refusal) > 0 && r.decode == nil {
 				// For roles using the legacy result shape, need repair only resumes
 				// an existing session and does not spend a round.
-				if progress.RepairedLegacyNeed || !r.canResume || session == "" {
+				if progress.RepairedLegacyNeed || !canResume() || session == "" {
 					res.record.Outcome, res.record.Detail = outcomeFailed, "need refused: "+strings.Join(refusal, "; ")
 					res.record.Refused = true
 					return res, nil
