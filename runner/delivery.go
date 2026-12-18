@@ -456,7 +456,10 @@ func (r *Runner) runCheck(ctx context.Context, lease *apiv1.Lease, operation str
 }
 
 func (r *Runner) readCheckReport(ctx context.Context, lease *apiv1.Lease, state unitState, stdout, source string, maxBytes int) (target.CheckReport, error) {
-	if state.TimedOut || state.Failed && state.ExitStatus == 0 {
+	if state.TimedOut {
+		return target.CheckReport{}, errors.New("command timed out")
+	}
+	if state.Failed && state.ExitStatus == 0 {
 		return target.CheckReport{}, errors.New("check did not exit normally")
 	}
 	file, err := openRegularFile(stdout)

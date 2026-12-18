@@ -653,6 +653,26 @@ exit 1`
 	}
 }
 
+// Checking Failed first would hide the timeout diagnosis when both flags are set.
+func TestReadCheckReportClassifiesAbnormalExit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state unitState
+		want  string
+	}{
+		{"timeout", unitState{TimedOut: true, Failed: true}, "timed out"},
+		{"abnormal exit", unitState{Failed: true}, "did not exit normally"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{}
+			_, err := r.readCheckReport(t.Context(), &apiv1.Lease{}, tc.state, "", "", 0)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("readCheckReport error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // A generic setup error would omit the leftover file, and trimming Git's
 // output would lose its leading space.
 func TestDeliveryReportsUnexpectedCheckSource(t *testing.T) {
