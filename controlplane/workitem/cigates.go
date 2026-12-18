@@ -14,17 +14,22 @@ import (
 	"github.com/katl-dev/orchestrator/controlplane"
 	"github.com/katl-dev/orchestrator/controlplane/github"
 	"github.com/katl-dev/orchestrator/controlplane/logread"
+	"github.com/katl-dev/orchestrator/field"
 	"github.com/katl-dev/orchestrator/internal/apitransport"
+	"github.com/katl-dev/orchestrator/issues"
 	"github.com/katl-dev/orchestrator/sandboxlayout"
 	"github.com/katl-dev/orchestrator/target"
 )
 
 type headChecks struct {
-	Head                   string         `json:"head"`
-	FirstObservedAt        time.Time      `json:"first_observed_at,omitzero"`
-	PreviousHeadObservedAt time.Time      `json:"previous_head_observed_at,omitzero"`
-	PushedAt               time.Time      `json:"pushed_at,omitzero"`
-	Gates                  []ciGateResult `json:"gates,omitempty"`
+	PR                     int                `json:"pr,omitempty"`
+	Head                   string             `json:"head"`
+	FirstObservedAt        time.Time          `json:"first_observed_at,omitzero"`
+	PreviousHeadObservedAt time.Time          `json:"previous_head_observed_at,omitzero"`
+	PushedAt               time.Time          `json:"pushed_at,omitzero"`
+	Gates                  []ciGateResult     `json:"gates,omitempty"`
+	Evidence               github.KeyedCreate `json:"evidence,omitzero"`
+	Published              string             `json:"published,omitempty"`
 }
 
 type ciResult string
@@ -53,14 +58,50 @@ func (item *itemRecord) observeCheckHead(pr *PRFact, now time.Time) bool {
 	var previous time.Time
 	if checks := item.Checks; checks != nil {
 		if checks.Head == pr.Head && !checks.FirstObservedAt.IsZero() {
-			return false
+			if checks.PR == pr.Number {
+				return false
+			}
+			// The publication key includes the PR, but the head's clock does not.
+			checks.PR = pr.Number
+			checks.Evidence = github.KeyedCreate{}
+			checks.Published = ""
+			return true
 		}
 		previous = checks.FirstObservedAt
 	}
 	item.Checks = &headChecks{
-		Head: pr.Head, FirstObservedAt: now.UTC(), PreviousHeadObservedAt: previous,
+		PR: pr.Number, Head: pr.Head, FirstObservedAt: now.UTC(), PreviousHeadObservedAt: previous,
 	}
 	return true
+}
+
+const evidenceKind = "evidence"
+
+func evidenceKey(checks headChecks) string {
+	return fmt.Sprintf("%d/%s", checks.PR, checks.Head)
+}
+
+func renderEvidence(checks headChecks) string {
+	var body strings.Builder
+	fmt.Fprintf(&body, "**CI gate evidence for head %s**\n\n", field.CodeSpan(checks.Head))
+	for _, gate := range checks.Gates {
+		if gate.Check == "" {
+			continue
+		}
+		fmt.Fprintf(&body, "- %s (%s): %s", field.CodeSpan(gate.Gate), field.CodeSpan(gate.Check), gate.Result)
+		if gate.Conclusion != "" {
+			fmt.Fprintf(&body, " (%s)", field.CodeSpan(gate.Conclusion))
+		}
+		if gate.Problem != "" {
+			fmt.Fprintf(&body, " — %s", gate.Problem)
+		}
+		if gate.URL != "" {
+			fmt.Fprintf(&body, " — [check run](%s)", gate.URL)
+		}
+		body.WriteByte('\n')
+	}
+	body.WriteString("\n" + issues.Marker(issues.ToolPrefix, evidenceKind, evidenceKey(checks)))
+	return body.String()
 }
 
 type checkObservation struct {

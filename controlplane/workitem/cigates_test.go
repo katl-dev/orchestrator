@@ -169,8 +169,8 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	f.approveCIHead()
 	const link = "https://example.test/runs/45"
 	api := &gateAPI{
-		issue: issueNumber,
-		t:     t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
+		issue: issueNumber, pr: f.repo.prs[0].Number,
+		t: t, state: "OPEN", base: "main", head: f.repo.prs[0].HeadOID,
 		checkRuns: []map[string]any{{
 			"id": 45, "name": "CI", "html_url": link, "conclusion": "success",
 			"app": map[string]any{"slug": "github-actions"},
@@ -182,6 +182,20 @@ func TestCIGateRecordsGitHubEvidenceWithoutWritingACheck(t *testing.T) {
 	if item.Checks.Head != api.head || len(item.Checks.Gates) != 1 || item.Checks.Gates[0].URL != link {
 		t.Fatalf("head evidence = %+v", item.Checks)
 	}
+	assertPublished := func(link string) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if len(api.comments) != 1 || !strings.Contains(api.comments[0]["body"].(string), "[check run]("+link+")") {
+			t.Fatalf("published evidence = %+v", api.comments)
+		}
+	}
+	assertPublished(link)
+	const updatedLink = "https://example.test/runs/46"
+	api.mu.Lock()
+	api.checkRuns[0]["html_url"] = updatedLink
+	api.mu.Unlock()
+	f.pass()
+	assertPublished(updatedLink)
 }
 
 // Rejects treating an action-required conclusion as a pending job.
@@ -206,8 +220,8 @@ func TestCIGateTimesOutOnFirstObservationAfterPushDeadline(t *testing.T) {
 	ref := "refs/heads/" + Branch(issueNumber)
 	pushedAt := f.now.Add(-2 * time.Hour).UTC()
 	api := &gateAPI{
-		issue: issueNumber,
-		t:     t, state: "OPEN", base: "main", head: head,
+		issue: issueNumber, pr: f.repo.prs[0].Number,
+		t: t, state: "OPEN", base: "main", head: head,
 		checkRuns: []map[string]any{{
 			"id": 45, "name": "CI", "status": "queued",
 			"app": map[string]any{"slug": "github-actions"},

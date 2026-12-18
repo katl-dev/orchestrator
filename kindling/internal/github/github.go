@@ -884,6 +884,7 @@ func (c *Client) CreateComment(ctx context.Context, n int, body string) (Comment
 }
 
 // UpdateComment rewrites the addressed comment. The same body is safe to retry.
+// Deliberate duplication: UpdateComment in controlplane/github/comments.go also rewrites a conversation comment. Share it with a common REST transport.
 func (c *Client) UpdateComment(ctx context.Context, id int64, body string) error {
 	_, err := c.api(ctx, "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", c.Repo, id), map[string]any{"body": body})
 	return err

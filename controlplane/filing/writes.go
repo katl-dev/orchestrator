@@ -76,6 +76,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 }
 
 func (p *pass) lookupComments(ctx context.Context, number int) ([]github.Keyed, error) {
+	// Deliberate duplication: workitem.publishEvidence also looks up App-authored comment markers. Share the lookup across conversation types in #745.
 	app, err := p.filer.gh.AppAccountID(ctx)
 	if err != nil {
 		return nil, err

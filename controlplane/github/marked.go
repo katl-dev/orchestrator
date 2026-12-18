@@ -12,6 +12,8 @@ type AppCommentSource interface {
 }
 
 // MarkedComments returns App-authored comments with a matching footer, in ID order.
+//
+// Deliberate duplication: workitem.publishEvidence also looks up App-authored comment markers. Share the lookup across conversation types in #745.
 func MarkedComments(ctx context.Context, src AppCommentSource, n int, prefix string, kinds ...string) ([]Keyed, error) {
 	app, err := src.AppAccountID(ctx)
 	if err != nil {
