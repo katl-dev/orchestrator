@@ -172,7 +172,7 @@ type action struct {
 	reason        string
 	followClosure bool
 	fix           *fixInput // actImplement or actFix on an existing PR
-	final         bool      // triage may only write a maintainer's statement
+	final         bool      // final triage: existing within the cap, or maintainer
 	// escalated is set on actRebase when the resolver could not resolve the
 	// head's conflict, so the implementer does, as one of its attempts.
 	escalated bool
@@ -319,7 +319,11 @@ func derive(o observed, limits config.Limits) action {
 		if prior != nil && prior.Triage != nil {
 			failure = "Kindling could not carry out the previous decision (" + prior.Triage.Action + ")"
 		}
-		reason := stopReason(o, limits) + "\n\n" + failure + ": " + last.Detail
+		detail := failure + ": " + last.Detail
+		if prior != nil && prior.Role == config.RoleTriager && prior.Final {
+			return finalTriageEscalation(o, limits, prior, detail)
+		}
+		reason := stopReason(o, limits) + "\n\n" + detail
 		return action{kind: actTriage, reason: reason, final: !triageable(o, limits)}
 	case last != nil && last.Role == config.RoleTriager:
 		return triaged(o, limits)
@@ -422,7 +426,10 @@ const maxTriageGeneration = 2
 
 const maxSplitCredits = 4
 
-// triageable reports whether triage may decide what kindling does: the issue
+// maxFinalLinks bounds final existing decisions between releases.
+const maxFinalLinks = 4
+
+// triageable reports whether ordinary triage is available: the issue
 // is within the generation bound and has triage allowance left.
 func triageable(o observed, limits config.Limits) bool {
 	return o.generation < maxTriageGeneration && o.ledger.triages()-min(o.landedSplits, maxSplitCredits) < limits.Triages
@@ -435,7 +442,7 @@ func triaged(o observed, limits config.Limits) action {
 	if last.Outcome != outcomeDone || last.Triage == nil {
 		reason := "triage did not finish: " + last.Detail
 		if last.Final {
-			return finalTriageEscalation(o, limits, "The final triage did not finish: "+last.Detail)
+			return finalTriageEscalation(o, limits, last, "The final triage did not finish: "+last.Detail)
 		}
 		return escalation(causeTriage, reason, stopReason(o, limits)+"\n\nTriage did not finish: "+last.Detail)
 	}
@@ -447,8 +454,11 @@ func triaged(o observed, limits config.Limits) action {
 		}
 		return action{kind: actEscalate, reason: "triaged: " + st.Blocks, statement: &st}
 	}
-	if last.Final {
-		return finalTriageEscalation(o, limits, fmt.Sprintf("The final triage returned %s, which only the maintainer may follow: %s", t.Action, t.Reason))
+	if last.Final && t.Action != triageExisting {
+		return finalTriageEscalation(o, limits, last, fmt.Sprintf("The final triage returned %s, which only the maintainer may follow: %s", t.Action, t.Reason))
+	}
+	if last.Final && o.ledger.finalLinks() > maxFinalLinks {
+		return finalTriageEscalation(o, limits, last, fmt.Sprintf("The final triage returned %s after %d final links: %s", t.Action, maxFinalLinks, t.Reason))
 	}
 	return action{kind: actUnblock, reason: "triaged: " + t.Reason}
 }
@@ -471,9 +481,9 @@ func maintainerStatement(st Statement, t *Triage) Statement {
 	return st
 }
 
-func finalTriageEscalation(o observed, limits config.Limits, detail string) action {
+func finalTriageEscalation(o observed, limits config.Limits, triage *Attempt, detail string) action {
 	var stop string
-	if target := o.ledger.last().TriageTarget; target != nil {
+	if target := triage.TriageTarget; target != nil {
 		stop = target.Stop
 	}
 	if stop == "" {

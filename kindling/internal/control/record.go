@@ -551,6 +551,17 @@ func (l Ledger) attemptAllowance(role string, base int, openBlockers []int) int 
 // hold, before credit for landed splits.
 func (l Ledger) triages() int { return l.runsSinceRelease(config.RoleTriager) }
 
+func (l Ledger) finalLinks() int {
+	n := 0
+	for _, a := range l.triageWindow() {
+		if a.Role == config.RoleTriager && a.Final && a.Outcome == outcomeDone && !a.operatorStopped() &&
+			a.Triage != nil && a.Triage.Action == triageExisting {
+			n++
+		}
+	}
+	return n
+}
+
 // splitParts returns the issue that stands for each applied split in the
 // triage window, once per triager attempt even if its completion was replayed.
 func (l Ledger) splitParts() []int {

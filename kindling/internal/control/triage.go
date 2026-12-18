@@ -102,7 +102,11 @@ func (s *Kindling) triageBrief(ctx context.Context, o observed, reason string, a
 		} else {
 			b.WriteString("This issue has spent its ordinary triage allowance. ")
 		}
-		b.WriteString("Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
+		if o.ledger.finalLinks() < maxFinalLinks {
+			b.WriteString("Return `existing` if open issues provide what is needed. Name them in blocked_by and any stale dependants in release_dependants. Otherwise return `maintainer` with summary, why, do and category. Every other action is unavailable.\n")
+		} else {
+			b.WriteString("The final links since the last release are spent. Only `maintainer` may be returned; write summary, why, do and category for the maintainer.\n")
+		}
 	} else {
 		b.WriteString("Choose from retry, existing, task, design and maintainer.\n")
 		if o.authorRole() == config.RoleImplementer {
