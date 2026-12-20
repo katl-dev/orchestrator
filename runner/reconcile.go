@@ -176,7 +176,7 @@ func (r *Runner) reconcileReviews(ctx context.Context) {
 			return
 		}
 		path := filepath.Join(dir, entry.Name())
-		if !entry.IsDir() || r.layout.removalPending(path) {
+		if !entry.IsDir() {
 			continue
 		}
 		// The writer of review directories must also record which PR heads own them.
@@ -193,9 +193,13 @@ func (r *Runner) reconcileReviews(ctx context.Context) {
 	}
 }
 
-// claimDiskOrphan runs with mu held. The drain may have finished an in-place
-// retry since the listing, so count only a directory that is still there.
+// claimDiskOrphan runs with mu held. A pending in-place removal belongs to the
+// drain, which may also have finished a retry since the listing. Count only a
+// directory that still exists and has no pending removal.
 func (r *Runner) claimDiskOrphan(path, owner string) (bool, error) {
+	if r.layout.removalPending(path) {
+		return false, nil
+	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil

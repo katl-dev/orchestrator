@@ -249,6 +249,13 @@ func TestDiskReconcilePrunesOrphansAfterDrainRetries(t *testing.T) {
 	table := fmt.Sprintf("1 0 0:1 / %s rw\n2 0 0:2 / %s rw\n", work, review)
 	r.layout.mountinfo = func() (string, error) { return table, nil }
 	r.reconcileDisk(ctx)
+	r.reconcileDisk(ctx)
+	if got := r.diskOrphans[workItemOwner]; got != 1 {
+		t.Fatalf("orphan work item directories = %d, want 1", got)
+	}
+	if got := r.diskOrphans[reviewOwner]; got != 1 {
+		t.Fatalf("orphan review directories = %d, want 1", got)
+	}
 	for _, path := range []string{r.layout.workDir("9"), review} {
 		if !r.layout.removalPending(path) {
 			t.Fatalf("mounted orphan %s left no retry", path)
