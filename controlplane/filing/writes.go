@@ -56,7 +56,7 @@ func (p *pass) writeDraft(ctx context.Context, draft Draft, rec *draftRecord) (g
 	if !newIssue {
 		kind = draftKind
 		scope.Lookup = func(ctx context.Context) ([]github.Keyed, error) {
-			return github.MarkedComments(ctx, p.filer.gh, rec.Match, issues.ToolPrefix, draftKind)
+			return github.MarkedComments(ctx, p.filer.comments, rec.Match, issues.ToolPrefix, draftKind)
 		}
 		scope.Create = func(ctx context.Context) (int64, error) {
 			// A repeat finds the App's draft comment by its marker.

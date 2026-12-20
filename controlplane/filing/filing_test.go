@@ -147,12 +147,19 @@ func TestSavedOpenMatchSurvivesIssueClosing(t *testing.T) {
 	}
 }
 
-// Rejects treating an unavailable App identity as an empty lookup on the
-// observation that would otherwise permit another comment POST.
+type zeroAppSource struct {
+	*github.Client
+}
+
+func (zeroAppSource) AppAccountID(context.Context) (int64, error) { return 0, nil }
+
+// Rejects a filing lookup that treats a zero, error-free App ID as an empty
+// comment list, which would permit another comment POST.
 func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 	f := setup(t, 0)
 	draft := makeDraft(t, "gateway", "Gateway timeout", "HTTP requests stop after their deadline.")
 	f.seed(21, draft, 1, time.Time{})
+	f.filer.comments = zeroAppSource{Client: f.filer.gh}
 	rec := &draftRecord{Match: 21, Create: github.KeyedCreate{
 		IntentAt: f.now.Add(-5 * time.Minute), Unknown: true, EmptyLookups: 4,
 	}}
@@ -167,14 +174,13 @@ func TestMatchedDraftLookupRequiresAppIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.api.mu.Lock()
-	f.api.accountID = 0
 	f.api.comments[21] = []testComment{{
 		id: 1, authorID: appID, body: issues.Marker(issues.ToolPrefix, draftKind, p.markerKey(draft.Key)),
 	}}
 	f.api.nextComment = 1
 	f.api.mu.Unlock()
 
-	if _, err := p.writeDraft(t.Context(), draft, rec); err == nil || !strings.Contains(err.Error(), "App account ID") {
+	if _, err := p.writeDraft(t.Context(), draft, rec); err == nil || !strings.Contains(err.Error(), "missing App account ID") {
 		t.Errorf("lookup with missing App ID = %v", err)
 	}
 	if rec.Create.ObjectID != 0 {
